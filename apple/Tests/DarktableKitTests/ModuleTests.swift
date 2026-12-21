@@ -28,7 +28,10 @@ struct ModuleTests {
     #expect(!exposure.hidden)
 
     let ev = try #require(exposure.fields.first { $0.name == "exposure" })
-    #expect(ev.kind == .float && ev.min == -18 && ev.max == 18 && ev.defaultValue == 0)
+    #expect(ev.kind == .float && ev.min == -18 && ev.max == 18)
+    // the default this image gets, as darktable's reset restores it, not
+    // the parameter's: exposure starts raws at +0.7 EV (exposure.c)
+    #expect(abs(ev.defaultValue - 0.7) < 1e-6)
     // no $DESCRIPTION: the label is the field name
     #expect(ev.label == "exposure")
 
@@ -41,7 +44,7 @@ struct ModuleTests {
     #expect(mode.options.map(\.value) == [0, 1])
 
     let bias = try #require(exposure.fields.first { $0.name == "compensate_exposure_bias" })
-    #expect(bias.kind == .toggle && bias.defaultValue == 0)
+    #expect(bias.kind == .toggle && bias.defaultValue == 1)
   }
 
   @Test func currentValuesComeWithTheSchema() throws {

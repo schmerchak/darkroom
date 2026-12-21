@@ -443,6 +443,11 @@ static void _add_field(JsonBuilder *b, dte_session *s, dt_iop_module_t *m,
     json_builder_set_member_name(b, "max");
     json_builder_add_double_value(b, hi);
   }
+  // the image's own default, set by the module's reload_defaults, is what
+  // darktable's reset restores (dt_iop_load_default_params in imageop.c); the
+  // introspection default is the same for every image
+  if(m->default_params)
+    def = _read(f, m->so->get_p(m->default_params, name));
   json_builder_set_member_name(b, "default");
   json_builder_add_double_value(b, def);
 
