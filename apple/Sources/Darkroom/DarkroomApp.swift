@@ -6,8 +6,10 @@ import UniformTypeIdentifiers
 /// the spike's app: open a raw, drag exposure, see it at display rate
 @main
 struct DarkroomApp: App {
-  // here, not in the window: the menu bar's commands act on it too
-  @State private var model = EditorModel()
+  @NSApplicationDelegateAdaptor private var delegate: AppDelegate
+  // the delegate's, not the window's: the menu bar's commands act on it
+  // too, and the delegate saves it at quit
+  private var model: EditorModel { delegate.model }
 
   var body: some Scene {
     // one window: the engine holds one open image, and a WindowGroup let
@@ -24,6 +26,17 @@ struct DarkroomApp: App {
       }
       InspectorCommands()
     }
+  }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+  let model = EditorModel()
+
+  // the session is never released at quit, so its own save on close would
+  // not run: edits were lost
+  func applicationWillTerminate(_ notification: Notification) {
+    model.save()
   }
 }
 
@@ -231,6 +244,12 @@ final class EditorModel {
     module.texts["filename"] = profile.filename
     type.value = Double(profile.type)
     edited()
+  }
+
+  /// write the edit to the library and the image's sidecar. it waits for
+  /// a render pass in progress, up to a few hundred ms
+  func save() {
+    session?.save()
   }
 
   func setEnabled(_ module: ModuleState, _ enabled: Bool) {
