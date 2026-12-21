@@ -1359,6 +1359,11 @@ if(USE_MCP)
   add_subdirectory(mcp)
 endif()
 
+# the engine facade of the native macOS frontend (apple/)
+if(APPLE)
+  add_subdirectory(${CMAKE_SOURCE_DIR}/apple/engine ${CMAKE_BINARY_DIR}/apple-engine)
+endif()
+
 # have a command line utility to generate all the thumbnails
 add_subdirectory(generate-cache)
 

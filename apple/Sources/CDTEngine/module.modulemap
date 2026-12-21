@@ -1,0 +1,5 @@
+module CDTEngine {
+  header "../../engine/dtengine.h"
+  link "dtengine"
+  export *
+}

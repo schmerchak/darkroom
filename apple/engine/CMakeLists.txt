@@ -1,0 +1,10 @@
+include_directories(${DARKTABLE_BINDIR})
+
+add_library(dtengine SHARED dtengine.c)
+set_target_properties(dtengine PROPERTIES
+                      LINKER_LANGUAGE C
+                      LIBRARY_OUTPUT_DIRECTORY ${DARKTABLE_BINDIR}
+                      MACOSX_RPATH TRUE
+                      INSTALL_RPATH "@loader_path")
+target_include_directories(dtengine PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(dtengine PRIVATE lib_darktable)

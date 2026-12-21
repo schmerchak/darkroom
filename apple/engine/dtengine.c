@@ -1,0 +1,346 @@
+#include "dtengine.h"
+
+#include "common/colorspaces.h"
+#include "common/darktable.h"
+#include "common/film.h"
+#include "common/image.h"
+#include "common/introspection.h"
+#include "develop/develop.h"
+#include "develop/frame.h"
+#include "develop/imageop.h"
+#include "develop/pixelpipe_hb.h"
+
+#include <string.h>
+
+struct dte_frame
+{
+  dt_frame_t *frame;
+  uint64_t generation;
+};
+
+typedef struct _pending_t
+{
+  gchar *op;
+  gchar *field;
+  float value;
+} _pending_t;
+
+struct dte_session
+{
+  dt_develop_t dev;
+  dt_imgid_t imgid;
+
+  // guards everything below; never held across a render
+  GMutex lock;
+  GList *pending; // _pending_t, oldest first
+  uint64_t generation;
+  int width, height;
+  gboolean viewport_changed;
+
+  // serializes dte_session_render() itself
+  GMutex render_lock;
+};
+
+static gboolean _initialized = FALSE;
+
+int dte_init(const char *root, const char *configdir, const char *library)
+{
+  if(_initialized) return 0;
+
+  gchar *datadir = g_build_filename(root, "share", "darktable", NULL);
+  gchar *moduledir = g_build_filename(root, "lib", "darktable", NULL);
+
+  char *argv[] = { "dtengine",
+                   "--datadir", datadir,
+                   "--moduledir", moduledir,
+                   "--configdir", (char *)configdir,
+                   "--library", (char *)library,
+                   NULL };
+  int argc = G_N_ELEMENTS(argv) - 1;
+
+  const int failed = dt_init(argc, argv, FALSE, TRUE, NULL);
+  g_free(datadir);
+  g_free(moduledir);
+  if(failed) return 1;
+
+  // frames are composited by Core Animation in extended linear sRGB, so
+  // the pipe renders straight to that and the OS does the display
+  // transform, as the Quartz presenter has it (gui/presenter_quartz.m)
+  const dt_display_output_t output =
+    { .image = { .type = DT_COLORSPACE_LIN_REC709,
+                 .intent = DT_INTENT_PERCEPTUAL,
+                 .headroom = 1.0f },
+      .device = { .type = DT_COLORSPACE_SRGB,
+                  .intent = DT_INTENT_PERCEPTUAL,
+                  .headroom = 1.0f },
+      .format = DT_FRAME_FLOAT };
+  dt_colorspaces_set_window_output(DT_COLORSPACE_DISPLAY, &output);
+
+  _initialized = TRUE;
+  return 0;
+}
+
+void dte_shutdown(void)
+{
+  if(!_initialized) return;
+  dt_cleanup();
+  _initialized = FALSE;
+}
+
+dte_session *dte_session_open(const char *path)
+{
+  if(!_initialized || !path || !g_file_test(path, G_FILE_TEST_IS_REGULAR))
+    return NULL;
+
+  // dt_film_new() needs a zeroed film: it holds a mutex
+  dt_film_t film;
+  dt_film_init(&film);
+  gchar *directory = g_path_get_dirname(path);
+  const dt_filmid_t filmid = dt_film_new(&film, directory);
+  g_free(directory);
+  const dt_imgid_t imgid = dt_image_import(filmid, path, TRUE, FALSE);
+  dt_film_cleanup(&film);
+  if(!dt_is_valid_imgid(imgid)) return NULL;
+
+  dte_session *s = calloc(1, sizeof(dte_session));
+  s->imgid = imgid;
+  g_mutex_init(&s->lock);
+  g_mutex_init(&s->render_lock);
+
+  // as dt_dev_image() does: the pipes exist, but nothing signals a GUI
+  dt_develop_t *dev = &s->dev;
+  dt_dev_init(dev, TRUE);
+  dev->gui_attached = FALSE;
+  dt_dev_load_image(dev, imgid);
+  // dt_dev_load_image() reads the history without replaying it into the
+  // modules' params
+  dt_dev_pop_history_items_ext(dev, dev->history_end);
+
+  dev->full.zoom = DT_ZOOM_FIT;
+  dev->full.ppd = 1.0;
+  dev->full.dpi = 72.0;
+  dev->full.dpi_factor = 1.0;
+  dev->full.color_assessment = FALSE;
+  s->width = 1024;
+  s->height = 768;
+  s->viewport_changed = TRUE;
+  return s;
+}
+
+static void _pending_free(gpointer data)
+{
+  _pending_t *p = data;
+  g_free(p->op);
+  g_free(p->field);
+  g_free(p);
+}
+
+void dte_session_close(dte_session *s)
+{
+  if(!s) return;
+  g_mutex_lock(&s->render_lock);
+  dt_dev_write_history_ext(&s->dev, s->imgid);
+  dt_dev_cleanup(&s->dev);
+  g_mutex_unlock(&s->render_lock);
+  g_list_free_full(s->pending, _pending_free);
+  g_mutex_clear(&s->lock);
+  g_mutex_clear(&s->render_lock);
+  free(s);
+}
+
+void dte_session_set_viewport(dte_session *s, int width, int height)
+{
+  if(!s || width <= 0 || height <= 0) return;
+  g_mutex_lock(&s->lock);
+  if(width != s->width || height != s->height)
+  {
+    s->width = width;
+    s->height = height;
+    s->viewport_changed = TRUE;
+    s->generation++;
+  }
+  g_mutex_unlock(&s->lock);
+}
+
+static dt_iop_module_t *_module(dte_session *s, const char *op)
+{
+  return dt_iop_get_module_by_op_priority(s->dev.iop, op, 0);
+}
+
+static dt_introspection_field_t *_float_field(dt_iop_module_t *m,
+                                              const char *field)
+{
+  if(!m || !m->so->have_introspection) return NULL;
+  dt_introspection_field_t *f = m->so->get_f(field);
+  return f && f->header.type == DT_INTROSPECTION_TYPE_FLOAT ? f : NULL;
+}
+
+int dte_session_set_float(dte_session *s, const char *op,
+                          const char *field, float value)
+{
+  if(!s || !op || !field) return 1;
+  // the module list does not change while a session is open
+  dt_introspection_field_t *f = _float_field(_module(s, op), field);
+  if(!f) return 1;
+  value = CLAMP(value, f->Float.Min, f->Float.Max);
+
+  g_mutex_lock(&s->lock);
+  // a newer value replaces a queued one for the same field
+  GList *l = s->pending;
+  for(; l; l = g_list_next(l))
+  {
+    _pending_t *p = l->data;
+    if(!strcmp(p->op, op) && !strcmp(p->field, field))
+    {
+      p->value = value;
+      break;
+    }
+  }
+  if(!l)
+  {
+    _pending_t *p = g_new(_pending_t, 1);
+    p->op = g_strdup(op);
+    p->field = g_strdup(field);
+    p->value = value;
+    s->pending = g_list_append(s->pending, p);
+  }
+  s->generation++;
+  g_mutex_unlock(&s->lock);
+  return 0;
+}
+
+int dte_session_get_float(dte_session *s, const char *op,
+                          const char *field, float *value)
+{
+  if(!s || !op || !field || !value) return 1;
+  dt_iop_module_t *m = _module(s, op);
+  if(!_float_field(m, field)) return 1;
+
+  g_mutex_lock(&s->lock);
+  for(GList *l = g_list_last(s->pending); l; l = g_list_previous(l))
+  {
+    const _pending_t *p = l->data;
+    if(!strcmp(p->op, op) && !strcmp(p->field, field))
+    {
+      *value = p->value;
+      g_mutex_unlock(&s->lock);
+      return 0;
+    }
+  }
+  g_mutex_unlock(&s->lock);
+
+  dt_pthread_mutex_lock(&s->dev.history_mutex);
+  *value = *(float *)m->so->get_p(m->params, field);
+  dt_pthread_mutex_unlock(&s->dev.history_mutex);
+  return 0;
+}
+
+int dte_session_float_range(dte_session *s, const char *op,
+                            const char *field, float *min, float *max,
+                            float *def)
+{
+  if(!s) return 1;
+  dt_introspection_field_t *f = _float_field(_module(s, op), field);
+  if(!f) return 1;
+  if(min) *min = f->Float.Min;
+  if(max) *max = f->Float.Max;
+  if(def) *def = f->Float.Default;
+  return 0;
+}
+
+uint64_t dte_session_generation(const dte_session *s)
+{
+  if(!s) return 0;
+  g_mutex_lock((GMutex *)&s->lock);
+  const uint64_t g = s->generation;
+  g_mutex_unlock((GMutex *)&s->lock);
+  return g;
+}
+
+dte_frame *dte_session_render(dte_session *s)
+{
+  if(!s) return NULL;
+  g_mutex_lock(&s->render_lock);
+  dt_develop_t *dev = &s->dev;
+
+  g_mutex_lock(&s->lock);
+  GList *pending = s->pending;
+  s->pending = NULL;
+  const uint64_t generation = s->generation;
+  const gboolean viewport_changed = s->viewport_changed;
+  s->viewport_changed = FALSE;
+  const int width = s->width, height = s->height;
+  g_mutex_unlock(&s->lock);
+
+  // changes are applied here, between passes: written into the history
+  // while a pass runs, they would make dt_dev_process_image_job() restart
+  // it, which a continuous slider drag would keep doing (develop.c, the
+  // restart at the end of the job)
+  dt_pthread_mutex_lock(&dev->history_mutex);
+  for(GList *l = pending; l; l = g_list_next(l))
+  {
+    const _pending_t *p = l->data;
+    dt_iop_module_t *m = _module(s, p->op);
+    if(!_float_field(m, p->field)) continue;
+    *(float *)m->so->get_p(m->params, p->field) = p->value;
+    m->enabled = TRUE;
+    dt_dev_add_history_item_ext(dev, m, TRUE, FALSE);
+  }
+  dt_pthread_mutex_unlock(&dev->history_mutex);
+  g_list_free_full(pending, _pending_free);
+
+  if(viewport_changed)
+  {
+    dev->full.width = dev->full.orig_width = width;
+    dev->full.height = dev->full.orig_height = height;
+    dev->full.pipe->changed |= DT_DEV_PIPE_ZOOMED;
+  }
+
+  dt_dev_process_image_job(dev, &dev->full, dev->full.pipe, -1, DT_DEVICE_NONE);
+
+  dt_dev_pixelpipe_t *pipe = dev->full.pipe;
+  dt_pthread_mutex_lock(&pipe->backbuf_mutex);
+  dt_frame_t *frame = dt_frame_ref(pipe->frame);
+  dt_pthread_mutex_unlock(&pipe->backbuf_mutex);
+  g_mutex_unlock(&s->render_lock);
+
+  if(!frame) return NULL;
+  if(dt_frame_format(frame) != DT_FRAME_FLOAT
+     || dt_frame_encoding(frame)->type != DT_COLORSPACE_LIN_REC709)
+    dt_print(DT_DEBUG_ALWAYS,
+             "[dtengine] frame is not float linear Rec.709 (format %d, encoding %d)",
+             dt_frame_format(frame), dt_frame_encoding(frame)->type);
+
+  dte_frame *out = g_new(dte_frame, 1);
+  out->frame = frame;
+  out->generation = generation;
+  return out;
+}
+
+int dte_frame_width(const dte_frame *f)
+{
+  return f ? dt_frame_geometry(f->frame)->width : 0;
+}
+
+int dte_frame_height(const dte_frame *f)
+{
+  return f ? dt_frame_geometry(f->frame)->height : 0;
+}
+
+const float *dte_frame_pixels(const dte_frame *f)
+{
+  return f && dt_frame_format(f->frame) == DT_FRAME_FLOAT
+    ? dt_frame_pixels(f->frame) : NULL;
+}
+
+uint64_t dte_frame_generation(const dte_frame *f)
+{
+  return f ? f->generation : 0;
+}
+
+void dte_frame_release(dte_frame *f)
+{
+  if(!f) return;
+  dt_frame_unref(f->frame);
+  g_free(f);
+}

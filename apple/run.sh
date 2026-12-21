@@ -1,0 +1,30 @@
+#!/bin/sh
+# build the app and wrap it in a minimal bundle; a path argument opens
+# that image
+set -e
+cd "$(dirname "$0")"
+config=${CONFIG:-release}
+swift build -c "$config"
+app=.build/Darkroom.app
+mkdir -p "$app/Contents/MacOS"
+cp ".build/$config/Darkroom" "$app/Contents/MacOS/Darkroom"
+cat > "$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>local.darktable.darkroom</string>
+  <key>CFBundleName</key><string>Darkroom</string>
+  <key>CFBundleExecutable</key><string>Darkroom</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>LSMinimumSystemVersion</key><string>27.3</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict></plist>
+PLIST
+codesign --force --sign - "$app" >/dev/null 2>&1
+pkill -x Darkroom && while pgrep -x Darkroom >/dev/null; do sleep 0.1; done || true
+if [ -n "$1" ]; then
+  open -a "$PWD/$app" --env DARKROOM_OPEN="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")" \
+    ${DARKROOM_BENCH:+--env DARKROOM_BENCH="$DARKROOM_BENCH"}
+else
+  open -a "$PWD/$app"
+fi
