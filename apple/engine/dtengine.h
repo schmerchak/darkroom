@@ -100,6 +100,16 @@ enum
   DTE_COLORSPACE_SRGB = 1,
 };
 
+/* the image as it enters a module (op, its first instance): float RGBA
+   in the module's input color space (the working RGB for most scene-
+   referred modules), the whole image, cropped as edited, scaled to fit
+   max_size pixels. it renders a pipe of its own, from the edit as applied
+   (not what is queued), taking about as long as a first render: call it
+   from a worker. the window's renders go on meanwhile. NULL on failure;
+   release with dte_free() */
+float *dte_session_module_input(dte_session *session, const char *op, int max_size,
+                                int *width, int *height);
+
 /* what kind of image the session holds: modules offer settings by it */
 enum
 {

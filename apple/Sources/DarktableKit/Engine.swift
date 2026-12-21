@@ -85,6 +85,22 @@ public final class EditSession: @unchecked Sendable {
     return dte_session_get_enabled(handle, op, &enabled) == 0 ? enabled != 0 : nil
   }
 
+  /// the image as it enters a module, in the module's input color space,
+  /// scaled to fit maxSize pixels: what darktable's color pickers sample.
+  /// it renders a pipe of its own, about as long as a first render, so
+  /// it belongs on a worker. it reads the edit as applied, not what is
+  /// queued
+  public func moduleInput(op: String, maxSize: Int) -> PixelBuffer? {
+    var width: Int32 = 0, height: Int32 = 0
+    guard let pixels = dte_session_module_input(handle, op, Int32(maxSize), &width, &height) else {
+      return nil
+    }
+    defer { dte_free(pixels) }
+    let count = Int(width) * Int(height) * 4
+    return PixelBuffer(width: Int(width), height: Int(height),
+                       pixels: Array(UnsafeBufferPointer(start: pixels, count: count)))
+  }
+
   /// what kind of image this is: modules offer settings by it
   public var image: ImageTraits { ImageTraits(rawValue: dte_session_image_traits(handle)) }
 
@@ -105,6 +121,20 @@ public final class EditSession: @unchecked Sendable {
 
   public func render() -> Frame? {
     dte_session_render(handle).map(Frame.init)
+  }
+}
+
+/// float RGBA pixels, row by row
+public struct PixelBuffer: Sendable {
+  public let width: Int
+  public let height: Int
+  public let pixels: [Float]
+
+  public init(width: Int, height: Int, pixels: [Float]) {
+    precondition(pixels.count == width * height * 4)
+    self.width = width
+    self.height = height
+    self.pixels = pixels
   }
 }
 

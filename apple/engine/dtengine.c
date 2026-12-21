@@ -6,12 +6,14 @@
 #include "common/film.h"
 #include "common/image.h"
 #include "common/introspection.h"
+#include "common/iop_profile.h"
 #include "common/mipmap_cache.h"
 #include "common/opencl.h"
 #include "develop/develop.h"
 #include "develop/frame.h"
 #include "develop/imageop.h"
 #include "develop/pixelpipe_hb.h"
+#include "imageio/imageio_common.h"
 
 #include <json-glib/json-glib.h>
 #include <string.h>
@@ -745,6 +747,89 @@ char *dte_session_modules_json(dte_session *s)
   json_node_unref(root);
   g_object_unref(b);
   return json;
+}
+
+float *dte_session_module_input(dte_session *s, const char *op, const int max_size,
+                                int *width, int *height)
+{
+  if(!s || !op || max_size < 1 || !width || !height) return NULL;
+  dt_develop_t *dev = &s->dev;
+  dt_iop_module_t *module = _module(s, op);
+  if(!module) return NULL;
+
+  dt_mipmap_buffer_t buf;
+  dt_mipmap_cache_get(&buf, s->imgid, DT_MIPMAP_FULL, DT_MIPMAP_BLOCKING, 'r');
+  if(!buf.buf || !buf.width || !buf.height)
+  {
+    dt_mipmap_cache_release(&buf);
+    return NULL;
+  }
+
+  // a pipe of its own on the session's develop, as an export runs one
+  // (imageio.c, dt_imageio_export_with_flags): the window's pipe goes on
+  // rendering meanwhile, as darktable's preview and full pipes do
+  dt_dev_pixelpipe_t pipe;
+  if(!dt_dev_pixelpipe_init_export(&pipe, buf.width, buf.height, IMAGEIO_FLOAT, FALSE))
+  {
+    dt_mipmap_cache_release(&buf);
+    return NULL;
+  }
+  dt_dev_pixelpipe_set_input(&pipe, dev, (float *)buf.buf, buf.width, buf.height, buf.iscale);
+  // as dt_dev_process_image_job() and dt_dev_pixelpipe_change() do
+  dt_pthread_mutex_lock(&dev->history_mutex);
+  dt_dev_pixelpipe_create_nodes(&pipe, dev);
+  dt_dev_pixelpipe_synch_all(&pipe, dev);
+  dt_pthread_mutex_unlock(&dev->history_mutex);
+
+  // the module and everything after it are left out: the pipe's output
+  // is then the module's input
+  dt_dev_pixelpipe_iop_t *found = NULL;
+  for(GList *n = g_list_last(pipe.nodes); n && !found; n = g_list_previous(n))
+  {
+    dt_dev_pixelpipe_iop_t *piece = n->data;
+    piece->enabled = FALSE;
+    if(piece->module == module) found = piece;
+  }
+
+  float *out = NULL;
+  if(found)
+  {
+    dt_dev_pixelpipe_get_dimensions(&pipe, dev, pipe.iwidth, pipe.iheight,
+                                    &pipe.processed_width, &pipe.processed_height);
+    const float scale = fminf(1.0f, (float)max_size / MAX(pipe.processed_width, pipe.processed_height));
+    const int w = MAX(1, (int)(scale * pipe.processed_width));
+    const int h = MAX(1, (int)(scale * pipe.processed_height));
+    if(!dt_dev_pixelpipe_process(&pipe, dev, 0, 0, w, h, scale, DT_DEVICE_NONE)
+       && pipe.backbuf && pipe.backbuf_width == w && pipe.backbuf_height == h)
+    {
+      out = g_try_malloc(sizeof(float) * 4 * w * h);
+      if(out)
+      {
+        // the last module left in may work in another color space
+        // (Lab, raw): converted as the pipe converts for the module
+        const dt_iop_colorspace_type_t cst = module->input_colorspace(module, &pipe, found);
+        dt_iop_colorspace_type_t converted = pipe.dsc.cst;
+        if(pipe.dsc.cst != cst)
+          dt_ioppr_transform_image_colorspace(module, pipe.backbuf, out, w, h, pipe.dsc.cst, cst,
+                                              &converted, dt_ioppr_get_pipe_work_profile_info(&pipe));
+        if(converted == cst)
+        {
+          if(pipe.dsc.cst == cst) memcpy(out, pipe.backbuf, sizeof(float) * 4 * w * h);
+          *width = w;
+          *height = h;
+        }
+        else
+        {
+          g_free(out);
+          out = NULL;
+        }
+      }
+    }
+  }
+
+  dt_dev_pixelpipe_cleanup(&pipe);
+  dt_mipmap_cache_release(&buf);
+  return out;
 }
 
 // rawprepare.c _gain_map_covers_image() and _check_gain_maps(), which

@@ -58,3 +58,152 @@ struct NegadoctorEngineTests {
     #expect(module.arrayFields.first { $0.name == "Dmin[1]" }.map { abs($0.value - 0.45) < 1e-6 } == true)
   }
 }
+
+/// what negadoctor's samplers read: the image as it enters the module
+@Suite(.serialized) @MainActor
+struct ModuleInputTests {
+  private func mean(_ b: PixelBuffer) -> [Double] {
+    var sum = [0.0, 0.0, 0.0]
+    for i in stride(from: 0, to: b.pixels.count, by: 4) {
+      for c in 0..<3 { sum[c] += Double(b.pixels[i + c]) }
+    }
+    return sum.map { $0 / Double(b.width * b.height) }
+  }
+
+  @Test func theModulesInputIsTheWholeImageScaledDown() throws {
+    let session = try #require(Fixture.engine.open(path: Fixture.raw))
+    let input = try #require(session.moduleInput(op: "negadoctor", maxSize: 256))
+    #expect(max(input.width, input.height) <= 256 && max(input.width, input.height) >= 250)
+    #expect(min(input.width, input.height) > 100)
+    #expect(mean(input).allSatisfy { $0 > 0.01 })
+  }
+
+  @Test func theModuleItselfDoesNotChangeItsInput() throws {
+    let session = try #require(Fixture.engine.open(path: Fixture.raw))
+    session.setViewport(width: 400, height: 300)
+    let before = try #require(session.moduleInput(op: "negadoctor", maxSize: 128))
+    session.setEnabled(op: "negadoctor", true)
+    session.set(op: "negadoctor", field: "Dmin[0]", value: 0.2)
+    _ = session.render()
+    let after = try #require(session.moduleInput(op: "negadoctor", maxSize: 128))
+    #expect(zip(mean(before), mean(after)).allSatisfy { abs($0 - $1) < 1e-4 })
+    // while a module before it does
+    session.set(op: "exposure", field: "exposure", value: 2)
+    _ = session.render()
+    let brighter = try #require(session.moduleInput(op: "negadoctor", maxSize: 128))
+    #expect(mean(brighter)[1] > mean(after)[1] * 1.5)
+  }
+
+  @Test func anUnknownModuleHasNoInput() throws {
+    let session = try #require(Fixture.engine.open(path: Fixture.raw))
+    #expect(session.moduleInput(op: "nosuchmodule", maxSize: 128) == nil)
+  }
+}
+
+/// a scan of a negative, made up: film of the given transmissions under
+/// a light of the given color, with clipped sprocket holes
+private func scan(_ transmissions: [Double], light: [Double], holes: Int = 0) -> PixelBuffer {
+  var pixels: [Float] = []
+  for t in transmissions {
+    pixels += light.map { Float(t * $0) } + [1]
+  }
+  for _ in 0..<holes { pixels += [1, 1, 1, 1] }
+  return PixelBuffer(width: pixels.count / 4, height: 1, pixels: pixels)
+}
+
+/// negadoctor's inversion of one pixel: commit_params() and
+/// _process_pixel() (negadoctor.c:238-322), the soft clip left out
+private func print(_ pixel: [Double], _ v: [String: Double]) -> [Double] {
+  let bw = v["film_stock"] == 0
+  return (0..<3).map { c in
+    let dmin = bw ? v["Dmin[0]"]! : v["Dmin[\(c)]"]!
+    let wbHigh = v["wb_high[\(c)]"] ?? 1, wbLow = v["wb_low[\(c)]"] ?? 1
+    let logDensity = -log10(dmin / max(pixel[c], 2.3283064365386963e-10))
+    let corrected = wbHigh / v["D_max"]! * logDensity + wbHigh * v["offset"]! * wbLow
+    let exposure = v["exposure"]!
+    let printLinear = max(-(exposure * pow(10, corrected) - exposure * (1 + v["black"]!)), 0)
+    return pow(printLinear, v["gamma"] ?? 4)
+  }
+}
+
+struct NegadoctorTests {
+  // a black-and-white negative: base + fog 0.3, densities to 1.5
+  private let densities = (0..<2000).map { 0.3 + 1.2 * Double($0) / 1999 }
+  private let warm = [1.0, 0.9, 0.74]
+  private var film: [Double] { densities.map { pow(10, -$0) } }
+
+  @Test func theFilmBaseIsTheClearestFilmNotTheLight() throws {
+    // 5% rebate at the base's density, 2% holes
+    let t = film + Array(repeating: pow(10, -0.3), count: 100)
+    let base = try #require(Negadoctor.filmBase(in: scan(t, light: warm, holes: 45)))
+    for c in 0..<3 { #expect(abs(base[c] - pow(10, -0.3) * warm[c]) < 0.01, "\(base)") }
+  }
+
+  @Test func withoutARebateTheBaseIsTheThinnestShadows() throws {
+    let base = try #require(Negadoctor.filmBase(in: scan(film, light: warm)))
+    // the clearest 2% of the picture, just denser than the base
+    #expect(base[0] < pow(10, -0.3) && base[0] > pow(10, -0.35), "\(base)")
+  }
+
+  @Test func anEmptyImageHasNoBase() {
+    #expect(Negadoctor.filmBase(in: PixelBuffer(width: 2, height: 1, pixels: [0, 0, 0, 1, 0, 0, 0, 1])) == nil)
+  }
+
+  @Test func samplingSetsEveryChannelAsDarktableDoes() {
+    let values = Negadoctor.sampledFilmBase([0.7, 0.5, 3])
+    #expect(values == ["Dmin[0]": 0.7, "Dmin[1]": 0.5, "Dmin[2]": 1.5])
+  }
+
+  @Test func colorFilmGetsDarktablesPickerValues() throws {
+    let base = warm.map { $0 * pow(10, -0.3) }
+    let image = scan(film + Array(repeating: pow(10, -0.3), count: 100), light: warm)
+    var values: [String: Double] = ["film_stock": 1, "exposure": 1, "black": 0, "D_max": 2, "offset": 0]
+    for c in 0..<3 { values["Dmin[\(c)]"] = base[c] }
+    let auto = Negadoctor.autoPrint(in: image, values)
+    // the densest is 1.2 over the base, at 0.1% from the end
+    #expect(abs(auto["D_max"]! - 1.2) < 0.01, "\(auto)")
+    #expect(abs(auto["offset"]!) < 0.01, "\(auto)")
+    #expect(auto["wb_low[0]"] == nil)
+    // the print spans paper black to 0.96 (before the paper grade)
+    values.merge(auto) { $1 }
+    // the clearest film prints black, the densest white
+    let black = print(image.pixels[0..<3].map(Double.init), values)
+    let white = print((0..<3).map { Double(image.pixels[1999 * 4 + $0]) }, values)
+    for c in 0..<3 {
+      #expect(abs(pow(white[c], 1 / 4.0) - 0.96) < 0.02, "\(white)")
+      #expect(black[c] < 0.001, "\(black)")
+    }
+  }
+
+  @Test func blackAndWhiteFilmComesOutNeutralUnderAColoredLight() throws {
+    let image = scan(film + Array(repeating: pow(10, -0.3), count: 100), light: warm, holes: 45)
+    let base = try #require(Negadoctor.filmBase(in: image))
+    var values: [String: Double] = ["film_stock": 0, "exposure": 1, "black": 0.0755, "D_max": 2.2,
+                                    "offset": -0.05, "gamma": 5]
+    values.merge(Negadoctor.sampledFilmBase(base)) { $1 }
+    let auto = Negadoctor.autoPrint(in: image, values)
+    for c in 0..<3 {
+      let low = try #require(auto["wb_low[\(c)]"])
+      #expect(low >= 0.25 && low <= 2)
+    }
+    values.merge(auto) { $1 }
+    // every tone a gray, from white to black
+    var span = (lo: 1.0, hi: 0.0)
+    for k in stride(from: 0, to: 2000, by: 100) {
+      let out = print((0..<3).map { Double(image.pixels[k * 4 + $0]) }, values)
+      #expect(out.max()! - out.min()! < 1e-3 * max(out.max()!, 0.01), "density \(densities[k]): \(out)")
+      span = (min(span.lo, out[1]), max(span.hi, out[1]))
+    }
+    #expect(span.hi > 0.7 && span.lo < 0.01, "\(span)")
+  }
+
+  @Test func neutralFilmNeedsNoOffsets() {
+    #expect(Negadoctor.neutralOffsets(cast: [0, 0, 0], bias: -0.05) == nil)
+    let neutral = Negadoctor.neutralOffsets(cast: [0, -0.02, -0.08], bias: -0.01)
+    #expect(neutral != nil)
+    if let neutral {
+      let sums = (0..<3).map { [0, -0.02, -0.08][$0] + neutral.bias * neutral.wbLow[$0] }
+      #expect(sums.max()! - sums.min()! < 1e-9, "\(sums)")
+    }
+  }
+}
