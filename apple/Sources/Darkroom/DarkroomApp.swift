@@ -61,6 +61,8 @@ final class EditorModel {
   private(set) var modules: [ModuleState] = []
   /// what kind of image is open: some settings apply to some sensors only
   private(set) var image: ImageTraits = []
+  /// the modules' order: some settings apply in some places only
+  private(set) var pipe: PipeOrder?
   var title = "No image"
   var renderTime: Duration?
   var latency: Duration?
@@ -175,7 +177,9 @@ final class EditorModel {
     edits = []
     latency = nil
     // describing every module takes milliseconds: more than a frame
-    modules = await Task.detached { session.modules() }.value.map(ModuleState.init)
+    let infos = await Task.detached { session.modules() }.value
+    modules = infos.map(ModuleState.init)
+    pipe = PipeOrder(infos)
     image = session.image
     if let view {
       let size = view.bounds.size, scale = view.window?.backingScaleFactor ?? 2

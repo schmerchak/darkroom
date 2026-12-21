@@ -111,7 +111,7 @@ struct ModuleInspector: View {
   // module's settings by value, only by image or for good
   private func hasSettings(_ m: ModuleInfo) -> Bool {
     let values = Dictionary(uniqueKeysWithValues: m.fields.map { ($0.name, $0.value) })
-    return !ParamRules.visibleFields(of: m, values: values, image: model.image).isEmpty
+    return !ParamRules.visibleFields(of: m, values: values, image: model.image, pipe: model.pipe).isEmpty
   }
 
   private func expandedBinding(_ id: String) -> Binding<Bool> {
@@ -132,13 +132,13 @@ struct ModuleSection: View {
       // left out, as darktable's own modules hide them
       if module.info.op == "colorout" { ExportProfilePicker(model: model, module: module) }
       let values = Dictionary(uniqueKeysWithValues: module.fields.map { ($0.info.name, $0.value) })
-      let shown = Set(ParamRules.visibleFields(of: module.info, values: values, image: model.image).map(\.name))
+      let shown = Set(ParamRules.visibleFields(of: module.info, values: values, image: model.image, pipe: model.pipe).map(\.name))
       // and those that do nothing as things stand are grayed out
-      let disabled = ParamRules.disabledFields(of: module.info, values: values, image: model.image)
+      let disabled = ParamRules.disabledFields(of: module.info, values: values, image: model.image, pipe: model.pipe)
       ForEach(module.fields.filter { shown.contains($0.info.name) }) { field in
         FieldControl(
           field: field,
-          options: ParamRules.options(of: field.info, in: module.info, values: values, image: model.image)
+          options: ParamRules.options(of: field.info, in: module.info, values: values, image: model.image, pipe: model.pipe)
         ) { model.set(module, field, value: $0) }
         // dimmed by the system, which VoiceOver reads as "dimmed"
         .disabled(disabled.contains(field.info.name))

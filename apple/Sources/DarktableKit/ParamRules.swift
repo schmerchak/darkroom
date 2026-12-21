@@ -6,8 +6,8 @@
 public enum ParamRules {
   /// the fields to show, in the module's order
   public static func visibleFields(of module: ModuleInfo, values: [String: Double],
-                                   image: ImageTraits) -> [ParamField] {
-    let context = Context(values: values, image: image)
+                                   image: ImageTraits, pipe: PipeOrder? = nil) -> [ParamField] {
+    let context = Context(values: values, image: image, pipe: pipe, module: module.id)
     let rule = rules[module.op]
     return module.fields.filter { field in
       // a menu of undescribed values only: darktable never shows it as one
@@ -21,17 +21,18 @@ public enum ParamRules {
   /// effect that is switched off. darktable makes these widgets insensitive
   /// (gtk_widget_set_sensitive) rather than hiding them
   public static func disabledFields(of module: ModuleInfo, values: [String: Double],
-                                    image: ImageTraits) -> Set<String> {
+                                    image: ImageTraits, pipe: PipeOrder? = nil) -> Set<String> {
     guard let enabled = rules[module.op]?.enabled else { return [] }
-    let context = Context(values: values, image: image)
+    let context = Context(values: values, image: image, pipe: pipe, module: module.id)
     return Set(module.fields.lazy.map(\.name).filter { !enabled($0, context) })
   }
 
   /// the choices to offer for a menu: described ones the image allows, and
   /// the current value even if it is neither, as darktable keeps it
   public static func options(of field: ParamField, in module: ModuleInfo,
-                             values: [String: Double], image: ImageTraits) -> [ParamField.Option] {
-    let context = Context(values: values, image: image)
+                             values: [String: Double], image: ImageTraits,
+                             pipe: PipeOrder? = nil) -> [ParamField.Option] {
+    let context = Context(values: values, image: image, pipe: pipe, module: module.id)
     let current = Int(values[field.name] ?? field.value)
     let allow = rules[module.op]?.allows
     return field.options.filter { option in
@@ -43,6 +44,10 @@ public enum ParamRules {
   struct Context: Sendable {
     let values: [String: Double]
     let image: ImageTraits
+    /// nil when not known: rules then assume darktable's default order
+    let pipe: PipeOrder?
+    /// the module's id, to find it in the pipe
+    let module: String
     subscript(_ name: String) -> Double { values[name] ?? 0 }
     func on(_ name: String) -> Bool { self[name] != 0 }
     func `is`(_ name: String, _ value: Int) -> Bool { Int(self[name]) == value }
@@ -388,8 +393,21 @@ public enum ParamRules {
     // dither.c: palette is reserved, no widget
     "dither": Rule(visible: { field, _ in field != "palette" }),
 
-    // lut3d.c: nb_keypoints records a compressed LUT, no widget
-    "lut3d": Rule(visible: { field, _ in field != "nb_keypoints" }),
+    // lut3d.c: nb_keypoints records a compressed LUT, no widget.
+    // _show_hide_colorspace(): the LUT's color space applies between the
+    // input and output profiles; elsewhere it works in the pipe's
+    "lut3d": Rule(visible: { field, c in
+      switch field {
+      case "nb_keypoints": return false
+      case "colorspace":
+        guard let pipe = c.pipe, let at = pipe.position(of: c.module),
+              let colorin = pipe.position(ofFirst: "colorin"),
+              let colorout = pipe.position(ofFirst: "colorout")
+        else { return true }
+        return colorin <= at && at <= colorout
+      default: return true
+      }
+    }),
 
     // spektrafilm.c gui_init: film, paper and upsampling are menus built
     // from the data pack, which store hashes, and the pack and LUT hashes
@@ -487,4 +505,28 @@ public enum ParamRules {
       !["saturation", "saturation_out", "grey", "contrast"].contains(field) || !c.is("mode", 2)
     }),
   ]
+}
+
+/// the order of the pipe's modules, for settings that depend on where a
+/// module sits relative to another
+public struct PipeOrder: Sendable, Hashable {
+  private let positions: [String: Int]
+  private let firsts: [String: Int]
+
+  /// from the modules in pipe order, as the engine lists them
+  public init(_ modules: [ModuleInfo]) {
+    var positions: [String: Int] = [:], firsts: [String: Int] = [:]
+    for (i, m) in modules.enumerated() {
+      positions[m.id] = i
+      if firsts[m.op] == nil { firsts[m.op] = i }
+    }
+    self.positions = positions
+    self.firsts = firsts
+  }
+
+  /// a module instance's place, by its id
+  func position(of id: String) -> Int? { positions[id] }
+  /// the place of an operation's first instance, as
+  /// dt_ioppr_get_iop_order() finds it given no instance
+  func position(ofFirst op: String) -> Int? { firsts[op] }
 }

@@ -512,4 +512,21 @@ struct VisibilityTests {
     let vignette = try shown("lens", image: [.raw, .bayer, .dngLensCorrection, .dngVignette], md)
     #expect(!vignette.contains("cor_dist_ft") && vignette.contains("cor_vig_ft"))
   }
+
+  @Test func lut3dOffersAColorspaceBetweenTheColorProfiles() throws {
+    let all = session.modules()
+    let lut3d = try #require(all.first { $0.op == "lut3d" })
+    let values = Dictionary(uniqueKeysWithValues: lut3d.fields.map { ($0.name, $0.value) })
+    func shown(_ pipe: PipeOrder) -> [String] {
+      ParamRules.visibleFields(of: lut3d, values: values, image: session.image, pipe: pipe).map(\.name)
+    }
+    // where darktable puts it
+    #expect(shown(PipeOrder(all)).contains("colorspace"))
+    // moved after the output profile, or before the input one: the LUT
+    // works in the pipe's color space as it is there
+    #expect(!shown(PipeOrder(all.filter { $0.op != "lut3d" } + [lut3d])).contains("colorspace"))
+    #expect(!shown(PipeOrder([lut3d] + all.filter { $0.op != "lut3d" })).contains("colorspace"))
+    // the pipe unknown: shown
+    #expect(try self.shown("lut3d").contains("colorspace"))
+  }
 }
