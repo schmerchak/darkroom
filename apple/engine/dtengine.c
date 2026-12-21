@@ -22,12 +22,13 @@ struct dte_frame
 };
 
 // a queued change: a params field's value, or with field NULL whether the
-// module is enabled
+// module is enabled. a text field's value is in text, NULL for a number
 typedef struct _pending_t
 {
   gchar *op;
   gchar *field;
   double value;
+  gchar *text;
 } _pending_t;
 
 struct dte_session
@@ -197,6 +198,7 @@ static void _pending_free(gpointer data)
   _pending_t *p = data;
   g_free(p->op);
   g_free(p->field);
+  g_free(p->text);
   g_free(p);
 }
 
@@ -258,6 +260,20 @@ static dt_introspection_field_t *_field(dt_iop_module_t *m, const char *field)
   if(!m || !field || !m->so->have_introspection) return NULL;
   dt_introspection_field_t *f = m->so->get_f(field);
   return f && _is_number(f->header.type) ? f : NULL;
+}
+
+// a char array: a file name or other text, nul-terminated within it
+static gboolean _is_text(const dt_introspection_field_t *f)
+{
+  return f->header.type == DT_INTROSPECTION_TYPE_ARRAY
+      && f->Array.type == DT_INTROSPECTION_TYPE_CHAR;
+}
+
+static dt_introspection_field_t *_text_field(dt_iop_module_t *m, const char *field)
+{
+  if(!m || !field || !m->so->have_introspection) return NULL;
+  dt_introspection_field_t *f = m->so->get_f(field);
+  return f && _is_text(f) ? f : NULL;
 }
 
 // a field's range, or for bool and enum none: lo > hi
@@ -332,7 +348,8 @@ static gboolean _valid(const dt_introspection_field_t *f, double *v)
   return TRUE;
 }
 
-static void _queue(dte_session *s, const char *op, const char *field, const double value)
+static void _queue(dte_session *s, const char *op, const char *field,
+                   const double value, const char *text)
 {
   g_mutex_lock(&s->lock);
   // a newer value replaces a queued one for the same field
@@ -343,6 +360,8 @@ static void _queue(dte_session *s, const char *op, const char *field, const doub
     if(!strcmp(p->op, op) && !g_strcmp0(p->field, field))
     {
       p->value = value;
+      g_free(p->text);
+      p->text = g_strdup(text);
       break;
     }
   }
@@ -352,6 +371,7 @@ static void _queue(dte_session *s, const char *op, const char *field, const doub
     p->op = g_strdup(op);
     p->field = g_strdup(field);
     p->value = value;
+    p->text = g_strdup(text);
     s->pending = g_list_append(s->pending, p);
   }
   s->generation++;
@@ -376,6 +396,24 @@ static gboolean _queued(dte_session *s, const char *op, const char *field, doubl
   return found;
 }
 
+// a copy of the text queued for a field, or NULL
+static gchar *_queued_text(dte_session *s, const char *op, const char *field)
+{
+  gchar *text = NULL;
+  g_mutex_lock(&s->lock);
+  for(GList *l = s->pending; l; l = g_list_next(l))
+  {
+    const _pending_t *p = l->data;
+    if(p->text && !strcmp(p->op, op) && !g_strcmp0(p->field, field))
+    {
+      text = g_strdup(p->text);
+      break;
+    }
+  }
+  g_mutex_unlock(&s->lock);
+  return text;
+}
+
 int dte_session_set_value(dte_session *s, const char *op,
                           const char *field, double value)
 {
@@ -383,7 +421,7 @@ int dte_session_set_value(dte_session *s, const char *op,
   // the module list does not change while a session is open
   dt_introspection_field_t *f = _field(_module(s, op), field);
   if(!f || !_valid(f, &value)) return 1;
-  _queue(s, op, field, value);
+  _queue(s, op, field, value, NULL);
   return 0;
 }
 
@@ -408,7 +446,7 @@ int dte_session_set_enabled(dte_session *s, const char *op, int enabled)
   dt_iop_module_t *m = _module(s, op);
   // modules darktable keeps on, such as rawprepare, have no switch
   if(!m || (m->hide_enable_button && !enabled)) return 1;
-  _queue(s, op, NULL, enabled ? 1.0 : 0.0);
+  _queue(s, op, NULL, enabled ? 1.0 : 0.0, NULL);
   return 0;
 }
 
@@ -427,6 +465,55 @@ int dte_session_get_enabled(dte_session *s, const char *op, int *enabled)
   *enabled = m->enabled;
   dt_pthread_mutex_unlock(&s->dev.history_mutex);
   return 0;
+}
+
+int dte_session_set_text(dte_session *s, const char *op,
+                         const char *field, const char *text)
+{
+  if(!s || !text) return 1;
+  dt_introspection_field_t *f = _text_field(_module(s, op), field);
+  // it must fit with its terminator, or the module would read a cut name
+  if(!f || strlen(text) >= f->Array.count) return 1;
+  _queue(s, op, field, 0.0, text);
+  return 0;
+}
+
+char *dte_session_get_text(dte_session *s, const char *op, const char *field)
+{
+  if(!s) return NULL;
+  dt_iop_module_t *m = _module(s, op);
+  dt_introspection_field_t *f = _text_field(m, field);
+  if(!f) return NULL;
+  gchar *queued = _queued_text(s, op, field);
+  if(queued) return queued;
+
+  dt_pthread_mutex_lock(&s->dev.history_mutex);
+  gchar *text = g_strndup(m->so->get_p(m->params, field), f->Array.count);
+  dt_pthread_mutex_unlock(&s->dev.history_mutex);
+  return text;
+}
+
+static void _add_text_field(JsonBuilder *b, dte_session *s, dt_iop_module_t *m,
+                            const dt_introspection_field_t *f)
+{
+  const char *name = f->header.field_name;
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "name");
+  json_builder_add_string_value(b, name);
+  json_builder_set_member_name(b, "label");
+  json_builder_add_string_value(b, f->header.description && *f->header.description
+                                   ? f->header.description : name);
+  gchar *value = _queued_text(s, m->op, name);
+  if(!value) value = g_strndup(m->so->get_p(m->params, name), f->Array.count);
+  json_builder_set_member_name(b, "value");
+  json_builder_add_string_value(b, value);
+  g_free(value);
+  gchar *def = m->default_params
+    ? g_strndup(m->so->get_p(m->default_params, name), f->Array.count) : g_strdup("");
+  json_builder_set_member_name(b, "default");
+  json_builder_add_string_value(b, def);
+  g_free(def);
+  json_builder_end_object(b);
 }
 
 static void _add_field(JsonBuilder *b, dte_session *s, dt_iop_module_t *m,
@@ -523,23 +610,30 @@ char *dte_session_modules_json(dte_session *s)
     json_builder_set_member_name(b, "deprecated");
     json_builder_add_boolean_value(b, (flags & IOP_FLAGS_DEPRECATED) != 0);
 
-    // the top-level scalars; nested structs and arrays (curves, masks,
-    // tables) are only counted, as they need controls of their own
+    // the top-level scalars and texts; nested structs and other arrays
+    // (curves, masks, tables) are only counted, as they need controls of
+    // their own
     int other = 0;
-    json_builder_set_member_name(b, "fields");
-    json_builder_begin_array(b);
+    dt_introspection_field_t **top = NULL;
     if(m->so->have_introspection)
     {
       dt_introspection_field_t *root = m->so->get_introspection()->field;
-      if(root && root->header.type == DT_INTROSPECTION_TYPE_STRUCT)
-        for(dt_introspection_field_t **f = root->Struct.fields; f && *f; f++)
-        {
-          if(_is_number((*f)->header.type))
-            _add_field(b, s, m, *f);
-          else
-            other++;
-        }
+      if(root && root->header.type == DT_INTROSPECTION_TYPE_STRUCT) top = root->Struct.fields;
     }
+    json_builder_set_member_name(b, "fields");
+    json_builder_begin_array(b);
+    for(dt_introspection_field_t **f = top; f && *f; f++)
+    {
+      if(_is_number((*f)->header.type))
+        _add_field(b, s, m, *f);
+      else if(!_is_text(*f))
+        other++;
+    }
+    json_builder_end_array(b);
+    json_builder_set_member_name(b, "text_fields");
+    json_builder_begin_array(b);
+    for(dt_introspection_field_t **f = top; f && *f; f++)
+      if(_is_text(*f)) _add_text_field(b, s, m, *f);
     json_builder_end_array(b);
     json_builder_set_member_name(b, "other_fields");
     json_builder_add_int_value(b, other);
@@ -573,6 +667,52 @@ unsigned dte_session_image_traits(dte_session *s)
 void dte_free(void *p)
 {
   g_free(p);
+}
+
+_Static_assert(DTE_COLORSPACE_FILE == (int)DT_COLORSPACE_FILE, "profile types moved");
+_Static_assert(DTE_COLORSPACE_SRGB == (int)DT_COLORSPACE_SRGB, "profile types moved");
+
+char *dte_output_profiles_json(void)
+{
+  if(!_initialized) return NULL;
+  // in the order of darktable's export menu
+  int count = 0;
+  for(GList *l = darktable.color_profiles->profiles; l; l = g_list_next(l))
+  {
+    const dt_colorspaces_color_profile_t *p = l->data;
+    if(p->out_pos >= count) count = p->out_pos + 1;
+  }
+  const dt_colorspaces_color_profile_t **by_pos =
+    g_new0(const dt_colorspaces_color_profile_t *, count + 1);
+  for(GList *l = darktable.color_profiles->profiles; l; l = g_list_next(l))
+  {
+    const dt_colorspaces_color_profile_t *p = l->data;
+    if(p->out_pos > -1) by_pos[p->out_pos] = p;
+  }
+
+  JsonBuilder *b = json_builder_new();
+  json_builder_begin_array(b);
+  for(int i = 0; i < count; i++)
+  {
+    const dt_colorspaces_color_profile_t *p = by_pos[i];
+    if(!p) continue;
+    json_builder_begin_object(b);
+    json_builder_set_member_name(b, "type");
+    json_builder_add_int_value(b, p->type);
+    json_builder_set_member_name(b, "filename");
+    json_builder_add_string_value(b, p->filename);
+    json_builder_set_member_name(b, "name");
+    json_builder_add_string_value(b, p->name);
+    json_builder_end_object(b);
+  }
+  json_builder_end_array(b);
+  g_free(by_pos);
+
+  JsonNode *root = json_builder_get_root(b);
+  char *json = json_to_string(root, FALSE);
+  json_node_unref(root);
+  g_object_unref(b);
+  return json;
 }
 
 uint64_t dte_session_generation(const dte_session *s)
@@ -609,7 +749,14 @@ dte_frame *dte_session_render(dte_session *s)
     const _pending_t *p = l->data;
     dt_iop_module_t *m = _module(s, p->op);
     if(!m) continue;
-    if(p->field)
+    if(p->text)
+    {
+      dt_introspection_field_t *f = _text_field(m, p->field);
+      if(!f) continue;
+      g_strlcpy(m->so->get_p(m->params, p->field), p->text, f->Array.count);
+      dt_dev_add_history_item_ext(dev, m, TRUE, FALSE);
+    }
+    else if(p->field)
     {
       dt_introspection_field_t *f = _field(m, p->field);
       if(!f) continue;

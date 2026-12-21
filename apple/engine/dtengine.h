@@ -53,6 +53,14 @@ int dte_session_set_value(dte_session *session, const char *op,
 /* the field's value, a queued one if there is one. 0 on success */
 int dte_session_get_value(dte_session *session, const char *op,
                           const char *field, double *value);
+/* queue a value for a text field of a module's params, a char array such
+   as colorout's ICC file name. it must fit with its terminator. applied
+   as set_value's are. 0 on success */
+int dte_session_set_text(dte_session *session, const char *op,
+                         const char *field, const char *text);
+/* the text field's value, a queued one if there is one, or NULL if the
+   field is not text. release with dte_free() */
+char *dte_session_get_text(dte_session *session, const char *op, const char *field);
 /* queue switching a module on or off. modules darktable keeps on (no
    enable button) cannot be switched off. 0 on success */
 int dte_session_set_enabled(dte_session *session, const char *op, int enabled);
@@ -62,12 +70,26 @@ int dte_session_get_enabled(dte_session *session, const char *op, int *enabled);
      { op, instance, name, enabled, can_disable, hidden, deprecated,
        fields: [{ name, label, kind: float|int|toggle|choice, min?, max?,
                   default, value, options?: [{ value, label, legacy }] }],
+       text_fields: [{ name, label, value, default }],
        other_fields }
-   fields are the top-level scalars of the params; other_fields counts the
-   rest (curves, tables, nested structs). values include queued changes.
+   fields are the top-level scalars of the params, text_fields its char
+   arrays; other_fields counts the rest (curves, tables, nested structs). values include queued changes.
    never waits for a render pass. release with dte_free() */
 char *dte_session_modules_json(dte_session *session);
 void dte_free(void *p);
+/* the profiles darktable offers for export, in its menu's order, as a
+   JSON array of { type, filename, name }. type is darktable's
+   dt_colorspaces_color_profile_type_t; filename is set for an ICC file
+   (type DT_COLORSPACE_FILE) only. colorout's type and filename params
+   take a pair as is. NULL before dte_init(). release with dte_free() */
+char *dte_output_profiles_json(void);
+/* the profile types the frontend names; dtengine.c checks them against
+   darktable's */
+enum
+{
+  DTE_COLORSPACE_FILE = 0,  // an ICC file, named by filename
+  DTE_COLORSPACE_SRGB = 1,
+};
 
 /* what kind of image the session holds: modules offer settings by it */
 enum

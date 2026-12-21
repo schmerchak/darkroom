@@ -20,6 +20,14 @@ public final class Engine: Sendable {
   public func open(path: String) -> EditSession? {
     dte_session_open(path).map(EditSession.init)
   }
+
+  /// the profiles darktable offers for export, in its menu's order
+  public func outputProfiles() -> [ColorProfile] {
+    guard let json = dte_output_profiles_json() else { return [] }
+    defer { dte_free(json) }
+    let data = Data(bytes: json, count: strlen(json))
+    return (try? JSONDecoder().decode([ColorProfile].self, from: data)) ?? []
+  }
 }
 
 /// one image open for editing. setters may be called from any thread;
@@ -45,6 +53,20 @@ public final class EditSession: @unchecked Sendable {
   public func get(op: String, field: String) -> Double? {
     var value = 0.0
     return dte_session_get_value(handle, op, field, &value) == 0 ? value : nil
+  }
+
+  /// queue a value for a text params field, such as colorout's ICC file
+  /// name. false if the field is not text or the value does not fit
+  @discardableResult
+  public func setText(op: String, field: String, value: String) -> Bool {
+    dte_session_set_text(handle, op, field, value) == 0
+  }
+
+  /// the text field's value, a queued one if there is one
+  public func text(op: String, field: String) -> String? {
+    guard let text = dte_session_get_text(handle, op, field) else { return nil }
+    defer { dte_free(text) }
+    return String(cString: text)
   }
 
   /// queue switching a module on or off
@@ -130,6 +152,8 @@ public struct ModuleInfo: Decodable, Identifiable, Sendable, Hashable {
   public let hidden: Bool
   public let deprecated: Bool
   public var fields: [ParamField]
+  /// text parameters: file names, labels
+  public let textFields: [TextField]
   /// parameters with no generated control yet: curves, tables, structs
   public let otherFields: Int
 
@@ -137,7 +161,22 @@ public struct ModuleInfo: Decodable, Identifiable, Sendable, Hashable {
 
   enum CodingKeys: String, CodingKey {
     case op, instance, name, enabled, hidden, deprecated, fields
-    case canDisable = "can_disable", otherFields = "other_fields"
+    case canDisable = "can_disable", otherFields = "other_fields", textFields = "text_fields"
+  }
+}
+
+/// a text parameter: a char array in the module's params
+public struct TextField: Decodable, Identifiable, Sendable, Hashable {
+  public let name: String
+  public let label: String
+  public let value: String
+  public let defaultValue: String
+
+  public var id: String { name }
+
+  enum CodingKeys: String, CodingKey {
+    case name, label, value
+    case defaultValue = "default"
   }
 }
 
