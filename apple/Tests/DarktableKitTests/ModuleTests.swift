@@ -311,4 +311,45 @@ struct VisibilityTests {
     let gamma = try shown("profile_gamma", ["mode": 1])
     #expect(gamma.contains("linear") && gamma.contains("gamma") && !gamma.contains("grey_point"))
   }
+
+  @Test func compositeAndWatermarkShowScaleDetailsForAdvancedOnly() throws {
+    for op in ["overlay", "watermark"] {
+      let image = try shown(op, ["scale_base": 0])
+      #expect(!image.contains("scale_img") && !image.contains("scale_svg"))
+      #expect(image.contains("scale") && image.contains("opacity"))
+      let advanced = try shown(op, ["scale_base": 4])
+      #expect(advanced.contains("scale_img") && advanced.contains("scale_svg"))
+    }
+    // the overlaid image is picked by drag and drop, not by its id
+    #expect(!(try shown("overlay")).contains("imgid"))
+  }
+
+  @Test func retouchShowsTheSettingsOfItsAlgorithm() throws {
+    let heal = try shown("retouch", ["algorithm": 2])
+    #expect(heal.contains("algorithm"))
+    #expect(!heal.contains("blur_type") && !heal.contains("fill_mode") && !heal.contains("fill_brightness"))
+    let blur = try shown("retouch", ["algorithm": 3])
+    #expect(blur.contains("blur_type") && blur.contains("blur_radius") && !blur.contains("fill_mode"))
+    let fill = try shown("retouch", ["algorithm": 4])
+    #expect(fill.contains("fill_mode") && fill.contains("fill_brightness") && !fill.contains("blur_radius"))
+    // the wavelet bar is a control of its own; max_heal_iter has none
+    for hidden in ["num_scales", "curr_scale", "merge_from_scale", "max_heal_iter"] {
+      #expect(!fill.contains(hidden))
+    }
+    let m = try #require(modules["retouch"])
+    let algorithm = try #require(m.fields.first { $0.name == "algorithm" })
+    var values = Dictionary(uniqueKeysWithValues: m.fields.map { ($0.name, $0.value) })
+    values["algorithm"] = 2
+    #expect(!ParamRules.options(of: algorithm, in: m, values: values, image: session.image).map(\.value).contains(0))
+  }
+
+  @Test func settingsWithoutAWidgetAreHidden() throws {
+    #expect(!(try shown("dither")).contains("palette"))
+    #expect(!(try shown("lut3d")).contains("nb_keypoints"))
+    let film = try shown("spektrafilm")
+    for hidden in ["film_hash", "lut_hash", "paper_hash", "upsampling_hash", "pack_hash", "scan_film"] {
+      #expect(!film.contains(hidden))
+    }
+    #expect(film.contains("exposure_ev") && film.contains("film_format_mm"))
+  }
 }

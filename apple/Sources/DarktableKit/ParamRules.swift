@@ -301,5 +301,47 @@ public enum ParamRules {
       default: true
       }
     }),
+
+    // overlay.c and watermark.c gui_changed: the scale's reference sides
+    // for advanced options only. overlay's image is dropped onto it
+    "overlay": Rule(visible: { field, c in
+      switch field {
+      case "scale_img", "scale_svg": c.is("scale_base", 4)
+      case "imgid": false
+      default: true
+      }
+    }),
+    "watermark": Rule(visible: { field, c in
+      !["scale_img", "scale_svg"].contains(field) || c.is("scale_base", 4)
+    }),
+
+    // retouch.c rt_show_hide_controls(): the settings of the blur and fill
+    // tools. the wavelet scales are set on a bar of their own, and
+    // max_heal_iter has no widget
+    "retouch": Rule(
+      visible: { field, c in
+        switch field {
+        case "blur_type", "blur_radius": c.is("algorithm", 3)
+        case "fill_mode", "fill_brightness": c.is("algorithm", 4)
+        case "num_scales", "curr_scale", "merge_from_scale", "max_heal_iter": false
+        default: true
+        }
+      },
+      // "unused" marks an empty shape slot, not a tool
+      allows: { field, value, _ in field != "algorithm" || value != 0 }),
+
+    // dither.c: palette is reserved, no widget
+    "dither": Rule(visible: { field, _ in field != "palette" }),
+
+    // lut3d.c: nb_keypoints records a compressed LUT, no widget
+    "lut3d": Rule(visible: { field, _ in field != "nb_keypoints" }),
+
+    // spektrafilm.c gui_init: film, paper and upsampling are menus built
+    // from the data pack, which store hashes, and the pack and LUT hashes
+    // are diagnostic. the paper menu's scan entry or a positive film sets
+    // scan_film
+    "spektrafilm": Rule(visible: { field, _ in
+      !["film_hash", "lut_hash", "paper_hash", "upsampling_hash", "pack_hash", "scan_film"].contains(field)
+    }),
   ]
 }
