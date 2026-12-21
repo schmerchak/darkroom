@@ -25,6 +25,7 @@ struct DarkroomApp: App {
           .keyboardShortcut("o")
       }
       InspectorCommands()
+      HiddenSettingsCommands()
     }
   }
 }

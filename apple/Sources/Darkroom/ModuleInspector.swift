@@ -57,6 +57,7 @@ struct ModuleInspector: View {
   @State private var searching = false
   @State private var showAll = false
   @State private var expanded: Set<String> = ["exposure#0"]
+  @AppStorage(HiddenSettings.key) private var showHidden = false
 
   var body: some View {
     VStack(spacing: 0) {
@@ -74,12 +75,13 @@ struct ModuleInspector: View {
       // Form re-laid out every module on each edit
       List {
         ForEach(visible) { module in
-          ModuleSection(model: model, module: module, isExpanded: expandedBinding(module.id))
+          ModuleSection(model: model, module: module, showHidden: showHidden, filter: filter,
+                        isExpanded: expandedBinding(module.id))
         }
       }
       .listStyle(.sidebar)
     }
-    .searchable(text: $filter, isPresented: $searching, placement: .sidebar, prompt: "Modules")
+    .searchable(text: $filter, isPresented: $searching, placement: .sidebar, prompt: "Modules and settings")
     // the search field stays in the toolbar while the inspector is hidden:
     // starting a search shows it. on focus, not on typing: showing it from
     // onChange(of: filter) hung the main thread laying out list rows
@@ -98,20 +100,28 @@ struct ModuleInspector: View {
     model.modules.reversed().filter { s in
       let m = s.info
       // the engine edits a module's first instance only, so far
-      guard m.instance == 0, !m.hidden, !m.deprecated,
-            m.otherFields > 0 || !m.textFields.isEmpty || hasSettings(m)
-      else { return false }
-      if !filter.isEmpty { return m.name.localizedCaseInsensitiveContains(filter) }
-      return showAll || s.enabled
+      guard m.instance == 0, !m.hidden, !m.deprecated else { return false }
+      let fields = controlled(m)
+      let hasSettings = m.otherFields > 0 || !m.textFields.isEmpty
+        || fields.contains { showHidden || $0.visibility == .shown }
+      if !filter.isEmpty {
+        // a setting found by name shows even while hidden, so a search
+        // never misses one
+        return (hasSettings && m.name.localizedCaseInsensitiveContains(filter))
+          || fields.contains { HiddenSettings.matches($0.field, filter) }
+      }
+      return hasSettings && (showAll || s.enabled)
     }
   }
 
-  // from the values the image opened with: reading the live ones here would
-  // redraw the whole list on every edit. no rule yet hides all of a
-  // module's settings by value, only by image or for good
-  private func hasSettings(_ m: ModuleInfo) -> Bool {
+  // the settings with a control, from the values the image opened with:
+  // reading the live ones here would redraw the whole list on every edit.
+  // no rule yet hides all of a module's settings by value, only by image
+  // or for good
+  private func controlled(_ m: ModuleInfo) -> [(field: ParamField, visibility: ParamRules.Visibility)] {
     let values = Dictionary(uniqueKeysWithValues: m.fields.map { ($0.name, $0.value) })
-    return !ParamRules.visibleFields(of: m, values: values, image: model.image, pipe: model.pipe).isEmpty
+    return ParamRules.fieldVisibility(of: m, values: values, image: model.image, pipe: model.pipe)
+      .filter { $0.visibility != .never }
   }
 
   private func expandedBinding(_ id: String) -> Binding<Bool> {
@@ -124,6 +134,10 @@ struct ModuleInspector: View {
 struct ModuleSection: View {
   let model: EditorModel
   let module: ModuleState
+  /// View > Show Hidden Settings is on
+  let showHidden: Bool
+  /// the search text
+  let filter: String
   @Binding var isExpanded: Bool
 
   var body: some View {
@@ -133,19 +147,33 @@ struct ModuleSection: View {
       if module.info.op == "colorout" { ExportProfilePicker(model: model, module: module) }
       let values = Dictionary(uniqueKeysWithValues: module.fields.map { ($0.info.name, $0.value) })
       let others = model.others(consultedBy: module.info.op)
-      let shown = Set(ParamRules.visibleFields(of: module.info, values: values, image: model.image,
-                                               pipe: model.pipe, others: others).map(\.name))
-      if let note = ParamRules.note(of: module.info, image: model.image, others: others) {
+      let visibility = Dictionary(uniqueKeysWithValues: ParamRules.fieldVisibility(
+        of: module.info, values: values, image: model.image, pipe: model.pipe, others: others
+      ).map { ($0.field.name, $0.visibility) })
+      // the hidden settings say this themselves when shown
+      if !showHidden, let note = ParamRules.note(of: module.info, image: model.image, others: others) {
         Text(note)
           .font(.caption)
           .foregroundStyle(.secondary)
       }
-      ForEach(module.fields.filter { shown.contains($0.info.name) }) { field in
-        FieldControl(
+      ForEach(module.fields.filter { reason(visibility[$0.info.name], $0.info) != nil }) { field in
+        let control = FieldControl(
           field: field,
           options: ParamRules.options(of: field.info, in: module.info, values: values, image: model.image,
                                       pipe: model.pipe, others: others)
         ) { model.set(module, field, value: $0) }
+        if let why = reason(visibility[field.info.name], field.info), !why.isEmpty {
+          // shown in place, grayed out and saying why. disabled, which
+          // VoiceOver reads as dimmed
+          VStack(alignment: .leading, spacing: 2) {
+            control.disabled(true)
+            Text(why)
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+        } else {
+          control
+        }
       }
       if module.withoutControls > 0 {
         Text("\(module.withoutControls) more settings without controls yet")
@@ -182,6 +210,16 @@ struct ModuleSection: View {
       .accessibilityAction(named: "Reset \(name)") { model.reset(module) }
     }
   }
+
+  /// nil to leave the field out, "" to show it, otherwise why it is
+  /// hidden: shown that way with Show Hidden Settings, or found by a search
+  private func reason(_ visibility: ParamRules.Visibility?, _ field: ParamField) -> String? {
+    switch visibility ?? .shown {
+    case .shown: ""
+    case .hidden(let why): showHidden || HiddenSettings.matches(field, filter) ? why : nil
+    case .never: nil
+    }
+  }
 }
 
 /// one parameter, as the control its kind calls for
@@ -192,12 +230,16 @@ struct FieldControl: View {
   let set: (Double) -> Void
 
   private var info: ParamField { field.info }
+  @Environment(\.isEnabled) private var isEnabled
 
   var body: some View {
     control
+      // a disabled slider loses its fill, but its label, value and knob
+      // kept full contrast and read as live. faded as a whole
+      .opacity(isEnabled ? 1 : 0.45)
       .contextMenu {
         // hidden, not dimmed, when there is nothing to reset
-        if field.value != info.defaultValue {
+        if isEnabled, field.value != info.defaultValue {
           Button("Reset to Default") { set(info.defaultValue) }
         }
       }
@@ -322,5 +364,29 @@ struct ExportProfilePicker: View {
     // display's profile and uses this one for export (colorout.c,
     // _request_output)
     .help("The profile exported images are converted to. The image here is shown in the display's profile.")
+  }
+}
+
+/// View > Show Hidden Settings: the settings the rules hide, shown grayed
+/// out with the reason. a preference, kept across launches
+enum HiddenSettings {
+  static let key = "showHiddenSettings"
+
+  /// a search for this setting's name
+  static func matches(_ field: ParamField, _ filter: String) -> Bool {
+    !filter.isEmpty && DisplayText.sentence(field.label).localizedCaseInsensitiveContains(filter)
+  }
+}
+
+struct HiddenSettingsCommands: Commands {
+  @AppStorage(HiddenSettings.key) private var showHidden = false
+
+  var body: some Commands {
+    CommandGroup(after: .sidebar) {
+      // a checkmark shows it is on: "Hide Hidden Settings" read badly.
+      // Finder's shortcut for its hidden files
+      Toggle("Show Hidden Settings", isOn: $showHidden)
+        .keyboardShortcut(".", modifiers: [.command, .shift])
+    }
   }
 }
