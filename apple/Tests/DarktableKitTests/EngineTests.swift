@@ -50,6 +50,22 @@ func meanLevel(_ frame: Frame) -> Double {
   return sum / Double(px.count / 4 * 3)
 }
 
+/// mean of the RGB channels within a rectangle of the frame's pixels
+func meanLevel(_ frame: Frame, _ rect: CGRect) -> Double {
+  let px = frame.pixels
+  let x0 = max(0, Int(rect.minX)), x1 = min(frame.width, Int(rect.maxX))
+  let y0 = max(0, Int(rect.minY)), y1 = min(frame.height, Int(rect.maxY))
+  var sum = 0.0, n = 0
+  for y in y0..<max(y0, y1) {
+    for x in x0..<max(x0, x1) {
+      let i = (y * frame.width + x) * 4
+      sum += Double(px[i] + px[i + 1] + px[i + 2])
+      n += 3
+    }
+  }
+  return n > 0 ? sum / Double(n) : 0
+}
+
 @Suite(.serialized) @MainActor
 struct EngineTests {
   @Test func opensAndRendersIntoViewport() throws {
@@ -192,6 +208,73 @@ struct AsyncEngineTests {
     let session = try #require(await engine.openAsync(path: Fixture.raw))
     session.setViewport(width: 400, height: 300)
     #expect(session.render() != nil)
+  }
+
+  @Test func fitFrameIsTheWholeImage() throws {
+    let session = try #require(Fixture.engine.open(path: Fixture.raw))
+    session.setViewport(width: 800, height: 600)
+    let frame = try #require(session.render())
+    let r = frame.region
+    #expect(r.isWhole)
+    #expect(r.width == frame.width && r.height == frame.height)
+    #expect(abs(r.scale - min(800 / Double(r.imageWidth), 600 / Double(r.imageHeight))) < 1e-4)
+  }
+
+  /// the region rendered at actual size shows what the fitted render shows
+  /// at the same place, and only that part
+  @Test func zoomRendersTheRegionAtItsScale() throws {
+    let session = try #require(Fixture.engine.open(path: Fixture.raw))
+    session.setViewport(width: 800, height: 600)
+    let fit = try #require(session.render())
+    let size = fit.region.imageSize
+    session.setZoom(.region(scale: 1, x: 0.3, y: 0.6))
+    let zoomed = try #require(session.render())
+    let r = zoomed.region
+    #expect(r.scale == 1)
+    #expect(r.imageSize == size)
+    // the viewport's worth, and a margin darktable renders for panning
+    #expect(zoomed.width >= 800 && zoomed.width <= 1000)
+    #expect(zoomed.height >= 600 && zoomed.height <= 750)
+    #expect(abs(r.imageRect.midX - 0.3 * size.width) <= 1)
+    #expect(abs(r.imageRect.midY - 0.6 * size.height) <= 1)
+
+    // the middle of the region, averaged in both renders
+    let area = r.imageRect.insetBy(dx: r.imageRect.width / 4, dy: r.imageRect.height / 4)
+    let inZoomed = meanLevel(zoomed, area.offsetBy(dx: -r.imageRect.minX, dy: -r.imageRect.minY))
+    let s = fit.region.scale
+    let inFit = meanLevel(fit, CGRect(x: area.minX * s, y: area.minY * s, width: area.width * s, height: area.height * s))
+    let elsewhere = meanLevel(fit, CGRect(x: area.minX * s + 200, y: area.minY * s - 150, width: area.width * s, height: area.height * s))
+    #expect(abs(inZoomed - inFit) < 0.05 * inFit)
+    // the comparison can tell places apart
+    #expect(abs(elsewhere - inFit) > 0.1 * inFit)
+  }
+
+  @Test func zoomIsClampedToTheImage() throws {
+    let session = try #require(Fixture.engine.open(path: Fixture.raw))
+    session.setViewport(width: 800, height: 600)
+    _ = try #require(session.render())
+    session.setZoom(.region(scale: 1, x: 0, y: 1))
+    let frame = try #require(session.render())
+    #expect(frame.region.x == 0)
+    #expect(frame.region.y + frame.height == frame.region.imageHeight)
+  }
+
+  @Test func editWhileZoomedRendersTheRegionOnly() throws {
+    let session = try #require(Fixture.engine.open(path: Fixture.raw))
+    session.setViewport(width: 800, height: 600)
+    _ = try #require(session.render())
+    session.setZoom(.region(scale: 0.5, x: 0.5, y: 0.5))
+    let zoomed = try #require(session.render())
+    session.set(op: "exposure", field: "exposure", value: 1.5)
+    let edited = try #require(session.render())
+    #expect(edited.region.scale == 0.5)
+    #expect(edited.width <= 1000 && edited.height <= 750)
+    #expect(abs(edited.region.imageRect.midX - zoomed.region.imageRect.midX) <= 2)
+    #expect(meanLevel(edited) > meanLevel(zoomed))
+    // and back to fit
+    session.setZoom(.fit)
+    let fit = try #require(session.render())
+    #expect(fit.region.isWhole)
   }
 
   @Test func openAsyncOfMissingFileIsNil() async {

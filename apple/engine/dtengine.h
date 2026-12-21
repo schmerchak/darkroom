@@ -46,6 +46,15 @@ void dte_session_close(dte_session *session);
 /* the size in points * scale the rendered image must fit into */
 void dte_session_set_viewport(dte_session *session, int width, int height);
 
+/* what part of the image to render, and how large: scale is viewport
+   pixels per pixel of the image as the pipe outputs it (cropped, at full
+   resolution), and x, y the image point to center in the viewport, as
+   fractions of its width and height. it is clamped to keep the viewport
+   on the image where the image is larger. scale <= 0 fits the whole image
+   in the viewport, as a session starts. applied at the next pass, as
+   set_value's are. any thread */
+void dte_session_set_zoom(dte_session *session, float scale, float x, float y);
+
 /* queue a value for a scalar field of a module's params (float, int,
    bool or enum), found by name through introspection, or for an element
    of a top-level array of numbers, named "name[index]" (negadoctor's
@@ -193,6 +202,11 @@ uint64_t dte_session_generation(const dte_session *session);
 int dte_frame_width(const dte_frame *frame);
 int dte_frame_height(const dte_frame *frame);
 const float *dte_frame_pixels(const dte_frame *frame);
+/* where the frame lies in the image: its top-left pixel (x, y) in the
+   image scaled by scale, and the whole image's size unscaled. at fit, x
+   and y are 0 and the frame is the whole image */
+void dte_frame_region(const dte_frame *frame, int *x, int *y, float *scale,
+                      int *image_width, int *image_height);
 /* the generation the frame was rendered at */
 uint64_t dte_frame_generation(const dte_frame *frame);
 void dte_frame_release(dte_frame *frame);

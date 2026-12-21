@@ -47,6 +47,16 @@ public final class EditSession: @unchecked Sendable {
     dte_session_set_viewport(handle, Int32(width), Int32(height))
   }
 
+  /// render the part of the image a canvas shows, at its scale (viewport
+  /// pixels per image pixel), or the whole image fitted at fit. applied at
+  /// the next pass; a later call replaces an earlier one not yet rendered
+  public func setZoom(_ request: ZoomRequest) {
+    switch request {
+    case .fit: dte_session_set_zoom(handle, 0, 0.5, 0.5)
+    case .region(let scale, let x, let y): dte_session_set_zoom(handle, Float(scale), Float(x), Float(y))
+    }
+  }
+
   /// queue a value for a scalar params field (float, int, bool as 0/1,
   /// enum as its value); it is applied at the start of the next render
   @discardableResult
@@ -153,12 +163,19 @@ public final class Frame: @unchecked Sendable {
   public let height: Int
   public let generation: UInt64
   public let pixels: UnsafeBufferPointer<Float>
+  /// where it lies in the image
+  public let region: FrameRegion
 
   init(_ handle: OpaquePointer) {
     self.handle = handle
     width = Int(dte_frame_width(handle))
     height = Int(dte_frame_height(handle))
     generation = dte_frame_generation(handle)
+    var x: Int32 = 0, y: Int32 = 0, w: Int32 = 0, h: Int32 = 0
+    var scale: Float = 0
+    dte_frame_region(handle, &x, &y, &scale, &w, &h)
+    region = FrameRegion(x: Int(x), y: Int(y), width: width, height: height, scale: Double(scale),
+                         imageWidth: Int(w), imageHeight: Int(h))
     pixels = UnsafeBufferPointer(start: dte_frame_pixels(handle), count: width * height * 4)
   }
 

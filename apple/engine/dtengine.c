@@ -9,6 +9,7 @@
 #include "common/iop_profile.h"
 #include "common/mipmap_cache.h"
 #include "common/opencl.h"
+#include "control/control.h"
 #include "develop/develop.h"
 #include "develop/frame.h"
 #include "develop/imageop.h"
@@ -22,6 +23,10 @@ struct dte_frame
 {
   dt_frame_t *frame;
   uint64_t generation;
+  // where it lies in the image: dte_frame_region()
+  int x, y;
+  float scale;
+  int image_width, image_height;
 };
 
 // a queued change: a params field's value, or with field NULL whether the
@@ -45,6 +50,9 @@ struct dte_session
   uint64_t generation;
   int width, height;
   gboolean viewport_changed;
+  // dte_session_set_zoom(): scale <= 0 fits
+  float zoom_scale, zoom_x, zoom_y;
+  gboolean zoom_changed;
   // the next pass starts over: new data was installed
   gboolean reprocess;
   // dte_session_hold() depth: while above 0, passes leave pending alone
@@ -255,6 +263,65 @@ void dte_session_close(dte_session *s)
   g_mutex_clear(&s->lock);
   g_mutex_clear(&s->render_lock);
   free(s);
+}
+
+void dte_session_set_zoom(dte_session *s, float scale, float x, float y)
+{
+  if(!s) return;
+  if(scale <= 0.0f) x = y = 0.5f;
+  g_mutex_lock(&s->lock);
+  if(scale != s->zoom_scale || x != s->zoom_x || y != s->zoom_y)
+  {
+    s->zoom_scale = scale;
+    s->zoom_x = x;
+    s->zoom_y = y;
+    s->zoom_changed = TRUE;
+    s->generation++;
+  }
+  g_mutex_unlock(&s->lock);
+}
+
+// the view darktable's darkroom keeps in its viewport: how much of the
+// image the next pass renders, and at what scale. ppd is 1, so the scale
+// is in the viewport's pixels
+static void _apply_zoom(dt_develop_t *dev, const float scale, const float x, const float y)
+{
+  dt_dev_viewport_t *port = &dev->full;
+  const gboolean fit = scale <= 0.0f;
+  dt_pthread_mutex_lock(&darktable.control->global_mutex);
+  port->zoom = fit ? DT_ZOOM_FIT : DT_ZOOM_FREE;
+  port->zoom_scale = fit ? 1.0f : scale;
+  port->closeup = 0;
+  dt_pthread_mutex_unlock(&darktable.control->global_mutex);
+  // the position only, in the processed image's fractions from its
+  // center: it is taken back to input pixels, where darktable keeps it,
+  // and clamped to keep the viewport on the image. the scale is set
+  // above, so moving does not also adjust for a pointer
+  dt_dev_zoom_move(port, fit ? DT_ZOOM_FIT : DT_ZOOM_POSITION, 1.0f, 0,
+                   x - 0.5f, y - 0.5f, FALSE);
+  port->pipe->changed |= DT_DEV_PIPE_ZOOMED;
+}
+
+// where the pass just run lies in the image, as dt_dev_process_image_job()
+// computed it from the viewport: recomputed from the same state, which
+// only the render thread changes
+static void _rendered_region(dt_develop_t *dev, dte_frame *out, const dt_frame_t *frame)
+{
+  dt_dev_viewport_t *port = &dev->full;
+  dt_dev_pixelpipe_t *pipe = port->pipe;
+  const dt_frame_geometry_t *g = dt_frame_geometry(frame);
+  dt_dev_zoom_t zoom;
+  int closeup;
+  float zoom_x = 0.0f, zoom_y = 0.0f;
+  dt_dev_get_viewport_params(port, &zoom, &closeup, &zoom_x, &zoom_y);
+  const float scale = g->scale;
+  const int pipe_width = scale * pipe->processed_width;
+  const int pipe_height = scale * pipe->processed_height;
+  out->x = CLAMP(pipe_width * (.5 + zoom_x) - g->width / 2, 0, MAX(0, pipe_width - g->width));
+  out->y = CLAMP(pipe_height * (.5 + zoom_y) - g->height / 2, 0, MAX(0, pipe_height - g->height));
+  out->scale = scale;
+  out->image_width = pipe->processed_width;
+  out->image_height = pipe->processed_height;
 }
 
 void dte_session_set_viewport(dte_session *s, int width, int height)
@@ -1033,6 +1100,9 @@ dte_frame *dte_session_render(dte_session *s)
   const gboolean reprocess = s->reprocess;
   s->reprocess = FALSE;
   const int width = s->width, height = s->height;
+  const gboolean zoom_changed = s->zoom_changed;
+  s->zoom_changed = FALSE;
+  const float zoom_scale = s->zoom_scale, zoom_x = s->zoom_x, zoom_y = s->zoom_y;
   g_mutex_unlock(&s->lock);
 
   // changes are applied here, between passes: written into the history
@@ -1047,6 +1117,8 @@ dte_frame *dte_session_render(dte_session *s)
     dev->full.height = dev->full.orig_height = height;
     dev->full.pipe->changed |= DT_DEV_PIPE_ZOOMED;
   }
+
+  if(zoom_changed || viewport_changed) _apply_zoom(dev, zoom_scale, zoom_x, zoom_y);
 
   if(reprocess)
   {
@@ -1063,6 +1135,12 @@ dte_frame *dte_session_render(dte_session *s)
   dt_pthread_mutex_lock(&pipe->backbuf_mutex);
   dt_frame_t *frame = dt_frame_ref(pipe->frame);
   dt_pthread_mutex_unlock(&pipe->backbuf_mutex);
+  dte_frame *out = NULL;
+  if(frame)
+  {
+    out = g_new0(dte_frame, 1);
+    _rendered_region(dev, out, frame);
+  }
   g_mutex_unlock(&s->render_lock);
 
   if(!frame) return NULL;
@@ -1072,7 +1150,6 @@ dte_frame *dte_session_render(dte_session *s)
              "[dtengine] frame is not float linear Rec.709 (format %d, encoding %d)",
              dt_frame_format(frame), dt_frame_encoding(frame)->type);
 
-  dte_frame *out = g_new(dte_frame, 1);
   out->frame = frame;
   out->generation = generation;
   return out;
@@ -1092,6 +1169,16 @@ const float *dte_frame_pixels(const dte_frame *f)
 {
   return f && dt_frame_format(f->frame) == DT_FRAME_FLOAT
     ? dt_frame_pixels(f->frame) : NULL;
+}
+
+void dte_frame_region(const dte_frame *f, int *x, int *y, float *scale,
+                      int *image_width, int *image_height)
+{
+  *x = f ? f->x : 0;
+  *y = f ? f->y : 0;
+  *scale = f ? f->scale : 0.0f;
+  *image_width = f ? f->image_width : 0;
+  *image_height = f ? f->image_height : 0;
 }
 
 uint64_t dte_frame_generation(const dte_frame *f)
