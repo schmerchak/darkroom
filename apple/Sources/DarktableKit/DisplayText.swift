@@ -20,8 +20,10 @@ public enum DisplayText {
     func flush() {
       if let acronym = acronyms[word] {
         out += acronym
-      } else if out.allSatisfy({ !$0.isLetter }), let first = word.first {
-        // the first word: an acronym there keeps its own case, as in sRGB
+      } else if out.allSatisfy({ !$0.isLetter }), let first = word.first,
+                !word.contains(where: \.isUppercase) {
+        // the first word, unless it has capitals of its own: an acronym
+        // or a name such as sRGB keeps its case
         out += first.uppercased() + word.dropFirst()
       } else {
         out += word

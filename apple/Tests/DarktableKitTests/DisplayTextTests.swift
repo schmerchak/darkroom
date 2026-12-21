@@ -11,6 +11,9 @@ struct DisplayTextTests {
   @Test func keepsDarktablesOwnCapitals() {
     #expect(DisplayText.sentence("AgX") == "AgX")
     #expect(DisplayText.sentence("LUT 3D") == "LUT 3D")
+    // a first word with capitals of its own is a name: darktable's profiles
+    #expect(DisplayText.sentence("sRGB (web-safe)") == "sRGB (web-safe)")
+    #expect(DisplayText.sentence("linear Rec709 RGB") == "Linear Rec709 RGB")
   }
 
   @Test func writesAcronymsInCapitals() {
