@@ -160,6 +160,10 @@ public struct ModuleInfo: Decodable, Identifiable, Sendable, Hashable {
   public let hidden: Bool
   public let deprecated: Bool
   public var fields: [ParamField]
+  /// the elements of arrays of numbers, named "name[index]", such as
+  /// negadoctor's per-channel film base. no generated control shows them:
+  /// they are counted in otherFields, for hand-made controls to use
+  public var arrayFields: [ParamField]
   /// text parameters: file names, labels
   public let textFields: [TextField]
   /// parameters with no generated control yet: curves, tables, structs
@@ -170,6 +174,7 @@ public struct ModuleInfo: Decodable, Identifiable, Sendable, Hashable {
   enum CodingKeys: String, CodingKey {
     case op, instance, name, enabled, hidden, deprecated, fields
     case canDisable = "can_disable", otherFields = "other_fields", textFields = "text_fields"
+    case arrayFields = "array_fields"
   }
 }
 

@@ -47,7 +47,9 @@ void dte_session_close(dte_session *session);
 void dte_session_set_viewport(dte_session *session, int width, int height);
 
 /* queue a value for a scalar field of a module's params (float, int,
-   bool or enum), found by name through introspection: a number is clamped
+   bool or enum), found by name through introspection, or for an element
+   of a top-level array of numbers, named "name[index]" (negadoctor's
+   "Dmin[1]", for one): a number is clamped
    to the field's range, an enum must be one of its values. the module is
    switched on, as darktable does when a setting changes. it takes effect
    at the start of the next render pass, so a pass in progress is never
@@ -74,10 +76,13 @@ int dte_session_get_enabled(dte_session *session, const char *op, int *enabled);
      { op, instance, name, enabled, can_disable, hidden, deprecated,
        fields: [{ name, label, kind: float|int|toggle|choice, min?, max?,
                   default, value, options?: [{ value, label, legacy }] }],
+       array_fields: [as fields, one per element, named "name[index]"],
        text_fields: [{ name, label, value, default }],
        other_fields }
-   fields are the top-level scalars of the params, text_fields its char
-   arrays; other_fields counts the rest (curves, tables, nested structs). values include queued changes.
+   fields are the top-level scalars of the params, array_fields the
+   elements of its top-level arrays of up to 16 numbers, text_fields its char
+   arrays; other_fields counts the rest (curves, tables, nested structs)
+   and the arrays of numbers too. values include queued changes.
    never waits for a render pass. release with dte_free() */
 char *dte_session_modules_json(dte_session *session);
 void dte_free(void *p);

@@ -290,12 +290,50 @@ static gboolean _is_number(const dt_introspection_type_t t)
   }
 }
 
-// a scalar field of the module's params, by name
+// an element of a top-level array of numbers, as "name[index]": the
+// array, and the index within it, or NULL for any other name
+static dt_introspection_field_t *_array_of(dt_iop_module_t *m, const char *field, size_t *index)
+{
+  const char *open = strchr(field, '[');
+  if(!open) return NULL;
+  gchar *end = NULL;
+  const guint64 i = g_ascii_strtoull(open + 1, &end, 10);
+  if(end == open + 1 || strcmp(end, "]")) return NULL;
+  gchar *base = g_strndup(field, open - field);
+  dt_introspection_field_t *a = m->so->get_f(base);
+  g_free(base);
+  if(!a || a->header.type != DT_INTROSPECTION_TYPE_ARRAY
+     || !_is_number(a->Array.type) || i >= a->Array.count)
+    return NULL;
+  *index = i;
+  return a;
+}
+
+// a scalar field of the module's params, by name, or an element of an
+// array of numbers, as "name[index]": the element's description, which
+// introspection names "name[0]" for every index
 static dt_introspection_field_t *_field(dt_iop_module_t *m, const char *field)
 {
   if(!m || !field || !m->so->have_introspection) return NULL;
+  size_t index;
+  dt_introspection_field_t *a = _array_of(m, field, &index);
+  if(a) return a->Array.field;
+  // get_f() knows "name[0]" too, as the element's description: it is
+  // only reached through _array_of(), with its index
+  if(strchr(field, '[')) return NULL;
   dt_introspection_field_t *f = m->so->get_f(field);
   return f && _is_number(f->header.type) ? f : NULL;
+}
+
+// where _field()'s value lives in a params struct (m->params or
+// m->default_params)
+static void *_field_ptr(dt_iop_module_t *m, void *params, const char *field)
+{
+  size_t index;
+  dt_introspection_field_t *a = _array_of(m, field, &index);
+  if(!a) return m->so->get_p(params, field);
+  // get_p() takes the array's name, not an element's
+  return (uint8_t *)m->so->get_p(params, a->header.field_name) + index * a->Array.field->header.size;
 }
 
 // a char array: a file name or other text, nul-terminated within it
@@ -471,7 +509,7 @@ int dte_session_get_value(dte_session *s, const char *op,
   if(_queued(s, op, field, value)) return 0;
 
   dt_pthread_mutex_lock(&s->dev.history_mutex);
-  *value = _read(f, m->so->get_p(m->params, field));
+  *value = _read(f, _field_ptr(m, m->params, field));
   dt_pthread_mutex_unlock(&s->dev.history_mutex);
   return 0;
 }
@@ -552,10 +590,12 @@ static void _add_text_field(JsonBuilder *b, dte_session *s, dt_iop_module_t *m,
   json_builder_end_object(b);
 }
 
+// a field, or with name set an element of an array: f then describes the
+// element
 static void _add_field(JsonBuilder *b, dte_session *s, dt_iop_module_t *m,
-                       dt_introspection_field_t *f)
+                       dt_introspection_field_t *f, const char *element)
 {
-  const char *name = f->header.field_name;
+  const char *name = element ? element : f->header.field_name;
   json_builder_begin_object(b);
   json_builder_set_member_name(b, "name");
   json_builder_add_string_value(b, name);
@@ -582,13 +622,13 @@ static void _add_field(JsonBuilder *b, dte_session *s, dt_iop_module_t *m,
   // darktable's reset restores (dt_iop_load_default_params in imageop.c); the
   // introspection default is the same for every image
   if(m->default_params)
-    def = _read(f, m->so->get_p(m->default_params, name));
+    def = _read(f, _field_ptr(m, m->default_params, name));
   json_builder_set_member_name(b, "default");
   json_builder_add_double_value(b, def);
 
   double value;
   if(!_queued(s, m->op, name, &value))
-    value = _read(f, m->so->get_p(m->params, name));
+    value = _read(f, _field_ptr(m, m->params, name));
   json_builder_set_member_name(b, "value");
   json_builder_add_double_value(b, value);
 
@@ -614,6 +654,9 @@ static void _add_field(JsonBuilder *b, dte_session *s, dt_iop_module_t *m,
   }
   json_builder_end_object(b);
 }
+
+// the longest array of numbers dte_session_modules_json() lists
+#define _LISTED_ARRAY_MAX 16
 
 char *dte_session_modules_json(dte_session *s)
 {
@@ -661,9 +704,28 @@ char *dte_session_modules_json(dte_session *s)
     for(dt_introspection_field_t **f = top; f && *f; f++)
     {
       if(_is_number((*f)->header.type))
-        _add_field(b, s, m, *f);
+        _add_field(b, s, m, *f, NULL);
       else if(!_is_text(*f))
         other++;
+    }
+    json_builder_end_array(b);
+    // short arrays of numbers (per-channel values), element by element.
+    // they are still counted in other_fields: none has a generated
+    // control. longer ones are tables, such as colormapping's thousands
+    // of floats, which made this ten times slower
+    json_builder_set_member_name(b, "array_fields");
+    json_builder_begin_array(b);
+    for(dt_introspection_field_t **f = top; f && *f; f++)
+    {
+      if((*f)->header.type != DT_INTROSPECTION_TYPE_ARRAY || !_is_number((*f)->Array.type)
+         || (*f)->Array.count > _LISTED_ARRAY_MAX)
+        continue;
+      for(size_t i = 0; i < (*f)->Array.count; i++)
+      {
+        gchar *element = g_strdup_printf("%s[%zu]", (*f)->header.field_name, i);
+        _add_field(b, s, m, (*f)->Array.field, element);
+        g_free(element);
+      }
     }
     json_builder_end_array(b);
     json_builder_set_member_name(b, "text_fields");
@@ -839,7 +901,7 @@ static void _apply_pending(dte_session *s, GList *pending)
     {
       dt_introspection_field_t *f = _field(m, p->field);
       if(!f) continue;
-      _write(f, m->so->get_p(m->params, p->field), p->value);
+      _write(f, _field_ptr(m, m->params, p->field), p->value);
       // as in darktable, changing a module's setting switches it on
       dt_dev_add_history_item_ext(dev, m, TRUE, FALSE);
     }
