@@ -10,13 +10,29 @@ final class ModuleState: Identifiable {
   let info: ModuleInfo
   var enabled: Bool
   let fields: [FieldState]
+  /// text params by name: colorout's ICC file name, for one
+  var texts: [String: String]
   nonisolated var id: String { info.id }
 
   init(_ info: ModuleInfo) {
     self.info = info
     enabled = info.enabled
     fields = info.fields.map(FieldState.init)
+    texts = Dictionary(uniqueKeysWithValues: info.textFields.map { ($0.name, $0.value) })
   }
+
+  var atDefaults: Bool {
+    fields.allSatisfy { $0.value == $0.info.defaultValue }
+      && info.textFields.allSatisfy { texts[$0.name] == $0.defaultValue }
+  }
+
+  /// settings the inspector has no control for yet
+  var withoutControls: Int {
+    info.otherFields + info.textFields.filter { !Self.textControls.contains("\(info.op).\($0.name)") }.count
+  }
+
+  /// text params a hand-made control edits
+  private static let textControls: Set<String> = ["colorout.filename"]
 }
 
 @MainActor @Observable
@@ -82,7 +98,8 @@ struct ModuleInspector: View {
     model.modules.reversed().filter { s in
       let m = s.info
       // the engine edits a module's first instance only, so far
-      guard m.instance == 0, !m.hidden, !m.deprecated, m.otherFields > 0 || hasSettings(m)
+      guard m.instance == 0, !m.hidden, !m.deprecated,
+            m.otherFields > 0 || !m.textFields.isEmpty || hasSettings(m)
       else { return false }
       if !filter.isEmpty { return m.name.localizedCaseInsensitiveContains(filter) }
       return showAll || s.enabled
@@ -113,6 +130,7 @@ struct ModuleSection: View {
     Section(isExpanded: $isExpanded) {
       // settings that do not apply, given the others and the image, are
       // left out, as darktable's own modules hide them
+      if module.info.op == "colorout" { ExportProfilePicker(model: model, module: module) }
       let values = Dictionary(uniqueKeysWithValues: module.fields.map { ($0.info.name, $0.value) })
       let shown = Set(ParamRules.visibleFields(of: module.info, values: values, image: model.image).map(\.name))
       ForEach(module.fields.filter { shown.contains($0.info.name) }) { field in
@@ -121,8 +139,8 @@ struct ModuleSection: View {
           options: ParamRules.options(of: field.info, in: module.info, values: values, image: model.image)
         ) { model.set(module, field, value: $0) }
       }
-      if module.info.otherFields > 0 {
-        Text("\(module.info.otherFields) more settings without controls yet")
+      if module.withoutControls > 0 {
+        Text("\(module.withoutControls) more settings without controls yet")
           .font(.caption)
           .foregroundStyle(.secondary)
       }
@@ -146,7 +164,7 @@ struct ModuleSection: View {
         Button("Reset \(name)", systemImage: "arrow.counterclockwise") { model.reset(module) }
           .labelStyle(.iconOnly)
           .buttonStyle(.borderless)
-          .disabled(module.fields.allSatisfy { $0.value == $0.info.defaultValue })
+          .disabled(module.atDefaults)
           .help(module.info.otherFields > 0
                 ? "Reset the settings shown here to their defaults"
                 : "Reset the module's settings to their defaults")
@@ -267,5 +285,34 @@ struct ValueField: View {
     // onChange
     text = format.format(typed)
     commit(typed)
+  }
+}
+
+/// colorout's profile: a type and, for an ICC file, its name, chosen
+/// together from darktable's export list. darktable's own control is the
+/// same menu (colorout.c, gui_init)
+struct ExportProfilePicker: View {
+  let model: EditorModel
+  let module: ModuleState
+
+  var body: some View {
+    let type = module.fields.first { $0.info.name == "type" }.map { Int($0.value) }
+    let selected = type.flatMap {
+      ColorProfile.selected(in: model.outputProfiles, type: $0, filename: module.texts["filename"] ?? "")
+    }
+    Picker("Export profile", selection: Binding(
+      get: { selected },
+      set: { if let profile = $0 { model.setExportProfile(module, profile) } })) {
+      ForEach(model.outputProfiles) { Text(DisplayText.sentence($0.name)).tag(Optional($0)) }
+      // an ICC file that is no longer installed
+      if selected == nil {
+        Text(module.texts["filename"].flatMap { $0.isEmpty ? nil : $0 } ?? "Unknown profile")
+          .tag(ColorProfile?.none)
+      }
+    }
+    // it does not change the view: darktable shows the image in the
+    // display's profile and uses this one for export (colorout.c,
+    // _request_output)
+    .help("The profile exported images are converted to. The image here is shown in the display's profile.")
   }
 }

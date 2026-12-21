@@ -57,6 +57,8 @@ final class EditorModel {
   var showingError = false
   /// an image is open in the engine
   private(set) var imageOpen = false
+  /// what an export can be converted to, from darktable's list
+  private(set) var outputProfiles: [ColorProfile] = []
   /// the open panel is showing
   var importing = false
   /// darktable starting in the background, or an image being opened
@@ -109,6 +111,7 @@ final class EditorModel {
       }
       if busy == "Starting darktable…" { busy = nil }
       if let engine {
+        outputProfiles = engine.outputProfiles()
         Task {
           gpu = await engine.startOpenCLAsync()
           startup.openCL = .now - launched
@@ -205,8 +208,28 @@ final class EditorModel {
       field.value = field.info.defaultValue
       changed = true
     }
+    for text in module.info.textFields where module.texts[text.name] != text.defaultValue {
+      guard session.setText(op: module.info.op, field: text.name, value: text.defaultValue)
+      else { continue }
+      module.texts[text.name] = text.defaultValue
+      changed = true
+    }
     guard changed else { return }
     if !module.enabled { module.enabled = true }
+    edited()
+  }
+
+  /// colorout's type and file name, as one choice. a pass that starts
+  /// between the two writes sees half of it, which matters to an export
+  /// only: the window's pipe ignores colorout's profile
+  func setExportProfile(_ module: ModuleState, _ profile: ColorProfile) {
+    guard let session,
+          let type = module.fields.first(where: { $0.info.name == "type" }),
+          session.setText(op: module.info.op, field: "filename", value: profile.filename),
+          session.set(op: module.info.op, field: "type", value: Double(profile.type))
+    else { return }
+    module.texts["filename"] = profile.filename
+    type.value = Double(profile.type)
     edited()
   }
 
