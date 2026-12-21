@@ -133,15 +133,11 @@ struct ModuleSection: View {
       if module.info.op == "colorout" { ExportProfilePicker(model: model, module: module) }
       let values = Dictionary(uniqueKeysWithValues: module.fields.map { ($0.info.name, $0.value) })
       let shown = Set(ParamRules.visibleFields(of: module.info, values: values, image: model.image, pipe: model.pipe).map(\.name))
-      // and those that do nothing as things stand are grayed out
-      let disabled = ParamRules.disabledFields(of: module.info, values: values, image: model.image, pipe: model.pipe)
       ForEach(module.fields.filter { shown.contains($0.info.name) }) { field in
         FieldControl(
           field: field,
           options: ParamRules.options(of: field.info, in: module.info, values: values, image: model.image, pipe: model.pipe)
         ) { model.set(module, field, value: $0) }
-        // dimmed by the system, which VoiceOver reads as "dimmed"
-        .disabled(disabled.contains(field.info.name))
       }
       if module.withoutControls > 0 {
         Text("\(module.withoutControls) more settings without controls yet")
@@ -188,14 +184,9 @@ struct FieldControl: View {
   let set: (Double) -> Void
 
   private var info: ParamField { field.info }
-  @Environment(\.isEnabled) private var isEnabled
 
   var body: some View {
     control
-      // a disabled slider loses its fill, but its label, value and knob
-      // kept full contrast and read as live. faded as a whole, as gray as
-      // the rest of the inspector
-      .opacity(isEnabled ? 1 : 0.45)
       .contextMenu {
         // hidden, not dimmed, when there is nothing to reset
         if field.value != info.defaultValue {

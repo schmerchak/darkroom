@@ -390,69 +390,67 @@ struct VisibilityTests {
     #expect(try shown("colorbalance", ["mode": 2]) == ["mode"])
   }
 
-  /// the settings shown grayed out: they apply, but not as things stand
-  func disabled(_ op: String, image: ImageTraits? = nil, _ values: [String: Double] = [:]) throws -> Set<String> {
+  /// the settings left out, given these values: hidden by darktable's
+  /// rules or grayed out there, which the inspector hides as well
+  func hidden(_ op: String, image: ImageTraits? = nil, _ values: [String: Double] = [:]) throws -> Set<String> {
     let m = try #require(modules[op])
     var all = Dictionary(uniqueKeysWithValues: m.fields.map { ($0.name, $0.value) })
     all.merge(values) { _, new in new }
-    return ParamRules.disabledFields(of: m, values: all, image: image ?? session.image)
+    let shown = ParamRules.visibleFields(of: m, values: all, image: image ?? session.image).map(\.name)
+    return Set(m.fields.map(\.name)).subtracting(shown)
   }
 
-  @Test func demosaicGraysCaptureSharpeningWhileItIsOff() throws {
-    let sharpening: Set = ["cs_radius", "cs_thrs", "cs_boost", "cs_iter", "cs_center"]
-    #expect(try disabled("demosaic", ["demosaicing_method": 0, "cs_enabled": 0]) == sharpening)
-    #expect(try disabled("demosaic", ["demosaicing_method": 0, "cs_enabled": 1, "cs_boost": 1]).isEmpty)
-    #expect(try disabled("demosaic", ["demosaicing_method": 0, "cs_enabled": 1, "cs_boost": 0]) == ["cs_center"])
-    // grayed, still shown
-    #expect(try shown("demosaic", ["demosaicing_method": 0, "cs_enabled": 0]).contains("cs_radius"))
+  /// what a change hides, among the settings shown before it
+  func hides(_ op: String, _ base: [String: Double], _ change: [String: Double]) throws -> Set<String> {
+    try hidden(op, base.merging(change) { _, new in new }).subtracting(hidden(op, base))
   }
 
-  @Test func colorCalibrationGraysAdaptationForCameraIlluminants() throws {
+  @Test func demosaicHidesCaptureSharpeningWhileItIsOff() throws {
+    let on: [String: Double] = ["demosaicing_method": 0, "cs_enabled": 1, "cs_boost": 1]
+    #expect(try hides("demosaic", on, ["cs_enabled": 0]) == ["cs_radius", "cs_thrs", "cs_boost", "cs_iter", "cs_center"])
+    #expect(try hides("demosaic", on, ["cs_boost": 0]) == ["cs_center"])
+    // the switch stays, to turn it back on
+    #expect(!(try hidden("demosaic", ["demosaicing_method": 0, "cs_enabled": 0])).contains("cs_enabled"))
+  }
+
+  @Test func colorCalibrationHidesAdaptationForCameraIlluminants() throws {
     for illuminant in [10.0, 11] {
-      #expect(try disabled("channelmixerrgb", ["illuminant": illuminant]).contains("adaptation"))
-      #expect(try shown("channelmixerrgb", ["illuminant": illuminant]).contains("adaptation"))
+      #expect(try hidden("channelmixerrgb", ["illuminant": illuminant]).contains("adaptation"))
     }
-    #expect(!(try disabled("channelmixerrgb", ["illuminant": 1])).contains("adaptation"))
+    #expect(!(try hidden("channelmixerrgb", ["illuminant": 1])).contains("adaptation"))
   }
 
-  @Test func filmicGraysReconstructionWhileItIsOff() throws {
-    let off = try disabled("filmicrgb", ["enable_highlight_reconstruction": 0])
-    #expect(off.isSuperset(of: ["reconstruct_bloom_vs_details", "reconstruct_grey_vs_color",
-                                "reconstruct_structure_vs_texture"]))
-    #expect(!off.contains("reconstruct_threshold"))
-    #expect(try disabled("filmicrgb", ["enable_highlight_reconstruction": 1, "reconstruct_bloom_vs_details": 100]).isEmpty)
+  @Test func filmicHidesReconstructionWhileItIsOff() throws {
+    let on: [String: Double] = ["enable_highlight_reconstruction": 1, "reconstruct_bloom_vs_details": 100]
+    #expect(try hides("filmicrgb", on, ["enable_highlight_reconstruction": 0])
+            == ["reconstruct_bloom_vs_details", "reconstruct_grey_vs_color", "reconstruct_structure_vs_texture"])
     // full bloom: structure against texture makes no difference
-    #expect(try disabled("filmicrgb", ["enable_highlight_reconstruction": 1, "reconstruct_bloom_vs_details": -100])
-            == ["reconstruct_structure_vs_texture"])
+    #expect(try hides("filmicrgb", on, ["reconstruct_bloom_vs_details": -100]) == ["reconstruct_structure_vs_texture"])
   }
 
-  @Test func vignetteGraysTheRatioWhenItIsAutomatic() throws {
-    #expect(try disabled("vignette", ["autoratio": 1]) == ["whratio"])
-    #expect(try disabled("vignette", ["autoratio": 0]).isEmpty)
+  @Test func vignetteHidesTheRatioWhenItIsAutomatic() throws {
+    #expect(try hides("vignette", ["autoratio": 0], ["autoratio": 1]) == ["whratio"])
   }
 
-  @Test func saturationCurveGraysTheGuidedFilter() throws {
+  @Test func saturationCurveHidesTheGuidedFilter() throws {
     let filter: Set = ["gf_radius", "gf_feathering", "gf_protect_from", "gf_protect_to", "noise_protection"]
-    #expect(try disabled("satcurvergb", ["formula": 0, "use_guided_filter": 1]) == filter.union(["use_guided_filter"]))
-    #expect(try disabled("satcurvergb", ["formula": 1, "use_guided_filter": 0]) == filter)
-    #expect(try disabled("satcurvergb", ["formula": 1, "use_guided_filter": 1]).isEmpty)
+    let on: [String: Double] = ["formula": 1, "use_guided_filter": 1]
+    #expect(try hides("satcurvergb", on, ["formula": 0]) == filter.union(["use_guided_filter"]))
+    #expect(try hides("satcurvergb", on, ["use_guided_filter": 0]) == filter)
   }
 
-  @Test func framingGraysTheFrameLineWithoutABorder() throws {
+  @Test func framingHidesTheFrameLineWithoutABorder() throws {
     let line: Set = ["frame_size", "frame_offset"]
-    #expect(try disabled("borders", ["size": 0, "pos_h": 0.5, "pos_v": 0.5]) == line)
-    #expect(try disabled("borders", ["size": 0.1, "pos_h": 0, "pos_v": 0.5]) == line)
-    #expect(try disabled("borders", ["size": 0.1, "pos_h": 0.5, "pos_v": 1]) == line)
-    #expect(try disabled("borders", ["size": 0.1, "pos_h": 0.5, "pos_v": 0.5]).isEmpty)
+    let framed: [String: Double] = ["size": 0.1, "pos_h": 0.5, "pos_v": 0.5]
+    #expect(try hides("borders", framed, ["size": 0]) == line)
+    #expect(try hides("borders", framed, ["pos_h": 0]) == line)
+    #expect(try hides("borders", framed, ["pos_v": 1]) == line)
   }
 
-  @Test func spektrafilmGraysEffectsThatAreOff() throws {
+  @Test func spektrafilmHidesEffectsThatAreOff() throws {
     let all: [String: Double] = ["halation_on": 1, "grain_on": 1, "diffusion_on": 1, "print_diffusion_on": 1,
                                  "boost_ev": 1, "scan_film": 0, "scan_black_correction": 1, "scan_white_correction": 1]
-    #expect(try disabled("spektrafilm", all).isEmpty)
-    func off(_ change: [String: Double]) throws -> Set<String> {
-      try disabled("spektrafilm", all.merging(change) { _, new in new })
-    }
+    func off(_ change: [String: Double]) throws -> Set<String> { try hides("spektrafilm", all, change) }
     #expect(try off(["halation_on": 0]) == ["scatter_amount", "scatter_scale", "halation_amount", "halation_scale"])
     #expect(try off(["boost_ev": 0]) == ["boost_range", "protect_ev"])
     #expect(try off(["grain_on": 0]).contains("grain_usm_amount"))
@@ -471,6 +469,8 @@ struct VisibilityTests {
       #expect(scan.contains(print), "\(print)")
     }
     #expect(!scan.contains("exposure_ev") && !scan.contains("development_min"))
+    // and offers the switch back, which the missing paper menu would be
+    #expect(!(try hidden("spektrafilm", all.merging(["scan_film": 1]) { _, new in new })).contains("scan_film"))
   }
 
   @Test func theFixturesTraitsComeFromItsMetadata() {
@@ -489,10 +489,12 @@ struct VisibilityTests {
             .contains("compensate_hilite_pres"))
   }
 
-  @Test func exposureGraysAutomaticModeForImagesItCannotMeasure() throws {
-    #expect(try disabled("exposure", image: [.raw, .bayer, .integerRaw]).isEmpty)
-    #expect(try disabled("exposure", image: [.raw, .bayer]) == ["mode"])
-    #expect(try disabled("exposure", image: []) == ["mode"])
+  @Test func exposureHidesAutomaticModeForImagesItCannotMeasure() throws {
+    #expect(try shown("exposure", image: [.raw, .bayer, .integerRaw], ["mode": 0]).contains("mode"))
+    #expect(!(try shown("exposure", image: [.raw, .bayer], ["mode": 0])).contains("mode"))
+    #expect(!(try shown("exposure", image: [], ["mode": 0])).contains("mode"))
+    // an edit in automatic mode keeps the way back
+    #expect(try shown("exposure", image: [], ["mode": 1]).contains("mode"))
   }
 
   @Test func rawPrepareOffersFlatFieldWithUsableGainMaps() throws {

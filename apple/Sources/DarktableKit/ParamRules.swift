@@ -2,7 +2,10 @@
 /// image. introspection describes each parameter but not how they depend
 /// on each other; darktable's GTK modules hide and show their widgets in
 /// gui_changed(). the rules below restate those, module by module, and
-/// cite where each came from so they can be checked after an upstream merge
+/// cite where each came from so they can be checked after an upstream merge.
+/// where darktable grays a widget out (gtk_widget_set_sensitive) instead,
+/// the rules hide it: the inspector shows what can be done at the moment.
+/// the control that brings a hidden setting back always stays shown
 public enum ParamRules {
   /// the fields to show, in the module's order
   public static func visibleFields(of module: ModuleInfo, values: [String: Double],
@@ -14,17 +17,6 @@ public enum ParamRules {
       if field.kind == .choice, !field.options.contains(where: { !$0.legacy }) { return false }
       return rule?.visible(field.name, context) ?? true
     }
-  }
-
-  /// the settings to show grayed out: they belong to the module as it is
-  /// set up, but do nothing as things stand, such as the strength of an
-  /// effect that is switched off. darktable makes these widgets insensitive
-  /// (gtk_widget_set_sensitive) rather than hiding them
-  public static func disabledFields(of module: ModuleInfo, values: [String: Double],
-                                    image: ImageTraits, pipe: PipeOrder? = nil) -> Set<String> {
-    guard let enabled = rules[module.op]?.enabled else { return [] }
-    let context = Context(values: values, image: image, pipe: pipe, module: module.id)
-    return Set(module.fields.lazy.map(\.name).filter { !enabled($0, context) })
   }
 
   /// the choices to offer for a menu: described ones the image allows, and
@@ -56,8 +48,6 @@ public enum ParamRules {
   struct Rule: Sendable {
     var visible: @Sendable (String, Context) -> Bool = { _, _ in true }
     var allows: (@Sendable (String, Int, Context) -> Bool)? = nil
-    /// false for a setting to gray out
-    var enabled: (@Sendable (String, Context) -> Bool)? = nil
   }
 
   static let rules: [String: Rule] = [
@@ -69,11 +59,12 @@ public enum ParamRules {
         case "exposure", "compensate_exposure_bias": c.is("mode", 0)
         case "compensate_hilite_pres": c.is("mode", 0) && c.image.contains(.highlightPreservation)
         case "deflicker_percentile", "deflicker_target_level": c.is("mode", 1)
+        // gui_update: deflicker measures a raw's integer histogram. an edit
+        // already in automatic mode keeps the menu, as the way back
+        case "mode": c.image.contains(.integerRaw) || !c.is("mode", 0)
         default: true
         }
-      },
-      // gui_update: deflicker measures a raw's integer histogram
-      enabled: { field, c in field != "mode" || c.image.contains(.integerRaw) }),
+      }),
 
     // highlights.c gui_changed
     "highlights": Rule(
@@ -119,8 +110,12 @@ public enum ParamRules {
         case "color_smoothing": return !passing && !bayer4 && !dual && !mono
         case "dual_thrs": return dual
         case "lmmse_refine": return method == 6
-        case "cs_enabled", "cs_radius", "cs_thrs", "cs_boost", "cs_iter", "cs_center":
-          return !passing && !bayer4
+        case "cs_enabled": return !passing && !bayer4
+        // gui_changed grays these out while capture sharpening is off, and
+        // the center while there is no boost
+        case "cs_radius", "cs_thrs", "cs_boost", "cs_iter":
+          return !passing && !bayer4 && c.on("cs_enabled")
+        case "cs_center": return !passing && !bayer4 && c.on("cs_enabled") && c.on("cs_boost")
         // no widget in gui_init
         case "moire_thrs", "moire_mix", "dng_gainmap": return false
         default: return true
@@ -132,15 +127,6 @@ public enum ParamRules {
         if c.image.contains(.bayer4) { return [2, 3, 4].contains(value) }
         if c.image.contains(.bayer) { return value & 1024 == 0 && value != 7 }
         return value == 7
-      },
-      // demosaic.c gui_changed: capture sharpening's settings while it is
-      // on, the center boost while boosting
-      enabled: { field, c in
-        switch field {
-        case "cs_radius", "cs_thrs", "cs_boost", "cs_iter": c.on("cs_enabled")
-        case "cs_center": c.on("cs_enabled") && c.on("cs_boost")
-        default: true
-        }
       }),
 
     // temperature.c: the preset is a menu of its own, the fourth channel
@@ -162,13 +148,14 @@ public enum ParamRules {
     // channelmixerrgb.c _update_illuminants(): the illuminant's own settings,
     // all of them hidden when adaptation is bypassed. the normalize flags
     // and the checker state have no widget
-    "channelmixerrgb": Rule(
-      visible: { field, c in
+    "channelmixerrgb": Rule(visible: { field, c in
       let bypass = c.is("adaptation", 4)
       let illuminant = Int(c["illuminant"])
       switch field {
       case "illuminant": return !bypass
-      case "adaptation": return ![8, 9].contains(illuminant)
+      // gui_update grays it out for the camera's own illuminants, which
+      // force CAT16
+      case "adaptation": return ![8, 9, 10, 11].contains(illuminant)
       case "temperature": return !bypass && [2, 6].contains(illuminant)
       case "illum_fluo": return !bypass && illuminant == 4
       case "illum_led": return !bypass && illuminant == 5
@@ -176,10 +163,7 @@ public enum ParamRules {
       case "checker_box_set": return false
       default: return !field.hasPrefix("normalize_")
       }
-    },
-    // channelmixerrgb.c gui_update: the camera's own illuminants force
-    // their adaptation (CAT16)
-    enabled: { field, c in field != "adaptation" || ![10, 11].contains(Int(c["illuminant"])) }),
+    }),
 
     // sigmoid.c gui_changed
     "sigmoid": Rule(visible: { field, c in
@@ -195,28 +179,22 @@ public enum ParamRules {
     }),
 
     // filmicrgb.c gui_changed
-    "filmicrgb": Rule(
-      visible: { field, c in
-        switch field {
-        case "output_power": !c.on("auto_hardness")
-        case "preserve_color": !c.is("version", 4)
-        case "grey_point_source", "grey_point_target": c.on("custom_grey")
-        case "compensate_icc_black", "spline_version": false
-        default: true
-        }
-      },
-      // filmicrgb.c gui_changed: the reconstruction's balance while it is
-      // on. at full bloom nothing is reconstructed, so structure against
-      // texture makes no difference
-      enabled: { field, c in
-        let reconstructing = c.on("enable_highlight_reconstruction")
-        switch field {
-        case "reconstruct_bloom_vs_details", "reconstruct_grey_vs_color": return reconstructing
-        case "reconstruct_structure_vs_texture":
-          return reconstructing && c["reconstruct_bloom_vs_details"] != -100
-        default: return true
-        }
-      }),
+    "filmicrgb": Rule(visible: { field, c in
+      let reconstructing = c.on("enable_highlight_reconstruction")
+      switch field {
+      case "output_power": return !c.on("auto_hardness")
+      case "preserve_color": return !c.is("version", 4)
+      case "grey_point_source", "grey_point_target": return c.on("custom_grey")
+      case "compensate_icc_black", "spline_version": return false
+      // grayed out there: the reconstruction's balance while it is on. at
+      // full bloom nothing is reconstructed, so structure against texture
+      // makes no difference
+      case "reconstruct_bloom_vs_details", "reconstruct_grey_vs_color": return reconstructing
+      case "reconstruct_structure_vs_texture":
+        return reconstructing && c["reconstruct_bloom_vs_details"] != -100
+      default: return true
+      }
+    }),
 
     // agx.c _update_gui_visibility(): the primaries pages
     "agx": Rule(visible: { field, c in
@@ -413,46 +391,46 @@ public enum ParamRules {
     // from the data pack, which store hashes, and the pack and LUT hashes
     // are diagnostic. the paper menu's scan entry or a positive film sets
     // scan_film
-    "spektrafilm": Rule(
-      visible: { field, _ in
-        !["film_hash", "lut_hash", "paper_hash", "upsampling_hash", "pack_hash", "scan_film"].contains(field)
-      },
-      // spektrafilm.c _toggle_sensitivity() and _update_print_sensitivity():
-      // each effect's settings while it is on, and the print stage's unless
-      // the film is scanned. the scan's black and white points, the
+    "spektrafilm": Rule(visible: { field, c in
+      let printing = !c.on("scan_film")
+      switch field {
+      case "film_hash", "lut_hash", "paper_hash", "upsampling_hash", "pack_hash": return false
+      // set from the paper menu, which is not here yet: shown while on,
+      // as the way back to printing
+      case "scan_film": return !printing
+      // _toggle_sensitivity() and _update_print_sensitivity() gray out
+      // each effect's settings while it is off, and the print stage's
+      // while the film is scanned. the scan's black and white points, the
       // development times and the adaptation toggles also depend on the
       // stocks in the data pack, which is not read here
-      enabled: { field, c in
-        let printing = !c.on("scan_film")
-        switch field {
-        case "scatter_amount", "scatter_scale", "halation_amount", "halation_scale":
-          return c.on("halation_on")
-        case "boost_range", "protect_ev": return c["boost_ev"] > 0
-        case "grain_amount", "grain_granularity", "grain_uniformity", "grain_sublayer_scale",
-             "grain_density_min", "grain_blur", "grain_dye_cloud", "grain_usm_sigma", "grain_usm_amount":
-          return c.on("grain_on")
-        case "diffusion_filter_family", "diffusion_strength", "diffusion_scale", "diffusion_warmth":
-          return c.on("diffusion_on")
-        case "print_diffusion_filter_family", "print_diffusion_strength", "print_diffusion_scale",
-             "print_diffusion_warmth":
-          return printing && c.on("print_diffusion_on")
-        case "print_exposure_ev", "print_auto_exposure", "print_contrast", "print_gamma_r",
-             "print_gamma_g", "print_gamma_b", "filter_m", "filter_y", "print_diffusion_on",
-             "preflash_exposure", "preflash_m_shift", "preflash_y_shift", "glare_percent",
-             "print_development_min":
-          return printing
-        case "scan_black_level": return c.on("scan_black_correction")
-        case "scan_white_level": return c.on("scan_white_correction")
-        default: return true
-        }
-      }),
+      case "scatter_amount", "scatter_scale", "halation_amount", "halation_scale":
+        return c.on("halation_on")
+      case "boost_range", "protect_ev": return c["boost_ev"] > 0
+      case "grain_amount", "grain_granularity", "grain_uniformity", "grain_sublayer_scale",
+           "grain_density_min", "grain_blur", "grain_dye_cloud", "grain_usm_sigma", "grain_usm_amount":
+        return c.on("grain_on")
+      case "diffusion_filter_family", "diffusion_strength", "diffusion_scale", "diffusion_warmth":
+        return c.on("diffusion_on")
+      case "print_diffusion_filter_family", "print_diffusion_strength", "print_diffusion_scale",
+           "print_diffusion_warmth":
+        return printing && c.on("print_diffusion_on")
+      case "print_exposure_ev", "print_auto_exposure", "print_contrast", "print_gamma_r",
+           "print_gamma_g", "print_gamma_b", "filter_m", "filter_y", "print_diffusion_on",
+           "preflash_exposure", "preflash_m_shift", "preflash_y_shift", "glare_percent",
+           "print_development_min":
+        return printing
+      case "scan_black_level": return c.on("scan_black_correction")
+      case "scan_white_level": return c.on("scan_white_correction")
+      default: return true
+      }
+    }),
 
     // vignette.c gui_changed: the ratio is set for you when automatic
-    "vignette": Rule(enabled: { field, c in field != "whratio" || !c.on("autoratio") }),
+    "vignette": Rule(visible: { field, c in field != "whratio" || !c.on("autoratio") }),
 
     // satcurvergb.c gui_changed: the guided filter works in darktable UCS
     // only, and its settings while it is on
-    "satcurvergb": Rule(enabled: { field, c in
+    "satcurvergb": Rule(visible: { field, c in
       let available = c.is("formula", 1)
       switch field {
       case "use_guided_filter": return available
@@ -464,7 +442,7 @@ public enum ParamRules {
 
     // borders.c gui_changed: the frame line needs a border to sit in and
     // the image placed inside it
-    "borders": Rule(enabled: { field, c in
+    "borders": Rule(visible: { field, c in
       guard field == "frame_size" || field == "frame_offset" else { return true }
       return c["size"] > 0 && c["pos_h"] > 0 && c["pos_h"] < 1 && c["pos_v"] > 0 && c["pos_v"] < 1
     }),
