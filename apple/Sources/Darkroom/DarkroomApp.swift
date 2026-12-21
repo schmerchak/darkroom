@@ -85,6 +85,13 @@ final class EditorModel {
   private(set) var busy: String? = "Starting darktable…"
 
   private var engine: Task<Engine?, Never>?
+  /// the open image's file
+  private var imagePath: String?
+  /// per image, the view transforms spektrafilm replaced, for turning it
+  /// off to bring back. kept while the app runs
+  private var replacedTransforms: [String: [String]] = [:]
+  /// spektrafilm was on when the image opened: its edit keeps its film
+  private var filmInUseAtOpen = false
   // startup: when the model was made, and how the main thread kept up
   private let launched = ContinuousClock.now
   private(set) var startup: (engine: Duration?, openCL: Duration?, firstFrame: Duration?, worstStall: Duration) =
@@ -184,6 +191,10 @@ final class EditorModel {
     // describing every module takes milliseconds: more than a frame
     let infos = await Task.detached { session.modules() }.value
     modules = infos.map(ModuleState.init)
+    imagePath = url.path
+    let spektrafilm = modules.first { $0.info.id == "spektrafilm#0" }
+    filmInUseAtOpen = spektrafilm?.enabled ?? false
+    spektrafilm?.startingValues = SpektrafilmPack.defaultFilm(hash: Engine.spektrafilmStockHash)
     pipe = PipeOrder(infos)
     image = session.image
     film = nil
@@ -213,34 +224,40 @@ final class EditorModel {
   }
 
   func set(_ module: ModuleState, _ field: FieldState, value: Double) {
-    guard let session, session.set(op: module.info.op, field: field.info.name, value: value)
-    else { return }
-    field.value = value
-    // as in the engine: changing a setting switches the module on
-    if !module.enabled { module.enabled = true }
-    edited()
+    guard let session else { return }
+    let fresh = module.untouched
+    let changed = session.batch {
+      guard session.set(op: module.info.op, field: field.info.name, value: value) else { return false }
+      field.value = value
+      // as in the engine: changing a setting switches the module on
+      switchOn(module, fresh: fresh, keeping: [field.info.name])
+      return true
+    }
+    if changed { edited() }
   }
 
   /// every setting with a control back to the image's default. as in
   /// darktable, a reset module is switched on
   func reset(_ module: ModuleState) {
     guard let session else { return }
-    var changed = false
-    for field in module.editable where field.value != field.info.defaultValue {
-      guard session.set(op: module.info.op, field: field.info.name, value: field.info.defaultValue)
-      else { continue }
-      field.value = field.info.defaultValue
-      changed = true
+    let changed = session.batch {
+      var changed = false
+      for field in module.editable where field.value != module.startingValue(of: field) {
+        let value = module.startingValue(of: field)
+        guard session.set(op: module.info.op, field: field.info.name, value: value) else { continue }
+        field.value = value
+        changed = true
+      }
+      for text in module.info.textFields where module.texts[text.name] != text.defaultValue {
+        guard session.setText(op: module.info.op, field: text.name, value: text.defaultValue)
+        else { continue }
+        module.texts[text.name] = text.defaultValue
+        changed = true
+      }
+      if changed { switchOn(module) }
+      return changed
     }
-    for text in module.info.textFields where module.texts[text.name] != text.defaultValue {
-      guard session.setText(op: module.info.op, field: text.name, value: text.defaultValue)
-      else { continue }
-      module.texts[text.name] = text.defaultValue
-      changed = true
-    }
-    guard changed else { return }
-    if !module.enabled { module.enabled = true }
-    edited()
+    if changed { edited() }
   }
 
   /// colorout's type and file name, as one choice. a pass that starts
@@ -261,16 +278,19 @@ final class EditorModel {
   /// hand-made controls changes
   func set(_ module: ModuleState, _ values: [String: Double]) {
     guard let session else { return }
-    var changed = false
-    for (name, value) in values {
-      guard let field = module.field(named: name),
-            session.set(op: module.info.op, field: name, value: value) else { continue }
-      field.value = value
-      changed = true
+    let fresh = module.untouched
+    let changed = session.batch {
+      var changed = false
+      for (name, value) in values {
+        guard let field = module.field(named: name),
+              session.set(op: module.info.op, field: name, value: value) else { continue }
+        field.value = value
+        changed = true
+      }
+      if changed { switchOn(module, fresh: fresh, keeping: Set(values.keys)) }
+      return changed
     }
-    guard changed else { return }
-    if !module.enabled { module.enabled = true }
-    edited()
+    if changed { edited() }
   }
 
   /// negadoctor's film base is being measured
@@ -360,10 +380,62 @@ final class EditorModel {
     return others
   }
 
+  /// switch a module on or off, with what comes with that (switched())
   func setEnabled(_ module: ModuleState, _ enabled: Bool) {
-    guard let session, session.setEnabled(op: module.info.op, enabled) else { return }
-    module.enabled = enabled
-    edited()
+    guard let session, module.enabled != enabled else { return }
+    let fresh = module.untouched
+    let changed = session.batch {
+      guard session.setEnabled(op: module.info.op, enabled) else { return false }
+      switched(module, on: enabled, fresh: fresh)
+      return true
+    }
+    if changed { edited() }
+  }
+
+  /// a setting changed, which switches its module on (the engine does)
+  private func switchOn(_ module: ModuleState, fresh: Bool = false, keeping: Set<String> = []) {
+    if !module.enabled { switched(module, on: true, fresh: fresh, keeping: keeping) }
+  }
+
+  /// what comes with a module switching on or off, queued in the caller's
+  /// batch so that all of it renders, and later undoes, as one edit:
+  /// - spektrafilm replaces the view transforms, so either switched on
+  ///   switches the other off, and spektrafilm switched off brings back
+  ///   the ones it replaced (ViewTransforms)
+  /// - spektrafilm, switched on for the first time on an image (on at no
+  ///   point since it opened, every setting at darktable's default), starts
+  ///   on the default film, Double-X printed on 2302. `fresh` is whether it
+  ///   was untouched before the caller's change, and `keeping` the settings
+  ///   the caller set, which the default does not overwrite. the film is
+  ///   named by hash, so with no pack installed the default is set anyway
+  ///   and renders once the pack is downloaded
+  /// it sets module.enabled; the engine is already switching the module
+  private func switched(_ module: ModuleState, on: Bool, fresh: Bool = false, keeping: Set<String> = []) {
+    guard let session else { return }
+    let op = module.info.op
+    defer { module.enabled = on }
+    guard module.info.instance == 0 else { return }
+    if on, op == ViewTransforms.film, fresh, !filmInUseAtOpen {
+      for (name, value) in SpektrafilmPack.defaultFilm(hash: Engine.spektrafilmStockHash)
+      where !keeping.contains(name) {
+        guard let field = module.field(named: name), session.set(op: op, field: name, value: value)
+        else { continue }
+        field.value = value
+      }
+    }
+    let involved = modules.filter {
+      $0.info.instance == 0 && ($0.info.op == ViewTransforms.film || ViewTransforms.replaced.contains($0.info.op))
+    }
+    let path = imagePath ?? ""
+    let result = ViewTransforms.switching(
+      op, on: on, enabled: Dictionary(uniqueKeysWithValues: involved.map { ($0.info.op, $0.enabled) }),
+      remembered: replacedTransforms[path] ?? [])
+    replacedTransforms[path] = result.remembered
+    for (other, state) in result.others {
+      guard let m = involved.first(where: { $0.info.op == other }), session.setEnabled(op: other, state)
+      else { continue }
+      m.enabled = state
+    }
   }
 
   private func edited() {

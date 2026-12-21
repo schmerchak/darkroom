@@ -36,8 +36,23 @@ final class ModuleState: Identifiable {
     fields + arrays.filter { Self.arrayControls.contains(arrayName(of: $0)) }
   }
 
+  /// where the app starts a setting instead of at darktable's default:
+  /// spektrafilm's film. reset goes back to these
+  var startingValues: [String: Double] = [:]
+
+  func startingValue(of field: FieldState) -> Double {
+    startingValues[field.info.name] ?? field.info.defaultValue
+  }
+
   var atDefaults: Bool {
-    editable.allSatisfy { $0.value == $0.info.defaultValue }
+    untouched || (editable.allSatisfy { $0.value == startingValue(of: $0) }
+                  && info.textFields.allSatisfy { texts[$0.name] == $0.defaultValue })
+  }
+
+  /// every setting, those without a control too, at darktable's default
+  var untouched: Bool {
+    fields.allSatisfy { $0.value == $0.info.defaultValue }
+      && arrays.allSatisfy { $0.value == $0.info.defaultValue }
       && info.textFields.allSatisfy { texts[$0.name] == $0.defaultValue }
   }
 
