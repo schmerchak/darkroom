@@ -121,15 +121,17 @@ struct ModuleSection: View {
     } header: {
       // the switch leads: a sidebar list keeps the trailing edge for its
       // disclosure chevron
+      let name = DisplayText.sentence(module.info.name)
       HStack(spacing: 6) {
-        Toggle("Enabled", isOn: Binding(
+        // the label stays, hidden, so VoiceOver says which module it is
+        Toggle(name, isOn: Binding(
           get: { module.enabled },
           set: { model.setEnabled(module, $0) }))
         .toggleStyle(.checkbox)
         .labelsHidden()
         .disabled(!module.info.canDisable)
-        .help(module.info.canDisable ? "" : "Always on")
-        Text(DisplayText.sentence(module.info.name))
+        .help(module.info.canDisable ? "Turn the module on or off" : "This module is always on")
+        Text(name)
           .foregroundStyle(module.enabled ? .primary : .secondary)
       }
     }
@@ -166,20 +168,37 @@ struct FieldControl: View {
       }
     case .float, .int:
       if let range = sliderRange {
+        let label = DisplayText.sentence(info.label)
+        // typed values are clamped: the slider's range is the parameter's
+        let typed = Binding(
+          get: { field.value },
+          set: { set(min(max($0, range.lowerBound), range.upperBound)) })
         VStack(alignment: .leading, spacing: 2) {
-          LabeledContent(DisplayText.sentence(info.label)) {
-            Text(field.value, format: .number.precision(.fractionLength(info.kind == .int ? 0 : 2)))
+          LabeledContent(label) {
+            // an exact value is typed here; the slider is for feel
+            TextField(label, value: typed,
+                      format: .number.precision(.fractionLength(info.kind == .int ? 0 : 2)))
+              .labelsHidden()
+              .accessibilityLabel(label)
               .monospacedDigit()
+              .multilineTextAlignment(.trailing)
+              .frame(width: 64)
           }
-          if info.kind == .int {
-            Slider(value: binding, in: range, step: 1)
-          } else {
-            Slider(value: binding, in: range)
+          // labeled for VoiceOver; the label shows above
+          Group {
+            if info.kind == .int {
+              Slider(value: binding, in: range, step: 1) { Text(label) }
+            } else {
+              Slider(value: binding, in: range) { Text(label) }
+            }
           }
+          .labelsHidden()
         }
       } else {
         LabeledContent(DisplayText.sentence(info.label)) {
-          TextField("", value: binding, format: .number)
+          TextField(DisplayText.sentence(info.label), value: binding, format: .number)
+            .labelsHidden()
+            .accessibilityLabel(DisplayText.sentence(info.label))
             .multilineTextAlignment(.trailing)
             .frame(maxWidth: 80)
         }
