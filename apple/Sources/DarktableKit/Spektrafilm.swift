@@ -214,6 +214,21 @@ public struct SpektrafilmPack: Decodable, Sendable, Hashable {
   }
 }
 
+extension SpektrafilmPack {
+  /// the film an edit starts with when spektrafilm is first turned on
+  /// (the user's choice; darktable's own default is the first color
+  /// negative, Kodak Gold 200): Kodak Double-X 5222 at its own
+  /// development, printed on its own print stock, Kodak Print Film 2302
+  public static let defaultFilmStock = "kodak_doublex"
+
+  /// the settings that put an untouched edit on the default film. a stock
+  /// is named by its hash alone and 0 means the film's own development
+  /// and paper, so this needs no pack: one downloaded later renders it
+  public static func defaultFilm(hash: (String) -> UInt32) -> [String: Double] {
+    ["film_hash": Double(hash(defaultFilmStock))]
+  }
+}
+
 /// film formats, which set the frame's long edge: grain, halation and the
 /// other effects are sized on the film (spektrafilm.c _format_presets)
 public struct FilmFormat: Sendable, Hashable, Identifiable {
@@ -248,6 +263,12 @@ extension Engine {
     guard let json = dte_spektrafilm_pack_json(pack, table, upsampling) else { return nil }
     defer { dte_free(json) }
     return try? JSONDecoder().decode(SpektrafilmPack.self, from: Data(bytes: json, count: strlen(json)))
+  }
+
+  /// the hash film_hash and paper_hash name a stock by, from its profile's
+  /// file name. it needs no pack
+  public static func spektrafilmStockHash(_ stock: String) -> UInt32 {
+    dte_spektrafilm_stock_hash(stock)
   }
 
   /// download the pack an edit naming these asks for, in the background.

@@ -22,6 +22,11 @@ static uint32_t _name_hash(const char *s)
   return h32 ? h32 : 1;
 }
 
+uint32_t dte_spektrafilm_stock_hash(const char *stock)
+{
+  return stock ? _name_hash(stock) : 0;
+}
+
 // spektrafilm.c _dir_has_table()
 static gboolean _dir_has_table(const char *dir, const uint32_t table_hash)
 {

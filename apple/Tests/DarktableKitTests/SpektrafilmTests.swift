@@ -153,6 +153,15 @@ struct SpektrafilmTests {
     #expect(Self.visibility("exposure_ev", [:], pack: nil) == .shown)
   }
 
+  @Test func theDefaultFilmIsDoubleXOnItsOwnPrintStock() {
+    let edits = SpektrafilmPack.defaultFilm { name in Self.pack.stocks.first { $0.stock == name }?.hash ?? 0 }
+    // by hash alone: development and paper stay at 0, the film's own
+    #expect(edits == ["film_hash": Double(Self.doublex.hash)])
+    #expect(Self.pack.film(edits) == Self.doublex)
+    #expect(Self.pack.paperChoice(edits) == .automatic)
+    #expect(Self.doublex.development(at: edits["development_min"] ?? 0) == 6.5)
+  }
+
   @Test func theMenusSetWhatHasNoControlOfItsOwn() {
     for field in ["scan_film", "development_min", "print_development_min", "film_format_mm"] {
       #expect(Self.visibility(field, [:]) == .never, "\(field)")
@@ -189,6 +198,12 @@ struct SpektrafilmPackTests {
     let trix = try #require(pack.stocks.first { $0.stock == "kodak_trix" })
     #expect(trix.bw && trix.positive && !trix.offersDevelopment)
     #expect(pack.autoPaper(for: doublex)?.stock == "kodak_2302")
+    // the default film's hash needs no pack, and is the pack's
+    #expect(Engine.spektrafilmStockHash("kodak_doublex") == doublex.hash)
+    let start = SpektrafilmPack.defaultFilm(hash: Engine.spektrafilmStockHash)
+    #expect(pack.film(start) == doublex)
+    let paper = try #require(pack.paper(start))
+    #expect(paper.stock == "kodak_2302" && paper.name == "Kodak Print Film 2302")
     #expect(pack.filmGroups.map(\.title)
             == ["Color negative", "Black and white negative", "Color slide", "Black and white slide"])
     // an edit made with a pack that is not here renders with this one

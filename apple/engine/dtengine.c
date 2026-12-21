@@ -47,6 +47,10 @@ struct dte_session
   gboolean viewport_changed;
   // the next pass starts over: new data was installed
   gboolean reprocess;
+  // dte_session_hold() depth: while above 0, passes leave pending alone
+  int held;
+  // the generation of the changes the last pass applied
+  uint64_t applied;
 
   // serializes dte_session_render() itself
   GMutex render_lock;
@@ -524,6 +528,14 @@ int dte_session_set_enabled(dte_session *s, const char *op, int enabled)
   if(!m || (m->hide_enable_button && !enabled)) return 1;
   _queue(s, op, NULL, enabled ? 1.0 : 0.0, NULL);
   return 0;
+}
+
+void dte_session_hold(dte_session *s, const int hold)
+{
+  if(!s) return;
+  g_mutex_lock(&s->lock);
+  s->held = MAX(0, s->held + (hold ? 1 : -1));
+  g_mutex_unlock(&s->lock);
 }
 
 int dte_session_get_enabled(dte_session *s, const char *op, int *enabled)
@@ -1008,8 +1020,14 @@ dte_frame *dte_session_render(dte_session *s)
   dt_develop_t *dev = &s->dev;
 
   g_mutex_lock(&s->lock);
-  GList *pending = _take_pending(s);
-  const uint64_t generation = s->generation;
+  GList *pending = NULL;
+  if(!s->held)
+  {
+    pending = _take_pending(s);
+    s->applied = s->generation;
+  }
+  // a held batch is not in this pass, and the frame must not claim it
+  const uint64_t generation = s->applied;
   const gboolean viewport_changed = s->viewport_changed;
   s->viewport_changed = FALSE;
   const gboolean reprocess = s->reprocess;

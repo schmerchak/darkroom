@@ -80,6 +80,14 @@ public final class EditSession: @unchecked Sendable {
     dte_session_set_enabled(handle, op, enabled ? 1 : 0) == 0
   }
 
+  /// queue several changes as one edit: a render pass that starts
+  /// meanwhile renders without any of them, and the next one with all
+  public func batch<T>(_ body: () throws -> T) rethrows -> T {
+    dte_session_hold(handle, 1)
+    defer { dte_session_hold(handle, 0) }
+    return try body()
+  }
+
   public func isEnabled(op: String) -> Bool? {
     var enabled: Int32 = 0
     return dte_session_get_enabled(handle, op, &enabled) == 0 ? enabled != 0 : nil

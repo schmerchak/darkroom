@@ -70,6 +70,11 @@ char *dte_session_get_text(dte_session *session, const char *op, const char *fie
 /* queue switching a module on or off. modules darktable keeps on (no
    enable button) cannot be switched off. 0 on success */
 int dte_session_set_enabled(dte_session *session, const char *op, int enabled);
+/* hold queued changes back from render passes, until a matching
+   dte_session_hold(session, 0): changes queued in between take effect
+   together, in one pass, as one edit. a pass that starts meanwhile
+   renders the edit as it was. holds nest. any thread */
+void dte_session_hold(dte_session *session, int hold);
 int dte_session_get_enabled(dte_session *session, const char *op, int *enabled);
 
 /* every module in pipeline order, as a JSON array of
@@ -157,6 +162,9 @@ enum
    table is the default spectral table's id. it parses every profile,
    tens of ms: call it from a worker. release with dte_free() */
 char *dte_spektrafilm_pack_json(uint32_t pack_hash, uint32_t lut_hash, uint32_t upsampling_hash);
+/* the hash spektrafilm's film_hash and paper_hash name a stock by: its
+   profile's file name ("kodak_doublex") hashed, so no pack is needed */
+uint32_t dte_spektrafilm_stock_hash(const char *stock);
 /* start downloading the pack the edit asks for, from darktable's data
    repository on GitHub, in the background. 0 if it started */
 int dte_spektrafilm_download(uint32_t pack_hash, uint32_t lut_hash, uint32_t upsampling_hash);

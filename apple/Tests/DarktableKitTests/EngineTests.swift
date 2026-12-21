@@ -86,6 +86,23 @@ struct EngineTests {
     #expect(session.get(op: "exposure", field: "exposure") == 18)
   }
 
+  @Test func aBatchOfChangesRendersWhole() throws {
+    let session = try #require(Fixture.engine.open(path: Fixture.raw))
+    session.setViewport(width: 400, height: 300)
+    let start = try #require(session.get(op: "exposure", field: "exposure"))
+    let base = try #require(session.render())
+    try session.batch {
+      session.set(op: "exposure", field: "exposure", value: start + 1)
+      // a pass that starts inside the batch renders without any of it
+      let mid = try #require(session.render())
+      #expect(mid.generation == base.generation)
+      #expect(abs(meanLevel(mid) - meanLevel(base)) < 1e-4)
+    }
+    let after = try #require(session.render())
+    #expect(after.generation == session.generation)
+    #expect(meanLevel(after) > meanLevel(base) * 1.1)
+  }
+
   @Test func raisingExposureBrightensTheRender() throws {
     let session = try #require(Fixture.engine.open(path: Fixture.raw))
     session.setViewport(width: 800, height: 600)
