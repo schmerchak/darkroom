@@ -51,7 +51,12 @@ final class EditorModel {
   var title = "No image"
   var renderTime: Duration?
   var latency: Duration?
-  var error: String?
+  /// the last thing that went wrong, until something succeeds
+  private(set) var error: (title: String, message: String)?
+  /// the error is being shown; dismissing it keeps `error`
+  var showingError = false
+  /// an image is open in the engine
+  private(set) var imageOpen = false
   /// the open panel is showing
   var importing = false
   /// darktable starting in the background, or an image being opened
@@ -98,7 +103,10 @@ final class EditorModel {
         configDirectory: Paths.support.path,
         library: Paths.support.appending(path: "library.db").path)
       startup.engine = .now - launched
-      if engine == nil { error = "darktable failed to start" }
+      if engine == nil {
+        fail("darktable could not start.",
+             "Check that darktable is built in \(Paths.repo.appending(path: "build").path).")
+      }
       if busy == "Starting darktable…" { busy = nil }
       if let engine {
         Task {
@@ -139,10 +147,12 @@ final class EditorModel {
     let session = await engine.openAsync(path: url.path)
     busy = nil
     guard let session else {
-      error = "could not open \(url.lastPathComponent)"
+      fail("The file “\(url.lastPathComponent)” could not be opened.",
+           "darktable could not read this file as an image.")
       return
     }
     error = nil
+    imageOpen = true
     title = url.lastPathComponent
     loop?.stop()
     self.session = session
@@ -168,6 +178,11 @@ final class EditorModel {
       }
     }
     loop?.kick()
+  }
+
+  private func fail(_ title: String, _ message: String) {
+    error = (title, message)
+    showingError = true
   }
 
   func set(_ module: ModuleState, _ field: FieldState, value: Double) {
@@ -274,6 +289,18 @@ struct ContentView: View {
           ProgressView(busy)
             .padding(20)
             .background(OverlayBackground(), in: .rect(cornerRadius: 12))
+        } else if !model.imageOpen {
+          ContentUnavailableView {
+            Label("No Image", systemImage: "photo")
+          } description: {
+            Text("Open a raw file, or drag one here.")
+          } actions: {
+            Button("Open…") { model.importing = true }
+          }
+          // on a panel: secondary text on the mid-gray canvas was faint
+          .fixedSize()
+          .padding(24)
+          .background(OverlayBackground(), in: .rect(cornerRadius: 12))
         }
       }
       .inspector(isPresented: $showInspector) {
@@ -286,6 +313,11 @@ struct ContentView: View {
           .help("Open an image")
         Button("Inspector", systemImage: "sidebar.trailing") { showInspector.toggle() }
           .help(showInspector ? "Hide the inspector" : "Show the inspector")
+      }
+      .alert(model.error?.title ?? "", isPresented: $model.showingError) {
+        Button("OK") {}
+      } message: {
+        Text(model.error?.message ?? "")
       }
       .fileImporter(isPresented: $model.importing, allowedContentTypes: [.image, .rawImage]) { result in
         if case .success(let url) = result { model.open(url) }
@@ -316,8 +348,12 @@ struct StatsView: View {
   let model: EditorModel
 
   var body: some View {
+    // nothing at all until there is a number: an empty panel showed as a dot
+    if model.renderTime != nil || model.latency != nil { panel }
+  }
+
+  private var panel: some View {
     VStack(alignment: .leading, spacing: 2) {
-      if let error = model.error { Text(error).foregroundStyle(.red) }
       if let t = model.renderTime {
         Text("render \(ms(t)) on \(model.gpu == true ? "GPU" : model.gpu == nil ? "CPU (GPU starting)" : "CPU")")
       }
@@ -329,15 +365,7 @@ struct StatsView: View {
     .padding()
   }
 
-  private /// an opaque neutral gray for panels over the image: a material would blur
-/// the photo's colors into them, right where they are being judged
-struct OverlayBackground: ShapeStyle {
-  func resolve(in environment: EnvironmentValues) -> Color {
-    Color(.sRGBLinear, white: 0.05)
-  }
-}
-
-func ms(_ d: Duration) -> String { Darkroom.ms(d) }
+  private func ms(_ d: Duration) -> String { Darkroom.ms(d) }
 }
 
 /// an opaque neutral gray for panels over the image: a material would blur
