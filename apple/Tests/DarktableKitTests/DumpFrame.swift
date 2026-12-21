@@ -4,7 +4,7 @@ import Testing
 
 /// writes a frame as raw floats when DTENGINE_DUMP names a file, so renders
 /// from two runs (such as OpenCL on and off) can be compared
-@Test(.enabled(if: ProcessInfo.processInfo.environment["DTENGINE_DUMP"] != nil))
+@MainActor @Test(.enabled(if: ProcessInfo.processInfo.environment["DTENGINE_DUMP"] != nil))
 func dumpFrame() throws {
   let session = try #require(Fixture.engine.open(path: Fixture.raw))
   session.setViewport(width: 800, height: 600)

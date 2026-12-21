@@ -22,13 +22,18 @@ enum Fixture {
     return copy.path
   }()
 
-  static let engine: Engine = {
+  // dt_init must run on the main thread; the tests then render on the
+  // GPU as the app does
+  @MainActor static let engine: Engine = {
     let config = scratch.appending(path: "config")
     try! FileManager.default.createDirectory(at: config, withIntermediateDirectories: true)
-    return try! Engine(root: repo.appending(path: "build").path,
-                       configDirectory: config.path,
-                       library: ":memory:")
+    let engine = try! Engine(root: repo.appending(path: "build").path,
+                             configDirectory: config.path,
+                             library: ":memory:")
+    openCL = engine.startOpenCL()
+    return engine
   }()
+  nonisolated(unsafe) static var openCL = false
 }
 
 /// mean of the RGB channels, a rough brightness
@@ -41,7 +46,7 @@ func meanLevel(_ frame: Frame) -> Double {
   return sum / Double(px.count / 4 * 3)
 }
 
-@Suite(.serialized)
+@Suite(.serialized) @MainActor
 struct EngineTests {
   @Test func opensAndRendersIntoViewport() throws {
     let session = try #require(Fixture.engine.open(path: Fixture.raw))
@@ -102,5 +107,44 @@ struct EngineTests {
     let median = edits.sorted()[edits.count / 2]
     print("[timing] first render \(first), median exposure edit \(median), all \(edits)")
     #expect(median < first)
+  }
+}
+
+@Suite(.serialized) @MainActor
+struct AsyncEngineTests {
+  @Test func openCLStartsUnlessDisabled() {
+    _ = Fixture.engine
+    let disabled = ProcessInfo.processInfo.environment["DTENGINE_OPENCL"] == "0"
+    #expect(Fixture.openCL == !disabled)
+  }
+
+  @Test func startingOpenCLAgainConcurrentlyIsSafe() async {
+    let engine = Fixture.engine
+    // a second start must neither reinitialize OpenCL nor race the first:
+    // two at once once corrupted Apple's OpenCL compiler. reinitializing
+    // takes 60-150 ms, returning the first start's result next to nothing
+    let took = await ContinuousClock().measure {
+      async let a = engine.startOpenCLAsync()
+      async let b = engine.startOpenCLAsync()
+      let (ra, rb) = await (a, b)
+      #expect(ra == Fixture.openCL && rb == Fixture.openCL)
+    }
+    #expect(took < .milliseconds(30))
+  }
+
+  @Test func startAndOpenAsync() async throws {
+    _ = Fixture.engine
+    // dte_init is idempotent, so this returns the running engine
+    let engine = try await Engine.start(root: Fixture.repo.appending(path: "build").path,
+                                        configDirectory: Fixture.scratch.appending(path: "config").path,
+                                        library: ":memory:")
+    #expect(await engine.startOpenCLAsync() == Fixture.openCL)
+    let session = try #require(await engine.openAsync(path: Fixture.raw))
+    session.setViewport(width: 400, height: 300)
+    #expect(session.render() != nil)
+  }
+
+  @Test func openAsyncOfMissingFileIsNil() async {
+    #expect(await Fixture.engine.openAsync(path: "/nonexistent.cr2") == nil)
   }
 }

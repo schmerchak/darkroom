@@ -29,11 +29,6 @@ enum Paths {
   }()
 }
 
-@MainActor
-let engine: Engine? = try? Engine(root: Paths.repo.appending(path: "build").path,
-                                  configDirectory: Paths.support.path,
-                                  library: Paths.support.appending(path: "library.db").path)
-
 @MainActor @Observable
 final class EditorModel {
   var exposure: Float = 0
@@ -42,6 +37,61 @@ final class EditorModel {
   var renderTime: Duration?
   var latency: Duration?
   var error: String?
+  /// darktable starting in the background, or an image being opened
+  private(set) var busy: String? = "Starting darktable…"
+
+  private var engine: Task<Engine?, Never>?
+  // startup: when the model was made, and how the main thread kept up
+  private let launched = ContinuousClock.now
+  private(set) var startup: (engine: Duration?, openCL: Duration?, firstFrame: Duration?, worstStall: Duration) =
+    (nil, nil, nil, .zero)
+  /// nil while OpenCL starts; renders use the CPU until then
+  private(set) var gpu: Bool?
+
+  // no side effects in init: SwiftUI evaluates a @State initial value each
+  // time it re-creates the view and keeps only the first, so work started
+  // here ran twice (two OpenCL starts at once corrupted Apple's compiler)
+  init() {}
+
+  private var started = false
+
+  /// start darktable, once. call from the window's .task
+  func start() async {
+    guard !started else { return }
+    started = true
+    let launched = launched
+    // a heartbeat at display rate until the first frame, to catch the main
+    // thread stalling while darktable starts and the image opens. it starts
+    // first, and the window gets a frame drawn, before dt_init blocks
+    Task {
+      var last = ContinuousClock.now
+      while startup.firstFrame == nil && error == nil {
+        try? await Task.sleep(for: .microseconds(8333))
+        let now = ContinuousClock.now
+        startup.worstStall = max(startup.worstStall, now - last)
+        last = now
+      }
+    }
+    try? await Task.sleep(for: .milliseconds(50))
+    engine = Task {
+      // dt_init runs here, on the main thread: it changes process-wide
+      // locale and environment state. OpenCL, the slow part, starts after
+      let engine = try? await Engine.start(
+        root: Paths.repo.appending(path: "build").path,
+        configDirectory: Paths.support.path,
+        library: Paths.support.appending(path: "library.db").path)
+      startup.engine = .now - launched
+      if engine == nil { error = "darktable failed to start" }
+      if busy == "Starting darktable…" { busy = nil }
+      if let engine {
+        Task {
+          gpu = await engine.startOpenCLAsync()
+          startup.openCL = .now - launched
+        }
+      }
+      return engine
+    }
+  }
 
   private var loadingValues = false
   private(set) var framesPresented = 0
@@ -64,8 +114,15 @@ final class EditorModel {
   }
 
   func open(_ url: URL) {
-    guard let engine else { error = "darktable failed to start"; return }
-    guard let session = engine.open(path: url.path) else {
+    Task { await openAsync(url) }
+  }
+
+  private func openAsync(_ url: URL) async {
+    guard let engine = await engine?.value else { return }
+    busy = "Opening \(url.lastPathComponent)…"
+    let session = await engine.openAsync(path: url.path)
+    busy = nil
+    guard let session else {
       error = "could not open \(url.lastPathComponent)"
       return
     }
@@ -110,7 +167,8 @@ final class EditorModel {
   /// sweep exposure from the main thread at 120 Hz, as a fast drag would,
   /// and report latency, image updates and main thread stalls
   func benchmark(seconds: Double = 4) async -> String {
-    while !hasImage { try? await Task.sleep(for: .milliseconds(50)) }
+    // steady state: an image on screen and OpenCL started
+    while !hasImage || gpu == nil { try? await Task.sleep(for: .milliseconds(50)) }
     try? await Task.sleep(for: .milliseconds(500))
     latencies = []
     passTimes = []
@@ -140,12 +198,14 @@ final class EditorModel {
       image updates on screen: \(framesPresented) (\(String(format: "%.1f", Double(framesPresented) / seconds)) per second)
       edit->screen latency p50 \(pct(0.5)) p90 \(pct(0.9)) max \(pct(0.999))
       worst main-thread tick \(ms(worstTick)) (8.3 ms is on time), \(lateTicks) of \(ticks) ticks over 12.5 ms
+      startup: engine \(startup.engine.map(ms) ?? "-"), OpenCL \(startup.openCL.map(ms) ?? "-"), first frame \(startup.firstFrame.map(ms) ?? "-"), worst main-thread stall \(ms(startup.worstStall))
       per pass mean: render \(mean(passTimes.map(\.render))) upload \(mean(passTimes.map(\.upload))) main-thread hop \(mean(passTimes.map(\.hop)))
       viewport \(view.map { "\(Int($0.bounds.width))x\(Int($0.bounds.height)) pt" } ?? "-")
       """
   }
 
   private func presented(_ generation: UInt64) {
+    if startup.firstFrame == nil, hasImage { startup.firstFrame = .now - launched }
     guard let last = edits.last(where: { $0.generation <= generation }) else { return }
     latency = .now - last.at
     latencies.append(.now - last.at)
@@ -161,6 +221,13 @@ struct ContentView: View {
   var body: some View {
     ImageView(model: model)
       .overlay(alignment: .topLeading) { stats }
+      .overlay {
+        if let busy = model.busy {
+          ProgressView(busy)
+            .padding(20)
+            .background(.regularMaterial, in: .rect(cornerRadius: 12))
+        }
+      }
       .inspector(isPresented: .constant(true)) {
         Form {
           Section("Exposure") {
@@ -187,17 +254,16 @@ struct ContentView: View {
         model.open(url)
         return true
       }
-      .onAppear {
+      .task {
+        await model.start()
         // run.sh passes an image to open this way: a path given to `open`
         // as a document stops SwiftUI from opening its window
         if let path = ProcessInfo.processInfo.environment["DARKROOM_OPEN"] {
           model.open(URL(filePath: path))
         }
         if let out = ProcessInfo.processInfo.environment["DARKROOM_BENCH"] {
-          Task {
-            let report = await model.benchmark()
-            try? report.write(toFile: out, atomically: true, encoding: .utf8)
-          }
+          let report = await model.benchmark()
+          try? report.write(toFile: out, atomically: true, encoding: .utf8)
         }
       }
   }
@@ -205,7 +271,9 @@ struct ContentView: View {
   private var stats: some View {
     VStack(alignment: .leading, spacing: 2) {
       if let error = model.error { Text(error).foregroundStyle(.red) }
-      if let t = model.renderTime { Text("render \(ms(t))") }
+      if let t = model.renderTime {
+        Text("render \(ms(t)) on \(model.gpu == true ? "GPU" : model.gpu == nil ? "CPU (GPU starting)" : "CPU")")
+      }
       if let l = model.latency { Text("edit→screen \(ms(l))") }
     }
     .font(.caption.monospacedDigit())

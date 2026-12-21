@@ -5,6 +5,7 @@
 #include "common/film.h"
 #include "common/image.h"
 #include "common/introspection.h"
+#include "common/opencl.h"
 #include "develop/develop.h"
 #include "develop/frame.h"
 #include "develop/imageop.h"
@@ -49,20 +50,20 @@ int dte_init(const char *root, const char *configdir, const char *library)
 
   gchar *datadir = g_build_filename(root, "share", "darktable", NULL);
   gchar *moduledir = g_build_filename(root, "lib", "darktable", NULL);
+  // its own caches (thumbnails, compiled OpenCL kernels), not those of a
+  // darktable installed on the same machine
+  gchar *cachedir = g_build_filename(configdir, "cache", NULL);
 
-  // darktable leaves OpenCL off by default on macOS (data/CMakeLists.txt)
-  // as not stable enough there. this frontend targets one Apple Silicon
-  // machine where it renders correctly, so it is on unless
-  // DTENGINE_OPENCL=0
-  const char *cl = g_strcmp0(g_getenv("DTENGINE_OPENCL"), "0") ? "opencl=true" : "opencl=false";
   // DTENGINE_DEBUG takes darktable's -d values, such as "perf" or "pipe"
   const char *debug = g_getenv("DTENGINE_DEBUG");
   char *argv[] = { "dtengine",
                    "--datadir", datadir,
                    "--moduledir", moduledir,
                    "--configdir", (char *)configdir,
+                   "--cachedir", cachedir,
                    "--library", (char *)library,
-                   "--conf", (char *)cl,
+                   // OpenCL starts later, in dte_start_opencl()
+                   "--disable-opencl",
                    debug ? "-d" : NULL, (char *)debug,
                    NULL };
   int argc = debug ? G_N_ELEMENTS(argv) - 1 : G_N_ELEMENTS(argv) - 3;
@@ -70,6 +71,7 @@ int dte_init(const char *root, const char *configdir, const char *library)
   const int failed = dt_init(argc, argv, FALSE, TRUE, NULL);
   g_free(datadir);
   g_free(moduledir);
+  g_free(cachedir);
   if(failed) return 1;
 
   // frames are composited by Core Animation in extended linear sRGB, so
@@ -87,6 +89,37 @@ int dte_init(const char *root, const char *configdir, const char *library)
 
   _initialized = TRUE;
   return 0;
+}
+
+#ifdef HAVE_OPENCL
+static gpointer _start_opencl(gpointer data)
+{
+  // darktable leaves OpenCL off by default on macOS (data/CMakeLists.txt)
+  // as not stable enough there. this frontend targets one Apple Silicon
+  // machine where it renders correctly, so it is on unless
+  // DTENGINE_OPENCL=0
+  if(!g_strcmp0(g_getenv("DTENGINE_OPENCL"), "0")) return GINT_TO_POINTER(1);
+  dt_conf_set_bool("opencl", TRUE);
+  // as darktable's GUI does it in a background job at startup
+  // (_detect_opencl_job_run in common/darktable.c): pipes render on the
+  // CPU until this is done
+  dt_opencl_init(darktable.opencl, DT_OPENCL_OPTION_NONE, FALSE);
+  return GINT_TO_POINTER(dt_opencl_is_enabled() ? 2 : 1);
+}
+#endif
+
+int dte_start_opencl(void)
+{
+#ifdef HAVE_OPENCL
+  if(!_initialized) return 0;
+  // once: dt_opencl_init() reinitializes everything, and two at a time
+  // corrupt Apple's OpenCL compiler. a later or concurrent caller waits
+  // for the first and gets its result
+  static GOnce once = G_ONCE_INIT;
+  return GPOINTER_TO_INT(g_once(&once, _start_opencl, NULL)) == 2;
+#else
+  return 0;
+#endif
 }
 
 void dte_shutdown(void)

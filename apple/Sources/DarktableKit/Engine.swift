@@ -6,6 +6,9 @@ public struct EngineError: Error, CustomStringConvertible {
 
 /// darktable's core, started without a GUI. one per process
 public final class Engine: Sendable {
+  /// on the main thread: darktable's startup changes process-wide state
+  /// (setlocale, the environment) that is unsafe with other threads running
+  @MainActor
   public init(root: String, configDirectory: String, library: String) throws {
     guard dte_init(root, configDirectory, library) == 0 else {
       throw EngineError(description: "darktable failed to start (root \(root))")
@@ -72,4 +75,25 @@ public final class Frame: @unchecked Sendable {
   }
 
   deinit { dte_frame_release(handle) }
+}
+
+extension Engine {
+  @MainActor
+  public static func start(root: String, configDirectory: String, library: String) async throws -> Engine {
+    try Engine(root: root, configDirectory: configDirectory, library: library)
+  }
+
+  /// start OpenCL, blocking: seconds, longer on a first launch while its
+  /// kernels compile. renders use the CPU until it returns. true if in use
+  public func startOpenCL() -> Bool { dte_start_opencl() != 0 }
+
+  /// startOpenCL() on a background thread
+  public func startOpenCLAsync() async -> Bool {
+    await Task.detached(priority: .userInitiated) { self.startOpenCL() }.value
+  }
+
+  /// open on a background thread: importing and loading a raw takes a while
+  public func openAsync(path: String) async -> EditSession? {
+    await Task.detached(priority: .userInitiated) { self.open(path: path) }.value
+  }
 }

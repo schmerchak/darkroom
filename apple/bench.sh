@@ -1,0 +1,53 @@
+#!/bin/sh
+# run the app's exposure-sweep benchmark on an image and print the report.
+# the app is launched through run.sh; if it dies before reporting, the
+# crashing thread of its newest crash report is printed and this fails, so
+# a crash cannot pass for a slow start. timeout in seconds via TIMEOUT
+set -e
+cd "$(dirname "$0")"
+[ -f "$1" ] || { echo "usage: $0 <image>" >&2; exit 64; }
+timeout=${TIMEOUT:-240}
+report=$(mktemp -t darkroom-bench)
+rm -f "$report"
+reports="$HOME/Library/Logs/DiagnosticReports"
+before=$(ls -t "$reports" | grep '^Darkroom' | head -1)
+
+DARKROOM_BENCH="$report" ./run.sh "$1" >/dev/null
+# the app may take a moment to appear after open returns
+for i in $(seq 1 50); do pgrep -x Darkroom >/dev/null && break; sleep 0.1; done
+
+elapsed=0
+while [ ! -s "$report" ]; do
+  if ! pgrep -x Darkroom >/dev/null; then
+    sleep 2 # the crash report is written after the process is gone
+    latest=$(ls -t "$reports" | grep '^Darkroom' | head -1)
+    echo "FAILED: the app exited after ${elapsed}s without a report" >&2
+    if [ -n "$latest" ] && [ "$latest" != "$before" ]; then
+      echo "crash report: $reports/$latest" >&2
+      python3 -I - "$reports/$latest" >&2 <<'PY'
+import json, sys
+text = open(sys.argv[1]).read()
+body = json.loads(text[text.index('\n') + 1:])
+exc = body.get('exception', {})
+print(exc.get('type'), exc.get('subtype', ''), body.get('asi', ''))
+images = body['usedImages']
+for thread in body['threads']:
+    if thread.get('triggered'):
+        for f in thread['frames'][:15]:
+            print('  ', images[f['imageIndex']].get('name', '?'), f.get('symbol', '?'),
+                  f.get('sourceFile', ''), f.get('sourceLine', ''))
+PY
+    fi
+    exit 1
+  fi
+  if [ "$elapsed" -ge "$timeout" ]; then
+    echo "FAILED: no report after ${timeout}s, the app is still running" >&2
+    pkill -x Darkroom || true
+    exit 2
+  fi
+  sleep 1
+  elapsed=$((elapsed + 1))
+done
+cat "$report"
+rm -f "$report"
+pkill -x Darkroom || true

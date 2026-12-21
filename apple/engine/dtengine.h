@@ -18,8 +18,17 @@ typedef struct dte_frame dte_frame;
 /* start darktable without a GUI. root is a directory holding
    share/darktable and lib/darktable (a build tree or an app bundle's
    Resources). configdir holds darktablerc and the caches; library is a
-   path to library.db, or ":memory:". 0 on success. call once per process */
+   path to library.db, or ":memory:". 0 on success. a second call does
+   nothing */
 int dte_init(const char *root, const char *configdir, const char *library);
+/* dte_init() changes process-wide state (setlocale, the environment),
+   which is unsafe while other threads run: call it on the main thread.
+   it starts without OpenCL, which is slow to start (it compiles its
+   kernels on the first launch); start it with this, from a worker. until
+   it returns, pipes render on the CPU. it starts OpenCL once; a later or
+   concurrent call waits for that and returns its result. non-zero if
+   OpenCL is in use */
+int dte_start_opencl(void);
 void dte_shutdown(void);
 
 /* import and open one image for editing, its history replayed. NULL on
