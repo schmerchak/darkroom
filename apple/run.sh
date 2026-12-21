@@ -21,7 +21,9 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 codesign --force --sign - "$app" >/dev/null 2>&1
-pkill -x Darkroom && while pgrep -x Darkroom >/dev/null; do sleep 0.1; done || true
+# by path: other apps are named Darkroom too
+exe="$PWD/$app/Contents/MacOS/Darkroom"
+pkill -f "^$exe" && while pgrep -f "^$exe" >/dev/null; do sleep 0.1; done || true
 if [ -n "$1" ]; then
   open -a "$PWD/$app" --env DARKROOM_OPEN="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")" \
     ${DARKROOM_BENCH:+--env DARKROOM_BENCH="$DARKROOM_BENCH"} \

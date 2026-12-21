@@ -10,17 +10,26 @@ timeout=${TIMEOUT:-240}
 report=$(mktemp -t darkroom-bench)
 rm -f "$report"
 reports="$HOME/Library/Logs/DiagnosticReports"
-before=$(ls -t "$reports" | grep '^Darkroom' | head -1)
+# this build's process and crash reports, by path: other apps are named
+# Darkroom too
+exe="$PWD/.build/Darkroom.app/Contents/MacOS/Darkroom"
+running() { pgrep -f "^$exe" >/dev/null; }
+latest_crash() {
+  for f in $(ls -t "$reports" | grep '^Darkroom'); do
+    grep -q "$exe" "$reports/$f" && { echo "$f"; return; }
+  done
+}
+before=$(latest_crash)
 
 DARKROOM_BENCH="$report" ./run.sh "$1" >/dev/null
 # the app may take a moment to appear after open returns
-for i in $(seq 1 50); do pgrep -x Darkroom >/dev/null && break; sleep 0.1; done
+for i in $(seq 1 50); do running && break; sleep 0.1; done
 
 elapsed=0
 while [ ! -s "$report" ]; do
-  if ! pgrep -x Darkroom >/dev/null; then
+  if ! running; then
     sleep 2 # the crash report is written after the process is gone
-    latest=$(ls -t "$reports" | grep '^Darkroom' | head -1)
+    latest=$(latest_crash)
     echo "FAILED: the app exited after ${elapsed}s without a report" >&2
     if [ -n "$latest" ] && [ "$latest" != "$before" ]; then
       echo "crash report: $reports/$latest" >&2
@@ -42,7 +51,7 @@ PY
   fi
   if [ "$elapsed" -ge "$timeout" ]; then
     echo "FAILED: no report after ${timeout}s, the app is still running" >&2
-    pkill -x Darkroom || true
+    pkill -f "^$exe" || true
     exit 2
   fi
   sleep 1
@@ -50,4 +59,4 @@ PY
 done
 cat "$report"
 rm -f "$report"
-pkill -x Darkroom || true
+pkill -f "^$exe" || true
