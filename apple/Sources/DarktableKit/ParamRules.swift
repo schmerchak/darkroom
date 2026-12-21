@@ -56,14 +56,19 @@ public enum ParamRules {
   }
 
   static let rules: [String: Rule] = [
-    // exposure.c gui_changed: a stack shows the manual or the deflicker page
-    "exposure": Rule(visible: { field, c in
-      switch field {
-      case "exposure", "compensate_exposure_bias", "compensate_hilite_pres": c.is("mode", 0)
-      case "deflicker_percentile", "deflicker_target_level": c.is("mode", 1)
-      default: true
-      }
-    }),
+    // exposure.c gui_changed: a stack shows the manual or the deflicker page.
+    // gui_update: highlight preservation for cameras that used it
+    "exposure": Rule(
+      visible: { field, c in
+        switch field {
+        case "exposure", "compensate_exposure_bias": c.is("mode", 0)
+        case "compensate_hilite_pres": c.is("mode", 0) && c.image.contains(.highlightPreservation)
+        case "deflicker_percentile", "deflicker_target_level": c.is("mode", 1)
+        default: true
+        }
+      },
+      // gui_update: deflicker measures a raw's integer histogram
+      enabled: { field, c in field != "mode" || c.image.contains(.integerRaw) }),
 
     // highlights.c gui_changed
     "highlights": Rule(
@@ -89,6 +94,10 @@ public enum ParamRules {
         default: return true
         }
       }),
+
+    // rawprepare.c gui_update: the flat field from DNG gain maps it can
+    // apply. the black levels are an array, without a control here
+    "rawprepare": Rule(visible: { field, c in field != "flat_field" || c.image.contains(.dngGainMap) }),
 
     // demosaic.c gui_changed and gui_init, which splits one method menu
     // into one per sensor type
@@ -252,6 +261,8 @@ public enum ParamRules {
         case "shadows", "bias": return newVST && !auto
         case "use_new_vst": return !newVST
         case "fix_anscombe_and_nlmeans_norm": return !c.on("fix_anscombe_and_nlmeans_norm")
+        // gui_update: whole EV steps of highlight preservation only
+        case "compensate_hilite_pres": return c.image.contains(.wholeEVHighlightPreservation)
         default: return true
         }
       },
@@ -265,14 +276,19 @@ public enum ParamRules {
       let method = Int(c["method"])
       let lensfun = method == 1, metadata = method == 0
       let mono = c.image.contains(.monochrome)
+      let dng = c.image.contains(.dngLensCorrection)
       switch field {
       case "modify_flags": return method != 2
       case "target_geom", "scale", "inverse": return lensfun
       case "tca_override": return lensfun && !mono
       case "tca_r", "tca_b": return lensfun && !mono && c.on("tca_override")
-      case "cor_dist_ft", "cor_vig_ft", "scale_md": return metadata
+      // a DNG offers the fine-tuning of the corrections it has, and none
+      // for chromatic aberration, which its warp includes
+      case "cor_dist_ft": return metadata && (!dng || c.image.contains(.dngWarp))
+      case "cor_vig_ft": return metadata && (!dng || c.image.contains(.dngVignette))
+      case "scale_md": return metadata
       // newer than the first embedded-metadata algorithm only
-      case "cor_ca_r_ft", "cor_ca_b_ft": return metadata && c["md_version"] >= 1
+      case "cor_ca_r_ft", "cor_ca_b_ft": return metadata && !dng && c["md_version"] >= 1
       case "crop", "focal", "aperture", "distance", "scale_md_v1", "has_been_set": return false
       default: return true
       }

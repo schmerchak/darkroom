@@ -233,4 +233,19 @@ public struct ImageTraits: OptionSet, Sendable, Hashable {
   public static let bayer4 = ImageTraits(rawValue: UInt32(DTE_IMAGE_BAYER4))
   public static let monochrome = ImageTraits(rawValue: UInt32(DTE_IMAGE_MONOCHROME))
   public static let sraw = ImageTraits(rawValue: UInt32(DTE_IMAGE_SRAW))
+  /// a single-channel 16-bit integer raw, which exposure can measure
+  public static let integerRaw = ImageTraits(rawValue: UInt32(DTE_IMAGE_INTEGER_RAW))
+  /// the camera held exposure back to protect highlights
+  public static let highlightPreservation = ImageTraits(rawValue: UInt32(DTE_IMAGE_HIGHLIGHT_PRESERVATION))
+  /// by one whole EV or more
+  public static let wholeEVHighlightPreservation =
+    ImageTraits(rawValue: UInt32(DTE_IMAGE_WHOLE_EV_HIGHLIGHT_PRESERVATION))
+  /// DNG gain maps rawprepare can apply as a flat field
+  public static let dngGainMap = ImageTraits(rawValue: UInt32(DTE_IMAGE_DNG_GAIN_MAP))
+  /// lens corrections embedded as DNG opcodes
+  public static let dngLensCorrection = ImageTraits(rawValue: UInt32(DTE_IMAGE_DNG_LENS_CORRECTION))
+  /// of which a distortion correction
+  public static let dngWarp = ImageTraits(rawValue: UInt32(DTE_IMAGE_DNG_WARP))
+  /// and a vignetting correction
+  public static let dngVignette = ImageTraits(rawValue: UInt32(DTE_IMAGE_DNG_VIGNETTE))
 }

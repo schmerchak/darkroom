@@ -1,6 +1,7 @@
 #include "dtengine.h"
 
 #include "common/colorspaces.h"
+#include "common/dng_opcode.h"
 #include "common/darktable.h"
 #include "common/film.h"
 #include "common/image.h"
@@ -677,6 +678,27 @@ char *dte_session_modules_json(dte_session *s)
   return json;
 }
 
+// rawprepare.c _gain_map_covers_image() and _check_gain_maps(), which
+// are static: one map for every photosite, or four, one per Bayer filter
+static gboolean _gain_map_covers_image(const dt_dng_gain_map_t *g, const dt_image_t *img,
+                                       const uint32_t pitch)
+{
+  return g && g->plane == 0 && g->planes == 1 && g->map_planes == 1
+    && g->row_pitch == pitch && g->col_pitch == pitch
+    && g->map_points_v >= 2 && g->map_points_h >= 2
+    && g->top < pitch && g->left < pitch
+    && g->bottom == img->height && g->right == img->width;
+}
+
+static gboolean _has_usable_gain_maps(const dt_image_t *img)
+{
+  const guint n = g_list_length(img->dng_gain_maps);
+  if(n != 1 && n != 4) return FALSE;
+  for(GList *l = img->dng_gain_maps; l; l = g_list_next(l))
+    if(!_gain_map_covers_image(l->data, img, n == 1 ? 1 : 2)) return FALSE;
+  return TRUE;
+}
+
 unsigned dte_session_image_traits(dte_session *s)
 {
   if(!s) return 0;
@@ -689,6 +711,24 @@ unsigned dte_session_image_traits(dte_session *s)
   else if(filters && !dt_image_is_mono_sraw(img)) traits |= DTE_IMAGE_BAYER;
   if(dt_image_is_monochrome(img)) traits |= DTE_IMAGE_MONOCHROME;
   if(img->flags & DT_IMAGE_S_RAW) traits |= DTE_IMAGE_SRAW;
+  // exposure.c gui_update
+  if(dt_image_is_raw(img) && img->buf_dsc.channels == 1 && img->buf_dsc.datatype == TYPE_UINT16)
+    traits |= DTE_IMAGE_INTEGER_RAW;
+  // exposure.c _get_highlight_bias() and denoiseprofile.c
+  // _get_iso_highlight_preservation_shift()
+  const float preserved = img->exif_highlight_preservation;
+  if(preserved > 0.0f && preserved != DT_EXIF_TAG_UNINITIALIZED)
+    traits |= DTE_IMAGE_HIGHLIGHT_PRESERVATION;
+  if(floorf(preserved) >= 1.0f)
+    traits |= DTE_IMAGE_WHOLE_EV_HIGHLIGHT_PRESERVATION;
+  if(_has_usable_gain_maps(img)) traits |= DTE_IMAGE_DNG_GAIN_MAP;
+  // lens.cc gui_changed
+  if(img->exif_correction_type == CORRECTION_TYPE_DNG)
+  {
+    traits |= DTE_IMAGE_DNG_LENS_CORRECTION;
+    if(img->exif_correction_data.dng.has_warp) traits |= DTE_IMAGE_DNG_WARP;
+    if(img->exif_correction_data.dng.has_vignette) traits |= DTE_IMAGE_DNG_VIGNETTE;
+  }
   return traits;
 }
 

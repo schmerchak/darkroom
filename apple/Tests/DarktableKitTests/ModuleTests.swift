@@ -472,4 +472,44 @@ struct VisibilityTests {
     }
     #expect(!scan.contains("exposure_ev") && !scan.contains("development_min"))
   }
+
+  @Test func theFixturesTraitsComeFromItsMetadata() {
+    // a 16-bit Bayer raw with no DNG opcodes
+    #expect(session.image.contains(.integerRaw))
+    #expect(session.image.isDisjoint(with: [.dngGainMap, .dngLensCorrection, .dngWarp, .dngVignette]))
+  }
+
+  @Test func highlightPreservationSettingsNeedACameraThatUsedIt() throws {
+    let raw: ImageTraits = [.raw, .bayer, .integerRaw]
+    #expect(!(try shown("exposure", image: raw, ["mode": 0])).contains("compensate_hilite_pres"))
+    #expect(try shown("exposure", image: raw.union(.highlightPreservation), ["mode": 0]).contains("compensate_hilite_pres"))
+    // denoise compensates whole EV steps only
+    #expect(!(try shown("denoiseprofile", image: raw.union(.highlightPreservation))).contains("compensate_hilite_pres"))
+    #expect(try shown("denoiseprofile", image: raw.union([.highlightPreservation, .wholeEVHighlightPreservation]))
+            .contains("compensate_hilite_pres"))
+  }
+
+  @Test func exposureGraysAutomaticModeForImagesItCannotMeasure() throws {
+    #expect(try disabled("exposure", image: [.raw, .bayer, .integerRaw]).isEmpty)
+    #expect(try disabled("exposure", image: [.raw, .bayer]) == ["mode"])
+    #expect(try disabled("exposure", image: []) == ["mode"])
+  }
+
+  @Test func rawPrepareOffersFlatFieldWithUsableGainMaps() throws {
+    #expect(!(try shown("rawprepare", image: [.raw, .bayer])).contains("flat_field"))
+    #expect(try shown("rawprepare", image: [.raw, .bayer, .dngGainMap]).contains("flat_field"))
+  }
+
+  @Test func lensFineTuningFollowsTheDNGsCorrections() throws {
+    let md: [String: Double] = ["method": 0, "md_version": 1]
+    // other makers' metadata: everything
+    let maker = try shown("lens", image: [.raw, .bayer], md)
+    #expect(maker.contains("cor_dist_ft") && maker.contains("cor_vig_ft") && maker.contains("cor_ca_r_ft"))
+    // a DNG: no chromatic aberration fine-tuning, and only what it corrects
+    let warp = try shown("lens", image: [.raw, .bayer, .dngLensCorrection, .dngWarp], md)
+    #expect(warp.contains("cor_dist_ft") && !warp.contains("cor_vig_ft"))
+    #expect(!warp.contains("cor_ca_r_ft") && !warp.contains("cor_ca_b_ft"))
+    let vignette = try shown("lens", image: [.raw, .bayer, .dngLensCorrection, .dngVignette], md)
+    #expect(!vignette.contains("cor_dist_ft") && vignette.contains("cor_vig_ft"))
+  }
 }

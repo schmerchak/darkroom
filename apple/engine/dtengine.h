@@ -104,6 +104,19 @@ enum
   DTE_IMAGE_BAYER4 = 1 << 3,     // four colors, such as CYGM
   DTE_IMAGE_MONOCHROME = 1 << 4,
   DTE_IMAGE_SRAW = 1 << 5,       // a camera-demosaiced raw
+  /* a single-channel 16-bit integer raw, which exposure's automatic
+     (deflicker) mode can measure */
+  DTE_IMAGE_INTEGER_RAW = 1 << 6,
+  /* the camera held exposure back to protect highlights, by any amount,
+     and by one whole EV or more */
+  DTE_IMAGE_HIGHLIGHT_PRESERVATION = 1 << 7,
+  DTE_IMAGE_WHOLE_EV_HIGHLIGHT_PRESERVATION = 1 << 8,
+  /* DNG gain maps of a layout rawprepare can apply as a flat field */
+  DTE_IMAGE_DNG_GAIN_MAP = 1 << 9,
+  /* lens corrections embedded as DNG opcodes, and which of them it has */
+  DTE_IMAGE_DNG_LENS_CORRECTION = 1 << 10,
+  DTE_IMAGE_DNG_WARP = 1 << 11,
+  DTE_IMAGE_DNG_VIGNETTE = 1 << 12,
 };
 unsigned dte_session_image_traits(dte_session *session);
 
