@@ -94,6 +94,31 @@ struct EngineTests {
     #expect(meanLevel(brighter) > meanLevel(base) * 1.1)
   }
 
+  @Test func cachedEditMatchesAFreshRender() throws {
+    let edited = try #require(Fixture.engine.open(path: Fixture.raw))
+    edited.setViewport(width: 800, height: 600)
+    let start = try #require(edited.get(op: "exposure", field: "exposure"))
+    _ = edited.render()
+    // two edits: the first pass stores exposure's input in the cache, the
+    // second renders from it
+    edited.set(op: "exposure", field: "exposure", value: start + 0.3)
+    _ = edited.render()
+    edited.set(op: "exposure", field: "exposure", value: start + 0.6)
+    let cached = try #require(edited.render())
+
+    let fresh = try #require(Fixture.engine.open(path: Fixture.raw))
+    fresh.setViewport(width: 800, height: 600)
+    fresh.set(op: "exposure", field: "exposure", value: start + 0.6)
+    let direct = try #require(fresh.render())
+
+    #expect(cached.width == direct.width && cached.height == direct.height)
+    var worst: Float = 0
+    for i in 0..<min(cached.pixels.count, direct.pixels.count) {
+      worst = max(worst, abs(cached.pixels[i] - direct.pixels[i]))
+    }
+    #expect(worst < 1e-3, "largest difference \(worst)")
+  }
+
   @Test func editRenderIsFasterThanFirstRender() throws {
     let session = try #require(Fixture.engine.open(path: Fixture.raw))
     session.setViewport(width: 1600, height: 1200)
@@ -106,7 +131,12 @@ struct EngineTests {
     }
     let median = edits.sorted()[edits.count / 2]
     print("[timing] first render \(first), median exposure edit \(median), all \(edits)")
-    #expect(median < first)
+    // an edit reruns only the modules from exposure on, on the GPU too:
+    // there the pipe keeps the edited module's input in its host cache
+    // only when told it is the one being edited (important_input in
+    // src/develop/pixelpipe_hb.c). without that it reruns demosaic and
+    // costs about three quarters of a first render
+    #expect(median < first * 0.4)
   }
 }
 
