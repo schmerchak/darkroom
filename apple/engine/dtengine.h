@@ -36,7 +36,11 @@ void dte_shutdown(void);
 /* import and open one image for editing, its history replayed. NULL on
    failure */
 dte_session *dte_session_open(const char *path);
-/* write the edit back to the library and release the session */
+/* apply what is queued, then write the edit to the library and the
+   image's XMP sidecar, as darktable's darkroom saves. it waits for a
+   render pass in progress. 0 on success */
+int dte_session_save(dte_session *session);
+/* save, then release the session */
 void dte_session_close(dte_session *session);
 
 /* the size in points * scale the rendered image must fit into */

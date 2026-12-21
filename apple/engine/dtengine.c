@@ -49,6 +49,9 @@ struct dte_session
 
 static gboolean _initialized = FALSE;
 
+static GList *_take_pending(dte_session *s);
+static void _apply_pending(dte_session *s, GList *pending);
+
 int dte_init(const char *root, const char *configdir, const char *library)
 {
   if(_initialized) return 0;
@@ -202,11 +205,36 @@ static void _pending_free(gpointer data)
   g_free(p);
 }
 
+// apply what is queued, then write the history to the library and the
+// sidecar, as darktable's darkroom saves (develop.c, the autosave in
+// dt_dev_add_history_item). call with s->render_lock held
+static void _save(dte_session *s)
+{
+  g_mutex_lock(&s->lock);
+  GList *pending = _take_pending(s);
+  g_mutex_unlock(&s->lock);
+  _apply_pending(s, pending);
+
+  dt_pthread_mutex_lock(&s->dev.history_mutex);
+  dt_dev_write_history(&s->dev);
+  dt_pthread_mutex_unlock(&s->dev.history_mutex);
+  dt_image_synch_xmp(s->imgid);
+}
+
+int dte_session_save(dte_session *s)
+{
+  if(!s) return 1;
+  g_mutex_lock(&s->render_lock);
+  _save(s);
+  g_mutex_unlock(&s->render_lock);
+  return 0;
+}
+
 void dte_session_close(dte_session *s)
 {
   if(!s) return;
   g_mutex_lock(&s->render_lock);
-  dt_dev_write_history_ext(&s->dev, s->imgid);
+  _save(s);
   dt_dev_cleanup(&s->dev);
   g_mutex_unlock(&s->render_lock);
   g_list_free_full(s->pending, _pending_free);
@@ -724,25 +752,20 @@ uint64_t dte_session_generation(const dte_session *s)
   return g;
 }
 
-dte_frame *dte_session_render(dte_session *s)
+// the queued changes, oldest first; the queue is left empty. call with
+// s->lock held
+static GList *_take_pending(dte_session *s)
 {
-  if(!s) return NULL;
-  g_mutex_lock(&s->render_lock);
-  dt_develop_t *dev = &s->dev;
-
-  g_mutex_lock(&s->lock);
   GList *pending = s->pending;
   s->pending = NULL;
-  const uint64_t generation = s->generation;
-  const gboolean viewport_changed = s->viewport_changed;
-  s->viewport_changed = FALSE;
-  const int width = s->width, height = s->height;
-  g_mutex_unlock(&s->lock);
+  return pending;
+}
 
-  // changes are applied here, between passes: written into the history
-  // while a pass runs, they would make dt_dev_process_image_job() restart
-  // it, which a continuous slider drag would keep doing (develop.c, the
-  // restart at the end of the job)
+// write queued changes into the modules' params and the history, and free
+// them. call with s->render_lock held, so no pass runs meanwhile
+static void _apply_pending(dte_session *s, GList *pending)
+{
+  dt_develop_t *dev = &s->dev;
   dt_pthread_mutex_lock(&dev->history_mutex);
   for(GList *l = pending; l; l = g_list_next(l))
   {
@@ -773,6 +796,27 @@ dte_frame *dte_session_render(dte_session *s)
   }
   dt_pthread_mutex_unlock(&dev->history_mutex);
   g_list_free_full(pending, _pending_free);
+}
+
+dte_frame *dte_session_render(dte_session *s)
+{
+  if(!s) return NULL;
+  g_mutex_lock(&s->render_lock);
+  dt_develop_t *dev = &s->dev;
+
+  g_mutex_lock(&s->lock);
+  GList *pending = _take_pending(s);
+  const uint64_t generation = s->generation;
+  const gboolean viewport_changed = s->viewport_changed;
+  s->viewport_changed = FALSE;
+  const int width = s->width, height = s->height;
+  g_mutex_unlock(&s->lock);
+
+  // changes are applied here, between passes: written into the history
+  // while a pass runs, they would make dt_dev_process_image_job() restart
+  // it, which a continuous slider drag would keep doing (develop.c, the
+  // restart at the end of the job)
+  _apply_pending(s, pending);
 
   if(viewport_changed)
   {

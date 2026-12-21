@@ -38,6 +38,11 @@ public final class EditSession: @unchecked Sendable {
   init(_ handle: OpaquePointer) { self.handle = handle }
   deinit { dte_session_close(handle) }
 
+  /// write the edit, queued changes included, to the library and the
+  /// image's XMP sidecar. it waits for a render pass in progress
+  @discardableResult
+  public func save() -> Bool { dte_session_save(handle) == 0 }
+
   public func setViewport(width: Int, height: Int) {
     dte_session_set_viewport(handle, Int32(width), Int32(height))
   }
