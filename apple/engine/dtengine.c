@@ -43,6 +43,8 @@ struct dte_session
   uint64_t generation;
   int width, height;
   gboolean viewport_changed;
+  // the next pass starts over: new data was installed
+  gboolean reprocess;
 
   // serializes dte_session_render() itself
   GMutex render_lock;
@@ -62,6 +64,11 @@ int dte_init(const char *root, const char *configdir, const char *library)
   // its own caches (thumbnails, compiled OpenCL kernels), not those of a
   // darktable installed on the same machine
   gchar *cachedir = g_build_filename(configdir, "cache", NULL);
+  // and its own user data: spektrafilm's data packs live under
+  // g_get_user_data_dir() (common/spektra_fetch.c), which is
+  // ~/.local/share and shared with any darktable on the machine. glib
+  // reads this once, on first use, so it is set before dt_init
+  g_setenv("XDG_DATA_HOME", configdir, TRUE);
 
   // DTENGINE_DEBUG takes darktable's -d values, such as "perf" or "pipe"
   const char *debug = g_getenv("DTENGINE_DEBUG");
@@ -783,6 +790,15 @@ char *dte_output_profiles_json(void)
   return json;
 }
 
+void dte_session_reprocess(dte_session *s)
+{
+  if(!s) return;
+  g_mutex_lock(&s->lock);
+  s->reprocess = TRUE;
+  s->generation++;
+  g_mutex_unlock(&s->lock);
+}
+
 uint64_t dte_session_generation(const dte_session *s)
 {
   if(!s) return 0;
@@ -849,6 +865,8 @@ dte_frame *dte_session_render(dte_session *s)
   const uint64_t generation = s->generation;
   const gboolean viewport_changed = s->viewport_changed;
   s->viewport_changed = FALSE;
+  const gboolean reprocess = s->reprocess;
+  s->reprocess = FALSE;
   const int width = s->width, height = s->height;
   g_mutex_unlock(&s->lock);
 
@@ -863,6 +881,15 @@ dte_frame *dte_session_render(dte_session *s)
     dev->full.width = dev->full.orig_width = width;
     dev->full.height = dev->full.orig_height = height;
     dev->full.pipe->changed |= DT_DEV_PIPE_ZOOMED;
+  }
+
+  if(reprocess)
+  {
+    // as dt_dev_reprocess_center(): every module committed again, every
+    // cached output dropped. spektrafilm reloads its pack on commit when
+    // a download changed what is installed (_ensure_sim)
+    dev->full.pipe->changed |= DT_DEV_PIPE_SYNCH;
+    dev->full.pipe->cache_obsolete_order = 0;
   }
 
   dt_dev_process_image_job(dev, &dev->full, dev->full.pipe, -1, DT_DEVICE_NONE);

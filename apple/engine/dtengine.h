@@ -120,6 +120,44 @@ enum
 };
 unsigned dte_session_image_traits(dte_session *session);
 
+/* spektrafilm's data pack (common/spektra_fetch.h): whether the pack an
+   edit asks for is installed, and its stocks. an edit names its pack by
+   spektrafilm's pack_hash, lut_hash and upsampling_hash params; 0 for
+   all three asks for whatever a new edit would use */
+enum
+{
+  DTE_SPEKTRAFILM_PACK_OK = 0,
+  // a pack renders, but not the one the edit was made with
+  DTE_SPEKTRAFILM_PACK_SUBSTITUTE = 1,
+  // none is installed
+  DTE_SPEKTRAFILM_PACK_NONE = 2,
+  // one is installed, and none of its profiles loads
+  DTE_SPEKTRAFILM_PACK_UNREADABLE = 3,
+};
+/* a JSON object
+     { state: ok|substitute|none|unreadable, directory, table,
+       stocks: [{ stock, name, hash, printing, positive, bw, target_print,
+                  development_times: [minutes] }] }
+   directory is the pack's, or for none where one is installed by hand;
+   table is the default spectral table's id. it parses every profile,
+   tens of ms: call it from a worker. release with dte_free() */
+char *dte_spektrafilm_pack_json(uint32_t pack_hash, uint32_t lut_hash, uint32_t upsampling_hash);
+/* start downloading the pack the edit asks for, from darktable's data
+   repository on GitHub, in the background. 0 if it started */
+int dte_spektrafilm_download(uint32_t pack_hash, uint32_t lut_hash, uint32_t upsampling_hash);
+enum
+{
+  DTE_SPEKTRAFILM_FETCH_IDLE = 0,
+  DTE_SPEKTRAFILM_FETCH_RUNNING = 1,
+  DTE_SPEKTRAFILM_FETCH_DONE = 2,
+  DTE_SPEKTRAFILM_FETCH_FAILED = 3,
+};
+/* the download's state, a short message and its progress, 0 to 1. any
+   thread */
+int dte_spektrafilm_download_status(char *message, int size, double *progress);
+/* render the next pass from scratch, as after new data was installed */
+void dte_session_reprocess(dte_session *session);
+
 /* apply what was queued and render one pass, blocking. one render at a
    time per session; call it from a worker thread. NULL on failure */
 dte_frame *dte_session_render(dte_session *session);
