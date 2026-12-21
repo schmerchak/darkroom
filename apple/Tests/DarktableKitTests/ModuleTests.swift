@@ -174,4 +174,88 @@ struct VisibilityTests {
     let ratio = try shown("sigmoid", ["color_processing": 1])
     #expect(!ratio.contains("red_inset") && !ratio.contains("hue_preservation"))
   }
+
+  @Test func colorBalanceShowsEverySetting() throws {
+    // colorbalancergb.c gui_changed only repaints; every field has a widget
+    let m = try #require(modules["colorbalancergb"])
+    #expect(try shown("colorbalancergb") == m.fields.map(\.name))
+  }
+
+  @Test func toneEqualizerShowsTheFiltersSettings() throws {
+    let none = try shown("toneequal", ["details": 0])
+    #expect(!none.contains("blending") && !none.contains("feathering") && !none.contains("iterations"))
+    #expect(!none.contains("quantization") && !none.contains("contrast_boost"))
+    #expect(none.contains("exposure_boost") && none.contains("method") && none.contains("noise"))
+    let averaged = try shown("toneequal", ["details": 3])
+    #expect(averaged.contains("blending") && averaged.contains("quantization"))
+    #expect(!averaged.contains("contrast_boost"))
+    #expect(try shown("toneequal", ["details": 4]).contains("contrast_boost"))
+    // a log-scaled curve smoothing slider in darktable, not this value
+    #expect(!(try shown("toneequal")).contains("smoothing"))
+  }
+
+  @Test func denoiseShowsTheSettingsOfItsMode() throws {
+    let nlm = try shown("denoiseprofile", ["mode": 0])
+    #expect(nlm.contains("radius") && nlm.contains("nbhood") && nlm.contains("central_pixel_weight"))
+    #expect(!nlm.contains("wavelet_color_mode") && !nlm.contains("overshooting"))
+    #expect(nlm.contains("shadows") && nlm.contains("bias") && nlm.contains("strength"))
+    let nlmAuto = try shown("denoiseprofile", ["mode": 3])
+    #expect(!nlmAuto.contains("radius") && !nlmAuto.contains("scattering"))
+    #expect(nlmAuto.contains("central_pixel_weight") && nlmAuto.contains("overshooting"))
+    #expect(!nlmAuto.contains("shadows") && !nlmAuto.contains("bias"))
+    let wavelets = try shown("denoiseprofile", ["mode": 1])
+    #expect(wavelets.contains("wavelet_color_mode") && !wavelets.contains("radius"))
+    #expect(!(try shown("denoiseprofile", ["mode": 1, "use_new_vst": 0])).contains("wavelet_color_mode"))
+    #expect(!(try shown("denoiseprofile", ["mode": 1, "use_new_vst": 0])).contains("shadows"))
+    // upgrade toggles show only while there is something to upgrade
+    #expect(!wavelets.contains("use_new_vst") && !wavelets.contains("fix_anscombe_and_nlmeans_norm"))
+    #expect(try shown("denoiseprofile", ["use_new_vst": 0]).contains("use_new_vst"))
+  }
+
+  @Test func denoiseHidesTheVarianceMode() throws {
+    let m = try #require(modules["denoiseprofile"])
+    let mode = try #require(m.fields.first { $0.name == "mode" })
+    var values = Dictionary(uniqueKeysWithValues: m.fields.map { ($0.name, $0.value) })
+    values["mode"] = 1
+    #expect(!ParamRules.options(of: mode, in: m, values: values, image: session.image).map(\.value).contains(2))
+    values["mode"] = 2
+    #expect(ParamRules.options(of: mode, in: m, values: values, image: session.image).map(\.value).contains(2))
+  }
+
+  @Test func lensShowsTheSettingsOfItsMethod() throws {
+    let lensfun = try shown("lens", ["method": 1, "tca_override": 0])
+    #expect(lensfun.contains("target_geom") && lensfun.contains("scale") && lensfun.contains("tca_override"))
+    #expect(!lensfun.contains("tca_r") && !lensfun.contains("cor_dist_ft") && !lensfun.contains("scale_md"))
+    #expect(try shown("lens", ["method": 1, "tca_override": 1]).contains("tca_r"))
+    let metadata = try shown("lens", ["method": 0, "md_version": 1])
+    #expect(metadata.contains("cor_dist_ft") && metadata.contains("scale_md") && metadata.contains("cor_ca_r_ft"))
+    #expect(!metadata.contains("target_geom") && !metadata.contains("tca_override"))
+    #expect(!(try shown("lens", ["method": 0, "md_version": 0])).contains("cor_ca_r_ft"))
+    let vignette = try shown("lens", ["method": 2])
+    #expect(!vignette.contains("modify_flags") && !vignette.contains("scale") && !vignette.contains("scale_md"))
+    #expect(vignette.contains("v_strength") && vignette.contains("method"))
+    for hidden in ["crop", "focal", "aperture", "distance", "scale_md_v1", "has_been_set"] {
+      #expect(!lensfun.contains(hidden) && !metadata.contains(hidden))
+    }
+  }
+
+  @Test func colorEqualizerShowsFilterSettingsWhenGuided() throws {
+    let guided = try shown("colorequal", ["use_filter": 1])
+    #expect(guided.contains("threshold") && guided.contains("param_size") && guided.contains("chroma_size"))
+    let plain = try shown("colorequal", ["use_filter": 0])
+    #expect(!plain.contains("threshold") && !plain.contains("contrast"))
+    #expect(!plain.contains("chroma_size") && !plain.contains("param_size"))
+    #expect(plain.contains("white_level") && plain.contains("hue_red"))
+  }
+
+  @Test func perspectiveShowsTheSpecificLensModel() throws {
+    let generic = try shown("ashift", ["mode": 0])
+    #expect(!generic.contains("f_length") && !generic.contains("crop_factor") && !generic.contains("aspect"))
+    let specific = try shown("ashift", ["mode": 1])
+    #expect(specific.contains("f_length") && specific.contains("crop_factor") && specific.contains("aspect"))
+    for hidden in ["orthocorr", "cl", "cr", "ct", "cb", "last_drawn_lines_count"] {
+      #expect(!specific.contains(hidden))
+    }
+    #expect(specific.contains("rotation") && specific.contains("cropmode"))
+  }
 }

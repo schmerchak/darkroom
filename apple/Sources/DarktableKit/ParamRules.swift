@@ -182,5 +182,80 @@ public enum ParamRules {
       default: return true
       }
     }),
+
+    // colorbalancergb.c gui_changed only repaints slider backgrounds: no rule
+
+    // toneequal.c show_guiding_controls(). smoothing is set through a
+    // log-scaled "curve smoothing" slider of its own, not as stored
+    "toneequal": Rule(visible: { field, c in
+      let details = Int(c["details"])
+      switch field {
+      case "blending", "feathering", "iterations", "quantization": return details != 0
+      case "contrast_boost": return [2, 4].contains(details)
+      case "smoothing": return false
+      default: return true
+      }
+    }),
+
+    // denoiseprofile.c gui_changed and gui_update: one box of settings per
+    // mode, and the upgrade toggles only until they are on
+    "denoiseprofile": Rule(
+      visible: { field, c in
+        let mode = Int(c["mode"])
+        let auto = mode == 3 || mode == 4
+        let wavelets = mode == 1 || mode == 4
+        let newVST = c.on("use_new_vst")
+        switch field {
+        case "radius", "nbhood", "scattering": return mode == 0
+        case "central_pixel_weight": return mode == 0 || mode == 3
+        case "wavelet_color_mode": return newVST && wavelets
+        case "overshooting": return auto
+        case "shadows", "bias": return newVST && !auto
+        case "use_new_vst": return !newVST
+        case "fix_anscombe_and_nlmeans_norm": return !c.on("fix_anscombe_and_nlmeans_norm")
+        default: return true
+        }
+      },
+      // gui_init drops compute variance unless a preference, off by
+      // default, asks for it
+      allows: { field, value, _ in field != "mode" || value != 2 }),
+
+    // lens.cc gui_changed: a stack page per method; focal length, aperture
+    // and distance are lensfun lookup menus, and crop has no widget
+    "lens": Rule(visible: { field, c in
+      let method = Int(c["method"])
+      let lensfun = method == 1, metadata = method == 0
+      let mono = c.image.contains(.monochrome)
+      switch field {
+      case "modify_flags": return method != 2
+      case "target_geom", "scale", "inverse": return lensfun
+      case "tca_override": return lensfun && !mono
+      case "tca_r", "tca_b": return lensfun && !mono && c.on("tca_override")
+      case "cor_dist_ft", "cor_vig_ft", "scale_md": return metadata
+      // newer than the first embedded-metadata algorithm only
+      case "cor_ca_r_ft", "cor_ca_b_ft": return metadata && c["md_version"] >= 1
+      case "crop", "focal", "aperture", "distance", "scale_md_v1", "has_been_set": return false
+      default: return true
+      }
+    }),
+
+    // colorequal.c gui_changed: the guided filter's settings
+    "colorequal": Rule(visible: { field, c in
+      switch field {
+      case "threshold", "contrast", "chroma_size", "param_size": c.on("use_filter")
+      default: true
+      }
+    }),
+
+    // ashift.c gui_changed and gui_init: the specific lens model's box.
+    // orthocorr is never shown, and the crop box and lines are drawn on
+    // the image
+    "ashift": Rule(visible: { field, c in
+      switch field {
+      case "f_length", "crop_factor", "aspect": c.is("mode", 1)
+      case "orthocorr", "cl", "cr", "ct", "cb", "last_drawn_lines_count": false
+      default: true
+      }
+    }),
   ]
 }
