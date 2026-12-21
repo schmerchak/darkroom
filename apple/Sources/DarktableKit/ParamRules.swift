@@ -30,9 +30,11 @@ public enum ParamRules {
   /// every field, in the module's order, with whether it is shown
   public static func fieldVisibility(of module: ModuleInfo, values: [String: Double],
                                      image: ImageTraits, pipe: PipeOrder? = nil,
-                                     others: [String: [OtherModule]] = [:])
+                                     others: [String: [OtherModule]] = [:],
+                                     film: SpektrafilmPack? = nil)
     -> [(field: ParamField, visibility: Visibility)] {
-    let context = Context(values: values, image: image, pipe: pipe, module: module.id, others: others)
+    let context = Context(values: values, image: image, pipe: pipe, module: module.id, others: others,
+                          film: film)
     let rule = rules[module.op]
     return module.fields.map { field in
       // a menu of undescribed values only: darktable never shows it as one
@@ -44,8 +46,9 @@ public enum ParamRules {
   /// the fields to show, in the module's order
   public static func visibleFields(of module: ModuleInfo, values: [String: Double],
                                    image: ImageTraits, pipe: PipeOrder? = nil,
-                                   others: [String: [OtherModule]] = [:]) -> [ParamField] {
-    fieldVisibility(of: module, values: values, image: image, pipe: pipe, others: others)
+                                   others: [String: [OtherModule]] = [:],
+                                   film: SpektrafilmPack? = nil) -> [ParamField] {
+    fieldVisibility(of: module, values: values, image: image, pipe: pipe, others: others, film: film)
       .filter { $0.visibility == .shown }.map(\.field)
   }
 
@@ -112,6 +115,61 @@ public enum ParamRules {
     }
   }
 
+  /// spektrafilm's settings. the film and paper menus, the development
+  /// times and the format menu are hand-made controls built from the data
+  /// pack; they set the stock hashes, scan_film, the development times and
+  /// the frame size, and the pack and table hashes are diagnostic. gui_init
+  /// collapses the module to its data-pack row while no pack renders
+  /// (spektrafilm.c _update_data_row())
+  static func spektrafilm(_ field: String, _ values: [String: Double], pack: SpektrafilmPack?) -> Visibility {
+    func on(_ name: String) -> Bool { (values[name] ?? 0) != 0 }
+    switch field {
+    case "film_hash", "lut_hash", "paper_hash", "upsampling_hash", "pack_hash", "scan_film",
+         "development_min", "print_development_min", "film_format_mm":
+      return false
+    default: break
+    }
+    if let pack, !pack.usable { return .hidden(because: "Needs the film data.") }
+    let printing = when(!on("scan_film"), "Doesn't apply while the film is scanned.")
+    // _update_print_sensitivity(): the black and white points are fitted
+    // to a scan of slide film and to a print on negative paper, whose
+    // ends come from something else than the medium shown. unknown
+    // stocks, before the pack is read, count as fitted
+    let fitted: Visibility = {
+      guard let pack else { return .shown }
+      let fits = on("scan_film") ? pack.film(values)?.positive ?? false
+                                 : pack.paper(values).map { !$0.positive } ?? false
+      return when(fits, "Applies to slide film and to prints.")
+    }()
+    // _toggle_sensitivity() and _update_print_sensitivity() gray out
+    // each effect's settings while it is off, and the print stage's while
+    // the film is scanned. the adaptation toggles depend on a spectral
+    // table choice that is not offered, so they stay
+    switch field {
+    case "scatter_amount", "scatter_scale", "halation_amount", "halation_scale":
+      return when(on("halation_on"), "Applies when halation and scatter are on.")
+    case "boost_range", "protect_ev": return when((values["boost_ev"] ?? 0) > 0, "Applies when highlight boost is above zero.")
+    case "grain_amount", "grain_granularity", "grain_uniformity", "grain_sublayer_scale",
+         "grain_density_min", "grain_blur", "grain_dye_cloud", "grain_usm_sigma", "grain_usm_amount":
+      return when(on("grain_on"), "Applies when grain is on.")
+    case "diffusion_filter_family", "diffusion_strength", "diffusion_scale", "diffusion_warmth":
+      return when(on("diffusion_on"), "Applies when the diffusion filter is on.")
+    case "print_diffusion_filter_family", "print_diffusion_strength", "print_diffusion_scale",
+         "print_diffusion_warmth":
+      return printing && when(on("print_diffusion_on"), "Applies when print diffusion is on.")
+    case "print_exposure_ev", "print_auto_exposure", "print_contrast", "print_gamma_r",
+         "print_gamma_g", "print_gamma_b", "filter_m", "filter_y", "print_diffusion_on",
+         "preflash_exposure", "preflash_m_shift", "preflash_y_shift", "glare_percent":
+      return printing
+    case "scan_black_correction", "scan_white_correction": return fitted
+    case "scan_black_level":
+      return fitted && when(on("scan_black_correction"), "Applies when black point correction is on.")
+    case "scan_white_level":
+      return fitted && when(on("scan_white_correction"), "Applies when white point correction is on.")
+    default: return true
+    }
+  }
+
   struct Context: Sendable {
     let values: [String: Double]
     let image: ImageTraits
@@ -121,6 +179,8 @@ public enum ParamRules {
     let module: String
     /// the modules consulted(by:) this one
     let others: [String: [OtherModule]]
+    /// spektrafilm's data pack, nil until it is read
+    var film: SpektrafilmPack? = nil
     subscript(_ name: String) -> Double { values[name] ?? 0 }
     func on(_ name: String) -> Bool { self[name] != 0 }
     func `is`(_ name: String, _ value: Int) -> Bool { Int(self[name]) == value }
@@ -520,43 +580,7 @@ public enum ParamRules {
       }
     }),
 
-    // spektrafilm.c gui_init: film, paper and upsampling are menus built
-    // from the data pack, which store hashes, and the pack and LUT hashes
-    // are diagnostic. the paper menu's scan entry or a positive film sets
-    // scan_film
-    "spektrafilm": Rule(visible: { field, c in
-      let printing = when(!c.on("scan_film"), "Doesn't apply while the film is scanned.")
-      switch field {
-      case "film_hash", "lut_hash", "paper_hash", "upsampling_hash", "pack_hash": return false
-      // set from the paper menu, which is not here yet: shown while on,
-      // as the way back to printing
-      case "scan_film": return when(c.on("scan_film"), "Set by choosing a paper, which isn't offered yet.")
-      // _toggle_sensitivity() and _update_print_sensitivity() gray out
-      // each effect's settings while it is off, and the print stage's
-      // while the film is scanned. the scan's black and white points, the
-      // development times and the adaptation toggles also depend on the
-      // stocks in the data pack, which is not read here
-      case "scatter_amount", "scatter_scale", "halation_amount", "halation_scale":
-        return when(c.on("halation_on"), "Applies when halation and scatter are on.")
-      case "boost_range", "protect_ev": return when(c["boost_ev"] > 0, "Applies when highlight boost is above zero.")
-      case "grain_amount", "grain_granularity", "grain_uniformity", "grain_sublayer_scale",
-           "grain_density_min", "grain_blur", "grain_dye_cloud", "grain_usm_sigma", "grain_usm_amount":
-        return when(c.on("grain_on"), "Applies when grain is on.")
-      case "diffusion_filter_family", "diffusion_strength", "diffusion_scale", "diffusion_warmth":
-        return when(c.on("diffusion_on"), "Applies when the diffusion filter is on.")
-      case "print_diffusion_filter_family", "print_diffusion_strength", "print_diffusion_scale",
-           "print_diffusion_warmth":
-        return printing && when(c.on("print_diffusion_on"), "Applies when print diffusion is on.")
-      case "print_exposure_ev", "print_auto_exposure", "print_contrast", "print_gamma_r",
-           "print_gamma_g", "print_gamma_b", "filter_m", "filter_y", "print_diffusion_on",
-           "preflash_exposure", "preflash_m_shift", "preflash_y_shift", "glare_percent",
-           "print_development_min":
-        return printing
-      case "scan_black_level": return when(c.on("scan_black_correction"), "Applies when black point correction is on.")
-      case "scan_white_level": return when(c.on("scan_white_correction"), "Applies when white point correction is on.")
-      default: return true
-      }
-    }),
+    "spektrafilm": Rule(visible: { field, c in spektrafilm(field, c.values, pack: c.film) }),
 
     // vignette.c gui_changed: the ratio is set for you when automatic
     "vignette": Rule(visible: { field, c in

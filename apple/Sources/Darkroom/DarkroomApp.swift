@@ -75,6 +75,10 @@ final class EditorModel {
   private(set) var imageOpen = false
   /// what an export can be converted to, from darktable's list
   private(set) var outputProfiles: [ColorProfile] = []
+  /// spektrafilm's data pack for the open edit, nil until it is read
+  private(set) var film: SpektrafilmPack?
+  /// a download of it
+  private(set) var filmDownload: Engine.DownloadState = .idle
   /// the open panel is showing
   var importing = false
   /// darktable starting in the background, or an image being opened
@@ -182,6 +186,8 @@ final class EditorModel {
     modules = infos.map(ModuleState.init)
     pipe = PipeOrder(infos)
     image = session.image
+    film = nil
+    Task { await readFilmPack() }
     if let view {
       let size = view.bounds.size, scale = view.window?.backingScaleFactor ?? 2
       session.setViewport(width: Int(size.width * scale), height: Int(size.height * scale))
@@ -249,6 +255,59 @@ final class EditorModel {
     module.texts["filename"] = profile.filename
     type.value = Double(profile.type)
     edited()
+  }
+
+  /// several settings of one module, set together: what one of the
+  /// hand-made controls changes
+  func set(_ module: ModuleState, _ values: [String: Double]) {
+    guard let session else { return }
+    var changed = false
+    for (name, value) in values {
+      guard let field = module.fields.first(where: { $0.info.name == name }),
+            session.set(op: module.info.op, field: name, value: value) else { continue }
+      field.value = value
+      changed = true
+    }
+    guard changed else { return }
+    if !module.enabled { module.enabled = true }
+    edited()
+  }
+
+  /// the pack and table the edit names; zeros before the module is used
+  private var filmHashes: (pack: UInt32, table: UInt32, upsampling: UInt32) {
+    let fields = modules.first { $0.info.id == "spektrafilm#0" }?.fields ?? []
+    func hash(_ name: String) -> UInt32 { UInt32(fields.first { $0.info.name == name }?.value ?? 0) }
+    return (hash("pack_hash"), hash("lut_hash"), hash("upsampling_hash"))
+  }
+
+  /// read spektrafilm's data pack, on a worker: it parses every profile
+  func readFilmPack() async {
+    guard let engine = await engine?.value,
+          modules.contains(where: { $0.info.op == "spektrafilm" }) else { return }
+    let hashes = filmHashes
+    film = await Task.detached(priority: .utility) {
+      engine.spektrafilmPack(pack: hashes.pack, table: hashes.table, upsampling: hashes.upsampling)
+    }.value
+  }
+
+  /// download the pack from darktable's data repository, then show the
+  /// image with it
+  func downloadFilmPack() {
+    Task {
+      guard let engine = await engine?.value else { return }
+      let hashes = filmHashes
+      // an edit of a new image asks for the pack a new edit uses
+      engine.downloadSpektrafilmPack(pack: hashes.pack, table: hashes.table, upsampling: hashes.upsampling)
+      while true {
+        filmDownload = engine.spektrafilmDownload
+        guard case .running = filmDownload else { break }
+        try? await Task.sleep(for: .milliseconds(250))
+      }
+      guard filmDownload == .done else { return }
+      await readFilmPack()
+      session?.reprocess()
+      loop?.kick()
+    }
   }
 
   /// write the edit to the library and the image's sidecar. it waits for

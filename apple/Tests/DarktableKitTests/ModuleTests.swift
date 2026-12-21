@@ -347,10 +347,12 @@ struct VisibilityTests {
     #expect(!(try shown("dither")).contains("palette"))
     #expect(!(try shown("lut3d")).contains("nb_keypoints"))
     let film = try shown("spektrafilm")
-    for hidden in ["film_hash", "lut_hash", "paper_hash", "upsampling_hash", "pack_hash", "scan_film"] {
+    // the film, paper and format menus set these
+    for hidden in ["film_hash", "lut_hash", "paper_hash", "upsampling_hash", "pack_hash", "scan_film",
+                   "development_min", "print_development_min", "film_format_mm"] {
       #expect(!film.contains(hidden))
     }
-    #expect(film.contains("exposure_ev") && film.contains("film_format_mm"))
+    #expect(film.contains("exposure_ev"))
   }
 
   @Test func colorReconstructionShowsTheHueForHuePrecedence() throws {
@@ -464,13 +466,10 @@ struct VisibilityTests {
     let scan = try off(["scan_film": 1])
     for print in ["print_exposure_ev", "print_auto_exposure", "print_contrast", "print_gamma_r", "print_gamma_g",
                   "print_gamma_b", "filter_m", "filter_y", "print_diffusion_on", "print_diffusion_strength",
-                  "preflash_exposure", "preflash_m_shift", "preflash_y_shift", "glare_percent",
-                  "print_development_min"] {
+                  "preflash_exposure", "preflash_m_shift", "preflash_y_shift", "glare_percent"] {
       #expect(scan.contains(print), "\(print)")
     }
-    #expect(!scan.contains("exposure_ev") && !scan.contains("development_min"))
-    // and offers the switch back, which the missing paper menu would be
-    #expect(!(try hidden("spektrafilm", all.merging(["scan_film": 1]) { _, new in new })).contains("scan_film"))
+    #expect(!scan.contains("exposure_ev"))
   }
 
   @Test func theFixturesTraitsComeFromItsMetadata() {

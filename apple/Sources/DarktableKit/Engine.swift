@@ -100,6 +100,9 @@ public final class EditSession: @unchecked Sendable {
   /// moves with every queued change
   public var generation: UInt64 { dte_session_generation(handle) }
 
+  /// the next pass renders from scratch, as after new data was installed
+  public func reprocess() { dte_session_reprocess(handle) }
+
   public func render() -> Frame? {
     dte_session_render(handle).map(Frame.init)
   }

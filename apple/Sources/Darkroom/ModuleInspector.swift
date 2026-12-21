@@ -102,7 +102,8 @@ struct ModuleInspector: View {
       // the engine edits a module's first instance only, so far
       guard m.instance == 0, !m.hidden, !m.deprecated else { return false }
       let fields = controlled(m)
-      let hasSettings = m.otherFields > 0 || !m.textFields.isEmpty
+      // spektrafilm's film menus and data status are its own controls
+      let hasSettings = m.otherFields > 0 || !m.textFields.isEmpty || m.op == "spektrafilm"
         || fields.contains { showHidden || $0.visibility == .shown }
       if !filter.isEmpty {
         // a setting found by name shows even while hidden, so a search
@@ -120,7 +121,8 @@ struct ModuleInspector: View {
   // or for good
   private func controlled(_ m: ModuleInfo) -> [(field: ParamField, visibility: ParamRules.Visibility)] {
     let values = Dictionary(uniqueKeysWithValues: m.fields.map { ($0.name, $0.value) })
-    return ParamRules.fieldVisibility(of: m, values: values, image: model.image, pipe: model.pipe)
+    return ParamRules.fieldVisibility(of: m, values: values, image: model.image, pipe: model.pipe,
+                                      film: model.film)
       .filter { $0.visibility != .never }
   }
 
@@ -145,10 +147,14 @@ struct ModuleSection: View {
       // settings that do not apply, given the others and the image, are
       // left out, as darktable's own modules hide them
       if module.info.op == "colorout" { ExportProfilePicker(model: model, module: module) }
+      if module.info.op == "spektrafilm" {
+        SpektrafilmControls(model: model, module: module, showHidden: showHidden)
+      }
       let values = Dictionary(uniqueKeysWithValues: module.fields.map { ($0.info.name, $0.value) })
       let others = model.others(consultedBy: module.info.op)
       let visibility = Dictionary(uniqueKeysWithValues: ParamRules.fieldVisibility(
-        of: module.info, values: values, image: model.image, pipe: model.pipe, others: others
+        of: module.info, values: values, image: model.image, pipe: model.pipe, others: others,
+        film: module.info.op == "spektrafilm" ? model.film : nil
       ).map { ($0.field.name, $0.visibility) })
       // the hidden settings say this themselves when shown
       if !showHidden, let note = ParamRules.note(of: module.info, image: model.image, others: others) {
