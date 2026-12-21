@@ -368,6 +368,17 @@ struct StatsView: View {
   private func ms(_ d: Duration) -> String { Darkroom.ms(d) }
 }
 
+// grays for controls that would show the system accent, a saturated blue
+// beside the photo whose colors are being judged. one tint does not fit
+// all: light enough for a slider's fill to stand out from its track, it
+// left white text on a selected segment unreadable
+extension Color {
+  /// slider fills and checkboxes
+  static let neutralControl = Color(white: 0.68)
+  /// a selected segment, under white text
+  static let neutralSelection = Color(white: 0.4)
+}
+
 /// an opaque neutral gray for panels over the image: a material would blur
 /// the photo's colors into them, right where they are being judged
 struct OverlayBackground: ShapeStyle {

@@ -50,6 +50,7 @@ struct ModuleInspector: View {
       }
       .pickerStyle(.segmented)
       .labelsHidden()
+      .tint(.neutralSelection)
       .padding(.horizontal)
       .padding(.vertical, 8)
 
@@ -136,6 +137,7 @@ struct ModuleSection: View {
           set: { model.setEnabled(module, $0) }))
         .toggleStyle(.checkbox)
         .labelsHidden()
+        .tint(.neutralControl)
         .disabled(!module.info.canDisable)
         .help(module.info.canDisable ? "Turn the module on or off" : "This module is always on")
         Text(name)
@@ -181,6 +183,7 @@ struct FieldControl: View {
     case .toggle:
       Toggle(DisplayText.sentence(info.label), isOn: Binding(
         get: { field.value != 0 }, set: { set($0 ? 1 : 0) }))
+      .tint(.neutralControl)
     case .choice:
       Picker(DisplayText.sentence(info.label), selection: Binding(
         get: { Int(field.value) }, set: { set(Double($0)) })) {
@@ -207,6 +210,8 @@ struct FieldControl: View {
             }
           }
           .labelsHidden()
+          // not on the pop-ups: tinted, their text looked disabled
+          .tint(.neutralControl)
         }
       } else {
         let label = DisplayText.sentence(info.label)
