@@ -7,10 +7,12 @@ import UniformTypeIdentifiers
 @main
 struct DarkroomApp: App {
   var body: some Scene {
-    WindowGroup {
+    // one window: the engine holds one open image, and a WindowGroup let
+    // macOS restore an earlier window beside the new one, each running its
+    // own render loop on the same pipe
+    Window("Darkroom", id: "darkroom") {
       ContentView()
     }
-
     .windowToolbarStyle(.unified)
   }
 }
