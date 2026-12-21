@@ -133,7 +133,18 @@ struct ModuleSection: View {
         .help(module.info.canDisable ? "Turn the module on or off" : "This module is always on")
         Text(name)
           .foregroundStyle(module.enabled ? .primary : .secondary)
+        Spacer()
+        Button("Reset \(name)", systemImage: "arrow.counterclockwise") { model.reset(module) }
+          .labelStyle(.iconOnly)
+          .buttonStyle(.borderless)
+          .disabled(module.fields.allSatisfy { $0.value == $0.info.defaultValue })
+          .help(module.info.otherFields > 0
+                ? "Reset the settings shown here to their defaults"
+                : "Reset the module's settings to their defaults")
       }
+      // the list merges the header into one element, the checkbox, and
+      // VoiceOver cannot reach the button inside it: offer it as an action
+      .accessibilityAction(named: "Reset \(name)") { model.reset(module) }
     }
   }
 }
@@ -150,8 +161,10 @@ struct FieldControl: View {
   var body: some View {
     control
       .contextMenu {
-        Button("Reset to Default") { set(info.defaultValue) }
-          .disabled(field.value == info.defaultValue)
+        // hidden, not dimmed, when there is nothing to reset
+        if field.value != info.defaultValue {
+          Button("Reset to Default") { set(info.defaultValue) }
+        }
       }
   }
 

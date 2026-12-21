@@ -179,6 +179,22 @@ final class EditorModel {
     edited()
   }
 
+  /// every setting with a control back to the image's default. as in
+  /// darktable, a reset module is switched on
+  func reset(_ module: ModuleState) {
+    guard let session else { return }
+    var changed = false
+    for field in module.fields where field.value != field.info.defaultValue {
+      guard session.set(op: module.info.op, field: field.info.name, value: field.info.defaultValue)
+      else { continue }
+      field.value = field.info.defaultValue
+      changed = true
+    }
+    guard changed else { return }
+    if !module.enabled { module.enabled = true }
+    edited()
+  }
+
   func setEnabled(_ module: ModuleState, _ enabled: Bool) {
     guard let session, session.setEnabled(op: module.info.op, enabled) else { return }
     module.enabled = enabled
