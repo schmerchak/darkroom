@@ -304,7 +304,7 @@ struct ContentView: View {
         }
       }
       .inspector(isPresented: $showInspector) {
-        ModuleInspector(model: model)
+        ModuleInspector(model: model, isPresented: $showInspector)
           .inspectorColumnWidth(min: 260, ideal: 320)
       }
       .navigationTitle(model.title)

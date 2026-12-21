@@ -35,7 +35,10 @@ final class FieldState: Identifiable {
 /// description of its parameters
 struct ModuleInspector: View {
   @Bindable var model: EditorModel
+  /// the inspector is showing
+  @Binding var isPresented: Bool
   @State private var filter = ""
+  @State private var searching = false
   @State private var showAll = false
   @State private var expanded: Set<String> = ["exposure#0"]
 
@@ -59,7 +62,11 @@ struct ModuleInspector: View {
       }
       .listStyle(.sidebar)
     }
-    .searchable(text: $filter, placement: .sidebar, prompt: "Modules")
+    .searchable(text: $filter, isPresented: $searching, placement: .sidebar, prompt: "Modules")
+    // the search field stays in the toolbar while the inspector is hidden:
+    // starting a search shows it. on focus, not on typing: showing it from
+    // onChange(of: filter) hung the main thread laying out list rows
+    .onChange(of: searching) { if searching { isPresented = true } }
     .overlay {
       if model.modules.isEmpty {
         ContentUnavailableView("No Image", systemImage: "camera.aperture")
