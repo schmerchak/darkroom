@@ -374,12 +374,20 @@ final class EditorModel {
 
   var hasImage: Bool { view?.hasTexture ?? false }
 
+  /// the canvas size every benchmark runs at. render time follows the
+  /// pixel count, and the window's size is whatever the user left it at:
+  /// a 1176x881 pt canvas took 59 ms edit-to-screen where a small window
+  /// had taken 24 ms, so runs at different sizes cannot be compared
+  static let benchViewport = CGSize(width: 900, height: 600)
+
   /// sweep exposure from the main thread at 120 Hz, as a fast drag would,
   /// and report latency, image updates and main thread stalls
   func benchmark(seconds: Double = 4) async -> String {
     // steady state: an image on screen and OpenCL started
     while !hasImage || gpu == nil { try? await Task.sleep(for: .milliseconds(50)) }
-    try? await Task.sleep(for: .milliseconds(500))
+    pinViewport(Self.benchViewport)
+    // settle, and let the resize render its frame at the new size
+    try? await Task.sleep(for: .seconds(1))
     latencies = []
     passTimes = []
     framesPresented = 0
@@ -415,6 +423,18 @@ final class EditorModel {
       per pass mean: render \(mean(passTimes.map(\.render))) upload \(mean(passTimes.map(\.upload))) main-thread hop \(mean(passTimes.map(\.hop)))
       viewport \(view.map { "\(Int($0.bounds.width))x\(Int($0.bounds.height)) pt" } ?? "-")
       """
+  }
+
+  /// resizes the window so the canvas is `size`, without saving that as
+  /// the window's frame: a benchmark should not leave the user's window
+  /// small
+  private func pinViewport(_ size: CGSize) {
+    guard let view, let window = view.window else { return }
+    window.setFrameAutosaveName("")
+    var content = window.contentRect(forFrameRect: window.frame).size
+    content.width += size.width - view.bounds.width
+    content.height += size.height - view.bounds.height
+    window.setContentSize(content)
   }
 
   private func presented(_ generation: UInt64) {

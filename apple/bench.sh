@@ -1,5 +1,7 @@
 #!/bin/sh
 # run the app's exposure-sweep benchmark on an image and print the report.
+# the app pins its canvas to EditorModel.benchViewport (900x600 pt) first,
+# and runs are comparable whatever size the window was left at
 # the app is launched through run.sh; if it dies before reporting, the
 # crashing thread of its newest crash report is printed and this fails, so
 # a crash cannot pass for a slow start. timeout in seconds via TIMEOUT
