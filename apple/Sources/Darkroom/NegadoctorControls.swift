@@ -1,0 +1,137 @@
+import DarktableKit
+import SwiftUI
+
+/// negadoctor, laid out by hand: introspection lists neither its film base
+/// nor its color corrections, which are per-channel arrays. the order is
+/// darktable's (negadoctor.c gui_init): the film, its base and density
+/// range, the scan's exposure bias, then the virtual paper. darktable's
+/// pickers, which measure an area of the image, are two buttons that
+/// measure the whole picture (Negadoctor)
+struct NegadoctorControls: View {
+  let model: EditorModel
+  let module: ModuleState
+  /// View > Show Hidden Settings is on
+  let showHidden: Bool
+  @State private var corrections = false
+
+  private func field(_ name: String) -> FieldState? { module.field(named: name) }
+
+  var body: some View {
+    let stock = Negadoctor.Stock(rawValue: Int(field("film_stock")?.value ?? 1)) ?? .color
+    if let film = field("film_stock") {
+      Picker("Film", selection: Binding(
+        get: { Int(film.value) },
+        set: { model.set(module, film, value: Double($0)) })) {
+        Text("Black and white").tag(Negadoctor.Stock.blackAndWhite.rawValue)
+        Text("Color").tag(Negadoctor.Stock.color.rawValue)
+      }
+      .help("Black-and-white film has one film base; color film has one per channel.")
+    }
+
+    filmBase(stock)
+
+    HStack {
+      Button("Sample Film Base") { model.measureNegative(module, fitPrint: false) }
+        .help("Measure the film base from the clearest film in the scan: the rebate between frames, or else the thinnest shadows. Light past the film is left out.")
+      Button("Auto Adjust") { model.measureNegative(module, fitPrint: true) }
+        .help(stock == .blackAndWhite
+              ? "Measure the film base, then set the density range, scan exposure bias, paper black and print exposure from the picture, and take out the scan's color cast."
+              : "Measure the film base, then set the density range, scan exposure bias, paper black and print exposure from the picture.")
+      if model.measuringNegative {
+        ProgressView().controlSize(.small)
+      }
+    }
+    .disabled(model.measuringNegative)
+
+    control("D_max", "Density range",
+            help: "The film's density from the base to the densest part, which prints white.")
+    control("offset", "Scan exposure bias",
+            help: "Shifts the scan's exposure before the inversion, so blacks are neither clipped nor pale.")
+    control("black", "Paper black",
+            help: "The density of black on the print: global contrast without clipping the shadows.")
+    control("gamma", "Paper grade",
+            help: "The paper's contrast grade. A dense negative wants a high grade.")
+    control("soft_clip", "Paper gloss",
+            help: "Highlights past this level are compressed gradually instead of clipping, as on matte paper.")
+    PrintExposure(model: model, module: module)
+
+    DisclosureGroup("Color correction", isExpanded: $corrections) {
+      channels("wb_low", ["Shadows red", "Shadows green", "Shadows blue"],
+               help: "Offsets the shadows' color so blacks are neutral. Auto Adjust sets these for black-and-white film.")
+      channels("wb_high", ["Highlights red", "Highlights green", "Highlights blue"],
+               help: "Gains on the highlights' color so whites are neutral, or toned.")
+    }
+  }
+
+  /// one base for black-and-white film, one per channel for color. the
+  /// other channels are hidden for black-and-white film, as darktable does
+  @ViewBuilder
+  private func filmBase(_ stock: Negadoctor.Stock) -> some View {
+    let shown = Negadoctor.filmBaseChannels(stock)
+    let names = stock == .blackAndWhite ? ["Film base"] : ["Film base red", "Film base green", "Film base blue"]
+    ForEach(0..<3, id: \.self) { c in
+      if let base = field("Dmin[\(c)]") {
+        if shown.contains(c) {
+          FieldControl(field: base, options: [], label: names[c]) { model.set(module, base, value: $0) }
+            .help("The film base's transmission: the clear film's brightness in the scan.")
+        } else if showHidden {
+          // grayed out, saying why, as ModuleSection shows a hidden setting
+          VStack(alignment: .leading, spacing: 2) {
+            FieldControl(field: base, options: [], label: ["Film base red", "Film base green", "Film base blue"][c]) { _ in }
+              .disabled(true)
+            Text("Black-and-white film reads one film base.")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+        }
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func control(_ name: String, _ label: String, help: String) -> some View {
+    if let f = field(name) {
+      FieldControl(field: f, options: [], label: label) { model.set(module, f, value: $0) }
+        .help(help)
+    }
+  }
+
+  @ViewBuilder
+  private func channels(_ name: String, _ labels: [String], help: String) -> some View {
+    ForEach(0..<3, id: \.self) { c in
+      if let f = field("\(name)[\(c)]") {
+        FieldControl(field: f, options: [], label: labels[c]) { model.set(module, f, value: $0) }
+          .help(help)
+      }
+    }
+  }
+}
+
+/// the print exposure in EV, as darktable shows it; the param is a linear
+/// factor, 0.5 to 2 (negadoctor.c:89-90, gui_changed() and gui_update())
+private struct PrintExposure: View {
+  let model: EditorModel
+  let module: ModuleState
+
+  var body: some View {
+    if let field = module.field(named: "exposure") {
+      let ev = log2(max(field.value, 0.5))
+      let set = { (ev: Double) in model.set(module, field, value: pow(2, min(max(ev, -1), 1))) }
+      VStack(alignment: .leading, spacing: 2) {
+        LabeledContent("Print exposure") {
+          ValueField(label: "Print exposure", value: ev, format: ValueFormat(fractionLength: 2), commit: set)
+            .frame(width: 64)
+        }
+        Slider(value: Binding(get: { ev }, set: set), in: -1...1) { Text("Print exposure") }
+          .labelsHidden()
+          .tint(.neutralControl)
+      }
+      .help("The print's exposure, in EV.")
+      .contextMenu {
+        if field.value != field.info.defaultValue {
+          Button("Reset to Default") { model.set(module, field, value: field.info.defaultValue) }
+        }
+      }
+    }
+  }
+}

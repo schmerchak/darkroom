@@ -12,6 +12,14 @@ public enum Negadoctor {
     case color = 1
   }
 
+  /// the film base's channels that apply: black-and-white film reads the
+  /// first for all three (commit_params(), negadoctor.c:250-254), and
+  /// darktable hides the others for it (toggle_stock_controls(),
+  /// negadoctor.c:458-482)
+  public static func filmBaseChannels(_ stock: Stock) -> [Int] {
+    stock == .blackAndWhite ? [0] : [0, 1, 2]
+  }
+
   /// the darkest level negadoctor reads, -32 EV (negadoctor.c:56)
   static let threshold = 2.3283064365386963e-10
 

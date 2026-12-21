@@ -226,7 +226,7 @@ final class EditorModel {
   func reset(_ module: ModuleState) {
     guard let session else { return }
     var changed = false
-    for field in module.fields where field.value != field.info.defaultValue {
+    for field in module.editable where field.value != field.info.defaultValue {
       guard session.set(op: module.info.op, field: field.info.name, value: field.info.defaultValue)
       else { continue }
       field.value = field.info.defaultValue
@@ -263,7 +263,7 @@ final class EditorModel {
     guard let session else { return }
     var changed = false
     for (name, value) in values {
-      guard let field = module.fields.first(where: { $0.info.name == name }),
+      guard let field = module.field(named: name),
             session.set(op: module.info.op, field: name, value: value) else { continue }
       field.value = value
       changed = true
@@ -271,6 +271,37 @@ final class EditorModel {
     guard changed else { return }
     if !module.enabled { module.enabled = true }
     edited()
+  }
+
+  /// negadoctor's film base is being measured
+  private(set) var measuringNegative = false
+
+  /// measure negadoctor's film base on the image as it enters the module,
+  /// as darktable's picker does on an area of it, and with fitPrint the
+  /// print settings too (Negadoctor). rendering that input takes about a
+  /// first render's time, on a worker
+  func measureNegative(_ module: ModuleState, fitPrint: Bool) {
+    guard let session, !measuringNegative else { return }
+    measuringNegative = true
+    let op = module.info.op
+    let values = Dictionary(uniqueKeysWithValues: module.editable.map { ($0.info.name, $0.value) })
+    Task {
+      let measured = await Task.detached(priority: .userInitiated) { () -> [String: Double]? in
+        guard let input = session.moduleInput(op: op, maxSize: 1024),
+              let base = Negadoctor.filmBase(in: input) else { return nil }
+        var result = Negadoctor.sampledFilmBase(base)
+        if fitPrint {
+          result.merge(Negadoctor.autoPrint(in: input, values.merging(result) { $1 })) { $1 }
+        }
+        return result
+      }.value
+      measuringNegative = false
+      guard let measured else {
+        fail("The film base could not be measured.", "darktable could not render the image for negadoctor.")
+        return
+      }
+      set(module, measured)
+    }
   }
 
   /// the pack and table the edit names; zeros before the module is used

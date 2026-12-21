@@ -582,6 +582,10 @@ public enum ParamRules {
 
     "spektrafilm": Rule(visible: { field, c in spektrafilm(field, c.values, pack: c.film) }),
 
+    // negadoctor's settings are all laid out by hand (NegadoctorControls),
+    // with its per-channel arrays, which have no generated control
+    "negadoctor": Rule(visible: { _, _ in false }),
+
     // vignette.c gui_changed: the ratio is set for you when automatic
     "vignette": Rule(visible: { field, c in
       field != "whratio" ? true : when(!c.on("autoratio"), "Set automatically while automatic ratio is on.")

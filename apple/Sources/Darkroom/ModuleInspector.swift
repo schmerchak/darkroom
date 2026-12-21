@@ -10,6 +10,9 @@ final class ModuleState: Identifiable {
   let info: ModuleInfo
   var enabled: Bool
   let fields: [FieldState]
+  /// the elements of short arrays, "name[index]": hand-made controls
+  /// edit them
+  let arrays: [FieldState]
   /// text params by name: colorout's ICC file name, for one
   var texts: [String: String]
   nonisolated var id: String { info.id }
@@ -18,21 +21,42 @@ final class ModuleState: Identifiable {
     self.info = info
     enabled = info.enabled
     fields = info.fields.map(FieldState.init)
+    arrays = info.arrayFields.map(FieldState.init)
     texts = Dictionary(uniqueKeysWithValues: info.textFields.map { ($0.name, $0.value) })
   }
 
+  /// a scalar or an array's element, by name
+  func field(named name: String) -> FieldState? {
+    fields.first { $0.info.name == name } ?? arrays.first { $0.info.name == name }
+  }
+
+  /// the settings with a control: the scalars, and the arrays a hand-made
+  /// control edits
+  var editable: [FieldState] {
+    fields + arrays.filter { Self.arrayControls.contains(arrayName(of: $0)) }
+  }
+
   var atDefaults: Bool {
-    fields.allSatisfy { $0.value == $0.info.defaultValue }
+    editable.allSatisfy { $0.value == $0.info.defaultValue }
       && info.textFields.allSatisfy { texts[$0.name] == $0.defaultValue }
   }
 
   /// settings the inspector has no control for yet
   var withoutControls: Int {
-    info.otherFields + info.textFields.filter { !Self.textControls.contains("\(info.op).\($0.name)") }.count
+    let handled = Set(arrays.map(arrayName).filter(Self.arrayControls.contains))
+    return info.otherFields - handled.count
+      + info.textFields.filter { !Self.textControls.contains("\(info.op).\($0.name)") }.count
+  }
+
+  /// "op.name" of an element "name[index]"
+  private func arrayName(of field: FieldState) -> String {
+    "\(info.op).\(field.info.name.prefix { $0 != "[" })"
   }
 
   /// text params a hand-made control edits
   private static let textControls: Set<String> = ["colorout.filename"]
+  /// arrays a hand-made control edits
+  private static let arrayControls: Set<String> = ["negadoctor.Dmin", "negadoctor.wb_high", "negadoctor.wb_low"]
 }
 
 @MainActor @Observable
@@ -150,6 +174,9 @@ struct ModuleSection: View {
       if module.info.op == "spektrafilm" {
         SpektrafilmControls(model: model, module: module, showHidden: showHidden)
       }
+      if module.info.op == "negadoctor" {
+        NegadoctorControls(model: model, module: module, showHidden: showHidden)
+      }
       let values = Dictionary(uniqueKeysWithValues: module.fields.map { ($0.info.name, $0.value) })
       let others = model.others(consultedBy: module.info.op)
       let visibility = Dictionary(uniqueKeysWithValues: ParamRules.fieldVisibility(
@@ -233,9 +260,12 @@ struct FieldControl: View {
   let field: FieldState
   /// for a menu: the choices that apply
   let options: [ParamField.Option]
+  /// a hand-made control's own name for it, instead of darktable's
+  var label: String? = nil
   let set: (Double) -> Void
 
   private var info: ParamField { field.info }
+  private var title: String { label ?? DisplayText.sentence(info.label) }
   @Environment(\.isEnabled) private var isEnabled
 
   var body: some View {
@@ -255,17 +285,17 @@ struct FieldControl: View {
     let binding = Binding(get: { field.value }, set: set)
     switch info.kind {
     case .toggle:
-      Toggle(DisplayText.sentence(info.label), isOn: Binding(
+      Toggle(title, isOn: Binding(
         get: { field.value != 0 }, set: { set($0 ? 1 : 0) }))
       .tint(.neutralControl)
     case .choice:
-      Picker(DisplayText.sentence(info.label), selection: Binding(
+      Picker(title, selection: Binding(
         get: { Int(field.value) }, set: { set(Double($0)) })) {
         ForEach(options, id: \.value) { Text(DisplayText.sentence($0.label)).tag($0.value) }
       }
     case .float, .int:
       if let range = sliderRange {
-        let label = DisplayText.sentence(info.label)
+        let label = title
         VStack(alignment: .leading, spacing: 2) {
           LabeledContent(label) {
             // an exact value is typed here; the slider is for feel. typed
@@ -288,7 +318,7 @@ struct FieldControl: View {
           .tint(.neutralControl)
         }
       } else {
-        let label = DisplayText.sentence(info.label)
+        let label = title
         LabeledContent(label) {
           ValueField(label: label, value: field.value, format: format, commit: set)
             .frame(maxWidth: 80)
