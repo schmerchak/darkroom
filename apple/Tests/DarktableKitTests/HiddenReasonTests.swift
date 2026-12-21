@@ -36,6 +36,20 @@ struct HiddenReasonTests {
             == .hidden(because: "Doesn't apply while adaptation is none."))
   }
 
+  // darktable labels the switch "enabled" under a "capture sharpen
+  // controls" heading the inspector has no place for
+  @Test func captureSharpeningsSwitchIsNamedAndLeadsWhatItReveals() throws {
+    let m = try #require(modules["demosaic"])
+    let enabled = try #require(m.fields.first { $0.name == "cs_enabled" })
+    #expect(ParamRules.label(of: enabled, op: "demosaic") == "Capture sharpening")
+    let radius = try #require(m.fields.first { $0.name == "cs_radius" })
+    #expect(ParamRules.label(of: radius, op: "demosaic") == "Radius")
+    let order = ParamRules.ordered(m.fields, op: "demosaic", name: \.name).map(\.name)
+    let at = try #require(order.firstIndex(of: "cs_enabled"))
+    #expect(order[at + 1] == "cs_radius")
+    #expect(order.filter { $0 != "cs_enabled" } == m.fields.map(\.name).filter { $0 != "cs_enabled" })
+  }
+
   @Test func theFirstUnmetConditionIsTheReason() throws {
     // not a Bayer sensor: the method does not matter
     #expect(try visibility("demosaic", image: [.raw, .xtrans], ["demosaicing_method": 0])["median_thrs"]

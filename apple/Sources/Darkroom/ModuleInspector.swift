@@ -133,7 +133,7 @@ struct ModuleInspector: View {
         // a setting found by name shows even while hidden, so a search
         // never misses one
         return (hasSettings && m.name.localizedCaseInsensitiveContains(filter))
-          || fields.contains { HiddenSettings.matches($0.field, filter) }
+          || fields.contains { HiddenSettings.matches($0.field, op: m.op, filter) }
       }
       return hasSettings && (showAll || s.enabled)
     }
@@ -189,11 +189,13 @@ struct ModuleSection: View {
           .font(.caption)
           .foregroundStyle(.secondary)
       }
-      ForEach(module.fields.filter { reason(visibility[$0.info.name], $0.info) != nil }) { field in
+      let shown = module.fields.filter { reason(visibility[$0.info.name], $0.info) != nil }
+      ForEach(ParamRules.ordered(shown, op: module.info.op, name: \.info.name)) { field in
         let control = FieldControl(
           field: field,
           options: ParamRules.options(of: field.info, in: module.info, values: values, image: model.image,
-                                      pipe: model.pipe, others: others)
+                                      pipe: model.pipe, others: others),
+          label: ParamRules.label(of: field.info, op: module.info.op)
         ) { model.set(module, field, value: $0) }
         if let why = reason(visibility[field.info.name], field.info), !why.isEmpty {
           // shown in place, grayed out and saying why. disabled, which
@@ -249,7 +251,7 @@ struct ModuleSection: View {
   private func reason(_ visibility: ParamRules.Visibility?, _ field: ParamField) -> String? {
     switch visibility ?? .shown {
     case .shown: ""
-    case .hidden(let why): showHidden || HiddenSettings.matches(field, filter) ? why : nil
+    case .hidden(let why): showHidden || HiddenSettings.matches(field, op: module.info.op, filter) ? why : nil
     case .never: nil
     }
   }
@@ -409,8 +411,8 @@ enum HiddenSettings {
   static let key = "showHiddenSettings"
 
   /// a search for this setting's name
-  static func matches(_ field: ParamField, _ filter: String) -> Bool {
-    !filter.isEmpty && DisplayText.sentence(field.label).localizedCaseInsensitiveContains(filter)
+  static func matches(_ field: ParamField, op: String, _ filter: String) -> Bool {
+    !filter.isEmpty && ParamRules.label(of: field, op: op).localizedCaseInsensitiveContains(filter)
   }
 }
 

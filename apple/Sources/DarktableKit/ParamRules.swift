@@ -43,6 +43,36 @@ public enum ParamRules {
     }
   }
 
+  /// a setting's name in the inspector: darktable's, in sentence case,
+  /// unless darktable's only reads right under a heading of its own
+  public static func label(of field: ParamField, op: String) -> String {
+    labels["\(op).\(field.name)"] ?? DisplayText.sentence(field.label)
+  }
+
+  private static let labels = [
+    // "enabled", under demosaic.c's "capture sharpen controls" (gui_init)
+    "demosaic.cs_enabled": "Capture sharpening",
+  ]
+
+  /// the settings in the order to show them: the module's, except that a
+  /// switch comes before the settings it reveals
+  public static func ordered<T>(_ items: [T], op: String, name: (T) -> String) -> [T] {
+    var items = items
+    for (moved, before) in leading[op] ?? [] {
+      guard let from = items.firstIndex(where: { name($0) == moved }) else { continue }
+      let item = items.remove(at: from)
+      let to = items.firstIndex { name($0) == before } ?? from
+      items.insert(item, at: to)
+    }
+    return items
+  }
+
+  /// per module, a switch and the first setting it reveals. params list
+  /// cs_enabled after the settings it gates
+  private static let leading: [String: [(String, String)]] = [
+    "demosaic": [("cs_enabled", "cs_radius")],
+  ]
+
   /// the fields to show, in the module's order
   public static func visibleFields(of module: ModuleInfo, values: [String: Double],
                                    image: ImageTraits, pipe: PipeOrder? = nil,
