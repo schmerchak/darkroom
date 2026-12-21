@@ -129,7 +129,7 @@ struct ModuleSection: View {
         .labelsHidden()
         .disabled(!module.info.canDisable)
         .help(module.info.canDisable ? "" : "Always on")
-        Text(module.info.name.localizedCapitalized)
+        Text(DisplayText.sentence(module.info.name))
           .foregroundStyle(module.enabled ? .primary : .secondary)
       }
     }
@@ -157,17 +157,17 @@ struct FieldControl: View {
     let binding = Binding(get: { field.value }, set: set)
     switch info.kind {
     case .toggle:
-      Toggle(info.label.localizedCapitalized, isOn: Binding(
+      Toggle(DisplayText.sentence(info.label), isOn: Binding(
         get: { field.value != 0 }, set: { set($0 ? 1 : 0) }))
     case .choice:
-      Picker(info.label.localizedCapitalized, selection: Binding(
+      Picker(DisplayText.sentence(info.label), selection: Binding(
         get: { Int(field.value) }, set: { set(Double($0)) })) {
-        ForEach(options, id: \.value) { Text($0.label.localizedCapitalized).tag($0.value) }
+        ForEach(options, id: \.value) { Text(DisplayText.sentence($0.label)).tag($0.value) }
       }
     case .float, .int:
       if let range = sliderRange {
         VStack(alignment: .leading, spacing: 2) {
-          LabeledContent(info.label.localizedCapitalized) {
+          LabeledContent(DisplayText.sentence(info.label)) {
             Text(field.value, format: .number.precision(.fractionLength(info.kind == .int ? 0 : 2)))
               .monospacedDigit()
           }
@@ -178,7 +178,7 @@ struct FieldControl: View {
           }
         }
       } else {
-        LabeledContent(info.label.localizedCapitalized) {
+        LabeledContent(DisplayText.sentence(info.label)) {
           TextField("", value: binding, format: .number)
             .multilineTextAlignment(.trailing)
             .frame(maxWidth: 80)
