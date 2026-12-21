@@ -182,20 +182,14 @@ struct FieldControl: View {
     case .float, .int:
       if let range = sliderRange {
         let label = DisplayText.sentence(info.label)
-        // typed values are clamped: the slider's range is the parameter's
-        let typed = Binding(
-          get: { field.value },
-          set: { set(min(max($0, range.lowerBound), range.upperBound)) })
         VStack(alignment: .leading, spacing: 2) {
           LabeledContent(label) {
-            // an exact value is typed here; the slider is for feel
-            TextField(label, value: typed,
-                      format: .number.precision(.fractionLength(info.kind == .int ? 0 : 2)))
-              .labelsHidden()
-              .accessibilityLabel(label)
-              .monospacedDigit()
-              .multilineTextAlignment(.trailing)
-              .frame(width: 64)
+            // an exact value is typed here; the slider is for feel. typed
+            // values are clamped: the slider's range is the parameter's
+            ValueField(label: label, value: field.value, format: format) {
+              set(min(max($0, range.lowerBound), range.upperBound))
+            }
+            .frame(width: 64)
           }
           // labeled for VoiceOver; the label shows above
           Group {
@@ -208,21 +202,58 @@ struct FieldControl: View {
           .labelsHidden()
         }
       } else {
-        LabeledContent(DisplayText.sentence(info.label)) {
-          TextField(DisplayText.sentence(info.label), value: binding, format: .number)
-            .labelsHidden()
-            .accessibilityLabel(DisplayText.sentence(info.label))
-            .multilineTextAlignment(.trailing)
+        let label = DisplayText.sentence(info.label)
+        LabeledContent(label) {
+          ValueField(label: label, value: field.value, format: format, commit: set)
             .frame(maxWidth: 80)
         }
       }
     }
   }
 
+  private var format: ValueFormat { ValueFormat(fractionLength: info.kind == .int ? 0 : 2) }
+
   // fields without a declared range get their type's full range, which no
   // slider can use
   private var sliderRange: ClosedRange<Double>? {
     guard let lo = info.min, let hi = info.max, lo < hi, hi - lo <= 1e6 else { return nil }
     return lo...hi
+  }
+}
+
+/// a number to type. it commits only text that was edited: it shows the
+/// value rounded, and a TextField bound to the value wrote that rounding
+/// back when it merely lost focus
+struct ValueField: View {
+  let label: String
+  let value: Double
+  let format: ValueFormat
+  let commit: (Double) -> Void
+  @State private var text = ""
+  @FocusState private var focused: Bool
+
+  var body: some View {
+    TextField(label, text: $text)
+      .labelsHidden()
+      .accessibilityLabel(label)
+      .monospacedDigit()
+      .multilineTextAlignment(.trailing)
+      .focused($focused)
+      .onSubmit(apply)
+      .onChange(of: focused) { if !focused { apply() } }
+      // the slider, resets, and clamping change the value under the field
+      .onChange(of: value, initial: true) { text = format.format(value) }
+  }
+
+  private func apply() {
+    guard let typed = format.edited(text, from: value) else {
+      // unedited, or a typo: show the value again
+      text = format.format(value)
+      return
+    }
+    // `value` is still the old one here; a clamped value arrives through
+    // onChange
+    text = format.format(typed)
+    commit(typed)
   }
 }
