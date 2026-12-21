@@ -245,7 +245,7 @@ struct ContentView: View {
         if let busy = model.busy {
           ProgressView(busy)
             .padding(20)
-            .background(.regularMaterial, in: .rect(cornerRadius: 12))
+            .background(OverlayBackground(), in: .rect(cornerRadius: 12))
         }
       }
       .inspector(isPresented: .constant(true)) {
@@ -294,11 +294,27 @@ struct StatsView: View {
     }
     .font(.caption.monospacedDigit())
     .padding(8)
-    .background(.regularMaterial, in: .rect(cornerRadius: 8))
+    .background(OverlayBackground(), in: .rect(cornerRadius: 8))
     .padding()
   }
 
-  private func ms(_ d: Duration) -> String { Darkroom.ms(d) }
+  private /// an opaque neutral gray for panels over the image: a material would blur
+/// the photo's colors into them, right where they are being judged
+struct OverlayBackground: ShapeStyle {
+  func resolve(in environment: EnvironmentValues) -> Color {
+    Color(.sRGBLinear, white: 0.05)
+  }
+}
+
+func ms(_ d: Duration) -> String { Darkroom.ms(d) }
+}
+
+/// an opaque neutral gray for panels over the image: a material would blur
+/// the photo's colors into them, right where they are being judged
+struct OverlayBackground: ShapeStyle {
+  func resolve(in environment: EnvironmentValues) -> Color {
+    Color(.sRGBLinear, white: 0.05)
+  }
 }
 
 func ms(_ d: Duration) -> String {

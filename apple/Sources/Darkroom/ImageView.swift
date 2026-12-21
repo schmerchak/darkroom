@@ -4,7 +4,12 @@ import Metal
 import QuartzCore
 import SwiftUI
 
+/// the gray around the image, in linear light. equal channels: a tint here
+/// shifts how the photo's colors are judged
+let canvasBackdrop = 0.11
+
 private let shaderSource = """
+#define BACKDROP \(canvasBackdrop)
 #include <metal_stdlib>
 using namespace metal;
 
@@ -22,7 +27,7 @@ vertex VOut vmain(uint vid [[vertex_id]], constant float2 &scale [[buffer(0)]]) 
 
 fragment half4 fmain(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]]) {
   constexpr sampler s(filter::linear);
-  if(any(in.uv < 0.0) || any(in.uv > 1.0)) return half4(0.11, 0.11, 0.12, 1);
+  if(any(in.uv < 0.0) || any(in.uv > 1.0)) return half4(BACKDROP, BACKDROP, BACKDROP, 1);
   return half4(tex.sample(s, in.uv));
 }
 """
@@ -115,7 +120,7 @@ final class MetalImageView: NSView {
     let pass = MTLRenderPassDescriptor()
     pass.colorAttachments[0].texture = drawable.texture
     pass.colorAttachments[0].loadAction = .clear
-    pass.colorAttachments[0].clearColor = MTLClearColor(red: 0.11, green: 0.11, blue: 0.12, alpha: 1)
+    pass.colorAttachments[0].clearColor = MTLClearColor(red: canvasBackdrop, green: canvasBackdrop, blue: canvasBackdrop, alpha: 1)
     pass.colorAttachments[0].storeAction = .store
     let enc = cmd.makeRenderCommandEncoder(descriptor: pass)!
     if let texture {
