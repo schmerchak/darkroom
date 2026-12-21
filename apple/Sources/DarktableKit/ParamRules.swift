@@ -257,5 +257,49 @@ public enum ParamRules {
       default: true
       }
     }),
+
+    // bilat.c gui_changed: sigma_r and sigma_s show in both modes, under
+    // other names and ranges; midtone belongs to local laplacian
+    "bilat": Rule(visible: { field, c in field != "midtone" || c.is("mode", 1) }),
+
+    // blurs.c gui_changed: lens and motion each have their own shape
+    "blurs": Rule(visible: { field, c in
+      switch field {
+      case "blades", "concavity", "rotation", "linearity": c.is("type", 0)
+      case "angle", "curvature", "offset": c.is("type", 1)
+      default: true
+      }
+    }),
+
+    // cacorrect.c gui_update: dt_image_is_bayerRGB(), otherwise a message
+    // in place of the settings
+    "cacorrect": Rule(visible: { _, c in
+      c.image.contains(.raw) && c.image.isDisjoint(with: [.xtrans, .bayer4, .monochrome])
+    }),
+
+    // hotpixels.c gui_update: raws and monochrome sRaws only
+    "hotpixels": Rule(visible: { _, c in
+      c.image.contains(.raw) || c.image.isSuperset(of: [.sraw, .monochrome])
+    }),
+
+    // colorharmonizer.c _update_visibility(): a rule turns around the
+    // anchor, the custom rule has its own nodes
+    "colorharmonizer": Rule(visible: { field, c in
+      let custom = c.is("rule", 9)
+      switch field {
+      case "anchor_hue": return !custom
+      case "num_custom_nodes": return custom
+      default: return true
+      }
+    }),
+
+    // profile_gamma.c gui_changed: a stack page per mode
+    "profile_gamma": Rule(visible: { field, c in
+      switch field {
+      case "linear", "gamma": c.is("mode", 1)
+      case "grey_point", "shadows_range", "dynamic_range", "security_factor": c.is("mode", 0)
+      default: true
+      }
+    }),
   ]
 }

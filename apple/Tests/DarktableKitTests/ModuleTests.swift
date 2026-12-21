@@ -108,6 +108,14 @@ struct VisibilityTests {
     return ParamRules.visibleFields(of: m, values: all, image: session.image).map(\.name)
   }
 
+  /// the same, for an image of other traits than the fixture
+  func shown(_ op: String, image: ImageTraits, _ values: [String: Double] = [:]) throws -> [String] {
+    let m = try #require(modules[op])
+    var all = Dictionary(uniqueKeysWithValues: m.fields.map { ($0.name, $0.value) })
+    all.merge(values) { _, new in new }
+    return ParamRules.visibleFields(of: m, values: all, image: image).map(\.name)
+  }
+
   @Test func theFixtureIsABayerRaw() {
     #expect(session.image.contains(.raw))
     #expect(session.image.contains(.bayer))
@@ -257,5 +265,50 @@ struct VisibilityTests {
       #expect(!specific.contains(hidden))
     }
     #expect(specific.contains("rotation") && specific.contains("cropmode"))
+  }
+  @Test func localContrastShowsMidtonesForLaplacianOnly() throws {
+    // bilat.c gui_changed: sigma_r and sigma_s show in both modes, as
+    // highlights/shadows or contrast/coarseness
+    let laplacian = try shown("bilat", ["mode": 1])
+    #expect(laplacian.contains("midtone") && laplacian.contains("sigma_r") && laplacian.contains("detail"))
+    let bilateral = try shown("bilat", ["mode": 0])
+    #expect(!bilateral.contains("midtone"))
+    #expect(bilateral.contains("sigma_r") && bilateral.contains("sigma_s") && bilateral.contains("detail"))
+  }
+
+  @Test func blursShowsTheSettingsOfItsType() throws {
+    let lens = try shown("blurs", ["type": 0])
+    #expect(lens.contains("blades") && lens.contains("concavity") && lens.contains("rotation") && lens.contains("linearity"))
+    #expect(!lens.contains("angle") && !lens.contains("curvature") && !lens.contains("offset"))
+    let motion = try shown("blurs", ["type": 1])
+    #expect(motion.contains("angle") && motion.contains("curvature") && motion.contains("offset"))
+    #expect(!motion.contains("blades") && !motion.contains("linearity"))
+    #expect(try shown("blurs", ["type": 2]) == ["type", "radius"])
+  }
+
+  @Test func rawOnlyModulesHideTheirSettingsForOtherImages() throws {
+    #expect(try shown("cacorrect").contains("iterations"))
+    #expect(try shown("cacorrect", image: [.raw, .xtrans]).isEmpty)
+    #expect(try shown("cacorrect", image: [.raw, .bayer4]).isEmpty)
+    #expect(try shown("cacorrect", image: []).isEmpty)
+    #expect(try shown("hotpixels").contains("strength"))
+    #expect(try shown("hotpixels", image: [.raw, .xtrans]).contains("strength"))
+    #expect(try shown("hotpixels", image: []).isEmpty)
+  }
+
+  @Test func colorHarmonizerShowsTheAnchorOrTheCustomNodes() throws {
+    let rule = try shown("colorharmonizer", ["rule": 3])
+    #expect(rule.contains("anchor_hue") && !rule.contains("num_custom_nodes"))
+    let custom = try shown("colorharmonizer", ["rule": 9])
+    #expect(!custom.contains("anchor_hue") && custom.contains("num_custom_nodes"))
+    #expect(custom.contains("pull_strength") && custom.contains("smoothing"))
+  }
+
+  @Test func unbreakProfileShowsTheSettingsOfItsMode() throws {
+    let log = try shown("profile_gamma", ["mode": 0])
+    #expect(log.contains("grey_point") && log.contains("dynamic_range") && log.contains("security_factor"))
+    #expect(!log.contains("linear") && !log.contains("gamma"))
+    let gamma = try shown("profile_gamma", ["mode": 1])
+    #expect(gamma.contains("linear") && gamma.contains("gamma") && !gamma.contains("grey_point"))
   }
 }
