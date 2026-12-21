@@ -50,7 +50,7 @@ private struct StockPickers: View {
         }
       }
     }
-    development("development_min", stock: film, values: values,
+    development("development_min", label: "Film development", stock: film, values: values,
                 hidden: "This film is characterized at one development time.")
 
     // a slide has no print stage (_update_print_sensitivity()), so the
@@ -62,7 +62,7 @@ private struct StockPickers: View {
         .disabled(true)
         .hiddenReason("Slide film isn't printed.")
     }
-    development("print_development_min", stock: pack.paper(values), values: values,
+    development("print_development_min", label: "Paper development", stock: pack.paper(values), values: values,
                 hidden: pack.paperChoice(values) == .scan ? "Doesn't apply while the film is scanned."
                   : "This paper is characterized at one development time.")
 
@@ -87,19 +87,20 @@ private struct StockPickers: View {
   }
 
   /// a stock's development time: a menu of the times it is characterized
-  /// at, which the value snaps to (spektrafilm.c _development_widget_update())
+  /// at, which the value snaps to (spektrafilm.c _development_widget_update()).
+  /// labeled for its stock: the film's and the paper's are both shown
   @ViewBuilder
-  private func development(_ name: String, stock: SpektrafilmPack.Stock?, values: [String: Double],
-                           hidden reason: String) -> some View {
+  private func development(_ name: String, label: String, stock: SpektrafilmPack.Stock?,
+                           values: [String: Double], hidden reason: String) -> some View {
     if let stock, stock.offersDevelopment {
-      Picker("Development", selection: Binding(
+      Picker(label, selection: Binding(
         get: { stock.development(at: values[name] ?? 0) },
         set: { model.set(module, [name: $0]) })) {
         ForEach(stock.developmentTimes, id: \.self) { Text(minutes($0)).tag($0) }
       }
       .help("Development time. \(stock.name) is characterized at these times.")
     } else if showHidden {
-      Picker("Development", selection: .constant(0.0)) { Text("Standard").tag(0.0) }
+      Picker(label, selection: .constant(0.0)) { Text("Standard").tag(0.0) }
         .disabled(true)
         .hiddenReason(reason)
     }
