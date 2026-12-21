@@ -68,6 +68,14 @@ struct EngineTests {
     #expect(Fixture.engine.open(path: "/nonexistent.cr2") == nil)
   }
 
+  // darktable imports any file with a raw's extension; only decoding it
+  // shows it is not an image
+  @Test func openingAFileThatIsNotAnImageFails() throws {
+    let bad = Fixture.scratch.appending(path: "not-an-image-\(UUID().uuidString).cr2")
+    try Data("not a raw".utf8).write(to: bad)
+    #expect(Fixture.engine.open(path: bad.path) == nil)
+  }
+
   @Test func queuedValueIsReadBackAndClamped() throws {
     let session = try #require(Fixture.engine.open(path: Fixture.raw))
     let before = session.generation

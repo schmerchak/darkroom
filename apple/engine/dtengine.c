@@ -5,6 +5,7 @@
 #include "common/film.h"
 #include "common/image.h"
 #include "common/introspection.h"
+#include "common/mipmap_cache.h"
 #include "common/opencl.h"
 #include "develop/develop.h"
 #include "develop/frame.h"
@@ -154,6 +155,17 @@ dte_session *dte_session_open(const char *path)
   const dt_imgid_t imgid = dt_image_import(filmid, path, TRUE, FALSE);
   dt_film_cleanup(&film);
   if(!dt_is_valid_imgid(imgid)) return NULL;
+
+  // darktable imports any file with a raw's extension. decode it now, so
+  // one that is not an image fails here rather than rendering nothing; the
+  // first render then finds the buffer in the mipmap cache. a failed load
+  // may still hand back a placeholder buffer, so the status decides. one
+  // without a buffer has nothing to release (dt_dev_process_image_job)
+  dt_mipmap_buffer_t buf;
+  dt_mipmap_cache_get(&buf, imgid, DT_MIPMAP_FULL, DT_MIPMAP_BLOCKING, 'r');
+  const gboolean loaded = buf.buf && buf.loader_status == DT_IMAGEIO_OK;
+  if(buf.buf) dt_mipmap_cache_release(&buf);
+  if(!loaded) return NULL;
 
   dte_session *s = calloc(1, sizeof(dte_session));
   s->imgid = imgid;
