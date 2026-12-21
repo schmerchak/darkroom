@@ -343,5 +343,41 @@ public enum ParamRules {
     "spektrafilm": Rule(visible: { field, _ in
       !["film_hash", "lut_hash", "paper_hash", "upsampling_hash", "pack_hash", "scan_film"].contains(field)
     }),
+
+    // display-referred modules from here on
+
+    // colorreconstruction.c gui_changed and gui_update: the hue for hue
+    // precedence, and nothing to do for monochromes
+    "colorreconstruct": Rule(visible: { field, c in
+      !c.image.contains(.monochrome) && (field != "hue" || c.is("precedence", 2))
+    }),
+
+    // levels.c gui_changed: manual levels are handles on the histogram,
+    // the percentiles belong to the automatic page
+    "levels": Rule(visible: { field, c in field == "mode" || c.is("mode", 1) }),
+
+    // rgbcurve.c, rgblevels.c and tonecurve.c: color preservation for
+    // linked RGB channels only. tonecurve's preset and unbound flags have
+    // no widget
+    "rgbcurve": Rule(visible: { field, c in field != "preserve_colors" || c.is("curve_autoscale", 0) }),
+    "rgblevels": Rule(visible: { field, c in field != "preserve_colors" || c.is("autoscale", 0) }),
+    "tonecurve": Rule(visible: { field, c in
+      switch field {
+      case "preserve_colors": c.is("tonecurve_autoscale_ab", 3)
+      case "tonecurve_preset", "tonecurve_unbound_ab": false
+      default: true
+      }
+    }),
+
+    // basecurve.c gui_changed: the fusion settings while fusing
+    "basecurve": Rule(visible: { field, c in
+      !["exposure_stops", "exposure_bias"].contains(field) || c.on("exposure_fusion")
+    }),
+
+    // colorbalance.c set_visible_widgets(): no master box in the legacy
+    // sRGB mode
+    "colorbalance": Rule(visible: { field, c in
+      !["saturation", "saturation_out", "grey", "contrast"].contains(field) || !c.is("mode", 2)
+    }),
   ]
 }

@@ -352,4 +352,41 @@ struct VisibilityTests {
     }
     #expect(film.contains("exposure_ev") && film.contains("film_format_mm"))
   }
+
+  @Test func colorReconstructionShowsTheHueForHuePrecedence() throws {
+    #expect(try shown("colorreconstruct", ["precedence": 2]).contains("hue"))
+    let none = try shown("colorreconstruct", ["precedence": 0])
+    #expect(!none.contains("hue") && none.contains("threshold"))
+    #expect(try shown("colorreconstruct", image: [.raw, .monochrome]).isEmpty)
+  }
+
+  @Test func levelsShowsPercentilesInAutomaticModeOnly() throws {
+    #expect(try shown("levels", ["mode": 0]) == ["mode"])
+    let automatic = try shown("levels", ["mode": 1])
+    #expect(automatic.contains("black") && automatic.contains("gray") && automatic.contains("white"))
+  }
+
+  @Test func curvesAndLevelsShowColorPreservationForLinkedChannels() throws {
+    #expect(try shown("rgbcurve", ["curve_autoscale": 0]).contains("preserve_colors"))
+    #expect(!(try shown("rgbcurve", ["curve_autoscale": 1])).contains("preserve_colors"))
+    #expect(try shown("rgblevels", ["autoscale": 0]).contains("preserve_colors"))
+    #expect(!(try shown("rgblevels", ["autoscale": 1])).contains("preserve_colors"))
+    #expect(try shown("tonecurve", ["tonecurve_autoscale_ab": 3]).contains("preserve_colors"))
+    let lab = try shown("tonecurve", ["tonecurve_autoscale_ab": 1])
+    #expect(!lab.contains("preserve_colors") && lab.contains("tonecurve_autoscale_ab"))
+    #expect(!lab.contains("tonecurve_preset") && !lab.contains("tonecurve_unbound_ab"))
+  }
+
+  @Test func baseCurveShowsFusionSettingsWhenFusing() throws {
+    let single = try shown("basecurve", ["exposure_fusion": 0])
+    #expect(!single.contains("exposure_stops") && !single.contains("exposure_bias"))
+    let fused = try shown("basecurve", ["exposure_fusion": 2])
+    #expect(fused.contains("exposure_stops") && fused.contains("exposure_bias"))
+  }
+
+  @Test func legacyColorBalanceHidesTheMasterSettings() throws {
+    let sop = try shown("colorbalance", ["mode": 1])
+    #expect(sop.contains("saturation") && sop.contains("contrast") && sop.contains("grey"))
+    #expect(try shown("colorbalance", ["mode": 2]) == ["mode"])
+  }
 }
