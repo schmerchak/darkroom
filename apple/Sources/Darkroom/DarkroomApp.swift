@@ -6,14 +6,24 @@ import UniformTypeIdentifiers
 /// the spike's app: open a raw, drag exposure, see it at display rate
 @main
 struct DarkroomApp: App {
+  // here, not in the window: the menu bar's commands act on it too
+  @State private var model = EditorModel()
+
   var body: some Scene {
     // one window: the engine holds one open image, and a WindowGroup let
     // macOS restore an earlier window beside the new one, each running its
     // own render loop on the same pipe
     Window("Darkroom", id: "darkroom") {
-      ContentView()
+      ContentView(model: model)
     }
     .windowToolbarStyle(.unified)
+    .commands {
+      CommandGroup(replacing: .newItem) {
+        Button("Open…") { model.importing = true }
+          .keyboardShortcut("o")
+      }
+      InspectorCommands()
+    }
   }
 }
 
@@ -42,6 +52,8 @@ final class EditorModel {
   var renderTime: Duration?
   var latency: Duration?
   var error: String?
+  /// the open panel is showing
+  var importing = false
   /// darktable starting in the background, or an image being opened
   private(set) var busy: String? = "Starting darktable…"
 
@@ -235,8 +247,8 @@ final class EditorModel {
 }
 
 struct ContentView: View {
-  @State private var model = EditorModel()
-  @State private var importing = false
+  @Bindable var model: EditorModel
+  @State private var showInspector = true
 
   var body: some View {
     ImageView(model: model)
@@ -248,15 +260,18 @@ struct ContentView: View {
             .background(OverlayBackground(), in: .rect(cornerRadius: 12))
         }
       }
-      .inspector(isPresented: .constant(true)) {
+      .inspector(isPresented: $showInspector) {
         ModuleInspector(model: model)
           .inspectorColumnWidth(min: 260, ideal: 320)
       }
       .navigationTitle(model.title)
       .toolbar {
-        Button("Open", systemImage: "folder") { importing = true }
+        Button("Open", systemImage: "folder") { model.importing = true }
+          .help("Open an image")
+        Button("Inspector", systemImage: "sidebar.trailing") { showInspector.toggle() }
+          .help(showInspector ? "Hide the inspector" : "Show the inspector")
       }
-      .fileImporter(isPresented: $importing, allowedContentTypes: [.image, .rawImage]) { result in
+      .fileImporter(isPresented: $model.importing, allowedContentTypes: [.image, .rawImage]) { result in
         if case .success(let url) = result { model.open(url) }
       }
       .dropDestination(for: URL.self) { urls, _ in
