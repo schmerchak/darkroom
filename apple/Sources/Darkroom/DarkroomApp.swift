@@ -46,6 +46,8 @@ final class EditorModel {
   private var loadingValues = false
   private(set) var framesPresented = 0
   private(set) var latencies: [Duration] = []
+  // per pass: render in the engine, texture upload, wait for the main thread
+  private(set) var passTimes: [(render: Duration, upload: Duration, hop: Duration)] = []
   private var session: EditSession?
   private var loop: RenderLoop?
   private weak var view: MetalImageView?
@@ -83,10 +85,14 @@ final class EditorModel {
     }
     guard let uploader = view?.uploader else { return }
     loop = RenderLoop(session: session) { [weak self] frame, took in
+      let clock = ContinuousClock()
+      let start = clock.now
       guard let uploaded = uploader.texture(for: frame) else { return }
+      let uploaded_at = clock.now
       Task { @MainActor in
         self?.view?.show(uploaded)
         self?.renderTime = took
+        self?.passTimes.append((took, uploaded_at - start, clock.now - uploaded_at))
       }
     }
     loop?.kick()
@@ -107,6 +113,7 @@ final class EditorModel {
     while !hasImage { try? await Task.sleep(for: .milliseconds(50)) }
     try? await Task.sleep(for: .milliseconds(500))
     latencies = []
+    passTimes = []
     framesPresented = 0
     let clock = ContinuousClock()
     let ticks = Int(seconds * 120)
@@ -126,12 +133,14 @@ final class EditorModel {
     }
     try? await Task.sleep(for: .milliseconds(500))
     let sorted = latencies.sorted()
+    func mean(_ d: [Duration]) -> String { d.isEmpty ? "-" : ms(d.reduce(.zero, +) / d.count) }
     func pct(_ p: Double) -> String { sorted.isEmpty ? "-" : ms(sorted[min(sorted.count - 1, Int(Double(sorted.count) * p))]) }
     return """
       sweep \(ticks) edits over \(seconds)s at 120 Hz
       image updates on screen: \(framesPresented) (\(String(format: "%.1f", Double(framesPresented) / seconds)) per second)
       edit->screen latency p50 \(pct(0.5)) p90 \(pct(0.9)) max \(pct(0.999))
       worst main-thread tick \(ms(worstTick)) (8.3 ms is on time), \(lateTicks) of \(ticks) ticks over 12.5 ms
+      per pass mean: render \(mean(passTimes.map(\.render))) upload \(mean(passTimes.map(\.upload))) main-thread hop \(mean(passTimes.map(\.hop)))
       viewport \(view.map { "\(Int($0.bounds.width))x\(Int($0.bounds.height)) pt" } ?? "-")
       """
   }

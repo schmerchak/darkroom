@@ -24,7 +24,8 @@ codesign --force --sign - "$app" >/dev/null 2>&1
 pkill -x Darkroom && while pgrep -x Darkroom >/dev/null; do sleep 0.1; done || true
 if [ -n "$1" ]; then
   open -a "$PWD/$app" --env DARKROOM_OPEN="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")" \
-    ${DARKROOM_BENCH:+--env DARKROOM_BENCH="$DARKROOM_BENCH"}
+    ${DARKROOM_BENCH:+--env DARKROOM_BENCH="$DARKROOM_BENCH"} \
+    ${DTENGINE_OPENCL:+--env DTENGINE_OPENCL="$DTENGINE_OPENCL"}
 else
   open -a "$PWD/$app"
 fi

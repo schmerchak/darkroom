@@ -50,13 +50,22 @@ int dte_init(const char *root, const char *configdir, const char *library)
   gchar *datadir = g_build_filename(root, "share", "darktable", NULL);
   gchar *moduledir = g_build_filename(root, "lib", "darktable", NULL);
 
+  // darktable leaves OpenCL off by default on macOS (data/CMakeLists.txt)
+  // as not stable enough there. this frontend targets one Apple Silicon
+  // machine where it renders correctly, so it is on unless
+  // DTENGINE_OPENCL=0
+  const char *cl = g_strcmp0(g_getenv("DTENGINE_OPENCL"), "0") ? "opencl=true" : "opencl=false";
+  // DTENGINE_DEBUG takes darktable's -d values, such as "perf" or "pipe"
+  const char *debug = g_getenv("DTENGINE_DEBUG");
   char *argv[] = { "dtengine",
                    "--datadir", datadir,
                    "--moduledir", moduledir,
                    "--configdir", (char *)configdir,
                    "--library", (char *)library,
+                   "--conf", (char *)cl,
+                   debug ? "-d" : NULL, (char *)debug,
                    NULL };
-  int argc = G_N_ELEMENTS(argv) - 1;
+  int argc = debug ? G_N_ELEMENTS(argv) - 1 : G_N_ELEMENTS(argv) - 3;
 
   const int failed = dt_init(argc, argv, FALSE, TRUE, NULL);
   g_free(datadir);
