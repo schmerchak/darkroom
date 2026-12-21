@@ -2729,14 +2729,16 @@ static gboolean _dev_pixelpipe_process_rec(dt_dev_pixelpipe_t *pipe,
 
   */
   const gboolean has_focus = module == dt_dev_gui_module() && module->enabled;
-  const gboolean last_history = darktable.develop->history_last_module == module;
+  // the pipe's own develop: one without a GUI that edits its image, as an
+  // embedding frontend does, gets its edited module cached too
+  const gboolean last_history = dev->history_last_module == module;
   const gboolean iop_wanting = module->flags() & IOP_FLAGS_WRITE_PIPECACHE_IN;
   const gboolean important_input =
           dt_pipe_no_mask_display(pipe)
             && dt_pipe_is_screen(pipe)
             && !dt_pipe_is_fast(pipe)
-            && dev->gui_attached
-            && (has_focus || last_history || iop_wanting);
+            && (last_history
+                || (dev->gui_attached && (has_focus || iop_wanting)));
 
 #ifdef HAVE_OPENCL
 
