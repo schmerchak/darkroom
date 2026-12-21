@@ -1,0 +1,186 @@
+/// which of a module's settings apply, given its other settings and the
+/// image. introspection describes each parameter but not how they depend
+/// on each other; darktable's GTK modules hide and show their widgets in
+/// gui_changed(). the rules below restate those, module by module, and
+/// cite where each came from so they can be checked after an upstream merge
+public enum ParamRules {
+  /// the fields to show, in the module's order
+  public static func visibleFields(of module: ModuleInfo, values: [String: Double],
+                                   image: ImageTraits) -> [ParamField] {
+    let context = Context(values: values, image: image)
+    let rule = rules[module.op]
+    return module.fields.filter { field in
+      // a menu of undescribed values only: darktable never shows it as one
+      if field.kind == .choice, !field.options.contains(where: { !$0.legacy }) { return false }
+      return rule?.visible(field.name, context) ?? true
+    }
+  }
+
+  /// the choices to offer for a menu: described ones the image allows, and
+  /// the current value even if it is neither, as darktable keeps it
+  public static func options(of field: ParamField, in module: ModuleInfo,
+                             values: [String: Double], image: ImageTraits) -> [ParamField.Option] {
+    let context = Context(values: values, image: image)
+    let current = Int(values[field.name] ?? field.value)
+    let allow = rules[module.op]?.allows
+    return field.options.filter { option in
+      option.value == current
+        || (!option.legacy && (allow?(field.name, option.value, context) ?? true))
+    }
+  }
+
+  struct Context: Sendable {
+    let values: [String: Double]
+    let image: ImageTraits
+    subscript(_ name: String) -> Double { values[name] ?? 0 }
+    func on(_ name: String) -> Bool { self[name] != 0 }
+    func `is`(_ name: String, _ value: Int) -> Bool { Int(self[name]) == value }
+  }
+
+  struct Rule: Sendable {
+    var visible: @Sendable (String, Context) -> Bool = { _, _ in true }
+    var allows: (@Sendable (String, Int, Context) -> Bool)? = nil
+  }
+
+  static let rules: [String: Rule] = [
+    // exposure.c gui_changed: a stack shows the manual or the deflicker page
+    "exposure": Rule(visible: { field, c in
+      switch field {
+      case "exposure", "compensate_exposure_bias", "compensate_hilite_pres": c.is("mode", 0)
+      case "deflicker_percentile", "deflicker_target_level": c.is("mode", 1)
+      default: true
+      }
+    }),
+
+    // highlights.c gui_changed
+    "highlights": Rule(
+      visible: { field, c in
+        let laplacian = c.image.contains(.bayer) && c.is("mode", 3)
+        let segmentation = c.is("mode", 4)
+        let recovery = segmentation && !c.is("recovery", 0)
+        switch field {
+        case "noise_level": return laplacian || recovery
+        case "iterations", "scales", "solid_color": return laplacian
+        case "candidating", "combine", "recovery": return segmentation
+        case "strength": return recovery
+        default: return true
+        }
+      },
+      // guided laplacians needs a Bayer sensor; LCh, inpaint and
+      // segmentation a color filter array
+      allows: { field, value, c in
+        guard field == "mode" else { return true }
+        switch value {
+        case 3: return c.image.contains(.bayer)
+        case 1, 2, 4: return !c.image.isDisjoint(with: [.bayer, .xtrans, .bayer4])
+        default: return true
+        }
+      }),
+
+    // demosaic.c gui_changed and gui_init, which splits one method menu
+    // into one per sensor type
+    "demosaic": Rule(
+      visible: { field, c in
+        let method = Int(c["demosaicing_method"])
+        let bayer = c.image.contains(.bayer), bayer4 = c.image.contains(.bayer4)
+        let mono = c.image.contains(.monochrome) && c.image.contains(.sraw)
+        let passing = [3, 4, 1027, 1029].contains(method)
+        let dual = method & 2048 != 0 && !bayer4 && !mono
+        switch field {
+        case "median_thrs": return bayer && method == 0
+        case "green_eq": return !passing && bayer
+        case "color_smoothing": return !passing && !bayer4 && !dual && !mono
+        case "dual_thrs": return dual
+        case "lmmse_refine": return method == 6
+        case "cs_enabled", "cs_radius", "cs_thrs", "cs_boost", "cs_iter", "cs_center":
+          return !passing && !bayer4
+        // no widget in gui_init
+        case "moire_thrs", "moire_mix", "dng_gainmap": return false
+        default: return true
+        }
+      },
+      allows: { field, value, c in
+        guard field == "demosaicing_method" else { return true }
+        if c.image.contains(.xtrans) { return value & 1024 != 0 }
+        if c.image.contains(.bayer4) { return [2, 3, 4].contains(value) }
+        if c.image.contains(.bayer) { return value & 1024 == 0 && value != 7 }
+        return value == 7
+      }),
+
+    // temperature.c: the preset is a menu of its own, the fourth channel
+    // shows for four-color sensors only
+    "temperature": Rule(visible: { field, c in
+      switch field {
+      case "preset": false
+      case "various": c.image.contains(.bayer4)
+      default: true
+      }
+    }),
+
+    // flip.c: rotation buttons, not a menu
+    "flip": Rule(visible: { field, _ in field != "orientation" }),
+
+    // colorin.c: profile menus built from the profile list
+    "colorin": Rule(visible: { field, _ in !["blue_mapping", "output_rgb"].contains(field) }),
+
+    // channelmixerrgb.c _update_illuminants(): the illuminant's own settings,
+    // all of them hidden when adaptation is bypassed. the normalize flags
+    // and the checker state have no widget
+    "channelmixerrgb": Rule(visible: { field, c in
+      let bypass = c.is("adaptation", 4)
+      let illuminant = Int(c["illuminant"])
+      switch field {
+      case "illuminant": return !bypass
+      case "adaptation": return ![8, 9].contains(illuminant)
+      case "temperature": return !bypass && [2, 6].contains(illuminant)
+      case "illum_fluo": return !bypass && illuminant == 4
+      case "illum_led": return !bypass && illuminant == 5
+      case "x", "y": return !bypass && illuminant == 7
+      case "checker_box_set": return false
+      default: return !field.hasPrefix("normalize_")
+      }
+    }),
+
+    // sigmoid.c gui_changed
+    "sigmoid": Rule(visible: { field, c in
+      switch field {
+      case "hue_preservation", "base_primaries", "purity",
+           "red_inset", "red_rotation", "green_inset", "green_rotation",
+           "blue_inset", "blue_rotation":
+        c.is("color_processing", 0)
+      // only edits made before HDR output existed have it off
+      case "white_target_from_output": !c.on("white_target_from_output")
+      default: true
+      }
+    }),
+
+    // filmicrgb.c gui_changed
+    "filmicrgb": Rule(visible: { field, c in
+      switch field {
+      case "output_power": !c.on("auto_hardness")
+      case "preserve_color": !c.is("version", 4)
+      case "grey_point_source", "grey_point_target": c.on("custom_grey")
+      case "compensate_icc_black", "spline_version": false
+      default: true
+      }
+    }),
+
+    // agx.c _update_gui_visibility(): the primaries pages
+    "agx": Rule(visible: { field, c in
+      let primaries = !c.on("disable_primaries_adjustments")
+      switch field {
+      case "curve_gamma": return !c.on("auto_gamma")
+      case "target_white_from_output": return !c.on("target_white_from_output")
+      case "hdr_purity": return c.on("target_white_from_output")
+      case "red_inset", "red_rotation", "green_inset", "green_rotation",
+           "blue_inset", "blue_rotation":
+        return primaries
+      case "master_outset_ratio", "master_unrotation_ratio",
+           "red_outset", "red_unrotation", "green_outset", "green_unrotation",
+           "blue_outset", "blue_unrotation":
+        return primaries && !c.on("completely_reverse_primaries")
+      default: return true
+      }
+    }),
+  ]
+}

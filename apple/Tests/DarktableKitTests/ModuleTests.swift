@@ -86,3 +86,89 @@ struct ModuleTests {
     #expect(s.isEnabled(op: "nonexistent") == nil)
   }
 }
+
+@Suite(.serialized) @MainActor
+struct VisibilityTests {
+  let session: EditSession
+  let modules: [String: ModuleInfo]
+
+  init() throws {
+    session = try #require(Fixture.engine.open(path: Fixture.raw))
+    modules = Dictionary(session.modules().filter { $0.instance == 0 }.map { ($0.op, $0) },
+                         uniquingKeysWith: { a, _ in a })
+  }
+
+  func shown(_ op: String, _ values: [String: Double] = [:]) throws -> [String] {
+    let m = try #require(modules[op])
+    var all = Dictionary(uniqueKeysWithValues: m.fields.map { ($0.name, $0.value) })
+    all.merge(values) { _, new in new }
+    return ParamRules.visibleFields(of: m, values: all, image: session.image).map(\.name)
+  }
+
+  @Test func theFixtureIsABayerRaw() {
+    #expect(session.image.contains(.raw))
+    #expect(session.image.contains(.bayer))
+    #expect(!session.image.contains(.xtrans))
+    #expect(!session.image.contains(.monochrome))
+  }
+
+  @Test func undescribedChoicesAreLegacy() throws {
+    let illuminant = try #require(modules["channelmixerrgb"]?.fields.first { $0.name == "illuminant" })
+    #expect(illuminant.options.first { $0.value == 2 }?.legacy == false)
+    // detect from surfaces: hidden in darktable's menu, kept for old edits
+    #expect(illuminant.options.first { $0.value == 8 }?.legacy == true)
+  }
+
+  @Test func exposureShowsTheSettingsOfItsMode() throws {
+    let manual = try shown("exposure", ["mode": 0])
+    #expect(manual.contains("exposure") && !manual.contains("deflicker_percentile"))
+    let automatic = try shown("exposure", ["mode": 1])
+    #expect(automatic.contains("deflicker_percentile") && automatic.contains("deflicker_target_level"))
+    #expect(!automatic.contains("exposure"))
+    #expect(manual.contains("black") && automatic.contains("black"))
+  }
+
+  @Test func highlightsShowsTheSettingsOfItsMethod() throws {
+    let opposed = try shown("highlights", ["mode": 5])
+    #expect(opposed.contains("clip") && !opposed.contains("iterations") && !opposed.contains("recovery"))
+    let laplacian = try shown("highlights", ["mode": 3])
+    #expect(laplacian.contains("iterations") && laplacian.contains("noise_level"))
+    let segments = try shown("highlights", ["mode": 4, "recovery": 0])
+    #expect(segments.contains("recovery") && !segments.contains("strength"))
+    #expect(try shown("highlights", ["mode": 4, "recovery": 5]).contains("strength"))
+  }
+
+  @Test func settingsDarktableNeverShowsAreHidden() throws {
+    // a profile menu of C names: darktable builds its own control for it
+    #expect(!(try shown("colorin")).contains("type"))
+    #expect(!(try shown("colorout")).contains("intent"))
+    #expect(!(try shown("channelmixerrgb")).contains("normalize_R"))
+    #expect(!(try shown("temperature")).contains("preset"))
+  }
+
+  @Test func demosaicOffersTheMethodsOfTheSensor() throws {
+    let m = try #require(modules["demosaic"])
+    let method = try #require(m.fields.first { $0.name == "demosaicing_method" })
+    let values = Dictionary(uniqueKeysWithValues: m.fields.map { ($0.name, $0.value) })
+    let offered = ParamRules.options(of: method, in: m, values: values, image: session.image).map(\.value)
+    #expect(offered.contains(5) && offered.contains(1))  // RCD, AMaZE
+    #expect(!offered.contains(1025))                      // Markesteijn: X-Trans only
+    #expect(try shown("demosaic", ["demosaicing_method": 6]).contains("lmmse_refine"))
+    #expect(!(try shown("demosaic", ["demosaicing_method": 5])).contains("lmmse_refine"))
+  }
+
+  @Test func colorCalibrationShowsTheIlluminantsSettings() throws {
+    #expect(try shown("channelmixerrgb", ["illuminant": 4]).contains("illum_fluo"))
+    #expect(!(try shown("channelmixerrgb", ["illuminant": 11])).contains("illum_fluo"))
+    #expect(try shown("channelmixerrgb", ["illuminant": 2]).contains("temperature"))
+    #expect(try shown("channelmixerrgb", ["illuminant": 7]).contains("x"))
+    let bypass = try shown("channelmixerrgb", ["adaptation": 4, "illuminant": 2])
+    #expect(!bypass.contains("illuminant") && !bypass.contains("temperature"))
+  }
+
+  @Test func sigmoidShowsPrimariesForPerChannelOnly() throws {
+    #expect(try shown("sigmoid", ["color_processing": 0]).contains("red_inset"))
+    let ratio = try shown("sigmoid", ["color_processing": 1])
+    #expect(!ratio.contains("red_inset") && !ratio.contains("hue_preservation"))
+  }
+}

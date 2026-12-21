@@ -1,3 +1,4 @@
+import CDTEngine
 import Foundation
 import Testing
 @testable import DarktableKit
@@ -14,13 +15,16 @@ enum Fixture {
     return url
   }()
 
-  // a copy, since darktable writes an XMP sidecar next to what it imports
-  static let raw: String = {
-    let copy = scratch.appending(path: "mire1.cr2")
+  // a fresh copy on each use: darktable writes an XMP sidecar next to
+  // what it imports, and suites run in parallel. sessions on one file share
+  // its history in the library, so one test's saved edits leaked into
+  // another's starting state
+  static var raw: String {
+    let copy = scratch.appending(path: "mire1-\(UUID().uuidString).cr2")
     try! FileManager.default.copyItem(
       at: repo.appending(path: "src/tests/integration/images/mire1.cr2"), to: copy)
     return copy.path
-  }()
+  }
 
   // dt_init must run on the main thread; the tests then render on the
   // GPU as the app does
@@ -142,16 +146,15 @@ struct AsyncEngineTests {
 
   @Test func startingOpenCLAgainConcurrentlyIsSafe() async {
     let engine = Fixture.engine
+    let inits = dte_opencl_inits()
     // a second start must neither reinitialize OpenCL nor race the first:
-    // two at once once corrupted Apple's OpenCL compiler. reinitializing
-    // takes 60-150 ms, returning the first start's result next to nothing
-    let took = await ContinuousClock().measure {
-      async let a = engine.startOpenCLAsync()
-      async let b = engine.startOpenCLAsync()
-      let (ra, rb) = await (a, b)
-      #expect(ra == Fixture.openCL && rb == Fixture.openCL)
-    }
-    #expect(took < .milliseconds(30))
+    // two at once once corrupted Apple's OpenCL compiler
+    async let a = engine.startOpenCLAsync()
+    async let b = engine.startOpenCLAsync()
+    let (ra, rb) = await (a, b)
+    #expect(ra == Fixture.openCL && rb == Fixture.openCL)
+    #expect(dte_opencl_inits() == inits)
+    #expect(inits == (Fixture.openCL ? 1 : 0))
   }
 
   @Test func startAndOpenAsync() async throws {

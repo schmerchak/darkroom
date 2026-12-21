@@ -29,6 +29,8 @@ int dte_init(const char *root, const char *configdir, const char *library);
    concurrent call waits for that and returns its result. non-zero if
    OpenCL is in use */
 int dte_start_opencl(void);
+/* how many times OpenCL was initialized: never more than once */
+int dte_opencl_inits(void);
 void dte_shutdown(void);
 
 /* import and open one image for editing, its history replayed. NULL on
@@ -59,13 +61,25 @@ int dte_session_get_enabled(dte_session *session, const char *op, int *enabled);
 /* every module in pipeline order, as a JSON array of
      { op, instance, name, enabled, can_disable, hidden, deprecated,
        fields: [{ name, label, kind: float|int|toggle|choice, min?, max?,
-                  default, value, options?: [{ value, label }] }],
+                  default, value, options?: [{ value, label, legacy }] }],
        other_fields }
    fields are the top-level scalars of the params; other_fields counts the
    rest (curves, tables, nested structs). values include queued changes.
    never waits for a render pass. release with dte_free() */
 char *dte_session_modules_json(dte_session *session);
 void dte_free(void *p);
+
+/* what kind of image the session holds: modules offer settings by it */
+enum
+{
+  DTE_IMAGE_RAW = 1 << 0,
+  DTE_IMAGE_BAYER = 1 << 1,      // a 2x2 color filter array
+  DTE_IMAGE_XTRANS = 1 << 2,     // Fujifilm's 6x6 array
+  DTE_IMAGE_BAYER4 = 1 << 3,     // four colors, such as CYGM
+  DTE_IMAGE_MONOCHROME = 1 << 4,
+  DTE_IMAGE_SRAW = 1 << 5,       // a camera-demosaiced raw
+};
+unsigned dte_session_image_traits(dte_session *session);
 
 /* apply what was queued and render one pass, blocking. one render at a
    time per session; call it from a worker thread. NULL on failure */

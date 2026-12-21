@@ -58,6 +58,9 @@ public final class EditSession: @unchecked Sendable {
     return dte_session_get_enabled(handle, op, &enabled) == 0 ? enabled != 0 : nil
   }
 
+  /// what kind of image this is: modules offer settings by it
+  public var image: ImageTraits { ImageTraits(rawValue: dte_session_image_traits(handle)) }
+
   /// every module in pipeline order, with its editable parameters and
   /// their current values. never waits for a render pass
   public func modules() -> [ModuleInfo] {
@@ -143,6 +146,8 @@ public struct ParamField: Decodable, Identifiable, Sendable, Hashable {
   public struct Option: Decodable, Sendable, Hashable {
     public let value: Int
     public let label: String
+    /// kept for old edits; darktable leaves it out of its menus
+    public let legacy: Bool
   }
 
   public let name: String
@@ -172,4 +177,16 @@ public struct ParamField: Decodable, Identifiable, Sendable, Hashable {
     value = try c.decode(Double.self, forKey: .value)
     options = try c.decodeIfPresent([Option].self, forKey: .options) ?? []
   }
+}
+
+public struct ImageTraits: OptionSet, Sendable, Hashable {
+  public let rawValue: UInt32
+  public init(rawValue: UInt32) { self.rawValue = rawValue }
+
+  public static let raw = ImageTraits(rawValue: UInt32(DTE_IMAGE_RAW))
+  public static let bayer = ImageTraits(rawValue: UInt32(DTE_IMAGE_BAYER))
+  public static let xtrans = ImageTraits(rawValue: UInt32(DTE_IMAGE_XTRANS))
+  public static let bayer4 = ImageTraits(rawValue: UInt32(DTE_IMAGE_BAYER4))
+  public static let monochrome = ImageTraits(rawValue: UInt32(DTE_IMAGE_MONOCHROME))
+  public static let sraw = ImageTraits(rawValue: UInt32(DTE_IMAGE_SRAW))
 }

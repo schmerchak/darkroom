@@ -74,11 +74,19 @@ struct ModuleInspector: View {
     model.modules.reversed().filter { s in
       let m = s.info
       // the engine edits a module's first instance only, so far
-      guard m.instance == 0, !m.hidden, !m.deprecated,
-            !m.fields.isEmpty || m.otherFields > 0 else { return false }
+      guard m.instance == 0, !m.hidden, !m.deprecated, m.otherFields > 0 || hasSettings(m)
+      else { return false }
       if !filter.isEmpty { return m.name.localizedCaseInsensitiveContains(filter) }
       return showAll || s.enabled
     }
+  }
+
+  // from the values the image opened with: reading the live ones here would
+  // redraw the whole list on every edit. no rule yet hides all of a
+  // module's settings by value, only by image or for good
+  private func hasSettings(_ m: ModuleInfo) -> Bool {
+    let values = Dictionary(uniqueKeysWithValues: m.fields.map { ($0.name, $0.value) })
+    return !ParamRules.visibleFields(of: m, values: values, image: model.image).isEmpty
   }
 
   private func expandedBinding(_ id: String) -> Binding<Bool> {
@@ -95,8 +103,15 @@ struct ModuleSection: View {
 
   var body: some View {
     Section(isExpanded: $isExpanded) {
-      ForEach(module.fields) { field in
-        FieldControl(field: field) { model.set(module, field, value: $0) }
+      // settings that do not apply, given the others and the image, are
+      // left out, as darktable's own modules hide them
+      let values = Dictionary(uniqueKeysWithValues: module.fields.map { ($0.info.name, $0.value) })
+      let shown = Set(ParamRules.visibleFields(of: module.info, values: values, image: model.image).map(\.name))
+      ForEach(module.fields.filter { shown.contains($0.info.name) }) { field in
+        FieldControl(
+          field: field,
+          options: ParamRules.options(of: field.info, in: module.info, values: values, image: model.image)
+        ) { model.set(module, field, value: $0) }
       }
       if module.info.otherFields > 0 {
         Text("\(module.info.otherFields) more settings without controls yet")
@@ -124,6 +139,8 @@ struct ModuleSection: View {
 /// one parameter, as the control its kind calls for
 struct FieldControl: View {
   let field: FieldState
+  /// for a menu: the choices that apply
+  let options: [ParamField.Option]
   let set: (Double) -> Void
 
   private var info: ParamField { field.info }
@@ -145,7 +162,7 @@ struct FieldControl: View {
     case .choice:
       Picker(info.label.localizedCapitalized, selection: Binding(
         get: { Int(field.value) }, set: { set(Double($0)) })) {
-        ForEach(info.options, id: \.value) { Text($0.label.localizedCapitalized).tag($0.value) }
+        ForEach(options, id: \.value) { Text($0.label.localizedCapitalized).tag($0.value) }
       }
     case .float, .int:
       if let range = sliderRange {

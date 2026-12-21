@@ -36,6 +36,8 @@ final class EditorModel {
   /// the pipe's modules, with the values the controls show. edits update
   /// them at once; the engine applies them at its next pass
   private(set) var modules: [ModuleState] = []
+  /// what kind of image is open: some settings apply to some sensors only
+  private(set) var image: ImageTraits = []
   var title = "No image"
   var renderTime: Duration?
   var latency: Duration?
@@ -136,6 +138,7 @@ final class EditorModel {
     latency = nil
     // describing every module takes milliseconds: more than a frame
     modules = await Task.detached { session.modules() }.value.map(ModuleState.init)
+    image = session.image
     if let view {
       let size = view.bounds.size, scale = view.window?.backingScaleFactor ?? 2
       session.setViewport(width: Int(size.width * scale), height: Int(size.height * scale))

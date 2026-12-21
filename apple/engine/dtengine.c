@@ -94,6 +94,13 @@ int dte_init(const char *root, const char *configdir, const char *library)
   return 0;
 }
 
+static gint _opencl_inits = 0;
+
+int dte_opencl_inits(void)
+{
+  return g_atomic_int_get(&_opencl_inits);
+}
+
 #ifdef HAVE_OPENCL
 static gpointer _start_opencl(gpointer data)
 {
@@ -103,6 +110,7 @@ static gpointer _start_opencl(gpointer data)
   // DTENGINE_OPENCL=0
   if(!g_strcmp0(g_getenv("DTENGINE_OPENCL"), "0")) return GINT_TO_POINTER(1);
   dt_conf_set_bool("opencl", TRUE);
+  g_atomic_int_inc(&_opencl_inits);
   // as darktable's GUI does it in a background job at startup
   // (_detect_opencl_job_run in common/darktable.c): pipes render on the
   // CPU until this is done
@@ -456,6 +464,10 @@ static void _add_field(JsonBuilder *b, dte_session *s, dt_iop_module_t *m,
       json_builder_set_member_name(b, "label");
       json_builder_add_string_value(b, e->description && *e->description
                                        ? e->description : e->name);
+      // an empty description keeps a value out of darktable's menus: one
+      // only old edits use (bauhaus.c, dt_bauhaus_combobox_add_introspection)
+      json_builder_set_member_name(b, "legacy");
+      json_builder_add_boolean_value(b, e->description && !*e->description);
       json_builder_end_object(b);
     }
     json_builder_end_array(b);
@@ -524,6 +536,21 @@ char *dte_session_modules_json(dte_session *s)
   json_node_unref(root);
   g_object_unref(b);
   return json;
+}
+
+unsigned dte_session_image_traits(dte_session *s)
+{
+  if(!s) return 0;
+  const dt_image_t *img = &s->dev.image_storage;
+  const uint32_t filters = img->buf_dsc.filters;
+  unsigned traits = 0;
+  if(dt_image_is_raw(img)) traits |= DTE_IMAGE_RAW;
+  if(img->flags & DT_IMAGE_4BAYER) traits |= DTE_IMAGE_BAYER4;
+  else if(filters == 9u) traits |= DTE_IMAGE_XTRANS;
+  else if(filters && !dt_image_is_mono_sraw(img)) traits |= DTE_IMAGE_BAYER;
+  if(dt_image_is_monochrome(img)) traits |= DTE_IMAGE_MONOCHROME;
+  if(img->flags & DT_IMAGE_S_RAW) traits |= DTE_IMAGE_SRAW;
+  return traits;
 }
 
 void dte_free(void *p)
