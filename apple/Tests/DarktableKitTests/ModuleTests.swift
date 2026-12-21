@@ -389,4 +389,87 @@ struct VisibilityTests {
     #expect(sop.contains("saturation") && sop.contains("contrast") && sop.contains("grey"))
     #expect(try shown("colorbalance", ["mode": 2]) == ["mode"])
   }
+
+  /// the settings shown grayed out: they apply, but not as things stand
+  func disabled(_ op: String, image: ImageTraits? = nil, _ values: [String: Double] = [:]) throws -> Set<String> {
+    let m = try #require(modules[op])
+    var all = Dictionary(uniqueKeysWithValues: m.fields.map { ($0.name, $0.value) })
+    all.merge(values) { _, new in new }
+    return ParamRules.disabledFields(of: m, values: all, image: image ?? session.image)
+  }
+
+  @Test func demosaicGraysCaptureSharpeningWhileItIsOff() throws {
+    let sharpening: Set = ["cs_radius", "cs_thrs", "cs_boost", "cs_iter", "cs_center"]
+    #expect(try disabled("demosaic", ["demosaicing_method": 0, "cs_enabled": 0]) == sharpening)
+    #expect(try disabled("demosaic", ["demosaicing_method": 0, "cs_enabled": 1, "cs_boost": 1]).isEmpty)
+    #expect(try disabled("demosaic", ["demosaicing_method": 0, "cs_enabled": 1, "cs_boost": 0]) == ["cs_center"])
+    // grayed, still shown
+    #expect(try shown("demosaic", ["demosaicing_method": 0, "cs_enabled": 0]).contains("cs_radius"))
+  }
+
+  @Test func colorCalibrationGraysAdaptationForCameraIlluminants() throws {
+    for illuminant in [10.0, 11] {
+      #expect(try disabled("channelmixerrgb", ["illuminant": illuminant]).contains("adaptation"))
+      #expect(try shown("channelmixerrgb", ["illuminant": illuminant]).contains("adaptation"))
+    }
+    #expect(!(try disabled("channelmixerrgb", ["illuminant": 1])).contains("adaptation"))
+  }
+
+  @Test func filmicGraysReconstructionWhileItIsOff() throws {
+    let off = try disabled("filmicrgb", ["enable_highlight_reconstruction": 0])
+    #expect(off.isSuperset(of: ["reconstruct_bloom_vs_details", "reconstruct_grey_vs_color",
+                                "reconstruct_structure_vs_texture"]))
+    #expect(!off.contains("reconstruct_threshold"))
+    #expect(try disabled("filmicrgb", ["enable_highlight_reconstruction": 1, "reconstruct_bloom_vs_details": 100]).isEmpty)
+    // full bloom: structure against texture makes no difference
+    #expect(try disabled("filmicrgb", ["enable_highlight_reconstruction": 1, "reconstruct_bloom_vs_details": -100])
+            == ["reconstruct_structure_vs_texture"])
+  }
+
+  @Test func vignetteGraysTheRatioWhenItIsAutomatic() throws {
+    #expect(try disabled("vignette", ["autoratio": 1]) == ["whratio"])
+    #expect(try disabled("vignette", ["autoratio": 0]).isEmpty)
+  }
+
+  @Test func saturationCurveGraysTheGuidedFilter() throws {
+    let filter: Set = ["gf_radius", "gf_feathering", "gf_protect_from", "gf_protect_to", "noise_protection"]
+    #expect(try disabled("satcurvergb", ["formula": 0, "use_guided_filter": 1]) == filter.union(["use_guided_filter"]))
+    #expect(try disabled("satcurvergb", ["formula": 1, "use_guided_filter": 0]) == filter)
+    #expect(try disabled("satcurvergb", ["formula": 1, "use_guided_filter": 1]).isEmpty)
+  }
+
+  @Test func framingGraysTheFrameLineWithoutABorder() throws {
+    let line: Set = ["frame_size", "frame_offset"]
+    #expect(try disabled("borders", ["size": 0, "pos_h": 0.5, "pos_v": 0.5]) == line)
+    #expect(try disabled("borders", ["size": 0.1, "pos_h": 0, "pos_v": 0.5]) == line)
+    #expect(try disabled("borders", ["size": 0.1, "pos_h": 0.5, "pos_v": 1]) == line)
+    #expect(try disabled("borders", ["size": 0.1, "pos_h": 0.5, "pos_v": 0.5]).isEmpty)
+  }
+
+  @Test func spektrafilmGraysEffectsThatAreOff() throws {
+    let all: [String: Double] = ["halation_on": 1, "grain_on": 1, "diffusion_on": 1, "print_diffusion_on": 1,
+                                 "boost_ev": 1, "scan_film": 0, "scan_black_correction": 1, "scan_white_correction": 1]
+    #expect(try disabled("spektrafilm", all).isEmpty)
+    func off(_ change: [String: Double]) throws -> Set<String> {
+      try disabled("spektrafilm", all.merging(change) { _, new in new })
+    }
+    #expect(try off(["halation_on": 0]) == ["scatter_amount", "scatter_scale", "halation_amount", "halation_scale"])
+    #expect(try off(["boost_ev": 0]) == ["boost_range", "protect_ev"])
+    #expect(try off(["grain_on": 0]).contains("grain_usm_amount"))
+    #expect(try off(["grain_on": 0]).count == 9)
+    #expect(try off(["diffusion_on": 0]) == ["diffusion_filter_family", "diffusion_strength", "diffusion_scale", "diffusion_warmth"])
+    #expect(try off(["print_diffusion_on": 0]) == ["print_diffusion_filter_family", "print_diffusion_strength",
+                                                  "print_diffusion_scale", "print_diffusion_warmth"])
+    #expect(try off(["scan_black_correction": 0]) == ["scan_black_level"])
+    #expect(try off(["scan_white_correction": 0]) == ["scan_white_level"])
+    // scanning the film skips the print stage
+    let scan = try off(["scan_film": 1])
+    for print in ["print_exposure_ev", "print_auto_exposure", "print_contrast", "print_gamma_r", "print_gamma_g",
+                  "print_gamma_b", "filter_m", "filter_y", "print_diffusion_on", "print_diffusion_strength",
+                  "preflash_exposure", "preflash_m_shift", "preflash_y_shift", "glare_percent",
+                  "print_development_min"] {
+      #expect(scan.contains(print), "\(print)")
+    }
+    #expect(!scan.contains("exposure_ev") && !scan.contains("development_min"))
+  }
 }
