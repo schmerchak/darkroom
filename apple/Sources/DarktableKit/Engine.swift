@@ -1,4 +1,5 @@
 import CDTEngine
+import Foundation
 
 public struct EngineError: Error, CustomStringConvertible {
   public let description: String
@@ -33,21 +34,37 @@ public final class EditSession: @unchecked Sendable {
     dte_session_set_viewport(handle, Int32(width), Int32(height))
   }
 
-  /// queue a value; it is applied at the start of the next render
+  /// queue a value for a scalar params field (float, int, bool as 0/1,
+  /// enum as its value); it is applied at the start of the next render
   @discardableResult
-  public func set(op: String, field: String, value: Float) -> Bool {
-    dte_session_set_float(handle, op, field, value) == 0
+  public func set(op: String, field: String, value: Double) -> Bool {
+    dte_session_set_value(handle, op, field, value) == 0
   }
 
-  public func get(op: String, field: String) -> Float? {
-    var value: Float = 0
-    return dte_session_get_float(handle, op, field, &value) == 0 ? value : nil
+  /// the field's value, a queued one if there is one
+  public func get(op: String, field: String) -> Double? {
+    var value = 0.0
+    return dte_session_get_value(handle, op, field, &value) == 0 ? value : nil
   }
 
-  public func range(op: String, field: String) -> (min: Float, max: Float, default: Float)? {
-    var lo: Float = 0, hi: Float = 0, def: Float = 0
-    guard dte_session_float_range(handle, op, field, &lo, &hi, &def) == 0 else { return nil }
-    return (lo, hi, def)
+  /// queue switching a module on or off
+  @discardableResult
+  public func setEnabled(op: String, _ enabled: Bool) -> Bool {
+    dte_session_set_enabled(handle, op, enabled ? 1 : 0) == 0
+  }
+
+  public func isEnabled(op: String) -> Bool? {
+    var enabled: Int32 = 0
+    return dte_session_get_enabled(handle, op, &enabled) == 0 ? enabled != 0 : nil
+  }
+
+  /// every module in pipeline order, with its editable parameters and
+  /// their current values. never waits for a render pass
+  public func modules() -> [ModuleInfo] {
+    guard let json = dte_session_modules_json(handle) else { return [] }
+    defer { dte_free(json) }
+    let data = Data(bytes: json, count: strlen(json))
+    return (try? JSONDecoder().decode([ModuleInfo].self, from: data)) ?? []
   }
 
   /// moves with every queued change
@@ -95,5 +112,64 @@ extension Engine {
   /// open on a background thread: importing and loading a raw takes a while
   public func openAsync(path: String) async -> EditSession? {
     await Task.detached(priority: .userInitiated) { self.open(path: path) }.value
+  }
+}
+
+/// a module of the pipe, as the engine describes it
+public struct ModuleInfo: Decodable, Identifiable, Sendable, Hashable {
+  public let op: String
+  public let instance: Int
+  /// darktable's name for it, lowercase
+  public let name: String
+  public let enabled: Bool
+  public let canDisable: Bool
+  /// internal modules darktable never shows
+  public let hidden: Bool
+  public let deprecated: Bool
+  public let fields: [ParamField]
+  /// parameters with no generated control yet: curves, tables, structs
+  public let otherFields: Int
+
+  public var id: String { "\(op)#\(instance)" }
+
+  enum CodingKeys: String, CodingKey {
+    case op, instance, name, enabled, hidden, deprecated, fields
+    case canDisable = "can_disable", otherFields = "other_fields"
+  }
+}
+
+public struct ParamField: Decodable, Identifiable, Sendable, Hashable {
+  public enum Kind: String, Decodable, Sendable { case float, int, toggle, choice }
+  public struct Option: Decodable, Sendable, Hashable {
+    public let value: Int
+    public let label: String
+  }
+
+  public let name: String
+  public let label: String
+  public let kind: Kind
+  public let min: Double?
+  public let max: Double?
+  public let defaultValue: Double
+  public let value: Double
+  public let options: [Option]
+
+  public var id: String { name }
+
+  enum CodingKeys: String, CodingKey {
+    case name, label, kind, min, max, value, options
+    case defaultValue = "default"
+  }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    name = try c.decode(String.self, forKey: .name)
+    label = try c.decode(String.self, forKey: .label)
+    kind = try c.decode(Kind.self, forKey: .kind)
+    min = try c.decodeIfPresent(Double.self, forKey: .min)
+    max = try c.decodeIfPresent(Double.self, forKey: .max)
+    defaultValue = try c.decode(Double.self, forKey: .defaultValue)
+    value = try c.decode(Double.self, forKey: .value)
+    options = try c.decodeIfPresent([Option].self, forKey: .options) ?? []
   }
 }

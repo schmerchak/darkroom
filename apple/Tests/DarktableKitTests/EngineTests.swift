@@ -64,14 +64,6 @@ struct EngineTests {
     #expect(Fixture.engine.open(path: "/nonexistent.cr2") == nil)
   }
 
-  @Test func exposureRangeComesFromIntrospection() throws {
-    let session = try #require(Fixture.engine.open(path: Fixture.raw))
-    let range = try #require(session.range(op: "exposure", field: "exposure"))
-    #expect(range.min == -18 && range.max == 18)
-    #expect(session.range(op: "exposure", field: "nonexistent") == nil)
-    #expect(session.range(op: "nonexistent", field: "exposure") == nil)
-  }
-
   @Test func queuedValueIsReadBackAndClamped() throws {
     let session = try #require(Fixture.engine.open(path: Fixture.raw))
     let before = session.generation
@@ -126,7 +118,7 @@ struct EngineTests {
     let first = clock.measure { _ = session.render() }
     var edits: [Duration] = []
     for i in 1...5 {
-      session.set(op: "exposure", field: "exposure", value: Float(i) * 0.1)
+      session.set(op: "exposure", field: "exposure", value: Double(i) * 0.1)
       edits.append(clock.measure { _ = session.render() })
     }
     let median = edits.sorted()[edits.count / 2]

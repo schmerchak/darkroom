@@ -11,6 +11,7 @@
 #include "develop/imageop.h"
 #include "develop/pixelpipe_hb.h"
 
+#include <json-glib/json-glib.h>
 #include <string.h>
 
 struct dte_frame
@@ -19,11 +20,13 @@ struct dte_frame
   uint64_t generation;
 };
 
+// a queued change: a params field's value, or with field NULL whether the
+// module is enabled
 typedef struct _pending_t
 {
   gchar *op;
   gchar *field;
-  float value;
+  double value;
 } _pending_t;
 
 struct dte_session
@@ -206,33 +209,118 @@ void dte_session_set_viewport(dte_session *s, int width, int height)
 
 static dt_iop_module_t *_module(dte_session *s, const char *op)
 {
-  return dt_iop_get_module_by_op_priority(s->dev.iop, op, 0);
+  return op ? dt_iop_get_module_by_op_priority(s->dev.iop, op, 0) : NULL;
 }
 
-static dt_introspection_field_t *_float_field(dt_iop_module_t *m,
-                                              const char *field)
+static gboolean _is_number(const dt_introspection_type_t t)
 {
-  if(!m || !m->so->have_introspection) return NULL;
+  switch(t)
+  {
+    case DT_INTROSPECTION_TYPE_FLOAT:
+    case DT_INTROSPECTION_TYPE_DOUBLE:
+    case DT_INTROSPECTION_TYPE_INT:
+    case DT_INTROSPECTION_TYPE_UINT:
+    case DT_INTROSPECTION_TYPE_INT8:
+    case DT_INTROSPECTION_TYPE_UINT8:
+    case DT_INTROSPECTION_TYPE_SHORT:
+    case DT_INTROSPECTION_TYPE_USHORT:
+    case DT_INTROSPECTION_TYPE_BOOL:
+    case DT_INTROSPECTION_TYPE_ENUM:
+      return TRUE;
+    default:
+      return FALSE;
+  }
+}
+
+// a scalar field of the module's params, by name
+static dt_introspection_field_t *_field(dt_iop_module_t *m, const char *field)
+{
+  if(!m || !field || !m->so->have_introspection) return NULL;
   dt_introspection_field_t *f = m->so->get_f(field);
-  return f && f->header.type == DT_INTROSPECTION_TYPE_FLOAT ? f : NULL;
+  return f && _is_number(f->header.type) ? f : NULL;
 }
 
-int dte_session_set_float(dte_session *s, const char *op,
-                          const char *field, float value)
+// a field's range, or for bool and enum none: lo > hi
+static void _range(const dt_introspection_field_t *f, double *lo, double *hi, double *def)
 {
-  if(!s || !op || !field) return 1;
-  // the module list does not change while a session is open
-  dt_introspection_field_t *f = _float_field(_module(s, op), field);
-  if(!f) return 1;
-  value = CLAMP(value, f->Float.Min, f->Float.Max);
+  *lo = 1.0;
+  *hi = 0.0;
+  switch(f->header.type)
+  {
+    case DT_INTROSPECTION_TYPE_FLOAT:  *lo = f->Float.Min;  *hi = f->Float.Max;  *def = f->Float.Default;  break;
+    case DT_INTROSPECTION_TYPE_DOUBLE: *lo = f->Double.Min; *hi = f->Double.Max; *def = f->Double.Default; break;
+    case DT_INTROSPECTION_TYPE_INT:    *lo = f->Int.Min;    *hi = f->Int.Max;    *def = f->Int.Default;    break;
+    case DT_INTROSPECTION_TYPE_UINT:   *lo = f->UInt.Min;   *hi = f->UInt.Max;   *def = f->UInt.Default;   break;
+    case DT_INTROSPECTION_TYPE_INT8:   *lo = f->Int8.Min;   *hi = f->Int8.Max;   *def = f->Int8.Default;   break;
+    case DT_INTROSPECTION_TYPE_UINT8:  *lo = f->UInt8.Min;  *hi = f->UInt8.Max;  *def = f->UInt8.Default;  break;
+    case DT_INTROSPECTION_TYPE_SHORT:  *lo = f->Short.Min;  *hi = f->Short.Max;  *def = f->Short.Default;  break;
+    case DT_INTROSPECTION_TYPE_USHORT: *lo = f->UShort.Min; *hi = f->UShort.Max; *def = f->UShort.Default; break;
+    case DT_INTROSPECTION_TYPE_BOOL:   *def = f->Bool.Default; break;
+    case DT_INTROSPECTION_TYPE_ENUM:   *def = f->Enum.Default; break;
+    default: *def = 0.0; break;
+  }
+}
 
+static double _read(const dt_introspection_field_t *f, const void *p)
+{
+  switch(f->header.type)
+  {
+    case DT_INTROSPECTION_TYPE_FLOAT:  return *(const float *)p;
+    case DT_INTROSPECTION_TYPE_DOUBLE: return *(const double *)p;
+    case DT_INTROSPECTION_TYPE_INT:    return *(const int *)p;
+    case DT_INTROSPECTION_TYPE_UINT:   return *(const unsigned int *)p;
+    case DT_INTROSPECTION_TYPE_INT8:   return *(const int8_t *)p;
+    case DT_INTROSPECTION_TYPE_UINT8:  return *(const uint8_t *)p;
+    case DT_INTROSPECTION_TYPE_SHORT:  return *(const short *)p;
+    case DT_INTROSPECTION_TYPE_USHORT: return *(const unsigned short *)p;
+    case DT_INTROSPECTION_TYPE_BOOL:   return *(const gboolean *)p ? 1.0 : 0.0;
+    case DT_INTROSPECTION_TYPE_ENUM:   return *(const int *)p;
+    default: return 0.0;
+  }
+}
+
+static void _write(const dt_introspection_field_t *f, void *p, const double v)
+{
+  switch(f->header.type)
+  {
+    case DT_INTROSPECTION_TYPE_FLOAT:  *(float *)p = v; break;
+    case DT_INTROSPECTION_TYPE_DOUBLE: *(double *)p = v; break;
+    case DT_INTROSPECTION_TYPE_INT:    *(int *)p = lround(v); break;
+    case DT_INTROSPECTION_TYPE_UINT:   *(unsigned int *)p = lround(v); break;
+    case DT_INTROSPECTION_TYPE_INT8:   *(int8_t *)p = lround(v); break;
+    case DT_INTROSPECTION_TYPE_UINT8:  *(uint8_t *)p = lround(v); break;
+    case DT_INTROSPECTION_TYPE_SHORT:  *(short *)p = lround(v); break;
+    case DT_INTROSPECTION_TYPE_USHORT: *(unsigned short *)p = lround(v); break;
+    case DT_INTROSPECTION_TYPE_BOOL:   *(gboolean *)p = v != 0.0; break;
+    case DT_INTROSPECTION_TYPE_ENUM:   *(int *)p = lround(v); break;
+    default: break;
+  }
+}
+
+// a value the field can hold: in range, or one of the enum's values
+static gboolean _valid(const dt_introspection_field_t *f, double *v)
+{
+  if(f->header.type == DT_INTROSPECTION_TYPE_ENUM)
+  {
+    for(const dt_introspection_type_enum_tuple_t *e = f->Enum.values; e && e->name; e++)
+      if(e->value == lround(*v)) return TRUE;
+    return FALSE;
+  }
+  double lo, hi, def;
+  _range(f, &lo, &hi, &def);
+  if(lo <= hi) *v = CLAMP(*v, lo, hi);
+  return TRUE;
+}
+
+static void _queue(dte_session *s, const char *op, const char *field, const double value)
+{
   g_mutex_lock(&s->lock);
   // a newer value replaces a queued one for the same field
   GList *l = s->pending;
   for(; l; l = g_list_next(l))
   {
     _pending_t *p = l->data;
-    if(!strcmp(p->op, op) && !strcmp(p->field, field))
+    if(!strcmp(p->op, op) && !g_strcmp0(p->field, field))
     {
       p->value = value;
       break;
@@ -248,46 +336,199 @@ int dte_session_set_float(dte_session *s, const char *op,
   }
   s->generation++;
   g_mutex_unlock(&s->lock);
-  return 0;
 }
 
-int dte_session_get_float(dte_session *s, const char *op,
-                          const char *field, float *value)
+static gboolean _queued(dte_session *s, const char *op, const char *field, double *value)
 {
-  if(!s || !op || !field || !value) return 1;
-  dt_iop_module_t *m = _module(s, op);
-  if(!_float_field(m, field)) return 1;
-
+  gboolean found = FALSE;
   g_mutex_lock(&s->lock);
-  for(GList *l = g_list_last(s->pending); l; l = g_list_previous(l))
+  for(GList *l = s->pending; l; l = g_list_next(l))
   {
     const _pending_t *p = l->data;
-    if(!strcmp(p->op, op) && !strcmp(p->field, field))
+    if(!strcmp(p->op, op) && !g_strcmp0(p->field, field))
     {
       *value = p->value;
-      g_mutex_unlock(&s->lock);
-      return 0;
+      found = TRUE;
+      break;
     }
   }
   g_mutex_unlock(&s->lock);
+  return found;
+}
+
+int dte_session_set_value(dte_session *s, const char *op,
+                          const char *field, double value)
+{
+  if(!s) return 1;
+  // the module list does not change while a session is open
+  dt_introspection_field_t *f = _field(_module(s, op), field);
+  if(!f || !_valid(f, &value)) return 1;
+  _queue(s, op, field, value);
+  return 0;
+}
+
+int dte_session_get_value(dte_session *s, const char *op,
+                          const char *field, double *value)
+{
+  if(!s || !value) return 1;
+  dt_iop_module_t *m = _module(s, op);
+  dt_introspection_field_t *f = _field(m, field);
+  if(!f) return 1;
+  if(_queued(s, op, field, value)) return 0;
 
   dt_pthread_mutex_lock(&s->dev.history_mutex);
-  *value = *(float *)m->so->get_p(m->params, field);
+  *value = _read(f, m->so->get_p(m->params, field));
   dt_pthread_mutex_unlock(&s->dev.history_mutex);
   return 0;
 }
 
-int dte_session_float_range(dte_session *s, const char *op,
-                            const char *field, float *min, float *max,
-                            float *def)
+int dte_session_set_enabled(dte_session *s, const char *op, int enabled)
 {
   if(!s) return 1;
-  dt_introspection_field_t *f = _float_field(_module(s, op), field);
-  if(!f) return 1;
-  if(min) *min = f->Float.Min;
-  if(max) *max = f->Float.Max;
-  if(def) *def = f->Float.Default;
+  dt_iop_module_t *m = _module(s, op);
+  // modules darktable keeps on, such as rawprepare, have no switch
+  if(!m || (m->hide_enable_button && !enabled)) return 1;
+  _queue(s, op, NULL, enabled ? 1.0 : 0.0);
   return 0;
+}
+
+int dte_session_get_enabled(dte_session *s, const char *op, int *enabled)
+{
+  if(!s || !enabled) return 1;
+  dt_iop_module_t *m = _module(s, op);
+  if(!m) return 1;
+  double queued;
+  if(_queued(s, op, NULL, &queued))
+  {
+    *enabled = queued != 0.0;
+    return 0;
+  }
+  dt_pthread_mutex_lock(&s->dev.history_mutex);
+  *enabled = m->enabled;
+  dt_pthread_mutex_unlock(&s->dev.history_mutex);
+  return 0;
+}
+
+static void _add_field(JsonBuilder *b, dte_session *s, dt_iop_module_t *m,
+                       dt_introspection_field_t *f)
+{
+  const char *name = f->header.field_name;
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "name");
+  json_builder_add_string_value(b, name);
+  json_builder_set_member_name(b, "label");
+  json_builder_add_string_value(b, f->header.description && *f->header.description
+                                   ? f->header.description : name);
+  json_builder_set_member_name(b, "kind");
+  json_builder_add_string_value(b,
+    f->header.type == DT_INTROSPECTION_TYPE_BOOL ? "toggle"
+    : f->header.type == DT_INTROSPECTION_TYPE_ENUM ? "choice"
+    : f->header.type == DT_INTROSPECTION_TYPE_FLOAT
+      || f->header.type == DT_INTROSPECTION_TYPE_DOUBLE ? "float" : "int");
+
+  double lo, hi, def;
+  _range(f, &lo, &hi, &def);
+  if(lo <= hi)
+  {
+    json_builder_set_member_name(b, "min");
+    json_builder_add_double_value(b, lo);
+    json_builder_set_member_name(b, "max");
+    json_builder_add_double_value(b, hi);
+  }
+  json_builder_set_member_name(b, "default");
+  json_builder_add_double_value(b, def);
+
+  double value;
+  if(!_queued(s, m->op, name, &value))
+    value = _read(f, m->so->get_p(m->params, name));
+  json_builder_set_member_name(b, "value");
+  json_builder_add_double_value(b, value);
+
+  if(f->header.type == DT_INTROSPECTION_TYPE_ENUM)
+  {
+    json_builder_set_member_name(b, "options");
+    json_builder_begin_array(b);
+    for(const dt_introspection_type_enum_tuple_t *e = f->Enum.values; e && e->name; e++)
+    {
+      json_builder_begin_object(b);
+      json_builder_set_member_name(b, "value");
+      json_builder_add_int_value(b, e->value);
+      json_builder_set_member_name(b, "label");
+      json_builder_add_string_value(b, e->description && *e->description
+                                       ? e->description : e->name);
+      json_builder_end_object(b);
+    }
+    json_builder_end_array(b);
+  }
+  json_builder_end_object(b);
+}
+
+char *dte_session_modules_json(dte_session *s)
+{
+  if(!s) return NULL;
+  JsonBuilder *b = json_builder_new();
+  json_builder_begin_array(b);
+
+  // params are written by the render thread between passes, under the
+  // history mutex; it is held for those writes only, never for a pass
+  dt_pthread_mutex_lock(&s->dev.history_mutex);
+  for(GList *l = s->dev.iop; l; l = g_list_next(l))
+  {
+    dt_iop_module_t *m = l->data;
+    const int flags = m->flags();
+    json_builder_begin_object(b);
+    json_builder_set_member_name(b, "op");
+    json_builder_add_string_value(b, m->op);
+    json_builder_set_member_name(b, "instance");
+    json_builder_add_int_value(b, m->multi_priority);
+    json_builder_set_member_name(b, "name");
+    json_builder_add_string_value(b, m->name());
+
+    double queued;
+    json_builder_set_member_name(b, "enabled");
+    json_builder_add_boolean_value(b, _queued(s, m->op, NULL, &queued) ? queued != 0.0 : m->enabled);
+    json_builder_set_member_name(b, "can_disable");
+    json_builder_add_boolean_value(b, !m->hide_enable_button);
+    json_builder_set_member_name(b, "hidden");
+    json_builder_add_boolean_value(b, (flags & IOP_FLAGS_HIDDEN) != 0);
+    json_builder_set_member_name(b, "deprecated");
+    json_builder_add_boolean_value(b, (flags & IOP_FLAGS_DEPRECATED) != 0);
+
+    // the top-level scalars; nested structs and arrays (curves, masks,
+    // tables) are only counted, as they need controls of their own
+    int other = 0;
+    json_builder_set_member_name(b, "fields");
+    json_builder_begin_array(b);
+    if(m->so->have_introspection)
+    {
+      dt_introspection_field_t *root = m->so->get_introspection()->field;
+      if(root && root->header.type == DT_INTROSPECTION_TYPE_STRUCT)
+        for(dt_introspection_field_t **f = root->Struct.fields; f && *f; f++)
+        {
+          if(_is_number((*f)->header.type))
+            _add_field(b, s, m, *f);
+          else
+            other++;
+        }
+    }
+    json_builder_end_array(b);
+    json_builder_set_member_name(b, "other_fields");
+    json_builder_add_int_value(b, other);
+    json_builder_end_object(b);
+  }
+  dt_pthread_mutex_unlock(&s->dev.history_mutex);
+
+  json_builder_end_array(b);
+  JsonNode *root = json_builder_get_root(b);
+  char *json = json_to_string(root, FALSE);
+  json_node_unref(root);
+  g_object_unref(b);
+  return json;
+}
+
+void dte_free(void *p)
+{
+  g_free(p);
 }
 
 uint64_t dte_session_generation(const dte_session *s)
@@ -323,10 +564,21 @@ dte_frame *dte_session_render(dte_session *s)
   {
     const _pending_t *p = l->data;
     dt_iop_module_t *m = _module(s, p->op);
-    if(!_float_field(m, p->field)) continue;
-    *(float *)m->so->get_p(m->params, p->field) = p->value;
-    m->enabled = TRUE;
-    dt_dev_add_history_item_ext(dev, m, TRUE, FALSE);
+    if(!m) continue;
+    if(p->field)
+    {
+      dt_introspection_field_t *f = _field(m, p->field);
+      if(!f) continue;
+      _write(f, m->so->get_p(m->params, p->field), p->value);
+      // as in darktable, changing a module's setting switches it on
+      dt_dev_add_history_item_ext(dev, m, TRUE, FALSE);
+    }
+    else
+    {
+      m->enabled = p->value != 0.0;
+      // enable FALSE leaves m->enabled as set here
+      dt_dev_add_history_item_ext(dev, m, m->enabled, FALSE);
+    }
   }
   dt_pthread_mutex_unlock(&dev->history_mutex);
   g_list_free_full(pending, _pending_free);

@@ -33,8 +33,8 @@ enum Paths {
 
 @MainActor @Observable
 final class EditorModel {
-  var exposure: Float = 0
-  var exposureRange: ClosedRange<Float> = -3...4
+  var exposure: Double = 0
+  var exposureRange: ClosedRange<Double> = -3...4
   var title = "No image"
   var renderTime: Duration?
   var latency: Duration?
@@ -157,7 +157,7 @@ final class EditorModel {
     loop?.kick()
   }
 
-  func setExposure(_ value: Float) {
+  func setExposure(_ value: Double) {
     guard let session, !loadingValues else { return }
     session.set(op: "exposure", field: "exposure", value: value)
     edits.append((session.generation, .now))
@@ -183,7 +183,7 @@ final class EditorModel {
     let start = clock.now
     for i in 0..<ticks {
       let phase = Double(i) / Double(ticks) * 2 * .pi * 2
-      exposure = Float(0.7 + 1.5 * sin(phase))
+      exposure = 0.7 + 1.5 * sin(phase)
       setExposure(exposure)
       try? await Task.sleep(until: start + .microseconds(8333 * (i + 1)), clock: clock)
       let now = clock.now

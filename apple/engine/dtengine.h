@@ -40,19 +40,32 @@ void dte_session_close(dte_session *session);
 /* the size in points * scale the rendered image must fit into */
 void dte_session_set_viewport(dte_session *session, int width, int height);
 
-/* queue a float field of a module's params, found by name through
-   introspection; the module is enabled. it takes effect at the start of
-   the next render pass, so a pass in progress is never restarted and
-   always delivers a frame. any thread. 0 on success */
-int dte_session_set_float(dte_session *session, const char *op,
-                          const char *field, float value);
+/* queue a value for a scalar field of a module's params (float, int,
+   bool or enum), found by name through introspection: a number is clamped
+   to the field's range, an enum must be one of its values. the module is
+   switched on, as darktable does when a setting changes. it takes effect
+   at the start of the next render pass, so a pass in progress is never
+   restarted and always delivers a frame. any thread. 0 on success */
+int dte_session_set_value(dte_session *session, const char *op,
+                          const char *field, double value);
 /* the field's value, a queued one if there is one. 0 on success */
-int dte_session_get_float(dte_session *session, const char *op,
-                          const char *field, float *value);
-/* the field's $MIN, $MAX and $DEFAULT. 0 on success */
-int dte_session_float_range(dte_session *session, const char *op,
-                            const char *field, float *min, float *max,
-                            float *def);
+int dte_session_get_value(dte_session *session, const char *op,
+                          const char *field, double *value);
+/* queue switching a module on or off. modules darktable keeps on (no
+   enable button) cannot be switched off. 0 on success */
+int dte_session_set_enabled(dte_session *session, const char *op, int enabled);
+int dte_session_get_enabled(dte_session *session, const char *op, int *enabled);
+
+/* every module in pipeline order, as a JSON array of
+     { op, instance, name, enabled, can_disable, hidden, deprecated,
+       fields: [{ name, label, kind: float|int|toggle|choice, min?, max?,
+                  default, value, options?: [{ value, label }] }],
+       other_fields }
+   fields are the top-level scalars of the params; other_fields counts the
+   rest (curves, tables, nested structs). values include queued changes.
+   never waits for a render pass. release with dte_free() */
+char *dte_session_modules_json(dte_session *session);
+void dte_free(void *p);
 
 /* apply what was queued and render one pass, blocking. one render at a
    time per session; call it from a worker thread. NULL on failure */
