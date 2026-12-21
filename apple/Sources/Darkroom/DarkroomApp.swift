@@ -33,8 +33,9 @@ enum Paths {
 
 @MainActor @Observable
 final class EditorModel {
-  var exposure: Double = 0
-  var exposureRange: ClosedRange<Double> = -3...4
+  /// the pipe's modules, with the values the controls show. edits update
+  /// them at once; the engine applies them at its next pass
+  private(set) var modules: [ModuleState] = []
   var title = "No image"
   var renderTime: Duration?
   var latency: Duration?
@@ -95,7 +96,6 @@ final class EditorModel {
     }
   }
 
-  private var loadingValues = false
   private(set) var framesPresented = 0
   private(set) var latencies: [Duration] = []
   // per pass: render in the engine, texture upload, wait for the main thread
@@ -134,10 +134,8 @@ final class EditorModel {
     self.session = session
     edits = []
     latency = nil
-    // reading the image's value must not queue it back as an edit
-    loadingValues = true
-    exposure = session.get(op: "exposure", field: "exposure") ?? 0
-    loadingValues = false
+    // describing every module takes milliseconds: more than a frame
+    modules = await Task.detached { session.modules() }.value.map(ModuleState.init)
     if let view {
       let size = view.bounds.size, scale = view.window?.backingScaleFactor ?? 2
       session.setViewport(width: Int(size.width * scale), height: Int(size.height * scale))
@@ -157,9 +155,23 @@ final class EditorModel {
     loop?.kick()
   }
 
-  func setExposure(_ value: Double) {
-    guard let session, !loadingValues else { return }
-    session.set(op: "exposure", field: "exposure", value: value)
+  func set(_ module: ModuleState, _ field: FieldState, value: Double) {
+    guard let session, session.set(op: module.info.op, field: field.info.name, value: value)
+    else { return }
+    field.value = value
+    // as in the engine: changing a setting switches the module on
+    if !module.enabled { module.enabled = true }
+    edited()
+  }
+
+  func setEnabled(_ module: ModuleState, _ enabled: Bool) {
+    guard let session, session.setEnabled(op: module.info.op, enabled) else { return }
+    module.enabled = enabled
+    edited()
+  }
+
+  private func edited() {
+    guard let session else { return }
     edits.append((session.generation, .now))
     loop?.kick()
   }
@@ -180,24 +192,27 @@ final class EditorModel {
     var worstTick = Duration.zero
     var lateTicks = 0
     var last = clock.now
+    let exposure = modules.first { $0.info.id == "exposure#0" }
+    let ev = exposure?.fields.first { $0.info.name == "exposure" }
     let start = clock.now
     for i in 0..<ticks {
       let phase = Double(i) / Double(ticks) * 2 * .pi * 2
-      exposure = 0.7 + 1.5 * sin(phase)
-      setExposure(exposure)
+      if let exposure, let ev { set(exposure, ev, value: 0.7 + 1.5 * sin(phase)) }
       try? await Task.sleep(until: start + .microseconds(8333 * (i + 1)), clock: clock)
       let now = clock.now
       worstTick = max(worstTick, now - last)
       if now - last > .microseconds(12500) { lateTicks += 1 }
       last = now
     }
+    let elapsed = Double((clock.now - start).components.attoseconds) / 1e18
+      + Double((clock.now - start).components.seconds)
     try? await Task.sleep(for: .milliseconds(500))
     let sorted = latencies.sorted()
     func mean(_ d: [Duration]) -> String { d.isEmpty ? "-" : ms(d.reduce(.zero, +) / d.count) }
     func pct(_ p: Double) -> String { sorted.isEmpty ? "-" : ms(sorted[min(sorted.count - 1, Int(Double(sorted.count) * p))]) }
     return """
-      sweep \(ticks) edits over \(seconds)s at 120 Hz
-      image updates on screen: \(framesPresented) (\(String(format: "%.1f", Double(framesPresented) / seconds)) per second)
+      sweep \(ticks) edits at 120 Hz, planned \(seconds)s, took \(String(format: "%.2f", elapsed))s
+      image updates on screen: \(framesPresented) (\(String(format: "%.1f", Double(framesPresented) / elapsed)) per second)
       edit->screen latency p50 \(pct(0.5)) p90 \(pct(0.9)) max \(pct(0.999))
       worst main-thread tick \(ms(worstTick)) (8.3 ms is on time), \(lateTicks) of \(ticks) ticks over 12.5 ms
       startup: engine \(startup.engine.map(ms) ?? "-"), OpenCL \(startup.openCL.map(ms) ?? "-"), first frame \(startup.firstFrame.map(ms) ?? "-"), worst main-thread stall \(ms(startup.worstStall))
@@ -222,7 +237,7 @@ struct ContentView: View {
 
   var body: some View {
     ImageView(model: model)
-      .overlay(alignment: .topLeading) { stats }
+      .overlay(alignment: .topLeading) { StatsView(model: model) }
       .overlay {
         if let busy = model.busy {
           ProgressView(busy)
@@ -231,18 +246,8 @@ struct ContentView: View {
         }
       }
       .inspector(isPresented: .constant(true)) {
-        Form {
-          Section("Exposure") {
-            LabeledContent("Exposure") {
-              Text(model.exposure, format: .number.precision(.fractionLength(2)))
-                .monospacedDigit()
-            }
-            Slider(value: $model.exposure, in: model.exposureRange)
-              .onChange(of: model.exposure) { _, value in model.setExposure(value) }
-          }
-        }
-        .formStyle(.grouped)
-        .inspectorColumnWidth(min: 240, ideal: 280)
+        ModuleInspector(model: model)
+          .inspectorColumnWidth(min: 260, ideal: 320)
       }
       .navigationTitle(model.title)
       .toolbar {
@@ -269,8 +274,14 @@ struct ContentView: View {
         }
       }
   }
+}
 
-  private var stats: some View {
+/// render time and latency. its own view: they change every frame, and
+/// read by the window's root view they re-laid out the whole window
+struct StatsView: View {
+  let model: EditorModel
+
+  var body: some View {
     VStack(alignment: .leading, spacing: 2) {
       if let error = model.error { Text(error).foregroundStyle(.red) }
       if let t = model.renderTime {

@@ -1,0 +1,179 @@
+import DarktableKit
+import Observation
+import SwiftUI
+
+// one observable object per module and per field: an edit then redraws its
+// own control, not the whole inspector, which at 120 Hz cost the main
+// thread more than a frame per edit
+@MainActor @Observable
+final class ModuleState: Identifiable {
+  let info: ModuleInfo
+  var enabled: Bool
+  let fields: [FieldState]
+  nonisolated var id: String { info.id }
+
+  init(_ info: ModuleInfo) {
+    self.info = info
+    enabled = info.enabled
+    fields = info.fields.map(FieldState.init)
+  }
+}
+
+@MainActor @Observable
+final class FieldState: Identifiable {
+  let info: ParamField
+  var value: Double
+  nonisolated var id: String { info.name }
+
+  init(_ info: ParamField) {
+    self.info = info
+    value = info.value
+  }
+}
+
+/// every module's settings, with controls generated from darktable's
+/// description of its parameters
+struct ModuleInspector: View {
+  @Bindable var model: EditorModel
+  @State private var filter = ""
+  @State private var showAll = false
+  @State private var expanded: Set<String> = ["exposure#0"]
+
+  var body: some View {
+    VStack(spacing: 0) {
+      Picker("Show", selection: $showAll) {
+        Text("Active").tag(false)
+        Text("All").tag(true)
+      }
+      .pickerStyle(.segmented)
+      .labelsHidden()
+      .padding(.horizontal)
+      .padding(.vertical, 8)
+
+      // a List, not a Form: it lays out only the rows on screen, where a
+      // Form re-laid out every module on each edit
+      List {
+        ForEach(visible) { module in
+          ModuleSection(model: model, module: module, isExpanded: expandedBinding(module.id))
+        }
+      }
+      .listStyle(.sidebar)
+    }
+    .searchable(text: $filter, placement: .sidebar, prompt: "Modules")
+    .overlay {
+      if model.modules.isEmpty {
+        ContentUnavailableView("No Image", systemImage: "camera.aperture")
+      } else if visible.isEmpty {
+        ContentUnavailableView.search(text: filter)
+      }
+    }
+  }
+
+  // the last applied module on top, as the image reads from the output back
+  private var visible: [ModuleState] {
+    model.modules.reversed().filter { s in
+      let m = s.info
+      // the engine edits a module's first instance only, so far
+      guard m.instance == 0, !m.hidden, !m.deprecated,
+            !m.fields.isEmpty || m.otherFields > 0 else { return false }
+      if !filter.isEmpty { return m.name.localizedCaseInsensitiveContains(filter) }
+      return showAll || s.enabled
+    }
+  }
+
+  private func expandedBinding(_ id: String) -> Binding<Bool> {
+    Binding(
+      get: { expanded.contains(id) || !filter.isEmpty },
+      set: { if $0 { expanded.insert(id) } else { expanded.remove(id) } })
+  }
+}
+
+struct ModuleSection: View {
+  let model: EditorModel
+  let module: ModuleState
+  @Binding var isExpanded: Bool
+
+  var body: some View {
+    Section(isExpanded: $isExpanded) {
+      ForEach(module.fields) { field in
+        FieldControl(field: field) { model.set(module, field, value: $0) }
+      }
+      if module.info.otherFields > 0 {
+        Text("\(module.info.otherFields) more settings without controls yet")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+    } header: {
+      // the switch leads: a sidebar list keeps the trailing edge for its
+      // disclosure chevron
+      HStack(spacing: 6) {
+        Toggle("Enabled", isOn: Binding(
+          get: { module.enabled },
+          set: { model.setEnabled(module, $0) }))
+        .toggleStyle(.checkbox)
+        .labelsHidden()
+        .disabled(!module.info.canDisable)
+        .help(module.info.canDisable ? "" : "Always on")
+        Text(module.info.name.localizedCapitalized)
+          .foregroundStyle(module.enabled ? .primary : .secondary)
+      }
+    }
+  }
+}
+
+/// one parameter, as the control its kind calls for
+struct FieldControl: View {
+  let field: FieldState
+  let set: (Double) -> Void
+
+  private var info: ParamField { field.info }
+
+  var body: some View {
+    control
+      .contextMenu {
+        Button("Reset to Default") { set(info.defaultValue) }
+          .disabled(field.value == info.defaultValue)
+      }
+  }
+
+  @ViewBuilder private var control: some View {
+    let binding = Binding(get: { field.value }, set: set)
+    switch info.kind {
+    case .toggle:
+      Toggle(info.label.localizedCapitalized, isOn: Binding(
+        get: { field.value != 0 }, set: { set($0 ? 1 : 0) }))
+    case .choice:
+      Picker(info.label.localizedCapitalized, selection: Binding(
+        get: { Int(field.value) }, set: { set(Double($0)) })) {
+        ForEach(info.options, id: \.value) { Text($0.label.localizedCapitalized).tag($0.value) }
+      }
+    case .float, .int:
+      if let range = sliderRange {
+        VStack(alignment: .leading, spacing: 2) {
+          LabeledContent(info.label.localizedCapitalized) {
+            Text(field.value, format: .number.precision(.fractionLength(info.kind == .int ? 0 : 2)))
+              .monospacedDigit()
+          }
+          if info.kind == .int {
+            Slider(value: binding, in: range, step: 1)
+          } else {
+            Slider(value: binding, in: range)
+          }
+        }
+      } else {
+        LabeledContent(info.label.localizedCapitalized) {
+          TextField("", value: binding, format: .number)
+            .multilineTextAlignment(.trailing)
+            .frame(maxWidth: 80)
+        }
+      }
+    }
+  }
+
+  // fields without a declared range get their type's full range, which no
+  // slider can use
+  private var sliderRange: ClosedRange<Double>? {
+    guard let lo = info.min, let hi = info.max, lo < hi, hi - lo <= 1e6 else { return nil }
+    return lo...hi
+  }
+}

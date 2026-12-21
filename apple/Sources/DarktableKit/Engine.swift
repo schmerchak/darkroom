@@ -121,12 +121,12 @@ public struct ModuleInfo: Decodable, Identifiable, Sendable, Hashable {
   public let instance: Int
   /// darktable's name for it, lowercase
   public let name: String
-  public let enabled: Bool
+  public var enabled: Bool
   public let canDisable: Bool
   /// internal modules darktable never shows
   public let hidden: Bool
   public let deprecated: Bool
-  public let fields: [ParamField]
+  public var fields: [ParamField]
   /// parameters with no generated control yet: curves, tables, structs
   public let otherFields: Int
 
@@ -151,7 +151,7 @@ public struct ParamField: Decodable, Identifiable, Sendable, Hashable {
   public let min: Double?
   public let max: Double?
   public let defaultValue: Double
-  public let value: Double
+  public var value: Double
   public let options: [Option]
 
   public var id: String { name }
