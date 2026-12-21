@@ -531,4 +531,34 @@ struct VisibilityTests {
     // the pipe unknown: shown
     #expect(try self.shown("lut3d").contains("colorspace"))
   }
+
+  @Test func whiteBalanceHidesTheCoefficientsWhileColorCalibrationAdapts() throws {
+    let wb = try #require(modules["temperature"])
+    let values = Dictionary(uniqueKeysWithValues: wb.fields.map { ($0.name, $0.value) })
+    #expect(ParamRules.consulted(by: "temperature") == ["channelmixerrgb"])
+    func shown(_ calibration: [ParamRules.OtherModule], image: ImageTraits = [.raw, .bayer]) -> [String] {
+      ParamRules.visibleFields(of: wb, values: values, image: image,
+                               others: ["channelmixerrgb": calibration]).map(\.name)
+    }
+    let coefficients = ["red", "green", "blue"]
+    // darktable's default: CAT16 from the camera's illuminant
+    let adapting = ParamRules.OtherModule(enabled: true, values: ["illuminant": 10, "adaptation": 1])
+    #expect(shown([adapting]).allSatisfy { !coefficients.contains($0) })
+    #expect(ParamRules.note(of: wb, image: [.raw, .bayer], others: ["channelmixerrgb": [adapting]]) != nil)
+    // adaptation taken from this module, bypassed, off, or none at all
+    for calibration in [
+      ParamRules.OtherModule(enabled: true, values: ["illuminant": 11, "adaptation": 1]),
+      ParamRules.OtherModule(enabled: true, values: ["illuminant": 2, "adaptation": 4]),
+      ParamRules.OtherModule(enabled: true, values: ["illuminant": 0, "adaptation": 1]),
+      ParamRules.OtherModule(enabled: false, values: ["illuminant": 10, "adaptation": 1]),
+    ] {
+      #expect(coefficients.allSatisfy(shown([calibration]).contains))
+    }
+    #expect(coefficients.allSatisfy(shown([]).contains))
+    #expect(ParamRules.note(of: wb, image: [.raw, .bayer], others: [:]) == nil)
+    // the camera's illuminant forces CAT16 even with adaptation bypassed
+    #expect(!shown([ParamRules.OtherModule(enabled: true, values: ["illuminant": 10, "adaptation": 4])]).contains("red"))
+    // monochromes are never adapted
+    #expect(shown([adapting], image: [.raw, .monochrome]).contains("red"))
+  }
 }

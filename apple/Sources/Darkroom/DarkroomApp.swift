@@ -256,6 +256,19 @@ final class EditorModel {
     session?.save()
   }
 
+  /// the live settings of the modules a module's rules read. a view that
+  /// calls this redraws when they change, so it asks for those only
+  func others(consultedBy op: String) -> [String: [ParamRules.OtherModule]] {
+    var others: [String: [ParamRules.OtherModule]] = [:]
+    for consulted in ParamRules.consulted(by: op) {
+      others[consulted] = modules.filter { $0.info.op == consulted }.map { m in
+        ParamRules.OtherModule(enabled: m.enabled,
+                               values: Dictionary(uniqueKeysWithValues: m.fields.map { ($0.info.name, $0.value) }))
+      }
+    }
+    return others
+  }
+
   func setEnabled(_ module: ModuleState, _ enabled: Bool) {
     guard let session, session.setEnabled(op: module.info.op, enabled) else { return }
     module.enabled = enabled

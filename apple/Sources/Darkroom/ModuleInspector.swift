@@ -132,11 +132,19 @@ struct ModuleSection: View {
       // left out, as darktable's own modules hide them
       if module.info.op == "colorout" { ExportProfilePicker(model: model, module: module) }
       let values = Dictionary(uniqueKeysWithValues: module.fields.map { ($0.info.name, $0.value) })
-      let shown = Set(ParamRules.visibleFields(of: module.info, values: values, image: model.image, pipe: model.pipe).map(\.name))
+      let others = model.others(consultedBy: module.info.op)
+      let shown = Set(ParamRules.visibleFields(of: module.info, values: values, image: model.image,
+                                               pipe: model.pipe, others: others).map(\.name))
+      if let note = ParamRules.note(of: module.info, image: model.image, others: others) {
+        Text(note)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
       ForEach(module.fields.filter { shown.contains($0.info.name) }) { field in
         FieldControl(
           field: field,
-          options: ParamRules.options(of: field.info, in: module.info, values: values, image: model.image, pipe: model.pipe)
+          options: ParamRules.options(of: field.info, in: module.info, values: values, image: model.image,
+                                      pipe: model.pipe, others: others)
         ) { model.set(module, field, value: $0) }
       }
       if module.withoutControls > 0 {

@@ -9,8 +9,9 @@
 public enum ParamRules {
   /// the fields to show, in the module's order
   public static func visibleFields(of module: ModuleInfo, values: [String: Double],
-                                   image: ImageTraits, pipe: PipeOrder? = nil) -> [ParamField] {
-    let context = Context(values: values, image: image, pipe: pipe, module: module.id)
+                                   image: ImageTraits, pipe: PipeOrder? = nil,
+                                   others: [String: [OtherModule]] = [:]) -> [ParamField] {
+    let context = Context(values: values, image: image, pipe: pipe, module: module.id, others: others)
     let rule = rules[module.op]
     return module.fields.filter { field in
       // a menu of undescribed values only: darktable never shows it as one
@@ -23,13 +24,60 @@ public enum ParamRules {
   /// the current value even if it is neither, as darktable keeps it
   public static func options(of field: ParamField, in module: ModuleInfo,
                              values: [String: Double], image: ImageTraits,
-                             pipe: PipeOrder? = nil) -> [ParamField.Option] {
-    let context = Context(values: values, image: image, pipe: pipe, module: module.id)
+                             pipe: PipeOrder? = nil,
+                             others: [String: [OtherModule]] = [:]) -> [ParamField.Option] {
+    let context = Context(values: values, image: image, pipe: pipe, module: module.id, others: others)
     let current = Int(values[field.name] ?? field.value)
     let allow = rules[module.op]?.allows
     return field.options.filter { option in
       option.value == current
         || (!option.legacy && (allow?(field.name, option.value, context) ?? true))
+    }
+  }
+
+  /// the modules whose settings a module's rules read, by operation. only
+  /// these are passed as `others`: reading every module's live values would
+  /// redraw every module on each edit
+  public static func consulted(by op: String) -> Set<String> {
+    switch op {
+    case "temperature": ["channelmixerrgb"]
+    default: []
+    }
+  }
+
+  /// another module's instance, as a rule reads it
+  public struct OtherModule: Sendable {
+    public let enabled: Bool
+    public let values: [String: Double]
+    public init(enabled: Bool, values: [String: Double]) {
+      self.enabled = enabled
+      self.values = values
+    }
+  }
+
+  /// a line saying where settings another module took over are set, so
+  /// hiding them does not lose them
+  public static func note(of module: ModuleInfo, image: ImageTraits,
+                          others: [String: [OtherModule]]) -> String? {
+    switch module.op {
+    case "temperature" where colorCalibrationAdapts(image: image, others: others):
+      "Color calibration sets the white balance."
+    default: nil
+    }
+  }
+
+  // develop.c dt_dev_cat_overrides_wb(): an enabled color calibration
+  // adapts to an illuminant of its own (channelmixerrgb.c _applies_cat()
+  // and _cat_proxy_source()). white balance's coefficients are then a
+  // fixed camera reference, and temperature.c _update_controls_lock()
+  // grays them out
+  static func colorCalibrationAdapts(image: ImageTraits, others: [String: [OtherModule]]) -> Bool {
+    guard !image.contains(.monochrome) else { return false }
+    return (others["channelmixerrgb"] ?? []).contains { m in
+      let illuminant = Int(m.values["illuminant"] ?? 0)
+      let forced = illuminant == 10 || illuminant == 11
+      let applies = m.enabled && !(illuminant == 0 || (Int(m.values["adaptation"] ?? 0) == 4 && !forced))
+      return applies && illuminant != 11
     }
   }
 
@@ -40,6 +88,8 @@ public enum ParamRules {
     let pipe: PipeOrder?
     /// the module's id, to find it in the pipe
     let module: String
+    /// the modules consulted(by:) this one
+    let others: [String: [OtherModule]]
     subscript(_ name: String) -> Double { values[name] ?? 0 }
     func on(_ name: String) -> Bool { self[name] != 0 }
     func `is`(_ name: String, _ value: Int) -> Bool { Int(self[name]) == value }
@@ -132,10 +182,12 @@ public enum ParamRules {
     // temperature.c: the preset is a menu of its own, the fourth channel
     // shows for four-color sensors only
     "temperature": Rule(visible: { field, c in
+      let adapted = colorCalibrationAdapts(image: c.image, others: c.others)
       switch field {
-      case "preset": false
-      case "various": c.image.contains(.bayer4)
-      default: true
+      case "preset": return false
+      case "red", "green", "blue": return !adapted
+      case "various": return c.image.contains(.bayer4) && !adapted
+      default: return true
       }
     }),
 
