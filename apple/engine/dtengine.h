@@ -382,6 +382,19 @@ uint64_t dte_session_geometry(dte_session *session);
 unsigned char *dte_session_raw_clipping(dte_session *session, int *width, int *height,
                                         uint64_t *geometry);
 
+/* the input histogram of op's instance (tonecurve, rgbcurve) as its
+   graph has it in darktable: 256 bins of 4 channels into bins (1024
+   counts), the module's input binned in its own space: rgbcurve's
+   working RGB 0-1 per channel (middle gray at the center when it
+   compensates), tonecurve's Lab, L 0-100 and a, b -128-128
+   (histogram.c, _bin_rgb / _bin_Lab). collected on full-resolution
+   passes, over the region they render, never on drafts. copied out under
+   a short lock; it never waits for a pass. -1 when there is none: before
+   such a pass, or while the module is off */
+int dte_session_histogram(dte_session *session, const char *op, int instance, uint32_t *bins);
+/* moves whenever a histogram changes. cheap, lock-free, any thread */
+uint64_t dte_session_histogram_serial(const dte_session *session);
+
 /* apply what was queued and render one pass, blocking. one render at a
    time per session; call it from a worker thread. NULL on failure */
 dte_frame *dte_session_render(dte_session *session);

@@ -135,6 +135,11 @@ struct dte_session
   // _checkpoint_t by id, and the next id
   GHashTable *checkpoints;
   uint64_t next_checkpoint;
+  // the curve modules' input histograms as the full pipe last collected
+  // them: 256 bins of 4 channels (uint32_t) by "op:instance"
+  GHashTable *histograms;
+  // moves whenever one of them changes; read without the lock
+  uint64_t histogram_serial;
 
   // serializes dte_session_render() itself
   GMutex render_lock;
@@ -398,6 +403,7 @@ dte_session *dte_session_open(const char *path)
   s->draft = 1.0f;
   s->checkpoints = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, _checkpoint_free);
   s->next_checkpoint = 1;
+  s->histograms = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
   return s;
 }
 
@@ -453,6 +459,7 @@ void dte_session_close(dte_session *s)
   g_mutex_unlock(&s->render_lock);
   g_list_free_full(s->pending, _pending_free);
   g_hash_table_destroy(s->checkpoints);
+  g_hash_table_destroy(s->histograms);
   g_mutex_clear(&s->lock);
   g_mutex_clear(&s->render_lock);
   free(s);
@@ -2411,6 +2418,105 @@ static dt_iop_module_t *_cache_hint(dte_session *s, const gboolean draft)
   return s->edited;
 }
 
+// the modules whose input histogram the engine hands out. darktable
+// collects it for their graphs on the preview pipe only: their
+// commit_params switch it on there and off on every other pipe
+// (rgbcurve.c:1754-1762, tonecurve.c:741-744). the engine has no preview
+// pipe, so it collects on the full one
+static gboolean _keeps_histogram(const dt_iop_module_t *m)
+{
+  return !strcmp(m->op, "rgbcurve") || !strcmp(m->op, "tonecurve");
+}
+
+#define _HISTOGRAM_BINS 256
+#define _HISTOGRAM_SIZE (sizeof(uint32_t) * 4 * _HISTOGRAM_BINS)
+
+// the module's own commit_params, then the histogram asked of the full
+// pipe's piece as the module asks it of the preview's. without a GUI the
+// pipe collects only what is not DT_REQUEST_ONLY_IN_GUI
+// (_collect_histogram_on_CPU, pixelpipe_hb.c). drafts collect none: their
+// pipe renders during drags, and a curve's input does not change while
+// only the curve does
+static void _commit_with_histogram(dt_iop_module_t *self, dt_iop_params_t *params,
+                                   dt_dev_pixelpipe_t *pipe, dt_dev_pixelpipe_iop_t *piece)
+{
+  self->so->commit_params(self, params, pipe, piece);
+  if(pipe != self->dev->full.pipe) return;
+  piece->request_histogram |= DT_REQUEST_ON;
+  piece->request_histogram &= ~DT_REQUEST_ONLY_IN_GUI;
+  // rgb curve bins its input as its graph's x axis has it, middle gray
+  // at the center when compensated; it sets this on the preview pipe only
+  if(!strcmp(self->op, "rgbcurve"))
+  {
+    const gboolean *compensate = self->so->get_p(params, "compensate_middle_grey");
+    if(compensate) self->histogram_middle_grey = *compensate;
+  }
+}
+
+// every curve module, new instances too, commits through
+// _commit_with_histogram. history mutex held
+static void _ask_histograms(dt_develop_t *dev)
+{
+  for(GList *m = dev->iop; m; m = g_list_next(m))
+  {
+    dt_iop_module_t *module = m->data;
+    if(_keeps_histogram(module) && module->commit_params != _commit_with_histogram)
+      module->commit_params = _commit_with_histogram;
+  }
+}
+
+// after a full pass, on the render thread: each curve module's histogram,
+// copied out of its piece. a piece whose output came from the cache was
+// not run and keeps the histogram it last collected, of the same input.
+// one switched off has none, as darktable's graph draws none
+static void _keep_histograms(dte_session *s)
+{
+  GHashTable *kept = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+  for(GList *n = s->dev.full.pipe->nodes; n; n = g_list_next(n))
+  {
+    const dt_dev_pixelpipe_iop_t *piece = n->data;
+    if(!_keeps_histogram(piece->module) || !piece->enabled || !piece->histogram
+       || piece->histogram_stats.bins_count != _HISTOGRAM_BINS || piece->histogram_stats.ch != 3)
+      continue;
+    uint32_t *copy = g_malloc(_HISTOGRAM_SIZE);
+    memcpy(copy, piece->histogram, _HISTOGRAM_SIZE);
+    g_hash_table_insert(kept, g_strdup_printf("%s:%d", piece->module->op, piece->module->multi_priority), copy);
+  }
+
+  g_mutex_lock(&s->lock);
+  gboolean changed = g_hash_table_size(kept) != g_hash_table_size(s->histograms);
+  GHashTableIter it;
+  gpointer key, value;
+  g_hash_table_iter_init(&it, kept);
+  while(!changed && g_hash_table_iter_next(&it, &key, &value))
+  {
+    const uint32_t *before = g_hash_table_lookup(s->histograms, key);
+    changed = !before || memcmp(before, value, _HISTOGRAM_SIZE);
+  }
+  GHashTable *old = s->histograms;
+  s->histograms = kept;
+  g_mutex_unlock(&s->lock);
+  g_hash_table_destroy(old);
+  if(changed) __atomic_add_fetch(&s->histogram_serial, 1, __ATOMIC_RELEASE);
+}
+
+int dte_session_histogram(dte_session *s, const char *op, const int instance, uint32_t *bins)
+{
+  if(!s || !op || !bins) return -1;
+  gchar *key = g_strdup_printf("%s:%d", op, instance);
+  g_mutex_lock(&s->lock);
+  const uint32_t *h = g_hash_table_lookup(s->histograms, key);
+  if(h) memcpy(bins, h, _HISTOGRAM_SIZE);
+  g_mutex_unlock(&s->lock);
+  g_free(key);
+  return h ? 0 : -1;
+}
+
+uint64_t dte_session_histogram_serial(const dte_session *s)
+{
+  return s ? __atomic_load_n(&s->histogram_serial, __ATOMIC_ACQUIRE) : 0;
+}
+
 dte_frame *dte_session_render(dte_session *s)
 {
   if(!s) return NULL;
@@ -2484,9 +2590,11 @@ dte_frame *dte_session_render(dte_session *s)
   dt_dev_pixelpipe_t *pipe = port->pipe;
   dt_pthread_mutex_lock(&dev->history_mutex);
   dev->history_last_module = _cache_hint(s, port == draft_port);
+  _ask_histograms(dev);
   GArray *before_pass = _piece_rois(pipe);
   dt_pthread_mutex_unlock(&dev->history_mutex);
   dt_dev_process_image_job(dev, port, pipe, -1, DT_DEVICE_NONE);
+  if(pipe == dev->full.pipe) _keep_histograms(s);
 
   dt_pthread_mutex_lock(&pipe->backbuf_mutex);
   dt_frame_t *frame = dt_frame_ref(pipe->frame);

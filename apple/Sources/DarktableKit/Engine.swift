@@ -352,6 +352,23 @@ public final class EditSession: @unchecked Sendable {
   }
 }
 
+extension EditSession {
+  /// the module's input histogram from the last full-resolution pass that
+  /// collected one, over the region it rendered. nil before one, and while
+  /// the module is off. it never waits for a pass; still, call it from a
+  /// worker, as everything that crosses into the engine
+  public func histogram(op: String, instance: Int = 0) -> CurveHistogram? {
+    var bins = [UInt32](repeating: 0, count: 4 * CurveHistogram.binCount)
+    let ok = bins.withUnsafeMutableBufferPointer {
+      dte_session_histogram(handle, op, Int32(instance), $0.baseAddress) == 0
+    }
+    return ok ? CurveHistogram(bins: bins) : nil
+  }
+
+  /// moves whenever a histogram changes. lock-free, any thread
+  public var histogramSerial: UInt64 { dte_session_histogram_serial(handle) }
+}
+
 /// one byte per pixel of the image as the pipe outputs it, 255 where the
 /// sensor clipped (EditSession.rawClipping()). immutable
 public final class RawClippingMask: @unchecked Sendable {
