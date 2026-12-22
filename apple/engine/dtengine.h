@@ -57,8 +57,10 @@ void dte_session_set_zoom(dte_session *session, float scale, float x, float y);
 
 /* render passes at a fraction (0 < fraction <= 1) of the viewport's
    resolution: the same view, whole image or zoomed region, in fewer
-   pixels, as a quick draft while a setting is being dragged. 1, as a
-   session starts, renders at full resolution. applied at the next pass,
+   pixels, as a quick draft while a setting is being dragged. drafts
+   render on a pipe of their own, so the full-resolution pipe keeps its
+   cache for the frame that follows them; both render the same edit. 1,
+   as a session starts, renders at full resolution. applied at the next pass,
    which it does not ask for itself: the caller renders it. any thread */
 void dte_session_set_draft(dte_session *session, float fraction);
 
@@ -198,10 +200,17 @@ int dte_spektrafilm_download_status(char *message, int size, double *progress);
 void dte_session_reprocess(dte_session *session);
 
 /* the bytes held by the session's pixelpipe caches, for diagnostics: the
-   full-resolution pipe's and the draft pipe's (0 when drafts share the
-   full pipe). read without waiting for a pass, so possibly a pass old.
-   any thread */
+   full-resolution pipe's and the draft pipe's. read without waiting for
+   a pass, so possibly a pass old. any thread */
 void dte_session_cache_bytes(dte_session *session, uint64_t *full, uint64_t *draft);
+
+/* each node of the full pipe (draft 0) or the draft pipe (draft 1) as it
+   was last synchronized from the history, in pipeline order: a JSON array
+   of { op, instance, enabled, hash }, hash being darktable's hash of the
+   module's committed params and blending (piece->hash), in hex. empty
+   before the pipe's first pass. it waits for a pass in progress: for
+   tests. release with dte_free() */
+char *dte_session_pipe_json(dte_session *session, int draft);
 
 /* apply what was queued and render one pass, blocking. one render at a
    time per session; call it from a worker thread. NULL on failure */

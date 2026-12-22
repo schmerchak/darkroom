@@ -316,6 +316,67 @@ struct AsyncEngineTests {
     #expect(draft.width <= zoomed.width / 2 + 2)
   }
 
+  /// drafts render on a pipe of their own, so that they leave the full
+  /// pipe's cache alone. both must render the same edit: after a drag of
+  /// every kind of change, each pipe's modules hold the same params and
+  /// enabled state, whichever rendered last
+  @Test func draftAndFullPipesStayInStep() throws {
+    let session = try #require(Fixture.engine.open(path: Fixture.raw))
+    session.setViewport(width: 800, height: 600)
+    _ = try #require(session.render())
+    func draft(_ edit: () -> Void) throws {
+      session.setDraft(0.25)
+      edit()
+      _ = try #require(session.render())
+    }
+    func full() throws -> Frame {
+      session.setDraft(1)
+      return try #require(session.render())
+    }
+    // a slider drag, then the settled frame
+    for ev in stride(from: 0.2, through: 1.6, by: 0.2) {
+      try draft { session.set(op: "exposure", field: "exposure", value: ev) }
+    }
+    _ = try full()
+    #expect(session.pipeState(draft: true) == session.pipeState(draft: false))
+    // a batch, as switching spektrafilm on is: the film, and the view
+    // transform it replaces switched off
+    let doubleX = Double(Engine.spektrafilmStockHash(SpektrafilmPack.defaultFilmStock))
+    try draft {
+      session.batch {
+        session.setEnabled(op: "spektrafilm", true)
+        session.set(op: "spektrafilm", field: "film_hash", value: doubleX)
+        session.setEnabled(op: "sigmoid", false)
+      }
+    }
+    // a module off and on again, and several modules in a row, which
+    // starts new history items
+    try draft { session.setEnabled(op: "exposure", false) }
+    try draft { session.setEnabled(op: "exposure", true) }
+    try draft { session.set(op: "exposure", field: "black", value: 0.01) }
+    try draft { session.set(op: "colorbalancergb", field: "chroma_global", value: 0.2) }
+    // a reset: every setting back to its default, in one batch
+    try draft {
+      session.batch {
+        session.set(op: "exposure", field: "exposure", value: 0.7)
+        session.set(op: "exposure", field: "black", value: -0.000244140625)
+      }
+    }
+    // another film, then the settled frame
+    let other = Double(Engine.spektrafilmStockHash("kodak_portra_400"))
+    try draft { session.set(op: "spektrafilm", field: "film_hash", value: other) }
+    let settled = try full()
+    let fullState = session.pipeState(draft: false)
+    try draft {}
+    #expect(!fullState.isEmpty)
+    #expect(session.pipeState(draft: true) == fullState)
+    #expect(fullState.contains { $0.op == "spektrafilm" && $0.enabled })
+    #expect(fullState.contains { $0.op == "sigmoid" && !$0.enabled })
+    // and they look alike
+    let last = try #require(session.render())
+    #expect(abs(meanLevel(last) - meanLevel(settled)) < 0.03 * meanLevel(settled))
+  }
+
   @Test func openAsyncOfMissingFileIsNil() async {
     #expect(await Fixture.engine.openAsync(path: "/nonexistent.cr2") == nil)
   }

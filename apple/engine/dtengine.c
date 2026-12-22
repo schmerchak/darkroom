@@ -16,6 +16,7 @@
 #include "develop/pixelpipe_hb.h"
 #include "imageio/imageio_common.h"
 
+#include <inttypes.h>
 #include <json-glib/json-glib.h>
 #include <string.h>
 
@@ -43,6 +44,13 @@ struct dte_session
 {
   dt_develop_t dev;
   dt_imgid_t imgid;
+  // drafts render through a viewport and pipe of their own, beside
+  // dev.full: on the full pipe, their quarter-scale outputs evicted the
+  // settled view's from its cache, and the sharp frame after a drag
+  // started over from the raw. both pipes read the one history, so they
+  // cannot disagree about the edit, only lag it until they next render.
+  // only the render thread touches it
+  dt_dev_viewport_t draft_port;
 
   // guards everything below; never held across a render
   GMutex lock;
@@ -55,6 +63,7 @@ struct dte_session
   gboolean zoom_changed;
   // dte_session_set_draft(): 1 renders at full resolution
   float draft;
+  gboolean draft_changed;
   // the next pass starts over: new data was installed
   gboolean reprocess;
   // dte_session_hold() depth: while above 0, passes leave pending alone
@@ -214,6 +223,19 @@ dte_session *dte_session_open(const char *path)
   dev->full.dpi = 72.0;
   dev->full.dpi_factor = 1.0;
   dev->full.color_assessment = FALSE;
+
+  // as dt_dev_init() makes dev->full's: the same kind of pipe, so that
+  // modules render a draft as they render the full view, with a cache of
+  // its own. it builds its nodes at its first pass (dt_dev_process_image_job
+  // runs a loading pipe's dt_dev_pixelpipe_create_nodes), then takes every
+  // module's params from the history
+  s->draft_port = dev->full;
+  s->draft_port.pipe = malloc(sizeof(dt_dev_pixelpipe_t));
+  dt_dev_pixelpipe_init(s->draft_port.pipe);
+  s->draft_port.pipe->window = DT_COLORSPACE_DISPLAY;
+  s->draft_port.pipe->loading = TRUE;
+  s->draft_port.pipe->changed |= DT_DEV_PIPE_SYNCH;
+
   s->width = 1024;
   s->height = 768;
   s->viewport_changed = TRUE;
@@ -262,6 +284,9 @@ void dte_session_close(dte_session *s)
   if(!s) return;
   g_mutex_lock(&s->render_lock);
   _save(s);
+  // before the modules its nodes belong to are gone
+  dt_dev_pixelpipe_cleanup(s->draft_port.pipe);
+  free(s->draft_port.pipe);
   dt_dev_cleanup(&s->dev);
   g_mutex_unlock(&s->render_lock);
   g_list_free_full(s->pending, _pending_free);
@@ -289,9 +314,8 @@ void dte_session_set_zoom(dte_session *s, float scale, float x, float y)
 // the view darktable's darkroom keeps in its viewport: how much of the
 // image the next pass renders, and at what scale. ppd is 1, so the scale
 // is in the viewport's pixels
-static void _apply_zoom(dt_develop_t *dev, const float scale, const float x, const float y)
+static void _apply_zoom(dt_dev_viewport_t *port, const float scale, const float x, const float y)
 {
-  dt_dev_viewport_t *port = &dev->full;
   const gboolean fit = scale <= 0.0f;
   dt_pthread_mutex_lock(&darktable.control->global_mutex);
   port->zoom = fit ? DT_ZOOM_FIT : DT_ZOOM_FREE;
@@ -307,12 +331,29 @@ static void _apply_zoom(dt_develop_t *dev, const float scale, const float x, con
   port->pipe->changed |= DT_DEV_PIPE_ZOOMED;
 }
 
+// the draft viewport shows what the full one does, at a fraction of its
+// scale. the position is copied as darktable keeps it, in input pixels,
+// which both pipes share: converting it from fractions as _apply_zoom()
+// does takes the pipe's nodes, and the draft pipe has none before its
+// first pass
+static void _follow_zoom(dt_dev_viewport_t *draft, const dt_dev_viewport_t *full,
+                         const float fraction)
+{
+  dt_pthread_mutex_lock(&darktable.control->global_mutex);
+  draft->zoom = full->zoom;
+  draft->zoom_scale = full->zoom == DT_ZOOM_FIT ? 1.0f : full->zoom_scale * fraction;
+  draft->closeup = 0;
+  draft->zoom_x = full->zoom_x;
+  draft->zoom_y = full->zoom_y;
+  dt_pthread_mutex_unlock(&darktable.control->global_mutex);
+  draft->pipe->changed |= DT_DEV_PIPE_ZOOMED;
+}
+
 // where the pass just run lies in the image, as dt_dev_process_image_job()
 // computed it from the viewport: recomputed from the same state, which
 // only the render thread changes
-static void _rendered_region(dt_develop_t *dev, dte_frame *out, const dt_frame_t *frame)
+static void _rendered_region(dt_dev_viewport_t *port, dte_frame *out, const dt_frame_t *frame)
 {
-  dt_dev_viewport_t *port = &dev->full;
   dt_dev_pixelpipe_t *pipe = port->pipe;
   const dt_frame_geometry_t *g = dt_frame_geometry(frame);
   dt_dev_zoom_t zoom;
@@ -351,8 +392,8 @@ void dte_session_set_draft(dte_session *s, float fraction)
   if(fraction != s->draft)
   {
     s->draft = fraction;
-    // the viewport and the zoom scale both shrink by it
-    s->viewport_changed = TRUE;
+    // the draft viewport and its zoom scale both shrink by it
+    s->draft_changed = TRUE;
   }
   g_mutex_unlock(&s->lock);
 }
@@ -1051,6 +1092,40 @@ void dte_session_cache_bytes(dte_session *s, uint64_t *full, uint64_t *draft)
   // the render thread updates it during a pass; a relaxed read is enough
   // for a figure in a report
   *full = __atomic_load_n(&s->dev.full.pipe->cache.allmem, __ATOMIC_RELAXED);
+  *draft = __atomic_load_n(&s->draft_port.pipe->cache.allmem, __ATOMIC_RELAXED);
+}
+
+char *dte_session_pipe_json(dte_session *s, const int draft)
+{
+  if(!s) return NULL;
+  g_mutex_lock(&s->render_lock);
+  dt_dev_pixelpipe_t *pipe = draft ? s->draft_port.pipe : s->dev.full.pipe;
+  JsonBuilder *b = json_builder_new();
+  json_builder_begin_array(b);
+  for(GList *n = pipe->nodes; n; n = g_list_next(n))
+  {
+    const dt_dev_pixelpipe_iop_t *piece = n->data;
+    json_builder_begin_object(b);
+    json_builder_set_member_name(b, "op");
+    json_builder_add_string_value(b, piece->module->op);
+    json_builder_set_member_name(b, "instance");
+    json_builder_add_int_value(b, piece->module->multi_priority);
+    json_builder_set_member_name(b, "enabled");
+    json_builder_add_boolean_value(b, piece->enabled);
+    // as text: JSON numbers would not hold all 64 bits
+    gchar *hash = g_strdup_printf("%016" PRIx64, (uint64_t)piece->hash);
+    json_builder_set_member_name(b, "hash");
+    json_builder_add_string_value(b, hash);
+    g_free(hash);
+    json_builder_end_object(b);
+  }
+  g_mutex_unlock(&s->render_lock);
+  json_builder_end_array(b);
+  JsonNode *root = json_builder_get_root(b);
+  char *json = json_to_string(root, FALSE);
+  json_node_unref(root);
+  g_object_unref(b);
+  return json;
 }
 
 uint64_t dte_session_generation(const dte_session *s)
@@ -1077,6 +1152,13 @@ static void _apply_pending(dte_session *s, GList *pending)
 {
   dt_develop_t *dev = &s->dev;
   dt_pthread_mutex_lock(&dev->history_mutex);
+  // the history marks dev->full's pipe for what it must synchronize
+  // (_dev_add_history_item_ext in develop.c): the draft pipe needs the
+  // same marks. the ones these changes add are collected apart from those
+  // the full pipe still holds, which the draft pipe may already have
+  // acted on
+  const dt_dev_pixelpipe_change_t held = dev->full.pipe->changed;
+  dev->full.pipe->changed = DT_DEV_PIPE_UNCHANGED;
   for(GList *l = pending; l; l = g_list_next(l))
   {
     const _pending_t *p = l->data;
@@ -1104,6 +1186,9 @@ static void _apply_pending(dte_session *s, GList *pending)
       dt_dev_add_history_item_ext(dev, m, m->enabled, FALSE);
     }
   }
+  const dt_dev_pixelpipe_change_t added = dev->full.pipe->changed;
+  dev->full.pipe->changed = held | added;
+  s->draft_port.pipe->changed |= added;
   dt_pthread_mutex_unlock(&dev->history_mutex);
   g_list_free_full(pending, _pending_free);
 }
@@ -1125,15 +1210,15 @@ dte_frame *dte_session_render(dte_session *s)
   const uint64_t generation = s->applied;
   const gboolean viewport_changed = s->viewport_changed;
   s->viewport_changed = FALSE;
+  const gboolean draft_changed = s->draft_changed;
+  s->draft_changed = FALSE;
   const gboolean reprocess = s->reprocess;
   s->reprocess = FALSE;
-  // a draft is the same view in fewer pixels: a smaller viewport, and a
-  // region at a proportionally smaller scale
-  const float draft = s->draft;
-  const int width = MAX(1, (int)(s->width * draft)), height = MAX(1, (int)(s->height * draft));
   const gboolean zoom_changed = s->zoom_changed;
   s->zoom_changed = FALSE;
-  const float zoom_scale = s->zoom_scale * draft, zoom_x = s->zoom_x, zoom_y = s->zoom_y;
+  const float draft = s->draft;
+  const int width = s->width, height = s->height;
+  const float zoom_scale = s->zoom_scale, zoom_x = s->zoom_x, zoom_y = s->zoom_y;
   g_mutex_unlock(&s->lock);
 
   // changes are applied here, between passes: written into the history
@@ -1142,27 +1227,45 @@ dte_frame *dte_session_render(dte_session *s)
   // restart at the end of the job)
   _apply_pending(s, pending);
 
+  // both viewports follow the view, so that either is ready to render it;
+  // the draft's is the same view in fewer pixels: a smaller viewport, and
+  // a region at a proportionally smaller scale
   if(viewport_changed)
   {
     dev->full.width = dev->full.orig_width = width;
     dev->full.height = dev->full.orig_height = height;
     dev->full.pipe->changed |= DT_DEV_PIPE_ZOOMED;
   }
-
-  if(zoom_changed || viewport_changed) _apply_zoom(dev, zoom_scale, zoom_x, zoom_y);
+  if(zoom_changed || viewport_changed) _apply_zoom(&dev->full, zoom_scale, zoom_x, zoom_y);
+  dt_dev_viewport_t *draft_port = &s->draft_port;
+  if(viewport_changed || draft_changed)
+  {
+    draft_port->width = draft_port->orig_width = MAX(1, (int)(width * draft));
+    draft_port->height = draft_port->orig_height = MAX(1, (int)(height * draft));
+    draft_port->pipe->changed |= DT_DEV_PIPE_ZOOMED;
+  }
+  if(zoom_changed || viewport_changed || draft_changed)
+    _follow_zoom(draft_port, &dev->full, draft);
 
   if(reprocess)
   {
     // as dt_dev_reprocess_center(): every module committed again, every
     // cached output dropped. spektrafilm reloads its pack on commit when
     // a download changed what is installed (_ensure_sim)
-    dev->full.pipe->changed |= DT_DEV_PIPE_SYNCH;
-    dev->full.pipe->cache_obsolete_order = 0;
+    for(int i = 0; i < 2; i++)
+    {
+      dt_dev_pixelpipe_t *p = i ? draft_port->pipe : dev->full.pipe;
+      p->changed |= DT_DEV_PIPE_SYNCH;
+      p->cache_obsolete_order = 0;
+    }
   }
 
-  dt_dev_process_image_job(dev, &dev->full, dev->full.pipe, -1, DT_DEVICE_NONE);
+  // the full pipe renders first, whatever is asked: dt_dev_process_image_job()
+  // starts no other pipe while it is loading the image
+  dt_dev_viewport_t *port = draft < 1.0f && !dev->full.pipe->loading ? draft_port : &dev->full;
+  dt_dev_pixelpipe_t *pipe = port->pipe;
+  dt_dev_process_image_job(dev, port, pipe, -1, DT_DEVICE_NONE);
 
-  dt_dev_pixelpipe_t *pipe = dev->full.pipe;
   dt_pthread_mutex_lock(&pipe->backbuf_mutex);
   dt_frame_t *frame = dt_frame_ref(pipe->frame);
   dt_pthread_mutex_unlock(&pipe->backbuf_mutex);
@@ -1170,7 +1273,7 @@ dte_frame *dte_session_render(dte_session *s)
   if(frame)
   {
     out = g_new0(dte_frame, 1);
-    _rendered_region(dev, out, frame);
+    _rendered_region(port, out, frame);
   }
   g_mutex_unlock(&s->render_lock);
 

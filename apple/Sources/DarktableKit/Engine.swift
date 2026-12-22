@@ -30,6 +30,15 @@ public final class Engine: Sendable {
   }
 }
 
+/// a module as a pipe last took it from the history: whether it runs, and
+/// darktable's hash of its params and blending
+public struct PipeNode: Decodable, Equatable, Sendable {
+  public let op: String
+  public let instance: Int
+  public let enabled: Bool
+  public let hash: String
+}
+
 /// one image open for editing. setters may be called from any thread;
 /// render() blocks and belongs on a worker
 public final class EditSession: @unchecked Sendable {
@@ -65,11 +74,21 @@ public final class EditSession: @unchecked Sendable {
   }
 
   /// the bytes the full-resolution and draft pipes' caches hold, for
-  /// diagnostics; draft is 0 when drafts share the full pipe
+  /// diagnostics
   public var cacheBytes: (full: UInt64, draft: UInt64) {
     var full: UInt64 = 0, draft: UInt64 = 0
     dte_session_cache_bytes(handle, &full, &draft)
     return (full, draft)
+  }
+
+  /// each module of the full pipe, or the draft pipe, as it was last
+  /// synchronized from the history. it waits for a pass in progress: for
+  /// tests
+  public func pipeState(draft: Bool) -> [PipeNode] {
+    guard let json = dte_session_pipe_json(handle, draft ? 1 : 0) else { return [] }
+    defer { dte_free(json) }
+    let data = Data(bytes: json, count: strlen(json))
+    return (try? JSONDecoder().decode([PipeNode].self, from: data)) ?? []
   }
 
   /// queue a value for a scalar params field (float, int, bool as 0/1,
