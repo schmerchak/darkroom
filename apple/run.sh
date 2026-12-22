@@ -1,7 +1,13 @@
 #!/bin/sh
 # build the app and wrap it in a minimal bundle; a path argument opens
 # that image. DARKROOM_STARTUP=<file> has the app write its launch timings
-# there once darktable has started and the image is on screen
+# there once darktable has started and the image is on screen.
+# DARKROOM_AUTOMATION=<socket> turns the test-only automation channel on
+# (apple/scripts/appstate); with it, or with BACKGROUND=1, the app opens
+# in the background (open -g) and does not take the keyboard focus; an
+# automation run also neither restores nor saves the window's state
+# (-ApplePersistenceIgnoreState), so a test's window never becomes the
+# user's
 set -e
 cd "$(dirname "$0")"
 config=${CONFIG:-release}
@@ -25,8 +31,13 @@ codesign --force --sign - "$app" >/dev/null 2>&1
 # by path: other apps are named Darkroom too
 exe="$PWD/$app/Contents/MacOS/Darkroom"
 pkill -f "^$exe" && while pgrep -f "^$exe" >/dev/null; do sleep 0.1; done || true
+bg=
+if [ -n "$DARKROOM_AUTOMATION" ] || [ "$BACKGROUND" = 1 ]; then bg=-g; fi
+# the last of open's options: what follows goes to the app
+appargs=
+if [ -n "$DARKROOM_AUTOMATION" ]; then appargs="--args -ApplePersistenceIgnoreState YES"; fi
 if [ -n "$1" ]; then
-  open -a "$PWD/$app" --env DARKROOM_OPEN="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")" \
+  open $bg -a "$PWD/$app" --env DARKROOM_OPEN="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")" \
     ${DARKROOM_BENCH:+--env DARKROOM_BENCH="$DARKROOM_BENCH"} \
     ${DARKROOM_BENCH_MODE:+--env DARKROOM_BENCH_MODE="$DARKROOM_BENCH_MODE"} \
     ${DARKROOM_BENCH_WINDOW:+--env DARKROOM_BENCH_WINDOW="$DARKROOM_BENCH_WINDOW"} \
@@ -34,7 +45,10 @@ if [ -n "$1" ]; then
     ${DARKROOM_BENCH_ZOOM:+--env DARKROOM_BENCH_ZOOM="$DARKROOM_BENCH_ZOOM"} \
     ${DTENGINE_OPENCL:+--env DTENGINE_OPENCL="$DTENGINE_OPENCL"} \
     ${DARKROOM_STARTUP:+--env DARKROOM_STARTUP="$DARKROOM_STARTUP"} \
-    ${DTENGINE_DEBUG:+--env DTENGINE_DEBUG="$DTENGINE_DEBUG" --stdout "$DARKROOM_LOG" --stderr "$DARKROOM_LOG"}
+    ${DARKROOM_AUTOMATION:+--env DARKROOM_AUTOMATION="$DARKROOM_AUTOMATION"} \
+    ${DTENGINE_DEBUG:+--env DTENGINE_DEBUG="$DTENGINE_DEBUG" --stdout "$DARKROOM_LOG" --stderr "$DARKROOM_LOG"} \
+    $appargs
 else
-  open -a "$PWD/$app" ${DARKROOM_STARTUP:+--env DARKROOM_STARTUP="$DARKROOM_STARTUP"}
+  open $bg -a "$PWD/$app" ${DARKROOM_STARTUP:+--env DARKROOM_STARTUP="$DARKROOM_STARTUP"} \
+    ${DARKROOM_AUTOMATION:+--env DARKROOM_AUTOMATION="$DARKROOM_AUTOMATION"} $appargs
 fi

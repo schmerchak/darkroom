@@ -1020,6 +1020,7 @@ final class EditorModel {
     latencies = []
     passTimes = []
     framesPresented = 0
+    let arrivedBefore = framesArrived
     let clock = ContinuousClock()
     let ticks = Int(seconds * 120)
     var worstTick = Duration.zero
@@ -1058,6 +1059,7 @@ final class EditorModel {
     }
     let elapsed = Double((clock.now - start).components.attoseconds) / 1e18
       + Double((clock.now - start).components.seconds)
+    let arrived = framesArrived - arrivedBefore
     // the full-resolution frame that follows the drag's drafts
     let ended = clock.now
     var settled: Duration?
@@ -1072,15 +1074,24 @@ final class EditorModel {
     return """
       sweep \(ticks) \(tone != nil ? "tone curve" : "exposure") edits at 120 Hz, planned \(seconds)s, took \(String(format: "%.2f", elapsed))s
       image updates on screen: \(framesPresented) (\(String(format: "%.1f", Double(framesPresented) / elapsed)) per second)
+      frames from the engine: \(arrived) (\(String(format: "%.1f", Double(arrived) / elapsed)) per second)
       edit->screen latency p50 \(pct(0.5)) p90 \(pct(0.9)) max \(pct(0.999))
       worst main-thread tick \(ms(worstTick)) (8.3 ms is on time), \(lateTicks) of \(ticks) ticks over 12.5 ms
       \(launch.report)
       per pass mean: render \(mean(passTimes.map(\.render))) upload \(mean(passTimes.map(\.upload))) main-thread hop \(mean(passTimes.map(\.hop)))
       viewport \(view.map { "\(Int($0.bounds.width))x\(Int($0.bounds.height)) pt" } ?? "-")\(setup)
+      window \(windowReport)
       full resolution on screen \(settled.map(ms) ?? "never") after the last edit: \(view?.shownFrame ?? "-")
       memory before the sweep: \(memoryBefore)
       memory after: \(memoryReport())
       """
+  }
+
+  /// whether the window could be seen during the run, and whether the app
+  /// was the active one: a covered window presents nothing
+  private var windowReport: String {
+    guard let window = view?.window else { return "-" }
+    return "\(window.occlusionState.contains(.visible) ? "visible" : "occluded"), app \(NSApp.isActive ? "active" : "in the background")"
   }
 
   /// the process's resident size and footprint, and what the session's
@@ -1182,6 +1193,7 @@ final class EditorModel {
       per event on the main thread: mean \(ms(gestureWork / ticks)) worst \(ms(worstWork))
       worst main-thread tick \(ms(worstTick)) (8.3 ms is on time), \(lateTicks) of \(ticks) ticks over 12.5 ms
       viewport \(Int(view.bounds.width))x\(Int(view.bounds.height)) pt\(setup)
+      window \(windowReport)
       worst nextDrawable wait \(ms(MetalImageView.worstDrawableWait))
       """
   }
@@ -1189,7 +1201,7 @@ final class EditorModel {
   /// resizes the window so the canvas is `size`, without saving that as
   /// the window's frame: a benchmark should not leave the user's window
   /// small
-  private func pinViewport(_ size: CGSize) {
+  func pinViewport(_ size: CGSize) {
     guard let view, let window = view.window else { return }
     window.setFrameAutosaveName("")
     var content = window.contentRect(forFrameRect: window.frame).size

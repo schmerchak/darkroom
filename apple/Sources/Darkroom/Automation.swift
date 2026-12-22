@@ -12,6 +12,8 @@ import SwiftUI
 final class Automation {
   let model: EditorModel
   private var channel: AutomationChannel?
+  /// App Nap would slow a background app's timers and render thread
+  private var activity: NSObjectProtocol?
 
   private init(model: EditorModel) { self.model = model }
 
@@ -26,11 +28,29 @@ final class Automation {
       FileHandle.standardError.write(Data("automation channel off: \(error)\n".utf8))
       return nil
     }
+    // the user's Mac may still sleep; only App Nap is held off
+    automation.activity = ProcessInfo.processInfo.beginActivity(
+      options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical], reason: "automated test run")
     NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil,
                                            queue: .main) { [automation] _ in
       MainActor.assumeIsolated { automation.channel?.stop() }
     }
+    automation.protectUserWindow()
     return automation
+  }
+
+  /// a test run moves and resizes the window: none of that may become
+  /// the frame the user's next launch restores. run.sh starts automation
+  /// runs with -ApplePersistenceIgnoreState YES, so that they neither
+  /// restore nor save the window's state (a window made unrestorable
+  /// instead left a state with no window to reopen, and the user's next
+  /// launch came up with none). each run starts at the benchmark's size
+  private func protectUserWindow() {
+    Task {
+      while model.window == nil { try? await Task.sleep(for: .milliseconds(20)) }
+      model.window?.setFrameAutosaveName("")
+      model.pinViewport(EditorModel.benchViewport)
+    }
   }
 
   static let commands = """
@@ -38,7 +58,7 @@ final class Automation {
     enable <module> on|off | toggle <module> | open <path> | wait <what> [timeout] |
     search <text> | results | select <id|index|title> | undo | redo |
     rotate left|right|flipH|flipV | zoom in|out|fit|actual | menu <path...> |
-    dismiss | quit
+    window minimized|onscreen | dismiss | quit
     """
 
   func handle(_ r: AutomationRequest) async -> AutomationResponse {
@@ -59,6 +79,7 @@ final class Automation {
     case "rotate": return rotate(r)
     case "zoom": return zoom(r)
     case "menu": return menu(r)
+    case "window": return window(r)
     case "dismiss": return dismiss()
     case "quit":
       Task {
@@ -351,6 +372,29 @@ final class Automation {
       try? await Task.sleep(for: .milliseconds(10))
     }
     return .failure("timed out after \(timeout) s waiting for \(what)", ["state": .object(state())])
+  }
+
+  // MARK: pictures and numbers
+
+  /// the window, for runs that should not show it at all: "minimized"
+  /// takes it off the screen (the engine keeps rendering, and `snapshot`
+  /// and the waits keep working, but the display presents a few frames a
+  /// second at most), "onscreen" brings it back. "frame": [x, y, w, h]
+  /// moves it. it is never ordered front or made key. moving it past the
+  /// screen's edge does not hide it: AppKit keeps part of it on screen
+  private func window(_ r: AutomationRequest) -> AutomationResponse {
+    guard let window = model.window else { return .failure("no window yet") }
+    switch r.string("place") {
+    case "minimized": window.miniaturize(nil)
+    case "onscreen": if window.isMiniaturized { window.deminiaturize(nil) }
+    case nil, "":
+      guard let f = r.arguments["frame"]?.array?.compactMap(\.number), f.count == 4 else {
+        return .failure("window needs \"place\" (minimized or onscreen) or \"frame\": [x, y, w, h]")
+      }
+      window.setFrame(NSRect(x: f[0], y: f[1], width: f[2], height: f[3]), display: true)
+    default: return .failure("window \"place\": minimized or onscreen")
+    }
+    return .success(["window": state()["window"] ?? .null])
   }
 }
 
