@@ -26,6 +26,8 @@ if [ ! -f "$app/Contents/Resources/Assets.car" ] || \
     --platform macosx --minimum-deployment-target 27.3 --app-icon Darkroom \
     --output-partial-info-plist "$PWD/.build/icon-partial.plist" >/dev/null
 fi
+# version as Apple shows it in About: "2026.12.22 (001)"
+read -r version build < <(scripts/build-number .build/build-number "$app/Contents/MacOS/Darkroom")
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -34,6 +36,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>Darkroom</string>
   <key>CFBundleExecutable</key><string>Darkroom</string>
   <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>$version</string>
+  <key>CFBundleVersion</key><string>$build</string>
   <key>CFBundleIconName</key><string>Darkroom</string>
   <key>CFBundleIconFile</key><string>Darkroom</string>
   <key>LSMinimumSystemVersion</key><string>27.3</string>

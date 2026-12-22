@@ -1,0 +1,15 @@
+#!/bin/bash
+# prints "<date> <n>" for a build: the date as YYYY.MM.DD and a three-digit
+# count of distinct builds that day, e.g. "2026.12.22 001". a build counts
+# as new only when the binary changed, so relaunching the same build keeps
+# its number. state is kept in the file given as $1, the binary is $2
+set -e
+state=$1 bin=$2
+today=$(date +%Y.%m.%d)
+hash=$(shasum "$bin" | cut -d' ' -f1)
+[ -f "$state" ] && read -r day n last < "$state"
+if [ "$day" != "$today" ]; then n=0; last=; fi
+if [ "$hash" != "$last" ]; then n=$((10#${n:-0} + 1)); fi
+printf -v n '%03d' "$((10#$n))"
+echo "$today $n $hash" > "$state"
+echo "$today $n"
