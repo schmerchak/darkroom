@@ -385,6 +385,7 @@ final class EditorModel {
       Task { @MainActor in
         self?.view?.show(uploaded)
         self?.framesArrived += 1
+        self?.arrivedFrames?.append((uploaded.region, took))
         self?.lastFrameGeneration = uploaded.generation
         self?.mapRawClipping()
         self?.renderTime = took
@@ -1006,6 +1007,9 @@ final class EditorModel {
   /// the canvas drawn into an image instead of the screen
   func canvasSnapshot() async -> CGImage? { await view?.snapshot() }
 
+  /// the canvas's view of the image
+  var canvasZoom: CanvasZoom? { view?.zoom }
+
   /// the window holding the canvas
   var window: NSWindow? { view?.window }
 
@@ -1220,6 +1224,152 @@ final class EditorModel {
       """
   }
 
+  /// how a gesture's events kept time on the main thread
+  struct GestureTiming {
+    var events = 0, lateTicks = 0
+    var worstTick = Duration.zero, work = Duration.zero, worstWork = Duration.zero
+    /// when the last event was handled
+    var ended = ContinuousClock.now
+
+    var summary: String {
+      "\(lateTicks) of \(events) ticks over 12.5 ms, worst tick \(ms(worstTick)), per event mean \(ms(work / max(events, 1))) worst \(ms(worstWork))"
+    }
+  }
+
+  /// `events` gesture events at 120 Hz from the main thread, each handled
+  /// by `step` as the canvas's pinch and scroll handlers do
+  func gesture(events: Int, _ step: (MetalImageView, Int) -> Void) async -> GestureTiming {
+    var t = GestureTiming(events: events)
+    guard let view else { return t }
+    let clock = ContinuousClock()
+    let start = clock.now
+    var last = start
+    for i in 0..<events {
+      let t0 = clock.now
+      step(view, i)
+      let work = clock.now - t0
+      t.work += work
+      t.worstWork = max(t.worstWork, work)
+      t.ended = clock.now
+      try? await Task.sleep(until: start + .microseconds(8333 * (i + 1)), clock: clock)
+      let now = clock.now
+      t.worstTick = max(t.worstTick, now - last)
+      if now - last > .microseconds(12500) { t.lateTicks += 1 }
+      last = now
+    }
+    return t
+  }
+
+  /// a pinch about the canvas's center that ends at exactly `scale`
+  func pinch(to scale: Double, events: Int) async -> GestureTiming {
+    guard let view, let from = view.zoom?.scale, let canvas = view.zoom?.canvas else { return GestureTiming() }
+    let point = CGPoint(x: canvas.width / 2, y: canvas.height / 2)
+    let factor = pow(scale / from, 1 / Double(events))
+    return await gesture(events: events) { view, i in
+      view.zoom(by: i == events - 1 ? scale / (view.zoom?.scale ?? scale) : factor, about: point)
+    }
+  }
+
+  /// frames from the engine and how long each took to render, recorded
+  /// while a benchmark asks
+  @ObservationIgnored var arrivedFrames: [(region: FrameRegion, render: Duration)]?
+
+  /// how long until every change has rendered and the canvas shows the
+  /// full-resolution frame
+  private func untilSettled(from start: ContinuousClock.Instant, limit: Duration = .seconds(5)) async -> Duration? {
+    let clock = ContinuousClock()
+    while clock.now - start < limit {
+      if settled { return clock.now - start }
+      try? await Task.sleep(for: .milliseconds(2))
+    }
+    return nil
+  }
+
+  /// zoom to 100% and pan there as gestures do, editing after each, and
+  /// report how long each waits for the full-resolution frame and how big
+  /// the regions the engine rendered were (bench mode "settle")
+  func benchmarkSettle(rounds: Int = 3, _ options: BenchOptions = .environment) async -> String {
+    var setup = await prepareBenchmark(options)
+    guard let view, let exposure = modules.first(where: { $0.info.id == "exposure#0" }),
+          let ev = exposure.fields.first(where: { $0.info.name == "exposure" }),
+          let canvas = view.zoom?.canvas else { return "no image, or no exposure module" }
+    setup += ", canvas \(Int(canvas.width))x\(Int(canvas.height)) px"
+    let clock = ContinuousClock()
+    var lines: [String] = []
+    // the frames a phase brought: drafts, then the full-resolution one
+    func frames() -> String {
+      let f = arrivedFrames ?? []
+      arrivedFrames = []
+      guard !f.isEmpty else { return "no frames" }
+      var groups: [(String, [Duration])] = []
+      for (r, d) in f {
+        let key = "\(r.width)x\(r.height)@\(String(format: "%.2f", r.scale))"
+        if let i = groups.firstIndex(where: { $0.0 == key }) { groups[i].1.append(d) } else { groups.append((key, [d])) }
+      }
+      return groups.map { key, d in
+        "\(d.count)x \(key) render \(d.count == 1 ? ms(d[0]) : "\(ms(d.min()!))-\(ms(d.max()!))")"
+      }.joined(separator: "; ")
+    }
+    func t(_ d: Duration?) -> String { d.map(ms) ?? "never" }
+    for round in 1...rounds {
+      zoomToFit()
+      _ = await untilSettled(from: clock.now)
+      try? await Task.sleep(for: .milliseconds(300))
+      arrivedFrames = []
+
+      let zoom = await pinch(to: 1, events: 60)
+      let zoomSettle = await untilSettled(from: zoom.ended)
+      try? await Task.sleep(for: .milliseconds(300))
+      let zoomFrames = frames()
+
+      var start = clock.now
+      set(exposure, ev, value: ev.value + 0.1)
+      let editAfterZoom = await untilSettled(from: start)
+      try? await Task.sleep(for: .milliseconds(300))
+      let editAfterZoomFrames = frames()
+
+      // to one side and down, a third and a sixth of the canvas
+      let sign: Double = round % 2 == 0 ? -1 : 1
+      let step = CGVector(dx: sign * canvas.width / 3 / 60, dy: canvas.height / 6 / 60)
+      let pan = await gesture(events: 60) { view, _ in view.pan(by: step) }
+      let panSettle = await untilSettled(from: pan.ended)
+      try? await Task.sleep(for: .milliseconds(300))
+      let panFrames = frames()
+
+      start = clock.now
+      set(exposure, ev, value: ev.value - 0.1)
+      let editAfterPan = await untilSettled(from: start)
+      try? await Task.sleep(for: .milliseconds(300))
+      let editAfterPanFrames = frames()
+
+      start = clock.now
+      set(exposure, ev, value: ev.value + 0.05)
+      let secondEdit = await untilSettled(from: start)
+      try? await Task.sleep(for: .milliseconds(300))
+      let secondEditFrames = frames()
+
+      lines.append("""
+        round \(round):
+          pinch fit->100%: \(zoom.summary)
+            full resolution \(t(zoomSettle)) after its last event; frames: \(zoomFrames)
+          edit after the zoom: full resolution \(t(editAfterZoom)) after it; frames: \(editAfterZoomFrames)
+          pan at 100%: \(pan.summary)
+            full resolution \(t(panSettle)) after its last event; frames: \(panFrames)
+          edit after the pan: full resolution \(t(editAfterPan)) after it; frames: \(editAfterPanFrames)
+          another edit: full resolution \(t(secondEdit)) after it; frames: \(secondEditFrames)
+        """)
+    }
+    arrivedFrames = nil
+    zoomToFit()
+    return """
+      settle: \(rounds) rounds of pinch to 100% (60 events at 120 Hz), edit, pan (60 events), edit, edit
+      viewport \(Int(view.bounds.width))x\(Int(view.bounds.height)) pt\(setup)
+      window \(windowReport)
+      \(lines.joined(separator: "\n"))
+      memory after: \(memoryReport())
+      """
+  }
+
   /// resizes the window so the canvas is `size`, without saving that as
   /// the window's frame: a benchmark should not leave the user's window
   /// small
@@ -1328,8 +1478,11 @@ struct ContentView: View {
           model.open(URL(filePath: path))
         }
         if let out = ProcessInfo.processInfo.environment["DARKROOM_BENCH"] {
-          let report = ProcessInfo.processInfo.environment["DARKROOM_BENCH_MODE"] == "zoom"
-            ? await model.benchmarkZoom() : await model.benchmark()
+          let report = switch ProcessInfo.processInfo.environment["DARKROOM_BENCH_MODE"] {
+          case "zoom": await model.benchmarkZoom()
+          case "settle": await model.benchmarkSettle()
+          default: await model.benchmark()
+          }
           try? report.write(toFile: out, atomically: true, encoding: .utf8)
         }
       }

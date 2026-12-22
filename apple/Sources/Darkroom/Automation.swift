@@ -59,9 +59,10 @@ final class Automation {
     enable <module> on|off | toggle <module> | open <path> | wait <what> [timeout] |
     search <text> | results | select <id|index|title> | undo | redo |
     rotate left|right|flipH|flipV | zoom in|out|fit|actual | menu <path...> |
+    pinch to <scale> | by <factor> [events] | pan <dx> <dy> [events] |
     snapshot <path> | window minimized|onscreen|behind | appearance light|dark|system |
     pick filmBase|autoAdjust [area x y w h | whole | cancel] |
-    bench [mode film actual] | dismiss | quit
+    bench [mode(zoom|curve|settle) film actual] | dismiss | quit
     """
 
   func handle(_ r: AutomationRequest) async -> AutomationResponse {
@@ -81,6 +82,8 @@ final class Automation {
     case "undo", "redo": return undo(r.command == "redo")
     case "rotate": return rotate(r)
     case "zoom": return zoom(r)
+    case "pinch": return await pinch(r)
+    case "pan": return await pan(r)
     case "menu": return menu(r)
     case "snapshot": return await snapshot(r)
     case "window": return window(r)
@@ -309,6 +312,46 @@ final class Automation {
     return .success(["zoom": state()["zoom"] ?? .null])
   }
 
+  /// a pinch about the canvas's center, as trackpad events at 120 Hz
+  /// reach the canvas: to a scale (1 is 100%) or by a factor
+  private func pinch(_ r: AutomationRequest) async -> AutomationResponse {
+    guard model.zoomState.hasImage, let scale = model.canvasZoom?.scale else { return .failure("no image on the canvas") }
+    let events = max(1, Int(r.number("events") ?? 30))
+    let timing: EditorModel.GestureTiming
+    if let to = r.number("to"), to > 0 {
+      timing = await model.pinch(to: to, events: events)
+    } else if let by = r.number("by"), by > 0 {
+      timing = await model.pinch(to: scale * by, events: events)
+    } else {
+      return .failure("pinch needs \"to\" (a scale, 1 is 100%) or \"by\" (a factor)")
+    }
+    return .success(gestureAnswer(timing))
+  }
+
+  /// a two-finger scroll, as trackpad events at 120 Hz reach the canvas:
+  /// the image moves by dx, dy canvas pixels in all
+  private func pan(_ r: AutomationRequest) async -> AutomationResponse {
+    guard let zoom = model.canvasZoom else { return .failure("no image on the canvas") }
+    guard !zoom.fitting else { return .failure("the image is fitted: a pan does nothing") }
+    guard let dx = r.number("dx"), let dy = r.number("dy") else { return .failure("pan needs \"dx\" and \"dy\" in canvas pixels") }
+    let events = max(1, Int(r.number("events") ?? 30))
+    let step = CGVector(dx: dx / Double(events), dy: dy / Double(events))
+    let timing = await model.gesture(events: events) { view, _ in view.pan(by: step) }
+    return .success(gestureAnswer(timing))
+  }
+
+  private func gestureAnswer(_ t: EditorModel.GestureTiming) -> [String: JSONValue] {
+    var answer: [String: JSONValue] = [
+      "events": .number(Double(t.events)), "lateTicks": .number(Double(t.lateTicks)),
+      "worstTickMs": .number(milliseconds(t.worstTick)), "worstEventMs": .number(milliseconds(t.worstWork)),
+    ]
+    if let z = model.canvasZoom {
+      answer["scale"] = .number(z.scale)
+      answer["center"] = .array([.number(z.center.x.rounded()), .number(z.center.y.rounded())])
+    }
+    return answer
+  }
+
   /// a menu bar item by its titles, e.g. ["View", "Show Clipping"],
   /// performed as a click on it would be; a menu's title alone lists it
   private func menu(_ r: AutomationRequest) -> AutomationResponse {
@@ -476,7 +519,11 @@ final class Automation {
     options.mode = r.string("mode") ?? ""
     options.film = r.bool("film") ?? false
     options.actualSize = r.bool("actual") ?? false
-    let report = options.mode == "zoom" ? await model.benchmarkZoom(options) : await model.benchmark(options)
+    let report = switch options.mode {
+    case "zoom": await model.benchmarkZoom(options)
+    case "settle": await model.benchmarkSettle(options)
+    default: await model.benchmark(options)
+    }
     return .success(["report": .string(report)])
   }
 }

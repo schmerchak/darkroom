@@ -23,6 +23,10 @@
 #   appstate search <text> | results | select <index|id|title>
 #   appstate undo | redo | rotate left|right|flipH|flipV
 #   appstate zoom in|out|fit|actual            the View menu's items
+#   appstate pinch to <scale> | by <factor> [events]   a pinch about the
+#                                canvas's center, as trackpad events at 120 Hz
+#   appstate pan <dx> <dy> [events]   a two-finger scroll moving the image
+#                                by dx, dy canvas pixels, events at 120 Hz
 #   appstate menu <Menu> [Item]  list a menu (- disabled, ✓ checked), or
 #                                perform an item as a click on it would
 #   appstate snapshot <png>      the canvas drawn offscreen (exact pixels)
@@ -40,7 +44,9 @@
 #   appstate appearance light|dark|system
 #                                the app's appearance, leaving the system's
 #                                alone (Increase Contrast cannot be set so)
-#   appstate bench [zoom|curve] [film] [actual]   benchmark report
+#   appstate bench [zoom|curve|settle] [film] [actual]   benchmark report;
+#                                settle: time to the full-resolution frame
+#                                after a pinch to 100%, a pan and edits there
 #   appstate dismiss             answer the alert, after reading it
 #   appstate json '<json>'       any channel command, raw answer
 #   appstate kill | quit         stop our app (by path / politely)

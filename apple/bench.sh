@@ -1,7 +1,9 @@
 #!/bin/sh
 # run the app's exposure-sweep benchmark on an image and print the report
 # (DARKROOM_BENCH_MODE=zoom: a pinch and pan gesture sweep instead,
-# DARKROOM_BENCH_MODE=curve: a point of tone curve dragged up and down).
+# DARKROOM_BENCH_MODE=curve: a point of tone curve dragged up and down,
+# DARKROOM_BENCH_MODE=settle: time to the full-resolution frame after a
+# pinch to 100%, a pan there and edits after each).
 # DARKROOM_BENCH_WINDOW=full runs it full screen, DARKROOM_BENCH_FILM=1
 # with spektrafilm on, DARKROOM_BENCH_ZOOM=actual at 100%
 # the app pins its canvas to EditorModel.benchViewport (900x600 pt) first,
@@ -65,7 +67,7 @@ if [ -z "$interactive" ]; then
     exit 1
   fi
   args=
-  case "$DARKROOM_BENCH_MODE" in zoom|curve) args="$DARKROOM_BENCH_MODE" ;; esac
+  case "$DARKROOM_BENCH_MODE" in zoom|curve|settle) args="$DARKROOM_BENCH_MODE" ;; esac
   if [ "$DARKROOM_BENCH_FILM" = 1 ]; then args="$args film"; fi
   if [ "$DARKROOM_BENCH_ZOOM" = actual ]; then args="$args actual"; fi
   status=0

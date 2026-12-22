@@ -221,6 +221,23 @@ case "rotate":
 case "zoom":
   report(request(["cmd": "zoom", "to": args.first ?? ""]), what: "zoom \(args.first ?? "")")
 
+case "pinch":
+  // pinch to <scale> | by <factor> [events]
+  guard args.count >= 2, ["to", "by"].contains(args[0]), let value = Double(args[1]) else {
+    die(2, "usage: appstate pinch to <scale> | by <factor> [events]")
+  }
+  var c: [String: Any] = ["cmd": "pinch", args[0]: value]
+  if args.count > 2, let n = Int(args[2]) { c["events"] = n }
+  report(request(c), what: "pinch \(args.joined(separator: " "))")
+
+case "pan":
+  guard args.count >= 2, let dx = Double(args[0]), let dy = Double(args[1]) else {
+    die(2, "usage: appstate pan <dx> <dy> [events]")
+  }
+  var c: [String: Any] = ["cmd": "pan", "dx": dx, "dy": dy]
+  if args.count > 2, let n = Int(args[2]) { c["events"] = n }
+  report(request(c), what: "pan \(args.joined(separator: " "))")
+
 case "menu":
   let answer = request(["cmd": "menu", "path": args])
   if args.count == 1, (answer["ok"] as? Bool) == true {
@@ -271,10 +288,10 @@ case "bench":
   var c: [String: Any] = ["cmd": "bench"]
   for a in args {
     switch a {
-    case "zoom", "curve": c["mode"] = a
+    case "zoom", "curve", "settle": c["mode"] = a
     case "film": c["film"] = true
     case "actual": c["actual"] = true
-    default: die(2, "usage: appstate bench [zoom|curve] [film] [actual]")
+    default: die(2, "usage: appstate bench [zoom|curve|settle] [film] [actual]")
     }
   }
   let answer = request(c)
