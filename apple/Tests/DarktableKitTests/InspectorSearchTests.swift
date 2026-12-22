@@ -41,3 +41,44 @@ struct InspectorSearchTests {
     #expect(InspectorSearch.match("exp", module: "exposure", settings: [], nameCounts: false) == nil)
   }
 }
+
+struct InspectorSearchWordTests {
+  @Test func findsWordStartsOnly() {
+    #expect(InspectorSearch.atWordStart("or", in: "Orientation"))
+    #expect(InspectorSearch.atWordStart("white", in: "raw black/white point"))
+    #expect(InspectorSearch.atWordStart("black", in: "Black level correction"))
+    #expect(!InspectorSearch.atWordStart("or", in: "Color"))
+    #expect(!InspectorSearch.atWordStart("light", in: "Highlights"))
+  }
+
+  @Test func ignoresCaseAndAccents() {
+    #expect(InspectorSearch.atWordStart("eclair", in: "Lumière Éclair"))
+  }
+
+  // each opened module inserts its settings' rows into the list, which
+  // the main thread sizes: only the first few found open
+  @Test func onlyTheFirstFewOpen() {
+    let s = [("a", "Alpha")]
+    var found = (0..<6).map { _ in InspectorSearch.match("al", module: "m", settings: s) }
+    found.insert(InspectorSearch.match("m", module: "m", settings: s), at: 1)
+    InspectorSearch.limitOpen(&found, active: Array(repeating: false, count: 7))
+    #expect(found.map { $0?.expands } == [true, false, true, true, false, false, false])
+    #expect(InspectorSearch.maxOpen == 3)
+  }
+
+  // what is in use, then what was found by name, open first; the list
+  // keeps its order
+  @Test func activeAndNamedModulesOpenFirst() {
+    let s = [("exposure", "Film exposure")]
+    var found = [InspectorSearch.match("exp", module: "spektrafilm", settings: s),
+                 InspectorSearch.match("exp", module: "filmic", settings: s),
+                 InspectorSearch.match("exp", module: "agx", settings: s),
+                 InspectorSearch.match("exp", module: "exposure", settings: s),
+                 InspectorSearch.match("exp", module: "sigmoid", settings: s)]
+    InspectorSearch.limitOpen(&found, active: [false, true, false, true, true])
+    #expect(found.map { $0?.expands } == [false, true, false, true, true])
+    found = found.map { $0.map { InspectorSearch.match("exp", module: $0.byName ? "exposure" : "x", settings: s)! } }
+    InspectorSearch.limitOpen(&found, active: [false, false, false, false, true])
+    #expect(found.map { $0?.expands } == [true, false, false, true, true])
+  }
+}

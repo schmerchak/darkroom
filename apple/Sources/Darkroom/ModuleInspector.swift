@@ -144,7 +144,7 @@ struct ModuleInspector: View {
 
   // the last applied module on top, as the image reads from the output back
   private var visible: [(module: ModuleState, match: InspectorSearch.Match?)] {
-    model.modules.reversed().compactMap { s in
+    let found = model.modules.reversed().compactMap { s -> (module: ModuleState, match: InspectorSearch.Match?)? in
       let m = s.info
       // the engine edits a module's first instance only, so far
       guard m.instance == 0, !m.hidden, !m.deprecated else { return nil }
@@ -164,6 +164,10 @@ struct ModuleInspector: View {
       }
       return hasSettings && (showAll || s.enabled) ? (s, nil) : nil
     }
+    guard !filter.isEmpty else { return found }
+    var matches = found.map(\.match)
+    InspectorSearch.limitOpen(&matches, active: found.map(\.module.enabled))
+    return zip(found, matches).map { ($0.module, $1) }
   }
 
   // the settings with a control, from the values the image opened with:
