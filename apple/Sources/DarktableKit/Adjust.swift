@@ -1,0 +1,355 @@
+/// the Adjust panel at the top of the inspector: everyday edits under
+/// names of their own, each one a view over a module setting the module
+/// list also shows (.agents/design-adjust.md, sections 2 and 3). this is
+/// the table of which setting each control is, in what units, and when a
+/// control is shown; writes still go through the module's own field
+public enum Adjust {
+  public enum Group: String, CaseIterable, Sendable {
+    case whiteBalance, light, color, film
+
+    public var title: String {
+      switch self {
+      case .whiteBalance: "White Balance"
+      case .light: "Light"
+      case .color: "Color"
+      case .film: "Film"
+      }
+    }
+  }
+
+  public enum Control: String, CaseIterable, Sendable {
+    case whiteBalancePreset, temperature, tint
+    case exposure, contrast, highlights, shadows, whites, blacks
+    case vibrance, saturation
+    /// spektrafilm's switch, in the Film header
+    case film
+    case filmStock, paper, filmFormat, filmDevelopment, paperDevelopment, filmExposure, grain, grainAmount
+
+    public var group: Group {
+      switch self {
+      case .whiteBalancePreset, .temperature, .tint: .whiteBalance
+      case .exposure, .contrast, .highlights, .shadows, .whites, .blacks: .light
+      case .vibrance, .saturation: .color
+      case .film, .filmStock, .paper, .filmFormat, .filmDevelopment, .paperDevelopment, .filmExposure, .grain,
+           .grainAmount: .film
+      }
+    }
+
+    public var label: String {
+      switch self {
+      case .whiteBalancePreset: "Preset"
+      case .temperature: "Temperature"
+      case .tint: "Tint"
+      case .exposure: "Exposure"
+      case .contrast: "Contrast"
+      case .highlights: "Highlights"
+      case .shadows: "Shadows"
+      case .whites: "Whites"
+      case .blacks: "Blacks"
+      case .vibrance: "Vibrance"
+      case .saturation: "Saturation"
+      case .film, .filmStock: "Film"
+      case .paper: "Paper"
+      case .filmFormat: "Format"
+      case .filmDevelopment: "Film development"
+      case .paperDevelopment: "Paper development"
+      case .filmExposure: "Film exposure"
+      case .grain: "Grain"
+      case .grainAmount: "Grain strength"
+      }
+    }
+
+    /// the undo step an edit registers (design-adjust.md 2)
+    public var undoName: String {
+      switch self {
+      case .whiteBalancePreset: "White Balance"
+      case .filmDevelopment, .paperDevelopment: "Development"
+      case .filmExposure: "Film Exposure"
+      case .grainAmount: "Grain"
+      default: label
+      }
+    }
+  }
+
+  /// the controls of a sub-group, in the order they are shown
+  public static func controls(in group: Group) -> [Control] {
+    Control.allCases.filter { $0.group == group }
+  }
+
+  /// what renders the image for display last, and so owns Whites and Blacks
+  public enum ToneMapper: String, CaseIterable, Sendable {
+    case sigmoid, filmicrgb, agx
+    /// spektrafilm, rendering film and its print to the display
+    case film = "spektrafilm"
+
+    public var op: String { rawValue }
+  }
+
+  /// what Highlights and Shadows move. contrastntexture is local and
+  /// edge-aware, brilliance global and cheaper; A3 measures the cost and
+  /// picks (design-adjust.md, decision 1)
+  public enum HighlightsShadows: CaseIterable, Sendable {
+    case contrastntexture, brilliance
+  }
+
+  public static let highlightsShadows: HighlightsShadows = .contrastntexture
+
+  /// a stored number as shown: shown = (stored - base) * scale, where base
+  /// is the parameter's default for a control shown as an offset from it,
+  /// else 0. a negative scale makes "+" brighten where the parameter runs
+  /// the other way
+  public struct Transform: Sendable, Equatable {
+    public let scale: Double
+    public let fromDefault: Bool
+
+    public init(scale: Double = 1, fromDefault: Bool = false) {
+      self.scale = scale
+      self.fromDefault = fromDefault
+    }
+
+    public func shown(_ stored: Double, default value: Double) -> Double {
+      (stored - (fromDefault ? value : 0)) * scale
+    }
+
+    public func stored(_ shown: Double, default value: Double) -> Double {
+      shown / scale + (fromDefault ? value : 0)
+    }
+
+    /// a range of stored values as shown, lowest first
+    func shown(_ range: ClosedRange<Double>, default value: Double) -> ClosedRange<Double> {
+      let a = shown(range.lowerBound, default: value), b = shown(range.upperBound, default: value)
+      return min(a, b)...max(a, b)
+    }
+  }
+
+  public enum WhiteBalanceAxis: Sendable, Equatable {
+    case temperature, tint
+  }
+
+  /// how a control reads and writes its module
+  public enum Binding: Sendable, Equatable {
+    /// a slider over one parameter, in `unit` after the transform
+    case number(String, Transform, unit: String)
+    case toggle(String)
+    /// a menu with a control of its own (white balance presets, stocks,
+    /// formats, development times)
+    case menu(String)
+    /// temperature or tint, both set through the red, green and blue
+    /// multipliers (WhiteBalance, a port of temperature.c _temp2mul)
+    case whiteBalance(WhiteBalanceAxis)
+    /// the module's on switch
+    case enabled
+  }
+
+  public struct Backing: Sendable, Equatable {
+    public let op: String
+    public let binding: Binding
+
+    public init(op: String, binding: Binding) {
+      self.op = op
+      self.binding = binding
+    }
+
+    /// the parameter a single-field binding sets
+    public var field: String? {
+      switch binding {
+      case .number(let f, _, _), .toggle(let f), .menu(let f): f
+      case .whiteBalance, .enabled: nil
+      }
+    }
+  }
+
+  private static let percent = Transform(scale: 100)
+
+  /// the setting behind a control. Whites and Blacks belong to the tone
+  /// mapper, and have none under film or without a tone mapper
+  public static func backing(of control: Control, toneMapper: ToneMapper?,
+                             highlightsShadows: HighlightsShadows = highlightsShadows) -> Backing? {
+    func number(_ op: String, _ field: String, _ t: Transform, _ unit: String) -> Backing {
+      Backing(op: op, binding: .number(field, t, unit: unit))
+    }
+    let film = ToneMapper.film.op
+    switch control {
+    // temperature.c:68-72
+    case .whiteBalancePreset: return Backing(op: "temperature", binding: .menu("preset"))
+    case .temperature: return Backing(op: "temperature", binding: .whiteBalance(.temperature))
+    case .tint: return Backing(op: "temperature", binding: .whiteBalance(.tint))
+    // exposure.c:70; shown in EV as exposure.c:1257 does
+    case .exposure: return number("exposure", "exposure", Transform(), " EV")
+    // colorbalancergb.c:100, a fraction shown as a percentage (:1838)
+    case .contrast: return number("colorbalancergb", "contrast", percent, "%")
+    case .highlights, .shadows:
+      let shadows = control == .shadows
+      switch highlightsShadows {
+      // contrastntexture.c:110-111, shown as stored (:1192-1198)
+      case .contrastntexture:
+        return number("contrastntexture", shadows ? "gain_shadows" : "gain_highlights", Transform(), "")
+      // colorbalancergb.c:90, :92, percentages (:1899, :1909)
+      case .brilliance:
+        return number("colorbalancergb", shadows ? "brilliance_shadows" : "brilliance_highlights", percent, "%")
+      }
+    case .whites, .blacks:
+      let whites = control == .whites
+      // offsets from the default, "+" brightening
+      switch toneMapper {
+      // sigmoid.c:61-62: display targets in percent (sigmoid.c:412-414). a
+      // higher target lifts that end
+      case .sigmoid:
+        return number("sigmoid", whites ? "display_white_target" : "display_black_target",
+                      Transform(fromDefault: true), "%")
+      // filmicrgb.c:170-171 and agx.c:107-108: the scene exposures that map
+      // to the ends of the log range. lowering either maps a scene value
+      // higher in it (filmicrgb.c:3937-3938, agx.c:852-853), so "+" lowers
+      case .filmicrgb:
+        return number("filmicrgb", whites ? "white_point_source" : "black_point_source",
+                      Transform(scale: -1, fromDefault: true), " EV")
+      case .agx:
+        return number("agx", whites ? "range_white_relative_ev" : "range_black_relative_ev",
+                      Transform(scale: -1, fromDefault: true), " EV")
+      case .film, nil: return nil
+      }
+    // colorbalancergb.c:98 (:1832) and :82 (:1871)
+    case .vibrance: return number("colorbalancergb", "vibrance", percent, "%")
+    case .saturation: return number("colorbalancergb", "saturation_global", percent, "%")
+    case .film: return Backing(op: film, binding: .enabled)
+    // spektrafilm.c:193, :201, :296, :325-326
+    case .filmStock: return Backing(op: film, binding: .menu("film_hash"))
+    case .paper: return Backing(op: film, binding: .menu("paper_hash"))
+    case .filmFormat: return Backing(op: film, binding: .menu("film_format_mm"))
+    case .filmDevelopment: return Backing(op: film, binding: .menu("development_min"))
+    case .paperDevelopment: return Backing(op: film, binding: .menu("print_development_min"))
+    // spektrafilm.c:202, :247-248
+    case .filmExposure: return number(film, "exposure_ev", Transform(), " EV")
+    case .grain: return Backing(op: film, binding: .toggle("grain_on"))
+    case .grainAmount: return number(film, "grain_amount", Transform(), "")
+    }
+  }
+
+  /// spektrafilm renders film only with its data, as the app's switch
+  /// decides it (DarkroomApp, ViewTransforms.switching's filmUsable)
+  static func filmRenders(_ film: SpektrafilmPack?) -> Bool { film?.usable == true }
+
+  /// the tone mapper: spektrafilm while it is on and renders, else the
+  /// last of sigmoid, filmic and AgX that is on, in pipe order; darktable
+  /// allows more than one (design-adjust.md 3). nil for none
+  public static func toneMapper(in modules: [ModuleInfo], film: SpektrafilmPack? = nil) -> ToneMapper? {
+    toneMapperModule(in: modules, film: film).map { ToneMapper(rawValue: $0.op)! }
+  }
+
+  private static func toneMapperModule(in modules: [ModuleInfo], film: SpektrafilmPack?) -> ModuleInfo? {
+    let on = modules.filter { $0.enabled && !$0.deprecated }
+    if filmRenders(film), let spektrafilm = on.last(where: { $0.op == ToneMapper.film.op }) { return spektrafilm }
+    let mappers = Set([ToneMapper.sigmoid, .filmicrgb, .agx].map(\.op))
+    return on.last { mappers.contains($0.op) }
+  }
+
+  /// the instance a module's controls act on: the last in pipe order, as
+  /// darktable's shortcuts pick by default (imageop.c:4425-4462,
+  /// accel/select_order in darktableconfig.xml.in). a deprecated one is
+  /// not offered. `modules` are in pipe order, as the engine lists them
+  static func instance(of op: String, in modules: [ModuleInfo]) -> ModuleInfo? {
+    modules.last { $0.op == op && !$0.deprecated && !$0.hidden }
+  }
+
+  /// the module instance a control reads and writes; for Whites and
+  /// Blacks, the tone mapper that is on
+  public static func module(for control: Control, in modules: [ModuleInfo], film: SpektrafilmPack? = nil,
+                            highlightsShadows: HighlightsShadows = highlightsShadows) -> ModuleInfo? {
+    if control == .whites || control == .blacks {
+      guard let mapper = toneMapperModule(in: modules, film: film), mapper.op != ToneMapper.film.op
+      else { return nil }
+      return mapper
+    }
+    guard let backing = backing(of: control, toneMapper: nil, highlightsShadows: highlightsShadows) else { return nil }
+    return instance(of: backing.op, in: modules)
+  }
+
+  /// a slider's span and typed limits in shown units: the module
+  /// setting's (SliderRange, darktable's soft range) through the transform
+  public static func sliderRange(of control: Control, module: ModuleInfo, toneMapper: ToneMapper?,
+                                 highlightsShadows: HighlightsShadows = highlightsShadows) -> SliderRange? {
+    guard let backing = backing(of: control, toneMapper: toneMapper, highlightsShadows: highlightsShadows),
+          case .number(let name, let t, _) = backing.binding, backing.op == module.op,
+          let field = module.fields.first(where: { $0.name == name }),
+          let range = SliderRange.of(field, op: module.op, display: nil) else { return nil }
+    return SliderRange(everyday: t.shown(range.everyday, default: field.defaultValue),
+                       limits: t.shown(range.limits, default: field.defaultValue))
+  }
+
+  /// darktable's names for the modules Adjust uses (each module's name())
+  private static let moduleNames = [
+    "temperature": "white balance", "exposure": "exposure", "colorbalancergb": "color balance rgb",
+    "contrastntexture": "contrast & texture", "spektrafilm": "spektrafilm",
+  ]
+
+  /// whether a control is shown, and why not. a control whose module is
+  /// off stays (touching it turns the module on); one whose module is
+  /// missing, not built or deprecated, is hidden. Whites and Blacks
+  /// follow the tone mapper (decision 2): Blacks only under sigmoid, both
+  /// under filmic and AgX, neither under film. Film's settings show while
+  /// spektrafilm is on and has its data. the backing module's own rules
+  /// (ParamRules) still apply
+  public static func visibility(of control: Control, in modules: [ModuleInfo], image: ImageTraits,
+                                film: SpektrafilmPack?,
+                                highlightsShadows: HighlightsShadows = highlightsShadows) -> ParamRules.Visibility {
+    if control == .whites || control == .blacks {
+      switch toneMapper(in: modules, film: film) {
+      case nil: return .hidden(because: "Needs a tone mapper: sigmoid, filmic rgb or AgX.")
+      case .film: return .hidden(because: "Applies without film emulation.")
+      // a white target below 100% dims the whole image rather than
+      // setting a clipping point (design-adjust.md 2b)
+      case .sigmoid where control == .whites: return .hidden(because: "Sigmoid's white target only dims the image.")
+      default: break
+      }
+    }
+    let mapper = toneMapper(in: modules, film: film)
+    guard let bound = backing(of: control, toneMapper: mapper, highlightsShadows: highlightsShadows),
+          let instance = module(for: control, in: modules, film: film, highlightsShadows: highlightsShadows)
+    else {
+      let op = backing(of: control, toneMapper: nil, highlightsShadows: highlightsShadows)?.op ?? ""
+      return .hidden(because: "Needs the \(moduleNames[op] ?? op) module.")
+    }
+    let values = Dictionary(instance.fields.map { ($0.name, $0.value) }, uniquingKeysWith: { a, _ in a })
+    let others = Dictionary(uniqueKeysWithValues: ParamRules.consulted(by: instance.op).map { op in
+      (op, modules.filter { $0.op == op }.map {
+        ParamRules.OtherModule(enabled: $0.enabled,
+                               values: Dictionary($0.fields.map { ($0.name, $0.value) }, uniquingKeysWith: { a, _ in a }))
+      })
+    })
+
+    if control.group == .film, control != .film {
+      guard instance.enabled else { return .hidden(because: "Applies with film emulation on.") }
+      guard let film, filmRenders(film) else { return .hidden(because: "Needs the film data.") }
+      // StockPickers (SpektrafilmControls.swift): a slide has no print
+      // stage, and a development menu needs more than one time
+      switch control {
+      case .paper: return ParamRules.when(film.film(values)?.positive != true, "Slide film isn't printed.")
+      case .filmDevelopment:
+        return ParamRules.when(film.film(values)?.offersDevelopment == true, "This film is characterized at one development time.")
+      case .paperDevelopment:
+        if film.paperChoice(values) == .scan { return .hidden(because: "Doesn't apply while the film is scanned.") }
+        return ParamRules.when(film.paper(values)?.offersDevelopment == true,
+                    "This paper is characterized at one development time.")
+      default: break
+      }
+    }
+
+    if bound.binding == .whiteBalance(.temperature) || bound.binding == .whiteBalance(.tint),
+       ParamRules.colorCalibrationAdapts(image: image, others: others) {
+      return .hidden(because: ParamRules.colorCalibrationSetsWhiteBalance)
+    }
+
+    // the module's own rule for a setting Adjust shows with a generic
+    // control. one darktable shows with a control of its own (.never)
+    // is shown here too
+    switch bound.binding {
+    case .number(let name, _, _), .toggle(let name):
+      let context = ParamRules.Context(values: values, image: image, pipe: PipeOrder(modules), module: instance.id,
+                                       others: others, film: film)
+      let v = ParamRules.rules[instance.op]?.visible(name, context) ?? .shown
+      return v == .never ? .shown : v
+    default:
+      return .shown
+    }
+  }
+}
