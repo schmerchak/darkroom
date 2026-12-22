@@ -118,44 +118,66 @@ struct ModuleInspector: View {
   @State private var filter = ""
   @State private var showAll = false
   @State private var expanded: Set<String> = ["exposure#0"]
-  /// modules opened or closed by hand during a search, and for which search
-  @State private var searchToggled: (filter: String, ids: Set<String>) = ("", [])
+  /// the search result picked with the arrow keys
+  @State private var selection: String?
+  /// modules opened from the search while off: listed under Active too,
+  /// until the list is switched
+  @State private var pinned: Set<String> = []
+  /// the setting opened from the search last, by result id: shown even
+  /// while hidden, and highlighted for a moment
+  @State private var revealed: InspectorSearch.Result?
+  @State private var highlighted: String?
   @AppStorage(HiddenSettings.key) private var showHidden = false
   /// the instance being renamed, and the name typed so far
   @State private var renaming: ModuleState?
   @State private var newName = ""
 
+  private var searching: Bool { !filter.isEmpty }
+
   var body: some View {
+    let results = searching ? InspectorSearch.results(filter, in: searchEntries) : []
     VStack(spacing: 0) {
       // in the panel it filters, as a sidebar's filter field is, not in the
-      // window's toolbar
-      SearchField(text: $filter, prompt: "Modules and settings", focus: $model.findRequested)
+      // window's toolbar. read here, so that a request redraws the field
+      SearchField(text: $filter, prompt: "Modules and settings", focusRequested: model.findRequested,
+                  focused: { model.findRequested = false },
+                  move: { selection = InspectorSearch.move(selection, by: $0, in: results.map(\.id)) },
+                  submit: {
+                    guard let r = results.first(where: { $0.id == selection }) ?? results.first else { return false }
+                    open(r)
+                    return true
+                  })
         .padding(.horizontal)
         .padding(.top, 8)
-      Picker("Show", selection: $showAll) {
-        Text("Active").tag(false)
-        Text("All").tag(true)
+      // it filters the modules, not the search's results: hidden while
+      // they show
+      if !searching {
+        Picker("Show", selection: $showAll) {
+          Text("Active").tag(false)
+          Text("All").tag(true)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .tint(.neutralSelection)
+        .padding(.horizontal)
+        .padding(.top, 8)
       }
-      .pickerStyle(.segmented)
-      .labelsHidden()
-      .tint(.neutralSelection)
-      .padding(.horizontal)
-      .padding(.vertical, 8)
-
-      // a List, not a Form: it lays out only the rows on screen, where a
-      // Form re-laid out every module on each edit
-      List {
-        ForEach(visible, id: \.module.id) { module, match in
-          ModuleSection(model: model, module: module, showHidden: showHidden, match: match,
-                        isExpanded: expandedBinding(module.id, match: match)) { renaming in
-            newName = renaming.label.named ? renaming.label.suffix ?? "" : ""
-            self.renaming = renaming
-          }
+      ZStack {
+        modules
+          // kept while searching, only hidden: building its rows again
+          // after each search cost the main thread 100 ms. at opacity 0 it
+          // is out of the accessibility tree, and the results above take
+          // the clicks. switching its hit testing or accessibility as well
+          // reloaded every row, 40-50 ms a keystroke
+          .opacity(searching ? 0 : 1)
+        if searching {
+          SearchResults(results: results, selection: $selection, open: open)
         }
       }
-      .listStyle(.sidebar)
-      .environment(\.sliderEditing) { [model] in model.dragging($0) }
+      .padding(.top, 8)
     }
+    .onChange(of: filter) { selection = nil }
+    .onChange(of: showAll) { pinned = [] }
     // negadoctor's picked areas show on the canvas while it is open
     .onChange(of: negadoctorOpen, initial: true) { model.showsPickedAreas = negadoctorOpen }
     // a new instance opens, to be set up
@@ -171,45 +193,104 @@ struct ModuleInspector: View {
     .overlay {
       if model.modules.isEmpty {
         ContentUnavailableView("No Image", systemImage: "camera.aperture")
-      } else if visible.isEmpty {
+      } else if searching ? results.isEmpty : visible.isEmpty {
         ContentUnavailableView.search(text: filter)
       }
     }
   }
 
-  // the last applied module on top, as the image reads from the output back
-  private var visible: [(module: ModuleState, match: InspectorSearch.Match?)] {
-    let found = model.modules.reversed().compactMap { s -> (module: ModuleState, match: InspectorSearch.Match?)? in
-      let m = s.info
-      guard !m.hidden, !m.deprecated else { return nil }
-      let fields = controlled(m)
-      // spektrafilm's film menus and data status, white balance's menu
-      // and sliders, and orientation's buttons are controls of their own
-      let hasSettings = m.otherFields > 0 || !m.textFields.isEmpty || m.op == "spektrafilm" || m.op == "temperature"
-        || m.op == "flip"
-        || fields.contains { showHidden || $0.visibility == .shown }
-      if !filter.isEmpty {
-        // a setting found by name shows even while hidden, so a search
-        // never misses one
-        let match = InspectorSearch.match(filter, module: s.label.searchable(m.name), settings: fields.map {
-          ($0.field.name, ParamRules.label(of: $0.field, op: m.op))
-        }, nameCounts: hasSettings)
-        return match.map { (s, $0) }
+  // a List, not a Form: it lays out only the rows on screen, where a Form
+  // re-laid out every module on each edit
+  private var modules: some View {
+    ScrollViewReader { proxy in
+      List {
+        ForEach(visible, id: \.id) { module in
+          ModuleSection(model: model, module: module, showHidden: showHidden,
+                        revealed: revealed?.module == module.id ? revealed?.setting : nil,
+                        highlighted: highlighted?.hasPrefix(module.id + "/") == true ? highlighted : nil,
+                        isExpanded: Binding(
+                          get: { expanded.contains(module.id) },
+                          set: { if $0 { expanded.insert(module.id) } else { expanded.remove(module.id) } })) { renaming in
+            newName = renaming.label.named ? renaming.label.suffix ?? "" : ""
+            self.renaming = renaming
+          }
+        }
       }
-      return hasSettings && (showAll || s.enabled) ? (s, nil) : nil
+      .listStyle(.sidebar)
+      .environment(\.sliderEditing) { [model] in model.dragging($0) }
+      .onChange(of: highlighted) {
+        guard let id = highlighted, let r = revealed, r.id == id else { return }
+        let target = r.setting == nil ? r.module : id
+        let anchor: UnitPoint = r.setting == nil ? .top : .center
+        // the list inserts the opened module's rows after this update, and
+        // animates them in: scrolled at once, a row far down was not there
+        // yet and nothing moved. again once the rows are in place
+        Task {
+          for wait in [Duration.milliseconds(50), .milliseconds(300)] {
+            try? await Task.sleep(for: wait)
+            proxy.scrollTo(target, anchor: anchor)
+          }
+        }
+      }
     }
-    guard !filter.isEmpty else { return found }
-    var matches = found.map(\.match)
-    InspectorSearch.limitOpen(&matches, active: found.map(\.module.enabled))
-    return zip(found, matches).map { ($0.module, $1) }
   }
 
-  // the settings with a control, from the values the image opened with:
-  // reading the live ones here would redraw the whole list on every edit.
-  // no rule yet hides all of a module's settings by value, only by image
-  // or for good
-  private func controlled(_ m: ModuleInfo) -> [(field: ParamField, visibility: ParamRules.Visibility)] {
-    let values = Dictionary(uniqueKeysWithValues: m.fields.map { ($0.name, $0.value) })
+  /// leaves the search for a result: its module opens, scrolled to it,
+  /// and the setting is highlighted for a moment
+  private func open(_ r: InspectorSearch.Result) {
+    filter = ""
+    selection = nil
+    if let m = model.modules.first(where: { $0.id == r.module }), !m.enabled { pinned.insert(r.module) }
+    expanded.insert(r.module)
+    revealed = r
+    highlighted = r.id
+    Task {
+      try? await Task.sleep(for: .seconds(1.5))
+      if highlighted == r.id { withAnimation(.easeOut(duration: 0.5)) { highlighted = nil } }
+    }
+  }
+
+  // the last applied module on top, as the image reads from the output back
+  private var visible: [ModuleState] {
+    model.modules.reversed().filter { s in
+      guard !s.info.hidden, !s.info.deprecated else { return false }
+      return hasSettings(s.info) && (showAll || s.enabled || pinned.contains(s.id))
+    }
+  }
+
+  /// every module the search looks in, in the list's order, with the
+  /// settings it shows and why those that do not apply are hidden
+  private var searchEntries: [InspectorSearch.Entry] {
+    model.modules.reversed().compactMap { s in
+      let m = s.info
+      guard !m.hidden, !m.deprecated else { return nil }
+      // the live values: a hidden setting's reason follows the edits
+      let values = Dictionary(uniqueKeysWithValues: s.fields.map { ($0.info.name, $0.value) })
+      let settings = controlled(m, values: values).map { field, visibility in
+        var why: String?
+        if case .hidden(let reason) = visibility { why = reason }
+        return InspectorSearch.Setting(name: field.name, label: ParamRules.label(of: field, op: m.op), hidden: why)
+      }
+      return InspectorSearch.Entry(id: s.id, name: s.name, searchable: s.label.searchable(m.name),
+                                   settings: settings, nameCounts: hasSettings(m))
+    }
+  }
+
+  /// spektrafilm's film menus and data status, white balance's menu and
+  /// sliders, and orientation's buttons are controls of their own
+  private func hasSettings(_ m: ModuleInfo) -> Bool {
+    m.otherFields > 0 || !m.textFields.isEmpty || m.op == "spektrafilm" || m.op == "temperature"
+      || m.op == "flip"
+      || controlled(m).contains { showHidden || $0.visibility == .shown }
+  }
+
+  // the settings with a control, by default from the values the image
+  // opened with: reading the live ones here would redraw the whole list on
+  // every edit. no rule yet hides all of a module's settings by value,
+  // only by image or for good
+  private func controlled(_ m: ModuleInfo, values: [String: Double]? = nil)
+    -> [(field: ParamField, visibility: ParamRules.Visibility)] {
+    let values = values ?? Dictionary(uniqueKeysWithValues: m.fields.map { ($0.name, $0.value) })
     return ParamRules.fieldVisibility(of: m, values: values, image: model.image, pipe: model.pipe,
                                       film: model.film)
       .filter { $0.visibility != .never }
@@ -218,26 +299,69 @@ struct ModuleInspector: View {
   private var negadoctorOpen: Bool {
     guard isPresented, let m = model.modules.first(where: { $0.info.op == "negadoctor" && $0.info.instance == 0 })
     else { return false }
-    guard let entry = visible.first(where: { $0.module === m }) else { return false }
-    return expandedBinding(m.id, match: entry.match).wrappedValue
+    return expanded.contains(m.id) && visible.contains { $0 === m }
   }
+}
 
-  /// outside a search, as left by hand. in one, open where a setting was
-  /// found, unless opened or closed by hand since the search changed
-  private func expandedBinding(_ id: String, match: InspectorSearch.Match?) -> Binding<Bool> {
-    guard let match else {
-      return Binding(
-        get: { expanded.contains(id) },
-        set: { if $0 { expanded.insert(id) } else { expanded.remove(id) } })
+/// the search's results, one line each: a module, or a setting under its
+/// module's name. a hidden setting is dimmed, with its reason. plain rows
+/// in a lazy stack, not a List: a List's table sized its rows on the main
+/// thread, 70-100 ms on the first key of a search
+struct SearchResults: View {
+  let results: [InspectorSearch.Result]
+  @Binding var selection: String?
+  let open: (InspectorSearch.Result) -> Void
+
+  var body: some View {
+    ScrollViewReader { proxy in
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 0) {
+          ForEach(results) { r in
+            SearchResultRow(result: r, selected: r.id == selection) { open(r) }
+          }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+      }
+      .onChange(of: selection) { if let selection { proxy.scrollTo(selection) } }
     }
-    let filter = filter
-    return Binding(
-      get: { match.expands != (searchToggled.filter == filter && searchToggled.ids.contains(id)) },
-      set: { open in
-        var ids = searchToggled.filter == filter ? searchToggled.ids : []
-        if open == match.expands { ids.remove(id) } else { ids.insert(id) }
-        searchToggled = (filter, ids)
-      })
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel("Search results")
+    .accessibilityIdentifier("search-results")
+  }
+}
+
+/// a tapped text, not a Button, and without a tooltip: a screenful of
+/// Buttons with tooltips cost the main thread 50 ms on a search's first
+/// key. VoiceOver still finds a button that opens it
+struct SearchResultRow: View {
+  let result: InspectorSearch.Result
+  let selected: Bool
+  let open: () -> Void
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 1) {
+      Text(result.title)
+        .lineLimit(1)
+        .truncationMode(.middle)
+      if let reason = result.reason {
+        Text(reason)
+          .font(.caption)
+          .lineLimit(1)
+      }
+    }
+    .foregroundStyle(selected ? AnyShapeStyle(.white) : result.reason == nil ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+    .padding(.horizontal, 8)
+    .padding(.vertical, 4)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(selected ? AnyShapeStyle(.selection) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 5))
+    .contentShape(Rectangle())
+    .onTapGesture(perform: open)
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(result.title)
+    .accessibilityValue(result.reason ?? "")
+    .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    .accessibilityAction(.default, open)
   }
 }
 
@@ -246,18 +370,18 @@ struct ModuleSection: View {
   let module: ModuleState
   /// View > Show Hidden Settings is on
   let showHidden: Bool
-  /// how a search found it; nil outside a search
-  let match: InspectorSearch.Match?
+  /// a setting opened from the search: shown even while hidden
+  let revealed: String?
+  /// "module id/param name" of a setting, or "module id/" of the module,
+  /// opened from the search a moment ago
+  let highlighted: String?
   @Binding var isExpanded: Bool
   /// asks for a new name for the instance
   let rename: (ModuleState) -> Void
 
-  /// a search found settings, not the module: only they are shown
-  private var onlyFound: Bool { match.map { !$0.showsEverything } ?? false }
-
   var body: some View {
     Section(isExpanded: $isExpanded) {
-      if !onlyFound { handMade }
+      handMade
       // settings that do not apply, given the others and the image, are
       // left out, as darktable's own modules hide them
       let values = Dictionary(uniqueKeysWithValues: module.fields.map { ($0.info.name, $0.value) })
@@ -267,35 +391,40 @@ struct ModuleSection: View {
         film: module.info.op == "spektrafilm" ? model.film : nil
       ).map { ($0.field.name, $0.visibility) })
       // the hidden settings say this themselves when shown
-      if !showHidden, !onlyFound, let note = ParamRules.note(of: module.info, image: model.image, others: others) {
+      if !showHidden, let note = ParamRules.note(of: module.info, image: model.image, others: others) {
         Text(note)
           .font(.caption)
           .foregroundStyle(.secondary)
       }
-      let shown = module.fields.filter {
-        (match?.shows($0.info.name) ?? true) && reason(visibility[$0.info.name], $0.info) != nil
-      }
-      ForEach(ParamRules.ordered(shown, op: module.info.op, name: \.info.name)) { field in
+      let shown = module.fields.filter { reason(visibility[$0.info.name], $0.info) != nil }
+      // keyed as the search's results are, "module id/param name": the list
+      // scrolls to a row by its ForEach id, not by an .id() on the row
+      let rows = ParamRules.ordered(shown, op: module.info.op, name: \.info.name)
+        .map { (id: "\(module.id)/\($0.info.name)", field: $0) }
+      ForEach(rows, id: \.id) { id, field in
         let control = FieldControl(
           field: field,
           options: ParamRules.options(of: field.info, in: module.info, values: values, image: model.image,
                                       pipe: model.pipe, others: others),
           label: ParamRules.label(of: field.info, op: module.info.op)
         ) { model.set(module, field, value: $0) }
-        if let why = reason(visibility[field.info.name], field.info), !why.isEmpty {
-          // shown in place, grayed out and saying why. disabled, which
-          // VoiceOver reads as dimmed
-          VStack(alignment: .leading, spacing: 2) {
-            control.disabled(true)
-            Text(why)
-              .font(.caption)
-              .foregroundStyle(.secondary)
+        Group {
+          if let why = reason(visibility[field.info.name], field.info), !why.isEmpty {
+            // shown in place, grayed out and saying why. disabled, which
+            // VoiceOver reads as dimmed
+            VStack(alignment: .leading, spacing: 2) {
+              control.disabled(true)
+              Text(why)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+          } else {
+            control
           }
-        } else {
-          control
         }
+        .listRowBackground(highlighted == id ? Self.highlight : nil)
       }
-      if module.withoutControls > 0, !onlyFound {
+      if module.withoutControls > 0 {
         Text("\(module.withoutControls) more settings without controls yet")
           .font(.caption)
           .foregroundStyle(.secondary)
@@ -342,6 +471,7 @@ struct ModuleSection: View {
                 ? "Reset the settings shown here to their defaults"
                 : "Reset the module's settings to their defaults")
       }
+      .background(highlighted == "\(module.id)/" ? Self.highlight : .clear, in: .rect(cornerRadius: 5))
       .contextMenu { instanceActions }
       // the list merges the header into one element, the checkbox, and
       // VoiceOver cannot reach the buttons inside it: offer them as actions
@@ -396,12 +526,15 @@ struct ModuleSection: View {
     }
   }
 
+  /// what the search opened, for a moment
+  private static let highlight = Color.accentColor.opacity(0.25)
+
   /// nil to leave the field out, "" to show it, otherwise why it is
-  /// hidden: shown that way with Show Hidden Settings, or found by a search
+  /// hidden: shown that way with Show Hidden Settings, or opened from the search
   private func reason(_ visibility: ParamRules.Visibility?, _ field: ParamField) -> String? {
     switch visibility ?? .shown {
     case .shown: ""
-    case .hidden(let why): showHidden || match?.settings.contains(field.name) == true ? why : nil
+    case .hidden(let why): showHidden || revealed == field.name ? why : nil
     case .never: nil
     }
   }
@@ -710,12 +843,19 @@ extension EnvironmentValues {
 }
 
 /// AppKit's search field: SwiftUI's own goes only in a toolbar or a
-/// navigation bar. Esc clears it, as in every search field
+/// navigation bar. Esc clears it, as in every search field; the up and
+/// down arrows and Return work the list of results below it
 struct SearchField: NSViewRepresentable {
   @Binding var text: String
   let prompt: String
-  /// set to take the keyboard focus; cleared once taken
-  @Binding var focus: Bool
+  /// Edit > Find asked for the keyboard focus
+  let focusRequested: Bool
+  /// the focus asked for is taken
+  let focused: () -> Void
+  /// an arrow key: -1 up, 1 down
+  let move: (Int) -> Void
+  /// Return: false when there was nothing to open
+  let submit: () -> Bool
 
   func makeNSView(context: Context) -> NSSearchField {
     let field = PanelSearchField()
@@ -724,26 +864,41 @@ struct SearchField: NSViewRepresentable {
     field.sendsSearchStringImmediately = true
     field.target = context.coordinator
     field.action = #selector(Coordinator.changed(_:))
+    field.delegate = context.coordinator
     return field
   }
 
   func updateNSView(_ field: NSSearchField, context: Context) {
     context.coordinator.parent = self
     if field.stringValue != text { field.stringValue = text }
-    guard focus else { return }
-    // shown by the same request: it has no window until the next pass
-    DispatchQueue.main.async {
-      field.refusesFirstResponder = false
-      if field.window?.makeFirstResponder(field) == true { focus = false }
-    }
+    guard focusRequested, let field = field as? PanelSearchField else { return }
+    // at once when it can: keys typed straight after ⌘F otherwise reached
+    // the canvas, where J shows clipping. one shown by the same request
+    // has no window yet, and takes the focus when it gets one
+    field.takeFocus()
+    let focused = focused
+    DispatchQueue.main.async { focused() }
   }
 
   func makeCoordinator() -> Coordinator { Coordinator(self) }
 
-  @MainActor final class Coordinator: NSObject {
+  @MainActor final class Coordinator: NSObject, NSSearchFieldDelegate {
     var parent: SearchField
     init(_ parent: SearchField) { self.parent = parent }
     @objc func changed(_ sender: NSSearchField) { parent.text = sender.stringValue }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+      switch selector {
+      case #selector(NSResponder.moveUp(_:)): parent.move(-1)
+      case #selector(NSResponder.moveDown(_:)): parent.move(1)
+      case #selector(NSResponder.insertNewline(_:)):
+        guard parent.submit() else { return false }
+        // the search is done: keys go back to the canvas's shortcuts
+        control.window?.makeFirstResponder(nil)
+      default: return false
+      }
+      return true
+    }
   }
 }
 
@@ -763,8 +918,22 @@ final class PanelSearchField: NSSearchField {
     super.mouseDown(with: event)
   }
 
+  /// a focus asked for before the field had a window
+  private var wantsFocus = false
+
+  func takeFocus() {
+    refusesFirstResponder = false
+    wantsFocus = window?.makeFirstResponder(self) != true
+  }
+
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    if wantsFocus, window != nil { takeFocus() }
+  }
+
   override func textDidEndEditing(_ notification: Notification) {
     super.textDidEndEditing(notification)
     refusesFirstResponder = true
   }
 }
+

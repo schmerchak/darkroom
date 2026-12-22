@@ -1,84 +1,120 @@
 import Testing
 @testable import DarktableKit
 
+fileprivate typealias Entry = InspectorSearch.Entry
+fileprivate typealias Setting = InspectorSearch.Setting
+
 struct InspectorSearchTests {
-  let rawprepare = [("crop_left", "Crop left"), ("crop_top", "Crop top"), ("white_point", "White point")]
+  fileprivate let rawprepare = Entry(id: "rawprepare#0", name: "Raw black/white point", settings: [
+    Setting(name: "crop_left", label: "Crop left"), Setting(name: "crop_top", label: "Crop top"),
+    Setting(name: "white_point", label: "White point"),
+  ])
 
-  @Test func aSettingMatchExpandsAndShowsOnlyThatSetting() throws {
-    let m = try #require(InspectorSearch.match("crop", module: "raw black/white point", settings: rawprepare))
-    #expect(m.expands)
-    #expect(m.shows("crop_left") && m.shows("crop_top"))
-    #expect(!m.shows("white_point"))
-    #expect(!m.showsEverything)
+  @Test func aSettingIsListedUnderItsModule() {
+    let found = InspectorSearch.results("crop", in: [rawprepare])
+    #expect(found.map(\.title) == ["Raw black/white point › Crop left", "Raw black/white point › Crop top"])
+    #expect(found.map(\.setting) == ["crop_left", "crop_top"])
+    #expect(found.allSatisfy { $0.module == "rawprepare#0" })
   }
 
-  // a module found by its name stays collapsed, and shows all its settings
-  // when opened
-  @Test func aNameMatchStaysCollapsedWithEverySetting() throws {
-    let m = try #require(InspectorSearch.match("raw black", module: "raw black/white point", settings: rawprepare))
-    #expect(!m.expands)
-    #expect(m.showsEverything)
-    #expect(m.shows("white_point"))
+  // a module found by name is one row, not one per setting
+  @Test func aModuleIsListedByItsName() {
+    let found = InspectorSearch.results("raw black", in: [rawprepare])
+    #expect(found.map(\.title) == ["Raw black/white point"])
+    #expect(found.first?.setting == nil)
   }
 
-  @Test func aNameAndSettingMatchExpandsWithEverySetting() throws {
-    let m = try #require(InspectorSearch.match("exp", module: "exposure",
-                                               settings: [("exposure", "Exposure"), ("black", "Black level correction")]))
-    #expect(m.expands)
-    #expect(m.shows("black"))
+  @Test func bothTheModuleAndItsSettingsCanMatch() {
+    let exposure = Entry(id: "exposure#0", name: "Exposure", settings: [
+      Setting(name: "black", label: "Black level correction"), Setting(name: "exposure", label: "Exposure"),
+    ])
+    #expect(InspectorSearch.results("exp", in: [exposure]).map(\.title) == ["Exposure", "Exposure › Exposure"])
   }
 
-  @Test func caseIsIgnored() {
-    #expect(InspectorSearch.match("CROP", module: "x", settings: rawprepare) != nil)
+  @Test func caseAndAccentsAreIgnored() {
+    #expect(InspectorSearch.results("CROP", in: [rawprepare]).count == 2)
+    #expect(InspectorSearch.fit("eclair", in: "Lumière Éclair") == .wordStart)
   }
 
-  @Test func noMatchIsNil() {
-    #expect(InspectorSearch.match("zzz", module: "exposure", settings: [("exposure", "Exposure")]) == nil)
+  @Test func nothingFoundIsEmpty() {
+    #expect(InspectorSearch.results("zzz", in: [rawprepare]).isEmpty)
+    #expect(InspectorSearch.results("", in: [rawprepare]).isEmpty)
   }
 
   // a module with nothing to show is not offered for its name
   @Test func aNameMatchNeedsSettings() {
-    #expect(InspectorSearch.match("exp", module: "exposure", settings: [], nameCounts: false) == nil)
+    let empty = Entry(id: "x#0", name: "Exposure", settings: [], nameCounts: false)
+    #expect(InspectorSearch.results("exp", in: [empty]).isEmpty)
+  }
+
+  // a second instance is found by its own name and by its module's, and
+  // listed under its title
+  @Test func anInstanceIsFoundByEitherName() {
+    let pull = Entry(id: "exposure#2", name: "Pull", searchable: "Pull exposure",
+                     settings: [Setting(name: "exposure", label: "Exposure")])
+    #expect(InspectorSearch.results("pull", in: [pull]).map(\.title) == ["Pull"])
+    #expect(InspectorSearch.results("expos", in: [pull]).map(\.title) == ["Pull", "Pull › Exposure"])
+  }
+
+  // a hidden setting is listed with the reason it is hidden
+  @Test func aHiddenSettingKeepsItsReason() {
+    let demosaic = Entry(id: "demosaic#0", name: "Demosaic", settings: [
+      Setting(name: "median_thrs", label: "Edge threshold", hidden: "Applies with the PPG method."),
+    ])
+    let found = InspectorSearch.results("edge", in: [demosaic])
+    #expect(found.map(\.reason) == ["Applies with the PPG method."])
   }
 }
 
-struct InspectorSearchWordTests {
-  @Test func findsWordStartsOnly() {
-    #expect(InspectorSearch.atWordStart("or", in: "Orientation"))
-    #expect(InspectorSearch.atWordStart("white", in: "raw black/white point"))
-    #expect(InspectorSearch.atWordStart("black", in: "Black level correction"))
-    #expect(!InspectorSearch.atWordStart("or", in: "Color"))
-    #expect(!InspectorSearch.atWordStart("light", in: "Highlights"))
+struct InspectorSearchRankTests {
+  @Test func fitsInsideAWordToo() {
+    #expect(InspectorSearch.fit("light", in: "Highlights") == .inside)
+    #expect(InspectorSearch.fit("or", in: "Color") == .inside)
+    #expect(InspectorSearch.fit("white", in: "raw black/white point") == .wordStart)
+    #expect(InspectorSearch.fit("raw", in: "Raw black/white point") == .wordStart)
+    #expect(InspectorSearch.fit("zz", in: "Color") == nil)
   }
 
-  @Test func ignoresCaseAndAccents() {
-    #expect(InspectorSearch.atWordStart("eclair", in: "Lumière Éclair"))
+  // a match at the start of a word reads as the thing looked for: one
+  // inside a word follows ("light" finds Highlights again, after Lightness)
+  @Test func wordStartsRankFirst() {
+    let entries = [
+      Entry(id: "highlights#0", name: "Highlight reconstruction", settings: [Setting(name: "clip", label: "Clipping threshold")]),
+      Entry(id: "toneeq#0", name: "Tone equalizer", settings: [Setting(name: "hl", label: "Highlights")]),
+      Entry(id: "colorzones#0", name: "Color zones", settings: [Setting(name: "l", label: "Lightness")]),
+      Entry(id: "shadhi#0", name: "Shadows and highlights", settings: [Setting(name: "x", label: "Soft light")]),
+    ]
+    #expect(InspectorSearch.results("light", in: entries).map(\.title) == [
+      "Color zones › Lightness",
+      "Shadows and highlights › Soft light",
+      "Highlight reconstruction",
+      "Shadows and highlights",
+      "Tone equalizer › Highlights",
+    ])
   }
 
-  // each opened module inserts its settings' rows into the list, which
-  // the main thread sizes: only the first few found open
-  @Test func onlyTheFirstFewOpen() {
-    let s = [("a", "Alpha")]
-    var found = (0..<6).map { _ in InspectorSearch.match("al", module: "m", settings: s) }
-    found.insert(InspectorSearch.match("m", module: "m", settings: s), at: 1)
-    InspectorSearch.limitOpen(&found, active: Array(repeating: false, count: 7))
-    #expect(found.map { $0?.expands } == [true, false, true, true, false, false, false])
-    #expect(InspectorSearch.maxOpen == 3)
+  // within a fit: modules before settings, settings that apply before
+  // hidden ones, then the list's order
+  @Test func modulesThenShownSettingsThenHidden() {
+    let entries = [
+      Entry(id: "a#0", name: "Alpha", settings: [Setting(name: "h", label: "Bravo hidden", hidden: "Never.")]),
+      Entry(id: "b#0", name: "Charlie", settings: [Setting(name: "s", label: "Bravo shown")]),
+      Entry(id: "c#0", name: "Bravo", settings: [Setting(name: "z", label: "Zulu")]),
+    ]
+    #expect(InspectorSearch.results("bra", in: entries).map(\.title) == [
+      "Bravo", "Charlie › Bravo shown", "Alpha › Bravo hidden",
+    ])
   }
 
-  // what is in use, then what was found by name, open first; the list
-  // keeps its order
-  @Test func activeAndNamedModulesOpenFirst() {
-    let s = [("exposure", "Film exposure")]
-    var found = [InspectorSearch.match("exp", module: "spektrafilm", settings: s),
-                 InspectorSearch.match("exp", module: "filmic", settings: s),
-                 InspectorSearch.match("exp", module: "agx", settings: s),
-                 InspectorSearch.match("exp", module: "exposure", settings: s),
-                 InspectorSearch.match("exp", module: "sigmoid", settings: s)]
-    InspectorSearch.limitOpen(&found, active: [false, true, false, true, true])
-    #expect(found.map { $0?.expands } == [false, true, false, true, true])
-    found = found.map { $0.map { InspectorSearch.match("exp", module: $0.byName ? "exposure" : "x", settings: s)! } }
-    InspectorSearch.limitOpen(&found, active: [false, false, false, false, true])
-    #expect(found.map { $0?.expands } == [true, false, false, true, true])
+  // the arrows move a selection through the list, stopping at its ends
+  @Test func theSelectionMovesAndStops() {
+    let ids = ["a", "b", "c"]
+    #expect(InspectorSearch.move(nil, by: 1, in: ids) == "a")
+    #expect(InspectorSearch.move(nil, by: -1, in: ids) == "c")
+    #expect(InspectorSearch.move("a", by: 1, in: ids) == "b")
+    #expect(InspectorSearch.move("c", by: 1, in: ids) == "c")
+    #expect(InspectorSearch.move("a", by: -1, in: ids) == "a")
+    #expect(InspectorSearch.move("gone", by: 1, in: ids) == "a")
+    #expect(InspectorSearch.move(nil, by: 1, in: []) == nil)
   }
 }

@@ -39,8 +39,8 @@ struct InstanceNameTests {
   @Test func aSearchFindsAnInstanceByItsNameOrItsModules() throws {
     let names = InstanceNames.labels(of: try modules())
     let pull = try #require(names["exposure#2"]).searchable("exposure")
-    #expect(InspectorSearch.atWordStart("pull", in: pull))
-    #expect(InspectorSearch.atWordStart("expo", in: pull))
+    #expect(InspectorSearch.fit("pull", in: pull) == .wordStart)
+    #expect(InspectorSearch.fit("expo", in: pull) == .wordStart)
   }
 }
 

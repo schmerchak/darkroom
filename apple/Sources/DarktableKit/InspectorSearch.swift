@@ -1,55 +1,112 @@
-/// the inspector's search: which modules it finds, which it opens, and
-/// which of their settings it shows. opening every module found cost the
-/// main thread 250-470 ms a keystroke laying out their rows, so a module
-/// found only by its name stays closed until it is opened
+/// the inspector's search: a flat list of what it found, as System
+/// Settings lists its results, one line per module or setting. opening
+/// the modules found instead cost the main thread 110-470 ms a keystroke
+/// laying out their settings' rows
 public enum InspectorSearch {
-  public struct Match: Equatable, Sendable {
-    /// the module's name has the search text: all its settings are shown
-    public let byName: Bool
-    /// the settings, by param name, whose label has it
-    public let settings: Set<String>
+  public struct Setting: Sendable {
+    /// the param's name
+    public let name: String
+    /// as the inspector labels it
+    public let label: String
+    /// why it is hidden now, nil when it is shown
+    public let hidden: String?
 
-    /// open while searching: a setting was found, so it is in view.
-    /// only the first few are, see limitOpen
-    public internal(set) var expands: Bool
-    public var showsEverything: Bool { byName }
-    public func shows(_ name: String) -> Bool { byName || settings.contains(name) }
+    public init(name: String, label: String, hidden: String? = nil) {
+      self.name = name
+      self.label = label
+      self.hidden = hidden
+    }
   }
 
-  /// nil when the module is not found. `settings` are (param name, label as
-  /// shown); `nameCounts` is false for a module with nothing to show
-  public static func match(_ filter: String, module: String, settings: [(String, String)],
-                           nameCounts: Bool = true) -> Match? {
-    guard !filter.isEmpty else { return nil }
-    let byName = nameCounts && atWordStart(filter, in: module)
-    let found = Set(settings.filter { atWordStart(filter, in: $0.1) }.map(\.0))
-    return byName || !found.isEmpty ? Match(byName: byName, settings: found, expands: !found.isEmpty) : nil
+  /// a module instance, as the search sees it
+  public struct Entry: Sendable {
+    public let id: String
+    /// as the inspector names it: "Exposure 2", or the name it was given
+    public let name: String
+    /// what its name is searched in: a given name and the module's
+    public let searchable: String
+    public let settings: [Setting]
+    /// false for a module with nothing to show, which is not offered for
+    /// its name
+    public let nameCounts: Bool
+
+    public init(id: String, name: String, searchable: String? = nil, settings: [Setting],
+                nameCounts: Bool = true) {
+      self.id = id
+      self.name = name
+      self.searchable = searchable ?? name
+      self.settings = settings
+      self.nameCounts = nameCounts
+    }
   }
 
-  /// how many modules a search opens. each opened module inserts its
-  /// settings' rows into the list, and the main thread sizes every one: a
-  /// search that opened 15 took over 200 ms a keystroke
-  public static let maxOpen = 3
+  /// one line of the list: a module, or one of its settings
+  public struct Result: Hashable, Sendable, Identifiable {
+    public let module: String
+    public let moduleName: String
+    /// the param's name; nil for the module itself
+    public let setting: String?
+    public let settingLabel: String?
+    /// why the setting is hidden now
+    public let reason: String?
 
-  /// leaves open only maxOpen of the modules found: those in use (`active`)
-  /// first, then those found by name, then in list order
-  public static func limitOpen(_ matches: inout [Match?], active: [Bool]) {
-    let candidates = matches.indices.filter { matches[$0]?.expands == true }
-    let named = matches.map { $0?.byName == true }
-    let rank = { (i: Int) in (active[i] ? 0 : 2) + (named[i] ? 0 : 1) }
-    let kept = Set(candidates.sorted { (rank($0), $0) < (rank($1), $1) }.prefix(maxOpen))
-    for i in candidates where !kept.contains(i) { matches[i]?.expands = false }
+    public var id: String { "\(module)/\(setting ?? "")" }
+    /// "Exposure › Compensate exposure bias", or "Exposure"
+    public var title: String { settingLabel.map { "\(moduleName) › \($0)" } ?? moduleName }
   }
 
-  /// the text has `filter` at the start of one of its words, ignoring case
-  /// and accents, as System Settings' search finds a setting: inside a
-  /// word, one or two letters matched most of darktable's settings
-  public static func atWordStart(_ filter: String, in text: String) -> Bool {
+  /// where the search text was found in a name
+  public enum Fit: Int, Comparable, Sendable {
+    /// at the start of a word, as System Settings matches
+    case wordStart
+    /// inside one, as darktable's own search matches: "light" in
+    /// Highlights
+    case inside
+
+    public static func < (a: Fit, b: Fit) -> Bool { a.rawValue < b.rawValue }
+  }
+
+  /// the best fit of `filter` in `text`, ignoring case and accents
+  public static func fit(_ filter: String, in text: String) -> Fit? {
     var from = text.startIndex
-    while let r = text.range(of: filter, options: [.caseInsensitive, .diacriticInsensitive], range: from..<text.endIndex) {
-      if r.lowerBound == text.startIndex || !text[text.index(before: r.lowerBound)].isLetter { return true }
+    var found = false
+    while let r = text.range(of: filter, options: [.caseInsensitive, .diacriticInsensitive],
+                             range: from..<text.endIndex) {
+      if r.lowerBound == text.startIndex || !text[text.index(before: r.lowerBound)].isLetter {
+        return .wordStart
+      }
+      found = true
       from = text.index(after: r.lowerBound)
     }
-    return false
+    return found ? .inside : nil
+  }
+
+  /// what `filter` finds, best first: word starts before matches inside a
+  /// word, then modules before settings, settings that apply before hidden
+  /// ones, then in the order of `entries`
+  public static func results(_ filter: String, in entries: [Entry]) -> [Result] {
+    guard !filter.isEmpty else { return [] }
+    var ranked: [(key: (Int, Int, Int, Int), result: Result)] = []
+    for entry in entries {
+      if entry.nameCounts, let fit = fit(filter, in: entry.searchable) {
+        ranked.append(((fit.rawValue, 0, 0, ranked.count),
+                       Result(module: entry.id, moduleName: entry.name, setting: nil, settingLabel: nil, reason: nil)))
+      }
+      for setting in entry.settings {
+        guard let fit = fit(filter, in: setting.label) else { continue }
+        ranked.append(((fit.rawValue, 1, setting.hidden == nil ? 0 : 1, ranked.count),
+                       Result(module: entry.id, moduleName: entry.name, setting: setting.name,
+                              settingLabel: setting.label, reason: setting.hidden)))
+      }
+    }
+    return ranked.sorted { $0.key < $1.key }.map(\.result)
+  }
+
+  /// the selection after an arrow key: the first or last line when there
+  /// is none, and no further than the ends
+  public static func move(_ selected: String?, by step: Int, in ids: [String]) -> String? {
+    guard !ids.isEmpty else { return nil }
+    guard let selected, let i = ids.firstIndex(of: selected) else { return step > 0 ? ids.first : ids.last }
+    return ids[min(max(i + step, 0), ids.count - 1)]
   }
 }
