@@ -362,10 +362,10 @@ public enum Adjust {
 // MARK: the panel
 
 extension Adjust {
-  /// the controls the panel has so far (design-adjust.md 5, A2-A4). the
-  /// others are modeled above and come with A5-A7
+  /// the controls the panel has so far (design-adjust.md 5, A2-A5). the
+  /// others are modeled above and come with A6-A7
   public static let inPanel: [Control] = [.whiteBalancePreset, .temperature, .tint, .exposure, .contrast,
-                                          .highlights, .shadows, .whites, .blacks]
+                                          .highlights, .shadows, .whites, .blacks, .vibrance, .saturation]
 
   /// how a control's slider shows its parameter: as the module's row
   /// does, or for a control shown as an offset from the default (Whites

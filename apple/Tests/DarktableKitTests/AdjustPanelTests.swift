@@ -8,14 +8,28 @@ struct AdjustPanelTests {
   typealias A = Adjust
 
   // White Balance, then Light with Exposure and Contrast, since A3
-  // Highlights and Shadows after Contrast, and since A4 Whites and Blacks
-  @Test func thePanelHasWhiteBalanceAndLight() {
+  // Highlights and Shadows after Contrast, since A4 Whites and Blacks, and
+  // since A5 Color with Vibrance and Saturation
+  @Test func thePanelHasWhiteBalanceLightAndColor() {
     #expect(A.inPanel == [.whiteBalancePreset, .temperature, .tint, .exposure, .contrast, .highlights, .shadows,
-                          .whites, .blacks])
+                          .whites, .blacks, .vibrance, .saturation])
     let listed = A.listed(visible: { _ in true }, open: { _ in true })
-    #expect(listed.map(\.group) == [.whiteBalance, .light])
+    #expect(listed.map(\.group) == [.whiteBalance, .light, .color])
     #expect(listed.map(\.controls) == [[.whiteBalancePreset, .temperature, .tint],
-                                       [.exposure, .contrast, .highlights, .shadows, .whites, .blacks]])
+                                       [.exposure, .contrast, .highlights, .shadows, .whites, .blacks],
+                                       [.vibrance, .saturation]])
+  }
+
+  // Color's controls are color balance rgb's global vibrance and
+  // saturation (colorbalancergb.c:98, :82), in percent, steps named for them
+  @Test func colorIsColorBalanceRGB() throws {
+    for (control, field) in [(A.Control.vibrance, "vibrance"), (.saturation, "saturation_global")] {
+      let backing = try #require(A.backing(of: control, toneMapper: .sigmoid))
+      #expect(backing.op == "colorbalancergb")
+      #expect(backing.field == field)
+    }
+    #expect(A.Control.vibrance.undoName == "Vibrance")
+    #expect(A.Control.saturation.undoName == "Saturation")
   }
 
   // Whites and Blacks show as offsets from the image's default, "+"
@@ -60,12 +74,12 @@ struct AdjustPanelTests {
   // a closed sub-group lists its header alone; one with nothing to show
   // is left out, header and all
   @Test func closedAndEmptySubGroups() {
-    let listed = A.listed(visible: { $0.group != .light }, open: { $0 != .whiteBalance })
+    let listed = A.listed(visible: { $0.group == .whiteBalance }, open: { $0 != .whiteBalance })
     #expect(listed.map(\.group) == [.whiteBalance])
     #expect(listed.first?.open == false)
     #expect(listed.map(\.rows) == [1])
     let open = A.listed(visible: { $0 != .tint }, open: { _ in true })
-    #expect(open.map(\.rows) == [3, 7])
+    #expect(open.map(\.rows) == [3, 7, 3])
   }
 
   // the panel and each sub-group stay as the user left them, open at first
@@ -101,7 +115,7 @@ struct AdjustPanelEngineTests {
   @Test func numbersReadAsTheirModuleRows() throws {
     let session = try #require(Fixture.engine.open(path: Fixture.raw))
     let modules = session.modules()
-    for control in [Adjust.Control.exposure, .contrast, .highlights, .shadows] {
+    for control in [Adjust.Control.exposure, .contrast, .highlights, .shadows, .vibrance, .saturation] {
       let backing = try #require(Adjust.backing(of: control, toneMapper: nil))
       guard case .number(let name, let t, let unit) = backing.binding else {
         Issue.record("\(control) is no number"); continue

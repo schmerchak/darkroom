@@ -51,6 +51,7 @@
 #                                control's module, value and why it hides
 #   appstate adjust <control> [value]   one control (exposure, contrast,
 #                                highlights, shadows, whites, blacks,
+#                                vibrance, saturation,
 #                                temperature, tint), set as its slider sets
 #                                it: the parameter's value, kelvin, or the
 #                                signed tint
