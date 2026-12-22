@@ -218,9 +218,39 @@ public enum CanvasShader {
       return half4(mix(im.backdrop, float4(c.rgb, 1), coverage));
     }
 
-    // one color, blended over the canvas: PickOutline's bars
-    fragment half4 fsolid(VOut in [[stage_in]], constant float4 &color [[buffer(0)]]) {
-      return half4(color);
+    // PickOutline.Style
+    struct OutlineStyle { float4 light; float4 dark; float dash; };
+
+    // how much of [0, t] a dash pattern covers, dashes and gaps `d` long
+    // starting with a dash
+    static float dashed(float t, float d) {
+      return floor(t / (2 * d)) * d + min(fmod(t, 2 * d), d);
+    }
+
+    // a pick area's outline, blended over the canvas: PickOutline.rings,
+    // dark bars then light ones (left, top, right, bottom in device
+    // pixels), each pixel shaded by how much of it they cover, so the
+    // outline lies where the image's area does, off the pixel grid.
+    // PickOutline.shade() is the same on the CPU
+    fragment half4 foutline(VOut in [[stage_in]], constant float4 *bars [[buffer(0)]],
+                            constant OutlineStyle &s [[buffer(1)]]) {
+      float2 p = in.pos.xy;
+      float cover[2] = {0, 0};
+      for (int i = 0; i < 8; i++) {
+        float4 b = bars[i];
+        float2 lo = max(p - 0.5, b.xy), hi = min(p + 0.5, b.zw);
+        if (any(hi <= lo)) continue;
+        float2 o = hi - lo;
+        if (s.dash > 0) {
+          if (b.z - b.x >= b.w - b.y) o.x = dashed(hi.x - b.x, s.dash) - dashed(lo.x - b.x, s.dash);
+          else o.y = dashed(hi.y - b.y, s.dash) - dashed(lo.y - b.y, s.dash);
+        }
+        cover[i / 4] += o.x * o.y;
+      }
+      float a = s.dark.a * cover[0] + s.light.a * cover[1];
+      if (a <= 0) discard_fragment();
+      float3 rgb = (s.dark.rgb * s.dark.a * cover[0] + s.light.rgb * s.light.a * cover[1]) / a;
+      return half4(half3(rgb), half(a));
     }
 
     // a raw clipping mask over the whole image, one byte per image pixel,

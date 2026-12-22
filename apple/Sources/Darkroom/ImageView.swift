@@ -127,11 +127,11 @@ final class MetalImageView: NSView {
     d.colorAttachments[0].pixelFormat = .rgba16Float
     return try! device.makeRenderPipelineState(descriptor: d)
   }()
-  private lazy var solidPipeline: MTLRenderPipelineState = {
+  private lazy var outlinePipeline: MTLRenderPipelineState = {
     let lib = try! device.makeLibrary(source: CanvasShader.source, options: nil)
     let d = MTLRenderPipelineDescriptor()
     d.vertexFunction = lib.makeFunction(name: "vmain")
-    d.fragmentFunction = lib.makeFunction(name: "fsolid")
+    d.fragmentFunction = lib.makeFunction(name: "foutline")
     let color = d.colorAttachments[0]!
     color.pixelFormat = .rgba16Float
     color.isBlendingEnabled = true
@@ -511,18 +511,20 @@ final class MetalImageView: NSView {
     }
     guard !areas.isEmpty else { return }
     let line = metalLayer.contentsScale
-    enc.setRenderPipelineState(solidPipeline)
+    enc.setRenderPipelineState(outlinePipeline)
     for (area, picked) in areas where !area.isEmpty {
-      let r = z.canvasRect(area).integral
-      for (rect, color) in [(r.insetBy(dx: -line, dy: -line), PickOutline.dark), (r, PickOutline.light)] {
-        var color = color
-        enc.setFragmentBytes(&color, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
-        for bar in PickOutline.bars(rect, width: line, dash: picked ? PickOutline.dash * line : nil) {
-          var clip = canvasClipRect(bar)
-          enc.setVertexBytes(&clip, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
-          enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
-        }
+      // where the area lies, not rounded to the pixel grid: the image
+      // moves by fractions of a pixel, and the outline with it
+      let r = z.canvasRect(area)
+      var bars = PickOutline.rings(r, width: line).map {
+        SIMD4<Float>(Float($0.minX), Float($0.minY), Float($0.maxX), Float($0.maxY))
       }
+      var style = PickOutline.Style(dash: picked ? Float(PickOutline.dash * line) : 0)
+      enc.setFragmentBytes(&bars, length: MemoryLayout<SIMD4<Float>>.stride * bars.count, index: 0)
+      enc.setFragmentBytes(&style, length: MemoryLayout<PickOutline.Style>.stride, index: 1)
+      var clip = canvasClipRect(r.insetBy(dx: -line - 1, dy: -line - 1))
+      enc.setVertexBytes(&clip, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
+      enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
     }
   }
 

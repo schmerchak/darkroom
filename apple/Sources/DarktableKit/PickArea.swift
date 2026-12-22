@@ -15,6 +15,60 @@ public enum PickOutline {
   /// tell apart, it no longer showed on light parts of the image
   public static let dash: CGFloat = 4
 
+  /// what the canvas's foutline shader draws with, laid out as its
+  /// OutlineStyle. `dash` in device pixels, 0 for a solid outline
+  public struct Style {
+    public var light = PickOutline.light
+    public var dark = PickOutline.dark
+    public var dash: Float
+    private var pad: (Float, Float, Float) = (0, 0, 0)
+
+    public init(dash: Float) { self.dash = dash }
+  }
+
+  /// the outline of `r`, `width` wide each way: the four bars of the dark
+  /// line outside `r`, then the four of the light line inside it. `r` is
+  /// where the area lies on the canvas, at any fraction of a pixel
+  public static func rings(_ r: CGRect, width: CGFloat) -> [CGRect] {
+    bars(r.insetBy(dx: -width, dy: -width), width: width) + bars(r, width: width)
+  }
+
+  /// how much of the pixel at (x, y), the square from (x, y) to (x+1,
+  /// y+1), `bar` covers, with dashes and gaps `dash` long along its longer
+  /// side, as bars(dash:) cuts them. as foutline
+  public static func coverage(_ bar: CGRect, dash: CGFloat, x: Int, y: Int) -> CGFloat {
+    let lo = CGPoint(x: max(CGFloat(x), bar.minX), y: max(CGFloat(y), bar.minY))
+    let hi = CGPoint(x: min(CGFloat(x + 1), bar.maxX), y: min(CGFloat(y + 1), bar.maxY))
+    guard hi.x > lo.x, hi.y > lo.y else { return 0 }
+    var o = CGSize(width: hi.x - lo.x, height: hi.y - lo.y)
+    if dash > 0 {
+      func dashed(_ t: CGFloat) -> CGFloat {
+        (t / (2 * dash)).rounded(.down) * dash + min(t.truncatingRemainder(dividingBy: 2 * dash), dash)
+      }
+      if bar.width >= bar.height {
+        o.width = dashed(hi.x - bar.minX) - dashed(lo.x - bar.minX)
+      } else {
+        o.height = dashed(hi.y - bar.minY) - dashed(lo.y - bar.minY)
+      }
+    }
+    return o.width * o.height
+  }
+
+  /// the color, straight alpha, foutline gives the pixel at (x, y) for
+  /// rings() and a style
+  public static func shade(_ rings: [CGRect], _ style: Style, x: Int, y: Int) -> SIMD4<Float> {
+    var cover: [Float] = [0, 0]
+    for (i, bar) in rings.enumerated() {
+      cover[i / 4] += Float(coverage(bar, dash: CGFloat(style.dash), x: x, y: y))
+    }
+    let a = style.dark.w * cover[0] + style.light.w * cover[1]
+    guard a > 0 else { return .zero }
+    let dark = SIMD3(style.dark.x, style.dark.y, style.dark.z) * style.dark.w * cover[0]
+    let light = SIMD3(style.light.x, style.light.y, style.light.z) * style.light.w * cover[1]
+    let rgb = (dark + light) / a
+    return SIMD4(rgb.x, rgb.y, rgb.z, a)
+  }
+
   /// the four bars of a rectangle's outline, `width` wide, inside `r`;
   /// with `dash`, each cut into dashes and gaps that long, starting with a
   /// dash at each corner
