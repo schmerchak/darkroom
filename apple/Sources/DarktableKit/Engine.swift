@@ -369,10 +369,11 @@ extension EditSession {
   public var histogramSerial: UInt64 { dte_session_histogram_serial(handle) }
 
   /// brings the histograms up to date with what render() applied: a small
-  /// pass over the whole image, run only while a curve module is on, the
-  /// edit changed since the last and no change waits for its frame.
-  /// blocks as render() does: call it on the render thread once a frame
-  /// is handed on. true if it rendered
+  /// pass over the whole image on darktable's preview pipe, run only while
+  /// a curve module is on, the edit changed since the last and no change
+  /// waits for its frame. it runs beside render(), not under its lock:
+  /// call it on a thread of its own once a frame is handed on. true if it
+  /// rendered
   @discardableResult
   public func renderHistograms() -> Bool { dte_session_render_histograms(handle) != 0 }
 }

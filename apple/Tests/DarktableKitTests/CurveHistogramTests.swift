@@ -265,6 +265,53 @@ struct CurveHistogramEngineTests {
       #expect(overlap > 0.9, "channel \(c): overlap \(overlap)")
     }
   }
+
+  /// the pass runs beside render(): instances added, moved and removed,
+  /// and an undo, while one runs, wait for it, and the pipes stay in step
+  @Test func instancesAndUndoDuringAPassWaitForIt() throws {
+    let session = try #require(Fixture.engine.open(path: Fixture.raw))
+    session.setViewport(width: 600, height: 400)
+    #expect(session.setEnabled(op: "rgbcurve", true))
+    try settle(session)
+    let start = session.checkpoint()
+    let ev = try #require(session.get(op: "exposure", field: "exposure"))
+    for round in 0..<6 {
+      // a change the pass has not seen, so that it runs
+      session.set(op: "exposure", field: "exposure", value: ev + 0.1 * Double(round + 1))
+      _ = try #require(session.render())
+      let done = DispatchSemaphore(value: 0)
+      Thread {
+        session.renderHistograms()
+        done.signal()
+      }.start()
+      switch round % 3 {
+      case 0: #expect(session.newInstance(op: "rgbcurve", duplicate: true))
+      case 1: #expect(session.moveInstance(op: "rgbcurve", instance: 1, later: false))
+      default: #expect(session.deleteInstance(op: "rgbcurve", instance: 1))
+      }
+      _ = try #require(session.render())
+      done.wait()
+    }
+    session.restore(start)
+    let done = DispatchSemaphore(value: 0)
+    session.set(op: "exposure", field: "exposure", value: ev + 1)
+    _ = try #require(session.render())
+    Thread {
+      session.renderHistograms()
+      done.signal()
+    }.start()
+    session.restore(start)
+    _ = try #require(session.render())
+    done.wait()
+    // the pass after them has the edit as it stands: one curve instance,
+    // at the starting exposure
+    session.renderHistograms()
+    let h = try #require(session.histogram(op: "rgbcurve"))
+    #expect(session.histogram(op: "rgbcurve", instance: 1) == nil)
+    let input = try #require(session.moduleInput(op: "rgbcurve", maxSize: 600))
+    let mine = binned(input, channel: 1, scale: 1, shift: 0)
+    #expect(abs(mean(mine) - mean(normalized(h, 1))) < 2)
+  }
 }
 
 /// the fill stands off the panel alike in every tint and appearance, and
@@ -293,5 +340,104 @@ struct CurveHistogramFillTests {
         #expect(Contrast.ratio(line, fill) >= 4.5, "\(tint) dark \(dark)")
       }
     }
+  }
+}
+
+/// the histogram pass runs after the sharp frame, beside the render
+/// thread: an edit that arrives during it must not wait for it. measured on
+/// the user's ARW at the bench's viewport, after a white balance change, so
+/// that the pass starts from the raw, as the costliest do. the edit is an
+/// exposure change, whose draft is quick, arriving at several points of
+/// the pass: while it synchronizes with the history, and while it runs
+@Suite(.serialized, .enabled(if: SonyFixture.present, "examples/_FER2603.ARW is not there")) @MainActor
+struct CurveHistogramLatencyTests {
+  static func ms(_ d: Duration) -> Double {
+    Double(d.components.seconds) * 1e3 + Double(d.components.attoseconds) / 1e15
+  }
+
+  /// the sharp frame after a white balance change, then an exposure
+  /// change's draft, `after` ms into the histogram pass, or with no pass
+  /// beside it (nil). the draft's time from the edit, and the pass's
+  func draft(_ session: EditSession, after: Double?, step: Int) throws -> (draft: Double, pass: Double) {
+    let red = try #require(session.get(op: "temperature", field: "red"))
+    // a value of its own each time: one the pipe saw before comes from its
+    // cache
+    session.set(op: "temperature", field: "red", value: red * (step % 2 == 0 ? 1.004 : 1 / 1.002))
+    let ev = try #require(session.get(op: "exposure", field: "exposure"))
+    // dragged, as a slider is: the draft pipe has seen it. then exposure,
+    // whose input the draft pipe keeps from then on
+    session.setDraft(0.25)
+    _ = try #require(session.render())
+    session.set(op: "exposure", field: "exposure", value: ev + 0.001 * Double(step))
+    _ = try #require(session.render())
+    session.setDraft(1)
+    _ = try #require(session.render())
+    let clock = ContinuousClock()
+    let edit = {
+      session.set(op: "exposure", field: "exposure", value: ev + 0.001 * Double(step) + 0.05)
+      session.setDraft(0.25)
+    }
+    guard let after else {
+      let pass = Self.ms(clock.measure { session.renderHistograms() })
+      edit()
+      return (Self.ms(clock.measure { _ = session.render() }), pass)
+    }
+    let started = DispatchSemaphore(value: 0)
+    let done = DispatchSemaphore(value: 0)
+    nonisolated(unsafe) var pass = 0.0
+    let thread = Thread {
+      started.signal()
+      pass = Self.ms(ContinuousClock().measure { session.renderHistograms() })
+      done.signal()
+    }
+    // as the app's HistogramLoop
+    thread.qualityOfService = .background
+    thread.start()
+    started.wait()
+    if after > 0 { Thread.sleep(forTimeInterval: after / 1000) }
+    edit()
+    let took = Self.ms(clock.measure { _ = session.render() })
+    done.wait()
+    return (took, pass)
+  }
+
+  @Test func anEditDuringAHistogramPassIsNotHeldUpByIt() throws {
+    let session = try #require(Fixture.engine.open(path: SonyFixture.raw))
+    session.setViewport(width: 900, height: 600)
+    _ = try #require(session.render())
+    #expect(session.setEnabled(op: "rgbcurve", true))
+    _ = try #require(session.render())
+    session.renderHistograms()
+    var step = 0
+    func next(_ after: Double?) throws -> (draft: Double, pass: Double) {
+      step += 1
+      return try draft(session, after: after, step: step)
+    }
+    // the drafts' first passes start from the raw
+    for _ in 0..<2 { _ = try next(nil) }
+    var alone: [Double] = [], passes: [Double] = []
+    var during: [(after: Double, draft: Double)] = []
+    for _ in 0..<2 {
+      for after in [0.0, 4, 10, 20, 35] {
+        let a = try next(nil)
+        alone.append(a.draft)
+        passes.append(a.pass)
+        during.append((after, try next(after).draft))
+      }
+    }
+    let typical = alone.sorted()[alone.count / 2]
+    let worst = during.max { $0.draft < $1.draft }!
+    print(String(format: "histogram latency: pass %.1f-%.1f ms; draft alone %.1f-%.1f ms (median %.1f)",
+                 passes.min()!, passes.max()!, alone.min()!, alone.max()!, typical))
+    for after in [0.0, 4, 10, 20, 35] {
+      let d = during.filter { $0.after == after }.map(\.draft)
+      print(String(format: "histogram latency: edit %2.0f ms into the pass: draft %.1f-%.1f ms", after, d.min()!, d.max()!))
+    }
+    // an edit that lands while the pass synchronizes its pipe with the
+    // history waits for that: darktable's dt_dev_pixelpipe_synch_all, about
+    // 9 ms here, which each draft after a new history item pays itself
+    // too. otherwise the draft is about as quick as with no pass beside it.
+    // under F52's pass, which held the render lock, it waited up to 200 ms
+    #expect(worst.draft - typical < 20, "an edit \(worst.after) ms into the pass: draft \(worst.draft) ms, alone \(typical) ms")
   }
 }

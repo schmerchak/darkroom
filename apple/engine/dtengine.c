@@ -106,13 +106,13 @@ struct dte_session
   // cannot disagree about the edit, only lag it until they next render.
   // only the render thread touches it
   dt_dev_viewport_t draft_port;
-  // the curve modules' histograms come from a pipe of their own that
-  // renders the whole image, fitted into a small box: the full pipe
-  // renders only the visible region when zoomed in, and the drafts follow
-  // it. its fixed region means a curve's output taken from its cache was
-  // binned from the same input. dte_session_render_histograms(); only the
-  // render thread touches it
-  dt_dev_viewport_t hist_port;
+  // the curve modules' histograms come from darktable's preview pipe,
+  // dev.preview_pipe, run as darktable runs it: without a viewport, on the
+  // small DT_MIPMAP_F input, the whole image. the full pipe renders only
+  // the visible region when zoomed in, and the drafts follow it. a fixed
+  // region means a curve's output taken from its cache was binned from
+  // the same input. only dte_session_render_histograms() runs it, on a
+  // thread of its own
   // the module the latest change was to: _cache_hint()
   dt_iop_module_t *edited;
   // instances deleted, or undone, while the session is open. they are
@@ -142,14 +142,17 @@ struct dte_session
   // _checkpoint_t by id, and the next id
   GHashTable *checkpoints;
   uint64_t next_checkpoint;
-  // the curve modules' input histograms as the full pipe last collected
-  // them: 256 bins of 4 channels (uint32_t) by "op:instance"
+  // the curve modules' input histograms as the preview pipe last
+  // collected them: 256 bins of 4 channels (uint32_t) by "op:instance"
   GHashTable *histograms;
   // moves whenever one of them changes; read without the lock
   uint64_t histogram_serial;
 
   // serializes dte_session_render() itself
   GMutex render_lock;
+  // serializes dte_session_render_histograms(), which does not take the
+  // render lock
+  GMutex hist_lock;
 };
 
 static gboolean _initialized = FALSE;
@@ -157,9 +160,10 @@ static gboolean _initialized = FALSE;
 // what the draft pipe's cache may hold: a draft's line at full screen is
 // about 4 MB
 #define _DRAFT_CACHE_MB 64
-// the histogram pipe's box, and its cache: a line is about 3 MB
-#define _HIST_BOX 512
-#define _HIST_CACHE_MB 16
+// what the preview pipe's cache may hold. a line of the DT_MIPMAP_F input
+// (1440x900 at most) takes 20-40 MB, so it keeps a few: a pass mostly
+// starts over, beside the render thread, as darktable's preview does
+#define _PREVIEW_CACHE_MB 64
 
 static GList *_take_pending(dte_session *s);
 static void _apply_pending(dte_session *s, GList *pending);
@@ -372,6 +376,7 @@ dte_session *dte_session_open(const char *path)
   s->imgid = imgid;
   g_mutex_init(&s->lock);
   g_mutex_init(&s->render_lock);
+  g_mutex_init(&s->hist_lock);
 
   // as dt_dev_image() does: the pipes exist, but nothing signals a GUI
   dt_develop_t *dev = &s->dev;
@@ -405,16 +410,9 @@ dte_session *dte_session_open(const char *path)
   s->draft_port.pipe->loading = TRUE;
   s->draft_port.pipe->changed |= DT_DEV_PIPE_SYNCH;
 
-  // the same kind of pipe again, always fitted
-  s->hist_port = dev->full;
-  s->hist_port.pipe = malloc(sizeof(dt_dev_pixelpipe_t));
-  dt_dev_pixelpipe_init(s->hist_port.pipe);
-  s->hist_port.pipe->window = DT_COLORSPACE_DISPLAY;
-  s->hist_port.pipe->cache.mem_fraction = MAX(1, dt_get_available_mem() / (_HIST_CACHE_MB * DT_MEGA));
-  s->hist_port.pipe->loading = TRUE;
-  s->hist_port.pipe->changed |= DT_DEV_PIPE_SYNCH;
-  s->hist_port.width = s->hist_port.orig_width = _HIST_BOX;
-  s->hist_port.height = s->hist_port.orig_height = _HIST_BOX;
+  // dt_dev_init() made the preview pipe; dt_dev_load_image() marked it
+  // loading. its cache, as the draft pipe's, keeps a few lines
+  dev->preview_pipe->cache.mem_fraction = MAX(1, dt_get_available_mem() / (_PREVIEW_CACHE_MB * DT_MEGA));
 
   s->width = 1024;
   s->height = 768;
@@ -465,13 +463,13 @@ int dte_session_save(dte_session *s)
 void dte_session_close(dte_session *s)
 {
   if(!s) return;
+  // a histogram pass ends first
+  g_mutex_lock(&s->hist_lock);
   g_mutex_lock(&s->render_lock);
   _save(s);
   // before the modules its nodes belong to are gone
   dt_dev_pixelpipe_cleanup(s->draft_port.pipe);
   free(s->draft_port.pipe);
-  dt_dev_pixelpipe_cleanup(s->hist_port.pipe);
-  free(s->hist_port.pipe);
   // dt_dev_cleanup() frees the modules of dev.iop and dev.alliop: the
   // retired ones not brought back go to the latter, once each
   for(GList *l = s->retired; l; l = g_list_next(l))
@@ -485,6 +483,8 @@ void dte_session_close(dte_session *s)
   g_hash_table_destroy(s->histograms);
   g_mutex_clear(&s->lock);
   g_mutex_clear(&s->render_lock);
+  g_mutex_unlock(&s->hist_lock);
+  g_mutex_clear(&s->hist_lock);
   free(s);
 }
 
@@ -2322,8 +2322,8 @@ int dte_session_move_instance(dte_session *s, const char *op, const int instance
 }
 
 // write queued changes into the modules' params and the history, and free
-// them. call with s->render_lock held, so no pass runs meanwhile
-static void _apply_pending(dte_session *s, GList *pending)
+// them. _apply_pending() says when
+static void _write_pending(dte_session *s, GList *pending)
 {
   dt_develop_t *dev = &s->dev;
   dt_pthread_mutex_lock(&dev->history_mutex);
@@ -2393,18 +2393,45 @@ static void _apply_pending(dte_session *s, GList *pending)
   const dt_dev_pixelpipe_change_t added = dev->full.pipe->changed;
   dev->full.pipe->changed = held | added;
   s->draft_port.pipe->changed |= added;
-  s->hist_port.pipe->changed |= added;
+  dev->preview_pipe->changed |= added;
   dt_pthread_mutex_unlock(&dev->history_mutex);
   g_list_free_full(pending, _pending_free);
+}
+
+// write queued changes, as _write_pending(). call with s->render_lock
+// held, so no full or draft pass runs meanwhile. a histogram pass may be
+// running beside this thread: what adds, removes or reorders modules, or
+// restores a checkpoint, waits for it, as darktable's GUI locks its screen
+// pipes for those (dt_dev_pixelpipe_stop_and_lock_all: imageop.c,
+// libs/history.c). values and switches are written meanwhile, as
+// darktable's are. the pipe's mutex comes before the history mutex, as
+// there
+static void _apply_pending(dte_session *s, GList *pending)
+{
+  gboolean structural = FALSE;
+  for(GList *l = pending; l && !structural; l = g_list_next(l))
+  {
+    const _pending_t *p = l->data;
+    structural = p->action != _ACTION_NONE || (!p->op && p->restore);
+  }
+  if(structural)
+  {
+    dt_dev_pixelpipe_t *preview = s->dev.preview_pipe;
+    dt_pthread_mutex_lock(&preview->mutex);
+    _write_pending(s, pending);
+    dt_pthread_mutex_unlock(&preview->mutex);
+  }
+  else
+    _write_pending(s, pending);
 }
 
 // the module whose input a pass keeps in its pipe's cache. on the GPU a
 // pipe keeps only dev->history_last_module's, which an edit sets and
 // every pass clears (important_input in _dev_pixelpipe_process_rec,
 // pixelpipe_hb.c). a drag's drafts keep the edited module's. the full
-// and histogram pipes render after the drag, without having seen it, so
-// they keep the output of demosaicscale: the raw stages before it are
-// most of a pass, and most edits come after it. call with the history
+// pipe renders after the drag, without having seen it, so it keeps the
+// output of demosaicscale: the raw stages before it are most of a pass,
+// and most edits come after it. call with the history
 // mutex held
 static dt_iop_module_t *_cache_hint(dte_session *s, const dt_dev_pixelpipe_t *pipe,
                                      const gboolean draft)
@@ -2447,9 +2474,8 @@ static dt_iop_module_t *_cache_hint(dte_session *s, const dt_dev_pixelpipe_t *pi
 // the modules whose input histogram the engine hands out. darktable
 // collects it for their graphs on the preview pipe only: their
 // commit_params switch it on there and off on every other pipe
-// (rgbcurve.c:1754-1762, tonecurve.c:741-744). the engine has no preview
-// pipe, so it collects on the histogram pipe, which renders as darktable's
-// preview does: the whole image, small
+// (rgbcurve.c:1754-1762, tonecurve.c:741-744). the engine runs the
+// preview pipe for nothing else
 static gboolean _keeps_histogram(const dt_iop_module_t *m)
 {
   return !strcmp(m->op, "rgbcurve") || !strcmp(m->op, "tonecurve");
@@ -2458,32 +2484,15 @@ static gboolean _keeps_histogram(const dt_iop_module_t *m)
 #define _HISTOGRAM_BINS 256
 #define _HISTOGRAM_SIZE (sizeof(uint32_t) * 4 * _HISTOGRAM_BINS)
 
-// the session a module was loaded into: its develop is the session's
-// first member
-static dte_session *_session_of(const dt_iop_module_t *m)
-{
-  return (dte_session *)((char *)m->dev - offsetof(dte_session, dev));
-}
-
-// the module's own commit_params, then the histogram asked of the
-// histogram pipe's piece as the module asks it of the preview's. without a
-// GUI the pipe collects only what is not DT_REQUEST_ONLY_IN_GUI
-// (_collect_histogram_on_CPU, pixelpipe_hb.c). the full and draft pipes
-// collect none: they may render a region only
+// the module's own commit_params, which asks the preview pipe's piece for
+// its input histogram. without a GUI the pipe collects only what is not
+// DT_REQUEST_ONLY_IN_GUI (_collect_histogram_on_CPU, pixelpipe_hb.c), and
+// a piece starts as that (dt_dev_pixelpipe_create_nodes)
 static void _commit_with_histogram(dt_iop_module_t *self, dt_iop_params_t *params,
                                    dt_dev_pixelpipe_t *pipe, dt_dev_pixelpipe_iop_t *piece)
 {
   self->so->commit_params(self, params, pipe, piece);
-  if(pipe != _session_of(self)->hist_port.pipe) return;
-  piece->request_histogram |= DT_REQUEST_ON;
-  piece->request_histogram &= ~DT_REQUEST_ONLY_IN_GUI;
-  // rgb curve bins its input as its graph's x axis has it, middle gray
-  // at the center when compensated; it sets this on the preview pipe only
-  if(!strcmp(self->op, "rgbcurve"))
-  {
-    const gboolean *compensate = self->so->get_p(params, "compensate_middle_grey");
-    if(compensate) self->histogram_middle_grey = *compensate;
-  }
+  if(pipe == self->dev->preview_pipe) piece->request_histogram &= ~DT_REQUEST_ONLY_IN_GUI;
 }
 
 // every curve module, new instances too, commits through
@@ -2498,10 +2507,10 @@ static void _ask_histograms(dt_develop_t *dev)
   }
 }
 
-// after a histogram pass, on the render thread: each curve module's
-// histogram, copied out of its piece. a piece whose output came from the
-// cache was not run and keeps the histogram it last collected, of the same
-// input, as the pipe's region never moves. one switched off has none, as
+// after a histogram pass: each curve module's histogram, copied out of
+// its piece. a piece whose output came from the cache was not run and
+// keeps the histogram it last collected, of the same input, as the pipe's
+// region never moves. one switched off has none, as
 // darktable's graph draws none; with pipe NULL there are none at all
 static void _keep_histograms(dte_session *s, const dt_dev_pixelpipe_t *pipe)
 {
@@ -2554,11 +2563,17 @@ uint64_t dte_session_histogram_serial(const dte_session *s)
 int dte_session_render_histograms(dte_session *s)
 {
   if(!s) return 0;
-  g_mutex_lock(&s->render_lock);
+  // not the render lock: the pass runs beside the full and draft pipes',
+  // as darktable's preview job runs on a worker of its own
+  // (DT_CTL_WORKER_ZOOM_FILL, dt_dev_process_preview). darktable's GUI
+  // edits the history meanwhile under the history mutex, as the render
+  // thread does here; what changes the pipe's modules waits for the pass
+  // (_apply_pending)
+  g_mutex_lock(&s->hist_lock);
   dt_develop_t *dev = &s->dev;
-  dt_dev_pixelpipe_t *pipe = s->hist_port.pipe;
-  // a change queued meanwhile has its frame to render first; the pass
-  // after it brings the histograms
+  dt_dev_pixelpipe_t *pipe = dev->preview_pipe;
+  // a change queued meanwhile has its frame to render first; the render
+  // loop asks again once it settles
   g_mutex_lock(&s->lock);
   const gboolean waiting = s->generation != s->applied;
   g_mutex_unlock(&s->lock);
@@ -2579,20 +2594,40 @@ int dte_session_render_histograms(dte_session *s)
   const gboolean run = wanted && !current && !waiting && !dev->full.pipe->loading;
   if(run)
   {
-    dev->history_last_module = _cache_hint(s, pipe, FALSE);
+    // the full pipe's first pass, without a GUI, takes the loading mark
+    // off the preview pipe too (develop.c, dt_dev_process_image_job), and
+    // the preview job then builds no nodes
+    if(!pipe->nodes) pipe->loading = TRUE;
     _ask_histograms(dev);
   }
   dt_pthread_mutex_unlock(&dev->history_mutex);
 
   if(run)
   {
-    dt_dev_process_image_job(dev, &s->hist_port, pipe, -1, DT_DEVICE_NONE);
+    // the preview job takes its input as DT_MIPMAP_BEST_EFFORT and, when
+    // the cache has none yet, renders nothing and has a background job
+    // make it (develop.c, dt_dev_process_image_job). made here, from the
+    // full image already loaded, the first pass has it
+    dt_mipmap_buffer_t buf;
+    dt_mipmap_cache_get(&buf, s->imgid, DT_MIPMAP_F, DT_MIPMAP_BLOCKING, 'r');
+    if(buf.buf) dt_mipmap_cache_release(&buf);
+    // as darktable's preview job, without a viewport. after it, the job
+    // records the image's final size from darktable.develop, which is
+    // darktable's GUI develop; without a GUI there is none, and it would
+    // write a size of 0 into the library on every pass
+    // (dt_image_update_final_size). the flag is read there and in
+    // _dev_add_history_item(), for the module with the GUI's focus, which
+    // without a GUI is none
+    dev->history_postpone_invalidate = TRUE;
+    dt_dev_process_image_job(dev, NULL, pipe, -1, DT_DEVICE_NONE);
+    dev->history_postpone_invalidate = FALSE;
+    // only a preview job rebuilds the nodes, and only this thread runs one
     if(pipe->status == DT_DEV_PIXELPIPE_VALID) _keep_histograms(s, pipe);
   }
   // none on: none to show, and the pipe catches up when one is switched on
   else if(!wanted)
     _keep_histograms(s, NULL);
-  g_mutex_unlock(&s->render_lock);
+  g_mutex_unlock(&s->hist_lock);
   return run;
 }
 
@@ -2654,14 +2689,18 @@ dte_frame *dte_session_render(dte_session *s)
   {
     // as dt_dev_reprocess_center(): every module committed again, every
     // cached output dropped. spektrafilm reloads its pack on commit when
-    // a download changed what is installed (_ensure_sim)
-    dt_dev_pixelpipe_t *pipes[] = { dev->full.pipe, draft_port->pipe, s->hist_port.pipe };
+    // a download changed what is installed (_ensure_sim). the preview
+    // pipe's marks change under the history mutex: a histogram pass may be
+    // synchronizing it
+    dt_pthread_mutex_lock(&dev->history_mutex);
+    dt_dev_pixelpipe_t *pipes[] = { dev->full.pipe, draft_port->pipe, dev->preview_pipe };
     for(size_t i = 0; i < G_N_ELEMENTS(pipes); i++)
     {
       dt_dev_pixelpipe_t *p = pipes[i];
       p->changed |= DT_DEV_PIPE_SYNCH;
       p->cache_obsolete_order = 0;
     }
+    dt_pthread_mutex_unlock(&dev->history_mutex);
   }
 
   // the full pipe renders first, whatever is asked: dt_dev_process_image_job()

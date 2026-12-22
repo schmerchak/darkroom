@@ -49,6 +49,7 @@ final class RenderLoop: @unchecked Sendable {
   func stop() {
     stopped.set()
     wake.signal()
+    HistogramWorker.shared.cancel(session)
   }
 
   private func run() {
@@ -61,8 +62,9 @@ final class RenderLoop: @unchecked Sendable {
           session.setDraft(1)
           drafted = false
           // the curves' histograms after the sharp frame is out: never
-          // before it, and not during a drag's drafts
-          if pass(), session.renderHistograms() { onHistograms() }
+          // before it, and not during a drag's drafts. on a thread of
+          // their own, so that an edit arriving meanwhile is not held up
+          if pass() { HistogramWorker.shared.kick(session, done: onHistograms) }
           continue
         }
       } else {
@@ -86,6 +88,56 @@ final class RenderLoop: @unchecked Sendable {
     rendered = frame.generation
     onFrame(frame, clock.now - start)
     return true
+  }
+}
+
+/// runs the curves' histogram pass beside the render thread, as darktable
+/// runs its preview pipe on a worker of its own. one thread for the app,
+/// for whichever session asks last: the pass's OpenMP regions start worker
+/// threads that take this thread's low QoS, and libomp may hand a thread's
+/// workers on to another once it ends, such as the next image's render
+/// thread. a kick that arrives during a pass runs one more after it
+final class HistogramWorker: @unchecked Sendable {
+  static let shared = HistogramWorker()
+
+  private let lock = NSLock()
+  private var job: (session: EditSession, done: @Sendable () -> Void)?
+  private let wake = DispatchSemaphore(value: 0)
+
+  private init() {
+    let thread = Thread { [self] in run() }
+    thread.name = "darktable histograms"
+    // below the render thread: the pass's work then gives way to a draft's.
+    // measured with CurveHistogramLatencyTests, a draft made during the pass
+    // took 9-16 ms at .background against 14-28 ms at .userInitiated (10-11
+    // ms with no pass beside it)
+    thread.qualityOfService = .background
+    thread.start()
+  }
+
+  /// bring the session's histograms up to date, then call done if they
+  /// were collected again
+  func kick(_ session: EditSession, done: @escaping @Sendable () -> Void) {
+    lock.withLock { job = (session, done) }
+    wake.signal()
+  }
+
+  /// forget a pass the session asked for and that has not started
+  func cancel(_ session: EditSession) {
+    lock.withLock { if job?.session === session { job = nil } }
+  }
+
+  private func run() {
+    while true {
+      wake.wait()
+      // the pass brings the edit as it stands: earlier kicks need no pass
+      // of their own
+      guard let next = lock.withLock({ () -> (session: EditSession, done: @Sendable () -> Void)? in
+        defer { job = nil }
+        return job
+      }) else { continue }
+      if next.session.renderHistograms() { next.done() }
+    }
   }
 }
 

@@ -395,10 +395,12 @@ int dte_session_histogram(dte_session *session, const char *op, int instance, ui
 /* moves whenever a histogram changes. cheap, lock-free, any thread */
 uint64_t dte_session_histogram_serial(const dte_session *session);
 /* bring the histograms up to date with what was applied: a pass of the
-   whole image at low resolution on a pipe of its own, only while a curve
-   module is on and only when the edit changed since the last one. blocks
-   as dte_session_render() does and shares its lock: call it from the
-   render thread after a frame is handed on. 1 if it rendered */
+   whole image on darktable's preview pipe, from the small DT_MIPMAP_F
+   input, only while a curve module is on and only when the edit changed
+   since the last one. it does not take dte_session_render()'s lock and
+   runs beside it: call it from a thread of its own once a frame is handed
+   on. a change that adds, removes or moves an instance, or restores a
+   checkpoint, waits for a pass in progress. 1 if it rendered */
 int dte_session_render_histograms(dte_session *session);
 
 /* apply what was queued and render one pass, blocking. one render at a
