@@ -10,9 +10,15 @@ import Observation
 public final class Derived<Value: Equatable> {
   public private(set) var value: Value
   @ObservationIgnored private let compute: @MainActor () -> Value
+  @ObservationIgnored private let active: @MainActor () -> Bool
 
-  public init(_ compute: @escaping @MainActor () -> Value) {
+  /// `while`: whether anyone needs the value now. while not, it keeps the
+  /// last one and watches only this, so that edits cost nothing; it
+  /// catches up when it is needed again
+  public init(while active: @escaping @MainActor () -> Bool = { true },
+              _ compute: @escaping @MainActor () -> Value) {
     self.compute = compute
+    self.active = active
     value = compute()
     watch()
   }
@@ -21,9 +27,9 @@ public final class Derived<Value: Equatable> {
   /// actor runs after something it read changes. not at once: the change
   /// is announced before it is made
   private func watch() {
-    let new = withObservationTracking(compute) { [weak self] in
+    let new = withObservationTracking { active() ? compute() : nil } onChange: { [weak self] in
       Task { @MainActor in self?.watch() }
     }
-    if new != value { value = new }
+    if let new, new != value { value = new }
   }
 }

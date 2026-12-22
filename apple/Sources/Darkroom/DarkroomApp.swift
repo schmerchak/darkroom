@@ -249,8 +249,11 @@ final class EditorModel {
   private(set) var gpu: Bool?
   /// what the Adjust panel shows, apart from the settings it is worked out
   /// from (AdjustPanel.swift). made in start(): made while a view is drawn,
-  /// the view would watch those settings itself
-  @ObservationIgnored private(set) lazy var adjustLayout = Derived { [weak self] in
+  /// the view would watch those settings itself. while the panel is closed
+  /// it is not worked out: no edit then costs its ~0.25 ms (F74)
+  @ObservationIgnored private(set) lazy var adjustLayout = Derived(while: { [weak self] in
+    self?.inspector.adjustOpen(nil) ?? false
+  }) { [weak self] in
     self?.adjustEntries() ?? [:]
   }
 

@@ -56,4 +56,23 @@ struct DerivedTests {
     #expect(notified)
     #expect(!d.value)
   }
+
+  // paused, it reads nothing and keeps its last value; resumed, it catches
+  // up. the Adjust panel's layout pauses while the panel is closed (F74)
+  @Test func pausedItWatchesOnlyWhetherItIsPaused() async {
+    let s = Source()
+    var computed = 0
+    let d = Derived(while: { s.b > 0 }) { computed += 1; return s.a }
+    #expect(d.value == 1)
+    s.b = 0
+    await settle()
+    let before = computed
+    for v in 2...10 { s.a = v }
+    await settle()
+    #expect(computed == before)
+    #expect(d.value == 1)
+    s.b = 1
+    await settle { d.value == 10 }
+    #expect(d.value == 10)
+  }
 }
