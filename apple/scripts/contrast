@@ -1,0 +1,15 @@
+#!/bin/sh
+# contrast: WCAG 2.x contrast in regions of a screenshot; usage in
+# contrast-tool/main.swift. Built with DarktableKit's Contrast.swift, the
+# checker the unit tests cover.
+set -e
+here=$(cd "$(dirname "$0")" && pwd)
+apple=$(dirname "$here")
+bin="$apple/.build/contrast"
+src="$here/contrast-tool/main.swift"
+lib="$apple/Sources/DarktableKit/Contrast.swift"
+if [ ! -x "$bin" ] || [ "$src" -nt "$bin" ] || [ "$lib" -nt "$bin" ]; then
+  mkdir -p "$apple/.build"
+  swiftc -O -module-name contrast -o "$bin" "$src" "$lib" >&2
+fi
+exec "$bin" "$@"

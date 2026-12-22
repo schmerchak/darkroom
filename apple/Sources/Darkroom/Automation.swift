@@ -59,7 +59,8 @@ final class Automation {
     enable <module> on|off | toggle <module> | open <path> | wait <what> [timeout] |
     search <text> | results | select <id|index|title> | undo | redo |
     rotate left|right|flipH|flipV | zoom in|out|fit|actual | menu <path...> |
-    snapshot <path> | window minimized|onscreen | bench [mode film actual] | dismiss | quit
+    snapshot <path> | window minimized|onscreen|behind | appearance light|dark|system |
+    bench [mode film actual] | dismiss | quit
     """
 
   func handle(_ r: AutomationRequest) async -> AutomationResponse {
@@ -82,6 +83,7 @@ final class Automation {
     case "menu": return menu(r)
     case "snapshot": return await snapshot(r)
     case "window": return window(r)
+    case "appearance": return appearance(r)
     case "bench": return await bench(r)
     case "dismiss": return dismiss()
     case "quit":
@@ -394,7 +396,8 @@ final class Automation {
     return .success(["path": .string(path), "width": .number(Double(image.width)), "height": .number(Double(image.height))])
   }
 
-  /// the window, for runs that should not show it at all: "minimized"
+  /// the window, for runs that should not show it at all: "behind" puts
+  /// it behind every other window for `appstate shot`; "minimized"
   /// takes it off the screen (the engine keeps rendering, and `snapshot`
   /// and the waits keep working, but the display presents a few frames a
   /// second at most), "onscreen" brings it back. "frame": [x, y, w, h]
@@ -405,14 +408,36 @@ final class Automation {
     switch r.string("place") {
     case "minimized": window.miniaturize(nil)
     case "onscreen": if window.isMiniaturized { window.deminiaturize(nil) }
+    // with Stage Manager on, a background app's window waits in the
+    // strip, and screencapture -l and ScreenCaptureKit return its
+    // thumbnail. one level below normal windows Stage Manager leaves it
+    // alone: full size, at its frame, behind every other app's windows
+    case "behind":
+      window.level = NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue - 1)
+      window.orderBack(nil)
     case nil, "":
       guard let f = r.arguments["frame"]?.array?.compactMap(\.number), f.count == 4 else {
         return .failure("window needs \"place\" (minimized or onscreen) or \"frame\": [x, y, w, h]")
       }
       window.setFrame(NSRect(x: f[0], y: f[1], width: f[2], height: f[3]), display: true)
-    default: return .failure("window \"place\": minimized or onscreen")
+    default: return .failure("window \"place\": minimized, onscreen or behind")
     }
     return .success(["window": state()["window"] ?? .null])
+  }
+
+  /// the app's appearance, light or dark, for checking contrast in each
+  /// without changing the user's system setting, or back to the system's.
+  /// Increase Contrast cannot be had this way: the accessibility
+  /// appearances cannot be made by name (NSAppearance(named:) gives plain
+  /// Aqua for them), and system colors follow only the system setting
+  private func appearance(_ r: AutomationRequest) -> AutomationResponse {
+    switch r.string("name") ?? "" {
+    case "system": NSApp.appearance = nil
+    case "light": NSApp.appearance = NSAppearance(named: .aqua)
+    case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+    default: return .failure("appearance: light, dark or system")
+    }
+    return .success(["appearance": .string(NSApp.effectiveAppearance.name.rawValue)])
   }
 
   /// the benchmark, as bench.sh runs it, without the screen: the report

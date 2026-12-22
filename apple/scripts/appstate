@@ -31,6 +31,12 @@
 #   appstate window minimized|onscreen    hide the window entirely; the
 #                                engine and snapshots keep working, the
 #                                display presents almost nothing meanwhile
+#   appstate window behind       below every other app's windows, out of
+#                                Stage Manager's strip: `shot` then gets the
+#                                whole window, not the strip's thumbnail
+#   appstate appearance light|dark|system
+#                                the app's appearance, leaving the system's
+#                                alone (Increase Contrast cannot be set so)
 #   appstate bench [zoom|curve] [film] [actual]   benchmark report
 #   appstate dismiss             answer the alert, after reading it
 #   appstate json '<json>'       any channel command, raw answer

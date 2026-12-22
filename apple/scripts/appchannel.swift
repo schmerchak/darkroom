@@ -253,6 +253,9 @@ case "shot":
 case "window":
   report(request(["cmd": "window", "place": args.first ?? ""]), what: "window \(args.first ?? "")")
 
+case "appearance":
+  report(request(["cmd": "appearance", "name": args.first ?? ""]), what: "appearance \(args.first ?? "")")
+
 case "dismiss":
   report(request(["cmd": "dismiss"]), what: "dismiss")
 
