@@ -31,7 +31,7 @@ public enum DisplayText {
       word = ""
     }
     for c in text {
-      if c.isLetter { word.append(c) } else { flush(); out.append(c) }
+      if c.isLetter || c.isNumber { word.append(c) } else { flush(); out.append(c) }
     }
     flush()
     return out
@@ -57,7 +57,7 @@ public enum DisplayText {
       word = ""
     }
     for c in text {
-      if c.isLetter { word.append(c) } else { flush(); out.append(c) }
+      if c.isLetter || c.isNumber { word.append(c) } else { flush(); out.append(c) }
     }
     flush()
     return out

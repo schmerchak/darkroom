@@ -8,6 +8,14 @@ struct DisplayTextTests {
     #expect(DisplayText.sentence("manual") == "Manual")
   }
 
+  // a word starting with a digit is not where capitals go
+  @Test func leavesOrdinalsAlone() {
+    #expect(DisplayText.sentence("1st order") == "1st order")
+    #expect(DisplayText.sentence("2nd order polynomial") == "2nd order polynomial")
+    #expect(DisplayText.title("1st order") == "1st Order")
+    #expect(DisplayText.sentence("order 3x3") == "Order 3x3")
+  }
+
   @Test func keepsDarktablesOwnCapitals() {
     #expect(DisplayText.sentence("AgX") == "AgX")
     #expect(DisplayText.sentence("LUT 3D") == "LUT 3D")
