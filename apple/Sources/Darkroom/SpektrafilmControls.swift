@@ -13,12 +13,15 @@ struct SpektrafilmControls: View {
   /// in the Adjust panel: no format menu, and each step named for its
   /// menu rather than for the module
   var adjust = false
+  /// the Adjust control opened from the search a moment ago, highlighted
+  var highlighted: Adjust.Control? = nil
 
   var body: some View {
     if let pack = model.film {
       if pack.state != .ok { FilmDataStatus(model: model, pack: pack) }
       if pack.usable {
-        StockPickers(model: model, module: module, pack: pack, showHidden: showHidden, adjust: adjust)
+        StockPickers(model: model, module: module, pack: pack, showHidden: showHidden, adjust: adjust,
+                     highlighted: highlighted)
       }
     } else {
       // reading the pack takes tens of ms, on a worker
@@ -35,6 +38,7 @@ private struct StockPickers: View {
   let showHidden: Bool
   /// in the Adjust panel (SpektrafilmControls.adjust)
   let adjust: Bool
+  let highlighted: Adjust.Control?
   /// Custom chosen in the format menu while the size is still a preset's
   @State private var customFormat = false
 
@@ -61,19 +65,25 @@ private struct StockPickers: View {
       }
     }
     .readableLabel()
+    .modifier(SettingHighlight(on: highlighted == .filmStock))
     development("development_min", .filmDevelopment, stock: film, values: values)
+      .modifier(SettingHighlight(on: highlighted == .filmDevelopment))
 
     // a slide has no print stage, so the menu would offer a paper it
     // never sees (Adjust.filmVisibility, the rules Adjust's menus follow)
-    switch Adjust.filmVisibility(of: .paper, values: values, film: pack) {
-    case .shown: paperPicker(film: film, values: values)
-    case .hidden(let why) where showHidden:
-      paperPicker(film: film, values: values)
-        .disabled(true)
-        .hiddenReason(why)
-    default: EmptyView()
+    Group {
+      switch Adjust.filmVisibility(of: .paper, values: values, film: pack) {
+      case .shown: paperPicker(film: film, values: values)
+      case .hidden(let why) where showHidden:
+        paperPicker(film: film, values: values)
+          .disabled(true)
+          .hiddenReason(why)
+      default: EmptyView()
+      }
     }
+    .modifier(SettingHighlight(on: highlighted == .paper))
     development("print_development_min", .paperDevelopment, stock: pack.paper(values), values: values)
+      .modifier(SettingHighlight(on: highlighted == .paperDevelopment))
 
     if !adjust { formatPicker(values: values) }
   }

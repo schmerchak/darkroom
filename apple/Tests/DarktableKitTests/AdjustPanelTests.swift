@@ -114,6 +114,83 @@ struct AdjustPanelTests {
     #expect(!keys.contains(GroupSection.key(.favorites)) && !keys.contains(GroupSection.key(.rest)))
   }
 
+  // A7: a sub-group's reset sets back what its controls own: white
+  // balance the whole module (its preset and multipliers are one choice),
+  // the other controls their own parameter under the tone mapper on, and
+  // Film's switch nothing (a reset keeps switches as they are)
+  @Test func aResetSetsBackWhatTheControlsOwn() {
+    #expect(A.owned(by: .temperature, toneMapper: .sigmoid) == .module)
+    #expect(A.owned(by: .whiteBalancePreset, toneMapper: nil) == .module)
+    #expect(A.owned(by: .exposure, toneMapper: nil) == .fields(["exposure"]))
+    #expect(A.owned(by: .whites, toneMapper: .filmicrgb) == .fields(["white_point_source"]))
+    #expect(A.owned(by: .whites, toneMapper: nil) == .nothing)
+    #expect(A.owned(by: .grainAmount, toneMapper: nil) == .fields(["grain_amount"]))
+    #expect(A.owned(by: .film, toneMapper: nil) == .nothing)
+  }
+
+  // a film or paper menu owns all a choice in it sets: a slide chosen
+  // switches scanning on, and the film set back must switch it off
+  @Test func theFilmMenusOwnWhatTheirChoicesSet() throws {
+    let pack = SpektrafilmTests.pack
+    let slide = try #require(pack.stocks.first { $0.positive && !$0.printing })
+    let negative = try #require(pack.stocks.first { !$0.positive && !$0.printing })
+    let printing = try #require(pack.stocks.first { $0.printing })
+    let values = ["film_hash": Double(negative.hash), "paper_hash": 0.0, "scan_film": 0.0]
+    guard case .fields(let film) = A.owned(by: .filmStock, toneMapper: nil),
+          case .fields(let paper) = A.owned(by: .paper, toneMapper: nil) else {
+      Issue.record("the menus own settings"); return
+    }
+    #expect(Set(pack.choose(film: slide, values).keys).isSubset(of: film))
+    for choice in [SpektrafilmPack.PaperChoice.scan, .automatic, .stock(printing.hash)] {
+      #expect(Set(pack.choose(paper: choice, values).keys).isSubset(of: paper))
+    }
+  }
+
+  // the values a reset sets: the settings off their defaults, and what
+  // darktable moves with them (ToneRange): filmic's hardness follows its
+  // white and black with auto hardness on
+  @Test func aResetMovesWhatDarktableMovesAlong() throws {
+    let starting = ["white_point_source": 6.0, "black_point_source": -8.0, "output_power": 4.0]
+    #expect(A.resetting(["exposure"], of: "exposure", values: ["exposure": 0.7], starting: { _ in 0.7 }).isEmpty)
+    #expect(A.resetting(["exposure"], of: "exposure", values: ["exposure": 1.5], starting: { _ in 0.7 })
+              == ["exposure": 0.7])
+    let values = ["white_point_source": 8.0, "black_point_source": -8.0, "output_power": 5.0,
+                  "auto_hardness": 1.0, "grey_point_target": 18.45]
+    let change = A.resetting(["white_point_source", "black_point_source"], of: "filmicrgb", values: values,
+                             starting: { starting[$0] ?? 0 })
+    #expect(change["white_point_source"] == 6)
+    #expect(change["black_point_source"] == nil)
+    let power = try #require(change["output_power"])
+    #expect(abs(power - log(0.1845) / log(8.0 / 14.0)) < 1e-12)
+  }
+
+  // A7: Adjust's controls are found by the search under "Adjust ›" and
+  // their sub-group, hidden ones with their reason, and a sub-group by its
+  // name while it has a control to show. Film's switch is its header
+  @Test func theSearchFindsAdjustsControls() throws {
+    let entries = A.searchEntries(showHidden: false) { control in
+      switch control {
+      case .whites: .hidden(because: "Needs a tone mapper.")
+      case .film: .shown
+      default: control.group == .film ? .hidden(because: "Applies with film emulation on.") : .shown
+      }
+    }
+    #expect(entries.map(\.id) == ["adjust.whiteBalance", "adjust.light", "adjust.color", "adjust.film"])
+    let light = try #require(entries.first { $0.id == "adjust.light" })
+    #expect(light.name == "Adjust › Light")
+    #expect(light.leads)
+    #expect(light.settings.map(\.name) == ["exposure", "contrast", "highlights", "shadows", "whites", "blacks"])
+    #expect(light.settings.first { $0.name == "whites" }?.hidden == "Needs a tone mapper.")
+    let film = try #require(entries.first { $0.id == "adjust.film" })
+    #expect(!film.settings.contains { $0.name == "film" })
+    #expect(film.nameCounts)
+    let found = InspectorSearch.results("shad", in: entries)
+    #expect(found.map(\.title) == ["Adjust › Light › Shadows"])
+    #expect(A.target(module: found[0].module, setting: found[0].setting) == A.Target(group: .light, control: .shadows))
+    #expect(A.target(module: "adjust.film", setting: nil) == A.Target(group: .film, control: nil))
+    #expect(A.target(module: "exposure#0", setting: "exposure") == nil)
+  }
+
   // the channel names a control by its id or its label
   @Test func controlsAreFoundByName() {
     #expect(A.Control.named("contrast") == .contrast)

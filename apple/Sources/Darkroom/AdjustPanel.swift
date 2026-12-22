@@ -65,6 +65,17 @@ extension EditorModel {
     set(module, field, value: held, action: control.undoName)
     return true
   }
+
+  /// whether a control's setting is off its default: what its sub-group's
+  /// reset would set back (Adjust.owned)
+  func adjustModified(_ control: Adjust.Control, toneMapper: Adjust.ToneMapper?, in module: ModuleState) -> Bool {
+    switch Adjust.owned(by: control, toneMapper: toneMapper) {
+    case .module: !module.atDefaults
+    case .fields(let names):
+      names.contains { name in module.field(named: name).map { $0.value != module.startingValue(of: $0) } ?? false }
+    case .nothing: false
+    }
+  }
 }
 
 /// a control of the Adjust panel as things stand: the instance it acts on,
@@ -79,6 +90,8 @@ struct AdjustEntry: Equatable {
   var display: FieldDisplay?
   var range: SliderRange?
   let visibility: ParamRules.Visibility
+  /// off its default: its sub-group can be reset
+  var modified = false
 }
 
 extension EditorModel {
@@ -92,6 +105,9 @@ extension EditorModel {
     return Dictionary(uniqueKeysWithValues: Adjust.inPanel.map { control in
       let instance = Adjust.module(for: control, in: infos, film: film)
       var entry = AdjustEntry(module: instance?.id, visibility: adjustVisibility(control, in: infos))
+      if let instance, let state = modules.first(where: { $0.id == instance.id }) {
+        entry.modified = adjustModified(control, toneMapper: mapper, in: state)
+      }
       if let instance, let name = Adjust.backing(of: control, toneMapper: mapper)?.rowField,
          let field = instance.fields.first(where: { $0.name == name }) {
         let values = Dictionary(instance.fields.map { ($0.name, $0.value) }, uniquingKeysWith: { a, _ in a })
@@ -113,12 +129,14 @@ extension InspectorState {
     return adjust(showHidden: showHidden) { model.adjustVisibility($0, in: modules) }
   }
 
-  /// the same, from each control's visibility
+  /// the same, from each control's visibility. a hidden control opened
+  /// from the search is listed too, grayed with its reason
   func adjust(showHidden: Bool, _ visibility: (Adjust.Control) -> ParamRules.Visibility?) -> [Adjust.Listed] {
-    Adjust.listed(visible: { control in
+    let revealed = revealedAdjust
+    return Adjust.listed(visible: { control in
       switch visibility(control) {
       case .shown: true
-      case .hidden: showHidden
+      case .hidden: showHidden || control == revealed
       case .never, nil: false
       }
     }, open: { adjustOpen($0) })
@@ -141,15 +159,32 @@ struct AdjustRows: View {
   var body: some View {
     let entries = model.adjustLayout.value
     let listed = state.adjust(showHidden: showHidden) { entries[$0]?.visibility }.prefix(limit ?? .max)
-    ForEach(listed, id: \.group) { group in
+    // opened from the search: shown even while hidden, and highlighted
+    // for a moment, as a module's setting is (ModuleSection)
+    let revealed = state.revealedAdjust
+    let highlighted = state.highlighted.flatMap { id in
+      state.revealed.flatMap { $0.id == id ? Adjust.target(module: $0.module, setting: $0.setting) : nil }
+    }
+    // keyed as the search's results are, "adjust.light": the list scrolls
+    // to a row by its ForEach id
+    ForEach(listed, id: \.group.id) { group in
       let open = Binding(get: { group.open }, set: { state.setAdjustOpen(group.group, $0) })
+      // a sub-group's reset sets back what its controls shown now own
+      let modified = group.controls.contains { entries[$0]?.visibility == .shown && entries[$0]?.modified == true }
+      let reset = { model.resetAdjust(group.group) }
+      let mark = highlighted?.group == group.group ? highlighted : nil
+      let showing = { (control: Adjust.Control) in showHidden || control == revealed }
       if group.group == .film, let module = module(entries[.film]?.module) {
-        FilmGroup(model: model, module: module, group: group, isExpanded: open, showHidden: showHidden) {
-          rows(group, entries, filmOn: module.enabled)
+        FilmGroup(model: model, module: module, group: group, isExpanded: open,
+                  showHidden: showHidden || revealed?.group == .film, reset: reset, modified: modified,
+                  highlighted: mark) {
+          rows(group, entries, showing: showing, highlighted: mark?.control,
+               filmPickers: module.enabled && model.film?.usable == true)
         }
       } else {
-        SettingsDisclosure(title: group.group.title, isExpanded: open) {
-          rows(group, entries)
+        SettingsDisclosure(title: group.group.title, isExpanded: open, reset: reset, modified: modified,
+                           highlighted: mark != nil && mark?.control == nil) {
+          rows(group, entries, showing: showing, highlighted: mark?.control)
         }
       }
     }
@@ -160,44 +195,62 @@ struct AdjustRows: View {
     id.flatMap { id in model.modules.first { $0.id == id } }
   }
 
-  /// `filmOn`: spektrafilm is on, and its own controls draw the menus
+  /// `showing`: a hidden control is shown, grayed with its reason.
+  /// `filmPickers`: spektrafilm is on with its data, and its own controls
+  /// draw the menus
   @ViewBuilder private func rows(_ group: Adjust.Listed, _ entries: [Adjust.Control: AdjustEntry],
-                                 filmOn: Bool = false) -> some View {
+                                 showing: @escaping (Adjust.Control) -> Bool, highlighted: Adjust.Control?,
+                                 filmPickers: Bool = false) -> some View {
     switch group.group {
     case .whiteBalance:
       // F5's controls as they are, the module's own: the menu, then
       // temperature and tint
       if let module = module(entries[.whiteBalancePreset]?.module) {
-        WhiteBalanceControls(model: model, module: module, showHidden: showHidden, essentials: true)
+        WhiteBalanceControls(model: model, module: module,
+                             showHidden: group.controls.contains { $0 != .whiteBalancePreset && showing($0) },
+                             essentials: true, highlighted: highlighted)
+        // what they leave out without saying: a camera whose colors give
+        // no temperature. color calibration's lock they say themselves
+        ForEach(group.controls.filter { $0 != .whiteBalancePreset }, id: \.self) { control in
+          if case .hidden(let why) = entries[control]?.visibility, why != ParamRules.colorCalibrationSetsWhiteBalance {
+            grayed(Text(control.label).foregroundStyle(.readableTertiary), why)
+              .modifier(SettingHighlight(on: highlighted == control))
+          }
+        }
       } else {
         ForEach(group.controls, id: \.self) { control in
           if case .hidden(let why) = entries[control]?.visibility {
             grayed(Text(control.label).foregroundStyle(.readableTertiary), why)
+              .modifier(SettingHighlight(on: highlighted == control))
           }
         }
       }
     default:
-      // Film's switch is in its header; with film on, its menus are
-      // SpektrafilmControls'. off, they are grayed here with the rest
-      let generic = group.controls.filter { $0 != .film && !($0.ownControl && filmOn) }
-      ForEach(generic, id: \.self) { control in
+      // Film's switch is in its header; with film on and its data there,
+      // its menus are SpektrafilmControls'. otherwise they are grayed here
+      // with the rest
+      let generic = group.controls.filter { $0 != .film && !($0.ownControl && filmPickers) }
+      ForEach(generic.map { (id: "\(group.group.id)/\($0.rawValue)", control: $0) }, id: \.id) { _, control in
         let entry = entries[control]
         let why: String? = if case .hidden(let why) = entry?.visibility { why } else { nil }
-        if let entry, let module = module(entry.module), let name = entry.field,
-           let field = module.field(named: name) {
-          // the control alone watches its value: a view here reading the
-          // module's settings was redrawn on each tick of a drag, and with
-          // it the whole list (F73)
-          let row = FieldControl(field: field, choices: [], label: control.label, display: entry.display,
-                                 range: entry.range) { model.set(module, field, value: $0, action: control.undoName) }
-          if let why {
-            grayed(row.disabled(true), why)
-          } else {
-            row
+        Group {
+          if let entry, let module = module(entry.module), let name = entry.field,
+             let field = module.field(named: name) {
+            // the control alone watches its value: a view here reading the
+            // module's settings was redrawn on each tick of a drag, and with
+            // it the whole list (F73)
+            let row = FieldControl(field: field, choices: [], label: control.label, display: entry.display,
+                                   range: entry.range) { model.set(module, field, value: $0, action: control.undoName) }
+            if let why {
+              grayed(row.disabled(true), why)
+            } else {
+              row
+            }
+          } else if let why {
+            grayed(Text(control.label).foregroundStyle(.readableTertiary), why)
           }
-        } else if let why {
-          grayed(Text(control.label).foregroundStyle(.readableTertiary), why)
         }
+        .modifier(SettingHighlight(on: highlighted == control))
       }
     }
   }
@@ -211,6 +264,8 @@ struct AdjustRows: View {
         .font(.caption)
         .foregroundStyle(.readableSecondary)
     }
+    // the row's width, as a control's, for the search's highlight
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 }
 
@@ -224,13 +279,18 @@ private struct FilmGroup<Rows: View>: View {
   let group: Adjust.Listed
   @Binding var isExpanded: Bool
   let showHidden: Bool
+  let reset: () -> Void
+  let modified: Bool
+  /// opened from the search a moment ago: the sub-group, or one of its controls
+  let highlighted: Adjust.Target?
   @ViewBuilder let rows: Rows
 
   var body: some View {
     let on = module.enabled
     // grayed rows under Show Hidden Settings still disclose
     SettingsDisclosure(title: group.group.title, isExpanded: $isExpanded,
-                       expandable: on || group.controls.contains { $0 != .film }) {
+                       expandable: on || group.controls.contains { $0 != .film }, reset: reset, modified: modified,
+                       highlighted: highlighted != nil && highlighted?.control == nil) {
       Toggle(Adjust.Control.film.label, isOn: Binding(
         get: { module.enabled },
         set: { model.setEnabled(module, $0, action: Adjust.Control.film.undoName) }))
@@ -239,7 +299,10 @@ private struct FilmGroup<Rows: View>: View {
       .tint(.neutralControl)
       .help("Turn film emulation on or off")
     } content: {
-      if on { SpektrafilmControls(model: model, module: module, showHidden: showHidden, adjust: true) }
+      if on {
+        SpektrafilmControls(model: model, module: module, showHidden: showHidden, adjust: true,
+                            highlighted: highlighted?.control)
+      }
       rows
     }
   }

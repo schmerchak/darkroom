@@ -230,14 +230,24 @@ final class InspectorState {
   /// them (AdjustSection); nil keys the panel
   private(set) var adjustStored: [Adjust.Group?: Bool] = Dictionary(
     uniqueKeysWithValues: ([nil] + Adjust.Group.allCases.map { $0 }).map { ($0, AdjustSection.load($0)) })
+  /// those a search result opened for this image, as the module groups'
+  /// (sectionOverride)
+  private(set) var adjustOverride: [Adjust.Group?: Bool] = [:]
 
   /// whether the Adjust panel (nil) or one of its sub-groups is open
-  func adjustOpen(_ group: Adjust.Group?) -> Bool { adjustStored[group] ?? true }
+  func adjustOpen(_ group: Adjust.Group?) -> Bool { adjustOverride[group] ?? adjustStored[group] ?? true }
 
   /// the user opens or closes the Adjust panel (nil) or a sub-group
   func setAdjustOpen(_ group: Adjust.Group?, _ open: Bool) {
     adjustStored[group] = open
+    adjustOverride[group] = nil
     AdjustSection.save(group, open: open)
+  }
+
+  /// the Adjust control opened from the search last: shown even while
+  /// hidden, as a module's setting is (revealed)
+  var revealedAdjust: Adjust.Control? {
+    revealed.flatMap { Adjust.target(module: $0.module, setting: $0.setting)?.control }
   }
 
   /// Hide Module and Show Module: every instance of the module's op. a
@@ -280,6 +290,7 @@ final class InspectorState {
     lingering.reset()
     pipelineOverride = nil
     sectionOverride = [:]
+    adjustOverride = [:]
   }
 
   /// whether the Favorites or Modules group is open
@@ -318,7 +329,10 @@ final class InspectorState {
     // the search is done, by click or Return: keys go back to the
     // canvas's shortcuts
     model.window?.makeFirstResponder(nil)
-    if let m = model.modules.first(where: { $0.id == r.module }) {
+    if let target = Adjust.target(module: r.module, setting: r.setting) {
+      // the panel and the sub-group open, for this image
+      for group in [nil, target.group] where !adjustOpen(group) { adjustOverride[group] = true }
+    } else if let m = model.modules.first(where: { $0.id == r.module }) {
       if !m.enabled { pinned.insert(r.module) }
       // a module in a closed group: the group opens
       switch ModuleGroups.group(op: m.info.op, enabled: m.enabled, canDisable: m.info.canDisable,
@@ -327,7 +341,7 @@ final class InspectorState {
       case let group: if !sectionOpen(group) { sectionOverride[group] = true }
       }
     }
-    expanded.insert(r.module)
+    if !r.module.hasPrefix("adjust.") { expanded.insert(r.module) }
     revealed = r
     highlighted = r.id
     Task {
@@ -338,8 +352,19 @@ final class InspectorState {
 
   /// the search's results for the text in the field now
   func results(in model: EditorModel, showHidden: Bool) -> [InspectorSearch.Result] {
-    // hidden modules are found whether or not they are listed
-    searching ? InspectorSearch.results(filter, in: searchEntries(model, showHidden: showHidden)) : []
+    // hidden modules are found whether or not they are listed. Adjust's
+    // controls first, as the panel is (design-adjust.md 1)
+    guard searching else { return [] }
+    return InspectorSearch.results(filter, in: adjustSearchEntries(model, showHidden: showHidden)
+                                     + searchEntries(model, showHidden: showHidden))
+  }
+
+  /// the Adjust panel's controls as the search finds them, with why the
+  /// hidden ones are, from the settings as they are now
+  private func adjustSearchEntries(_ model: EditorModel, showHidden: Bool) -> [InspectorSearch.Entry] {
+    guard !model.modules.isEmpty else { return [] }
+    let modules = model.adjustModules(live: true)
+    return Adjust.searchEntries(showHidden: showHidden) { model.adjustVisibility($0, in: modules) }
   }
 
   /// the list's three groups (ModuleGroups), each module the last applied
@@ -596,8 +621,13 @@ struct ModuleInspector: View {
       .environment(\.sliderEditing) { [model] in model.dragging($0) }
       .onChange(of: state.highlighted) {
         guard let id = state.highlighted, let r = state.revealed, r.id == id else { return }
-        let target = r.setting == nil ? r.module : id
-        let anchor: UnitPoint = r.setting == nil ? .top : .center
+        // Adjust's white balance and film menus are drawn by controls of
+        // their own, with no row id: their sub-group's header, a few rows up
+        let own = Adjust.target(module: r.module, setting: r.setting)?.control.map {
+          $0.group == .whiteBalance || $0.ownControl
+        } ?? false
+        let target = r.setting == nil || own ? r.module : id
+        let anchor: UnitPoint = r.setting == nil || own ? .top : .center
         // the list inserts the opened module's rows after this update, and
         // animates them in: scrolled at once, a row far down was not there
         // yet and nothing moved. again once the rows are in place
@@ -1196,14 +1226,17 @@ struct ResetButton: View {
 struct ModifiedDot: View {
   static let size = 5.0
   /// half the header font's x-height above the baseline
-  private static let center = NSFont.systemFont(ofSize: NSFont.preferredFont(forTextStyle: .subheadline).pointSize,
-                                                weight: .bold).xHeight / 2
+  static let headerCenter = NSFont.systemFont(ofSize: NSFont.preferredFont(forTextStyle: .subheadline).pointSize,
+                                              weight: .bold).xHeight / 2
+  /// the same for a sub-group's title, in the body font
+  static let bodyCenter = NSFont.preferredFont(forTextStyle: .body).xHeight / 2
+  var center = headerCenter
 
   var body: some View {
     Circle()
       .fill(Color(nsColor: .tertiaryLabelColor))
       .frame(width: Self.size, height: Self.size)
-      .alignmentGuide(.firstTextBaseline) { $0.height / 2 + Self.center }
+      .alignmentGuide(.firstTextBaseline) { $0.height / 2 + center }
       .accessibilityHidden(true)
   }
 }
@@ -1297,41 +1330,41 @@ struct SettingsDisclosure<Leading: View, Content: View>: View {
   /// false: the header alone, without a chevron, as when there is nothing
   /// to disclose
   var expandable = true
+  /// a reset for what the group shows, in a module header's reset slot and
+  /// shown as that is: on hover, while something is off its default. the
+  /// dot after the title marks that, as a modified module's (F51)
+  var reset: (() -> Void)? = nil
+  var modified = false
+  /// opened from the search a moment ago
+  var highlighted = false
   /// before the title, as a module header's switch
   let leading: Leading
   @ViewBuilder let content: Content
   @Environment(\.isEnabled) private var isEnabled
 
   init(title: String, help: String = "", isExpanded: Binding<Bool>, expandable: Bool = true,
+       reset: (() -> Void)? = nil, modified: Bool = false, highlighted: Bool = false,
        @ViewBuilder leading: () -> Leading, @ViewBuilder content: () -> Content) {
     self.title = title
     self.help = help
     _isExpanded = isExpanded
     self.expandable = expandable
+    self.reset = reset
+    self.modified = modified
+    self.highlighted = highlighted
     self.leading = leading()
     self.content = content()
   }
 
   var body: some View {
     Group {
-      HStack(spacing: 6) {
-        leading
-        // in the setting names' colors (ReadableLabeledContentStyle): left
-        // to the list, it faded to 3:1 while the window was inactive
-        Text(title)
-          .foregroundStyle(isEnabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.readableTertiary))
-        Spacer(minLength: 0)
-        if expandable {
-          DisclosureChevron(title: title, isExpanded: isExpanded, help: help) { open, _ in
-            withAnimation(.easeInOut(duration: 0.2)) { isExpanded = open }
-          }
-          .foregroundStyle(.readableSecondary)
-          // in the module headers' chevron column, its ink on the margin
-          .padding(.trailing, -ModuleHeader.trailingOverhang)
-        }
+      if reset != nil {
+        // hovering anywhere on the row shows the reset, as on a module's
+        // header
+        header.modifier(HeaderHover())
+      } else {
+        header
       }
-      .help(help)
-      .accessibilityAction(named: isExpanded ? "Collapse" : "Expand") { if expandable { isExpanded.toggle() } }
       // wrapping, as a module's settings do (ModuleSection): a sidebar
       // keeps its rows' text to one line
       if expandable, isExpanded {
@@ -1341,11 +1374,64 @@ struct SettingsDisclosure<Leading: View, Content: View>: View {
       }
     }
   }
-}
 
+  private var header: some View {
+    HStack(spacing: 6) {
+      leading
+      HStack(alignment: .firstTextBaseline, spacing: 4) {
+        // in the setting names' colors (ReadableLabeledContentStyle): left
+        // to the list, it faded to 3:1 while the window was inactive
+        Text(title)
+          .foregroundStyle(isEnabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.readableTertiary))
+          .accessibilityLabel(ModuleHeader.spokenName(title, modified: reset != nil && modified))
+        if reset != nil, modified { ModifiedDot(center: ModifiedDot.bodyCenter) }
+      }
+      Spacer(minLength: 0)
+      if let reset {
+        // the module header's slots (ModuleHeader.Slot): reset, the
+        // instance menu's, empty here, then the chevron
+        HStack(spacing: ModuleHeader.spacing) {
+          ResetButton(name: title, modified: modified, reset: reset)
+            .disabled(!modified)
+            // hidden, not dimmed, with nothing to reset; its slot stays
+            .opacity(modified ? 1 : 0)
+            .accessibilityHidden(!modified)
+            .help("Reset these settings to their defaults")
+            .frame(width: ModuleHeader.slotWidth)
+          Color.clear.frame(width: ModuleHeader.slotWidth, height: 1)
+          if expandable {
+            chevron
+              // shown always, as before the reset came: only the reset
+              // waits for the hover
+              .environment(\.headerHovered, true)
+          } else {
+            Color.clear.frame(width: ModuleHeader.slotWidth, height: 1)
+          }
+        }
+        .padding(.trailing, -ModuleHeader.trailingOverhang)
+      } else if expandable {
+        chevron
+          // in the module headers' chevron column, its ink on the margin
+          .padding(.trailing, -ModuleHeader.trailingOverhang)
+      }
+    }
+    .help(help)
+    .accessibilityAction(named: isExpanded ? "Collapse" : "Expand") { if expandable { isExpanded.toggle() } }
+    .modifier(SettingHighlight(on: highlighted, vertical: 0))
+  }
+
+  private var chevron: some View {
+    DisclosureChevron(title: title, isExpanded: isExpanded, help: help) { open, _ in
+      withAnimation(.easeInOut(duration: 0.2)) { isExpanded = open }
+    }
+    .foregroundStyle(.readableSecondary)
+  }
+}
 extension SettingsDisclosure where Leading == EmptyView {
-  init(title: String, help: String = "", isExpanded: Binding<Bool>, @ViewBuilder content: () -> Content) {
-    self.init(title: title, help: help, isExpanded: isExpanded, leading: { EmptyView() }, content: content)
+  init(title: String, help: String = "", isExpanded: Binding<Bool>, reset: (() -> Void)? = nil,
+       modified: Bool = false, highlighted: Bool = false, @ViewBuilder content: () -> Content) {
+    self.init(title: title, help: help, isExpanded: isExpanded, reset: reset, modified: modified,
+              highlighted: highlighted, leading: { EmptyView() }, content: content)
   }
 }
 

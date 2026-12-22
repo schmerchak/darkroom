@@ -60,7 +60,7 @@ final class Automation {
     open <path> [stall] | wait <what> [timeout] |
     search <text> | results | listed [active|all] | select <id|index|title> | undo | redo | instance hide|show|favorite|unfavorite <module> |
     favorites [move <module> <index>] | pipeline open|close | section favorites|modules|adjust[.<group>] [open|close] |
-    adjust [<control> [value]] |
+    adjust [<control> [value]] | adjust reset <group> |
     rotate left|right|flipH|flipV | zoom in|out|fit|actual | menu <path...> |
     chrome [inspector|interface|esc] [stall] [after] |
     pinch to <scale> | by <factor> [events] | pan <dx> <dy> [events] |
@@ -1140,12 +1140,32 @@ final class Automation {
       }
       return o
     }
+    // as the sub-group header's reset shows it, and pressed
+    func groupModified(_ g: Adjust.Listed) -> Bool {
+      let mapper = Adjust.toneMapper(in: modules, film: model.film)
+      return g.controls.contains { c in
+        guard model.adjustVisibility(c, in: modules) == .shown, let m = model.adjustModule(c, in: modules) else { return false }
+        return model.adjustModified(c, toneMapper: mapper, in: m)
+      }
+    }
+    if let name = r.string("reset") {
+      guard let group = Adjust.Group(rawValue: name) ?? Adjust.Group.allCases.first(where: {
+        $0.title.localizedCaseInsensitiveCompare(name) == .orderedSame
+      }) else {
+        return .failure("no Adjust group \"\(name)\": \(Adjust.Group.allCases.map(\.rawValue).joined(separator: ", "))")
+      }
+      guard let g = model.inspector.adjust(model, showHidden: false, live: true).first(where: { $0.group == group }),
+            groupModified(g) else { return .failure("\(group.title) has nothing to reset (its reset is hidden)") }
+      model.resetAdjust(group)
+      return .success(["reset": .string(group.rawValue)])
+    }
     guard let name = r.string("control") else {
       let listed = model.inspector.adjust(model, showHidden: showHidden, live: true)
       return .success([
         "open": .bool(model.inspector.adjustOpen(nil)),
         "groups": .array(listed.map { g in
           .object(["group": .string(g.group.rawValue), "title": .string(g.group.title), "open": .bool(g.open),
+                   "modified": .bool(groupModified(g)),
                    "controls": .array(g.controls.map { .object(describe($0)) })])
         }),
       ])

@@ -461,3 +461,109 @@ public enum AdjustSection {
     defaults.set(open, forKey: key(group))
   }
 }
+
+// MARK: search and reset (A7)
+
+extension Adjust.Group {
+  /// the sub-group as the search and the list know it: "adjust.light"
+  public var id: String { "adjust.\(rawValue)" }
+}
+
+extension Adjust {
+  /// what a search result opens in the panel: a sub-group, and one of
+  /// its controls or none for the sub-group itself
+  public struct Target: Equatable, Sendable {
+    public let group: Group
+    public let control: Control?
+
+    public init(group: Group, control: Control?) {
+      self.group = group
+      self.control = control
+    }
+  }
+
+  /// the panel's place a search result names, by its module ("adjust.light")
+  /// and setting (a control's id); nil for a module's result
+  public static func target(module: String, setting: String?) -> Target? {
+    guard module.hasPrefix("adjust."), let group = Group(rawValue: String(module.dropFirst("adjust.".count)))
+    else { return nil }
+    guard let setting else { return Target(group: group, control: nil) }
+    guard let control = Control(rawValue: setting), control.group == group else { return nil }
+    return Target(group: group, control: control)
+  }
+
+  /// the panel's sub-groups as the search looks in them, ahead of the
+  /// modules: each control with why it is hidden, the sub-group by its
+  /// name while it is listed. Film's switch is its header, found as the
+  /// sub-group
+  public static func searchEntries(showHidden: Bool, controls: [Control] = inPanel,
+                                   visibility: (Control) -> ParamRules.Visibility?) -> [InspectorSearch.Entry] {
+    Group.allCases.map { group in
+      let mine = controls.filter { $0.group == group }
+      let seen = mine.map { ($0, visibility($0)) }
+      let settings = seen.compactMap { control, v -> InspectorSearch.Setting? in
+        guard control != .film else { return nil }
+        switch v {
+        case .shown: return InspectorSearch.Setting(name: control.rawValue, label: control.label)
+        case .hidden(let why): return InspectorSearch.Setting(name: control.rawValue, label: control.label, hidden: why)
+        case .never, nil: return nil
+        }
+      }
+      // listed as Adjust.listed lists it
+      let listed = seen.contains { _, v in
+        switch v {
+        case .shown: true
+        case .hidden: showHidden
+        case .never, nil: false
+        }
+      }
+      return InspectorSearch.Entry(id: group.id, name: "Adjust › \(group.title)", searchable: group.title,
+                                   settings: settings, nameCounts: listed, leads: true)
+    }
+  }
+
+  /// what a control's part of its sub-group's reset sets back
+  public enum Owned: Equatable, Sendable {
+    /// every setting of the module
+    case module
+    case fields([String])
+    case nothing
+  }
+
+  /// white balance's controls own the whole module: its preset and
+  /// multipliers are one choice, which darktable's own reset sets back
+  /// together. Film's switch owns nothing: a reset sets back values, as
+  /// Lightroom's does, and keeps switches as they are. the film and paper
+  /// menus own what a choice in them sets (SpektrafilmPack.choose), so
+  /// that the film set back is not left scanned as a slide was. the others
+  /// own their parameter under the tone mapper on
+  public static func owned(by control: Control, toneMapper: ToneMapper?) -> Owned {
+    switch control {
+    case .whiteBalancePreset, .temperature, .tint: return .module
+    case .film: return .nothing
+    case .filmStock:
+      return .fields(["film_hash", "development_min", "scan_film", "scan_black_correction", "scan_white_correction",
+                      "print_development_min"])
+    case .paper: return .fields(["paper_hash", "scan_film", "print_development_min"])
+    default: return backing(of: control, toneMapper: toneMapper)?.field.map { .fields([$0]) } ?? .nothing
+    }
+  }
+
+  /// the settings a reset of `fields` of `op` sets: each off its starting
+  /// value back to it, with what darktable moves along (ToneRange), in
+  /// turn. `values` are the module's now
+  public static func resetting(_ fields: [String], of op: String, values: [String: Double],
+                               starting: (String) -> Double) -> [String: Double] {
+    var values = values
+    var change: [String: Double] = [:]
+    for name in fields {
+      let to = starting(name)
+      guard let now = values[name], now != to else { continue }
+      for (moved, value) in ToneRange.moving(name, of: op, to: to, values: values) ?? [name: to] {
+        values[moved] = value
+        change[moved] = value
+      }
+    }
+    return change
+  }
+}

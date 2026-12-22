@@ -216,6 +216,11 @@ case "adjust":
   // adjust [<control> [value]]: the Adjust panel, or one control set as its
   // slider sets it
   var c: [String: Any] = ["cmd": "adjust"]
+  if args.first == "reset" {
+    // adjust reset <group>: the sub-group's reset, as its header's button
+    guard args.count == 2 else { die(2, "usage: appstate adjust reset whiteBalance|light|color|film") }
+    report(request(["cmd": "adjust", "reset": args[1]]), what: "adjust reset")
+  }
   if let control = args.first { c["control"] = control }
   if args.count > 1 {
     // a number, on/off for a switch, or a menu's choice by name
@@ -231,7 +236,7 @@ case "adjust":
   guard (answer["ok"] as? Bool) == true, args.isEmpty else { report(answer, what: "adjust \(args.joined(separator: " "))") }
   print("adjust \((answer["open"] as? Bool) == false ? "closed" : "open")")
   for g in answer["groups"] as? [[String: Any]] ?? [] {
-    print("-- \(g["title"] ?? "") \((g["open"] as? Bool) == false ? "(closed)" : "")")
+    print("-- \(g["title"] ?? "") \((g["open"] as? Bool) == false ? "(closed)" : "")\((g["modified"] as? Bool) == true ? " (modified)" : "")")
     for o in g["controls"] as? [[String: Any]] ?? [] {
       var line = "  \(o["label"] ?? ""): \(o["module"] ?? "-")"
       if let field = o["field"] { line += ".\(field) = \(o["value"] ?? "")" }

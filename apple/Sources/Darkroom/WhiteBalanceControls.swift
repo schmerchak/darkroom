@@ -15,6 +15,8 @@ struct WhiteBalanceControls: View {
   /// in the Adjust panel: the menu, temperature and tint only. the
   /// fine-tuning and the multipliers stay with the module
   var essentials = false
+  /// the Adjust control opened from the search a moment ago, highlighted
+  var highlighted: Adjust.Control? = nil
   @State private var showsMultipliers: Bool?
   @Environment(\.sliderEditing) private var editing
 
@@ -37,6 +39,7 @@ struct WhiteBalanceControls: View {
       let mode = wb.mode(preset: preset, stored: stored)
 
       menu(wb, mode: mode, adapted: adapted, others: others)
+        .modifier(SettingHighlight(on: highlighted == .whiteBalancePreset))
 
       // what the hidden settings say when Show Hidden Settings shows them
       let lock = adapted ? ParamRules.colorCalibrationSetsWhiteBalance : nil
@@ -49,7 +52,9 @@ struct WhiteBalanceControls: View {
           if wb.convertible {
             let (temperature, tint) = model.temperatureAndTint(of: applied, in: wb)
             temperatureSlider(wb, temperature: temperature, tint: tint)
+              .modifier(SettingHighlight(on: highlighted == .temperature))
             tintSlider(wb, temperature: temperature, tint: tint)
+              .modifier(SettingHighlight(on: highlighted == .tint))
           }
           if !essentials { multipliers(wb, applied: applied) }
         }

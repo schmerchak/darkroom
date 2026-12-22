@@ -59,6 +59,8 @@
 #                                kelvin, the signed tint, on|off, minutes,
 #                                or a stock by name (paper also automatic,
 #                                scan)
+#   appstate adjust reset <group>   a sub-group's reset (whiteBalance, light,
+#                                color, film), as its header's button
 #   appstate profile input|work|export [name]  a profile menu's choices
 #                                (✓ selected), or pick one by its name
 #   appstate search <text> | results | select <index|id|title>

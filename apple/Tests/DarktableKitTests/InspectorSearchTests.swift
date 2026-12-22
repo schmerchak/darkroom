@@ -106,6 +106,27 @@ struct InspectorSearchRankTests {
     ])
   }
 
+  // what leads (the Adjust panel) comes first within a fit, ahead of a
+  // module's name: "Shadows" finds Adjust › Light › Shadows, then the
+  // module setting (design-adjust.md 1)
+  @Test func whatLeadsComesFirstWithinAFit() {
+    let entries = [
+      Entry(id: "shadhi#0", name: "Shadows and highlights", settings: [Setting(name: "shadows", label: "Shadows")]),
+      Entry(id: "adjust.light", name: "Adjust › Light", searchable: "Light",
+            settings: [Setting(name: "shadows", label: "Shadows")], leads: true),
+    ]
+    #expect(InspectorSearch.results("shadows", in: entries).map(\.title) == [
+      "Adjust › Light › Shadows", "Shadows and highlights", "Shadows and highlights › Shadows",
+    ])
+    // a better fit still wins: a word start over a match inside a word
+    let lighting = Entry(id: "l#0", name: "Lighting", settings: [Setting(name: "x", label: "X")])
+    let adjust = Entry(id: "adjust.light", name: "Adjust › Light", searchable: "Light",
+                       settings: [Setting(name: "highlights", label: "Highlights")], leads: true)
+    #expect(InspectorSearch.results("light", in: [lighting, adjust]).map(\.title) == [
+      "Adjust › Light", "Lighting", "Adjust › Light › Highlights",
+    ])
+  }
+
   // the arrows move a selection through the list, stopping at its ends
   @Test func theSelectionMovesAndStops() {
     let ids = ["a", "b", "c"]

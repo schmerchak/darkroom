@@ -662,6 +662,65 @@ final class EditorModel {
     if changed { edited() }
   }
 
+  /// a sub-group's reset: what its controls shown now own goes back to the
+  /// image's defaults (Adjust.owned), as one step of undo named for the
+  /// sub-group. switches stay as they are, as a reset in Lightroom moves
+  /// only its sliders: a module that is off stays off
+  func resetAdjust(_ group: Adjust.Group) {
+    guard let session else { return }
+    let infos = adjustModules(live: true)
+    let mapper = Adjust.toneMapper(in: infos, film: film)
+    // each module once, in the panel's order: all of it, or the settings
+    var scopes: [(module: ModuleState, whole: Bool, fields: [String])] = []
+    for control in Adjust.inPanel where control.group == group && adjustVisibility(control, in: infos) == .shown {
+      guard let module = adjustModule(control, in: infos) else { continue }
+      let owned = Adjust.owned(by: control, toneMapper: mapper)
+      if owned == .nothing { continue }
+      let i = scopes.firstIndex { $0.module === module } ?? {
+        scopes.append((module, false, []))
+        return scopes.count - 1
+      }()
+      switch owned {
+      case .module: scopes[i].whole = true
+      case .fields(let names): scopes[i].fields += names.filter { !scopes[i].fields.contains($0) }
+      case .nothing: break
+      }
+    }
+    let changed = step("Reset \(group.title)") {
+      var changed = false
+      for (module, whole, fields) in scopes {
+        let editable = module.editable
+        let values = Dictionary(editable.map { ($0.info.name, $0.value) }, uniquingKeysWith: { a, _ in a })
+        let change = Adjust.resetting(whole ? editable.map(\.info.name) : fields, of: module.info.op,
+                                      values: values) { name in
+          module.field(named: name).map { module.startingValue(of: $0) } ?? values[name] ?? 0
+        }
+        var touched = false
+        for (name, value) in change {
+          guard let field = module.field(named: name),
+                session.set(op: module.info.op, instance: module.info.instance, field: name, value: value) else { continue }
+          field.value = value
+          touched = true
+        }
+        if whole {
+          for text in module.info.textFields where module.texts[text.name] != text.defaultValue {
+            guard session.setText(op: module.info.op, instance: module.info.instance, field: text.name,
+                                  value: text.defaultValue) else { continue }
+            module.texts[text.name] = text.defaultValue
+            touched = true
+          }
+        }
+        // the engine switched it on with the change (EditorModel.set)
+        if touched, !module.enabled {
+          _ = session.setEnabled(op: module.info.op, instance: module.info.instance, false)
+        }
+        changed = changed || touched
+      }
+      return changed
+    }
+    if changed { edited() }
+  }
+
   /// a profile's type and file name, as one choice and one step of undo
   /// named for the menu
   func setProfile(_ module: ModuleState, _ slot: ProfileSlot, _ profile: ColorProfile) {
