@@ -146,6 +146,9 @@ final class InspectorState {
   func open(_ r: InspectorSearch.Result, in model: EditorModel) {
     filter = ""
     selection = nil
+    // the search is done, by click or Return: keys go back to the
+    // canvas's shortcuts
+    model.window?.makeFirstResponder(nil)
     if let m = model.modules.first(where: { $0.id == r.module }), !m.enabled { pinned.insert(r.module) }
     expanded.insert(r.module)
     revealed = r
@@ -233,7 +236,7 @@ struct ModuleInspector: View {
     VStack(spacing: 0) {
       // in the panel it filters, as a sidebar's filter field is, not in the
       // window's toolbar. read here, so that a request redraws the field
-      SearchField(text: $state.filter, prompt: "Modules and settings", focusRequested: model.findRequested,
+      SearchField(model: model, text: $state.filter, prompt: "Modules and settings", focusRequested: model.findRequested,
                   focused: { model.findRequested = false },
                   move: { state.selection = InspectorSearch.move(state.selection, by: $0, in: results.map(\.id)) },
                   submit: {
@@ -1029,9 +1032,11 @@ extension EnvironmentValues {
 }
 
 /// AppKit's search field: SwiftUI's own goes only in a toolbar or a
-/// navigation bar. Esc clears it, as in every search field; the up and
-/// down arrows and Return work the list of results below it
+/// navigation bar. Esc clears it, as in every search field, and in an
+/// empty one gives up the focus; the up and down arrows and Return work
+/// the list of results below it
 struct SearchField: NSViewRepresentable {
+  let model: EditorModel
   @Binding var text: String
   let prompt: String
   /// Edit > Find asked for the keyboard focus
@@ -1051,6 +1056,7 @@ struct SearchField: NSViewRepresentable {
     field.target = context.coordinator
     field.action = #selector(Coordinator.changed(_:))
     field.delegate = context.coordinator
+    model.searchField = field
     return field
   }
 
@@ -1079,7 +1085,12 @@ struct SearchField: NSViewRepresentable {
       case #selector(NSResponder.moveDown(_:)): parent.move(1)
       case #selector(NSResponder.insertNewline(_:)):
         guard parent.submit() else { return false }
-        // the search is done: keys go back to the canvas's shortcuts
+      // Esc clears the field, as every search field does; in an empty one
+      // it leaves the field, so that a second Esc gives the keys back to
+      // the canvas (the HIG says nothing on it; Safari's and Xcode's find
+      // fields close on Esc)
+      case #selector(NSResponder.cancelOperation(_:)):
+        guard control.stringValue.isEmpty else { return false }
         control.window?.makeFirstResponder(nil)
       default: return false
       }

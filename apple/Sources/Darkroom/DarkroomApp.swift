@@ -26,7 +26,7 @@ struct DarkroomApp: App {
       }
       InspectorCommands()
       CommandGroup(after: .textEditing) {
-        Button("Find…") { model.findRequested = true }
+        Button("Find…") { model.find() }
           .keyboardShortcut("f")
       }
       HiddenSettingsCommands()
@@ -182,6 +182,21 @@ final class EditorModel {
   /// Edit > Find asked for the inspector's search field; it takes the
   /// keyboard focus and clears this
   var findRequested = false
+  /// the inspector's search field, while it is in the window
+  @ObservationIgnored weak var searchField: PanelSearchField?
+
+  /// Edit > Find: the search field takes the keyboard focus before this
+  /// returns, so that keys typed straight after ⌘F reach it. through
+  /// findRequested, the next SwiftUI update, they reached the canvas when
+  /// typed quickly. a hidden inspector is shown first, and its field
+  /// takes the focus when it appears
+  func find() {
+    if let field = searchField, field.window != nil, !field.isHiddenOrHasHiddenAncestor {
+      field.takeFocus()
+    } else {
+      findRequested = true
+    }
+  }
   /// the inspector's search and open modules
   let inspector = InspectorState()
   /// darktable is starting on a worker. the window is up meanwhile, and

@@ -373,6 +373,9 @@ final class MetalImageView: NSView {
   // a double-click punches in and out; a drag pans a zoomed image, or
   // draws an area while picking
   override func mouseDown(with event: NSEvent) {
+    // a click on the image leaves the search or a number field, so that
+    // keys reach the canvas's shortcuts (J, ⇧J) again
+    if !picking { window?.makeFirstResponder(nil) }
     if picking, let zoom {
       pickFrom = zoom.imagePoint(canvasPoint(event))
       pickTo = pickFrom
