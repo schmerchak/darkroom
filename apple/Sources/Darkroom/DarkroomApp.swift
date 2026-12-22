@@ -247,6 +247,12 @@ final class EditorModel {
   @ObservationIgnored let launch = LaunchTiming()
   /// nil while OpenCL starts; renders use the CPU until then
   private(set) var gpu: Bool?
+  /// what the Adjust panel shows, apart from the settings it is worked out
+  /// from (AdjustPanel.swift). made in start(): made while a view is drawn,
+  /// the view would watch those settings itself
+  @ObservationIgnored private(set) lazy var adjustLayout = Derived { [weak self] in
+    self?.adjustEntries() ?? [:]
+  }
 
   // no side effects in init: SwiftUI evaluates a @State initial value each
   // time it re-creates the view and keeps only the first, so work started
@@ -257,6 +263,7 @@ final class EditorModel {
   /// comes up. the app delegate calls it as the app launches
   func start() {
     guard engine == nil else { return }
+    _ = adjustLayout
     export.source = { [weak self] save in await self?.exportSource(save: save) }
     engine = Task {
       // the environment and locale are set here, on the main thread;

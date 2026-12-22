@@ -1,0 +1,59 @@
+import Foundation
+import Observation
+import Testing
+@testable import DarktableKit
+
+/// a value computed from observable state that its readers observe instead
+/// of the state: the Adjust panel's layout, which an exposure drag must not
+/// redraw (F73)
+@MainActor
+struct DerivedTests {
+  @MainActor @Observable
+  final class Source {
+    var a = 1
+    var b = 2
+  }
+
+  /// set from the change handler, which may run on any thread
+  final class Flag: @unchecked Sendable {
+    var on = false
+  }
+
+  /// waits for the main actor to run the refresh an edit scheduled
+  private func settle(until done: () -> Bool = { false }) async {
+    for _ in 0..<50 where !done() {
+      try? await Task.sleep(for: .milliseconds(2))
+    }
+  }
+
+  @Test func followsItsInputs() async {
+    let s = Source()
+    let d = Derived { s.a + s.b }
+    #expect(d.value == 3)
+    s.a = 5
+    await settle { d.value == 7 }
+    #expect(d.value == 7)
+    // still watching after a refresh
+    s.b = 10
+    await settle { d.value == 15 }
+    #expect(d.value == 15)
+  }
+
+  // the point of it: an edit that leaves the outcome as it was reaches no
+  // reader, as a slider's drag must not redraw the rows around it
+  @Test func anUnchangedOutcomeNotifiesNoOne() async {
+    let s = Source()
+    let d = Derived { s.a > 0 }
+    let flag = Flag()
+    withObservationTracking { _ = d.value } onChange: { flag.on = true }
+    var notified: Bool { flag.on }
+    for v in 2...20 { s.a = v }
+    await settle()
+    #expect(!notified)
+    #expect(d.value)
+    s.a = -1
+    await settle { notified }
+    #expect(notified)
+    #expect(!d.value)
+  }
+}
