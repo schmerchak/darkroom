@@ -50,11 +50,12 @@ extension ShapeStyle where Self == Color {
 }
 
 /// a setting's name, then its control at the trailing edge, as the list
-/// lays out a picker or LabeledContent, with the name readable: secondary
-/// text, or grayed out at 3:1 when disabled. the list's own style drew
-/// names at about 3:1, and a hierarchical foreground style instead drew
-/// them as dark as the values. not for toggles, which the list lays out
-/// the same way: theirs would move the checkbox to the trailing edge
+/// lays out a picker or LabeledContent, with the name in the label color
+/// the list gives it while the window is active, or grayed out at 3:1
+/// when disabled. the list's own style faded names to 3:1 while the
+/// window was inactive, and left them at full strength when disabled.
+/// not for toggles, which the list lays out the same way: theirs would
+/// move the checkbox to the trailing edge
 struct ReadableLabeledContentStyle: LabeledContentStyle {
   func makeBody(configuration: Configuration) -> some View {
     Row(configuration: configuration)
@@ -67,7 +68,7 @@ struct ReadableLabeledContentStyle: LabeledContentStyle {
     var body: some View {
       HStack(alignment: .firstTextBaseline) {
         configuration.label
-          .foregroundStyle(isEnabled ? .readableSecondary : .readableTertiary)
+          .foregroundStyle(isEnabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.readableTertiary))
         Spacer(minLength: 8)
         configuration.content
       }

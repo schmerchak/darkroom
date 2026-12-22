@@ -74,7 +74,9 @@ struct NegadoctorControls: View {
       channels("wb_high", ["Highlights red", "Highlights green", "Highlights blue"],
                help: "Gains on the highlights' color so whites are neutral, or toned.")
     } label: {
-      Text("Color correction").foregroundStyle(.readableSecondary)
+      // as the list draws it while the window is active: inactive, it
+      // faded the title to 3:1
+      Text("Color correction").foregroundStyle(.primary)
     }
   }
 
