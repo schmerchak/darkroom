@@ -51,6 +51,8 @@ struct dte_session
   // cannot disagree about the edit, only lag it until they next render.
   // only the render thread touches it
   dt_dev_viewport_t draft_port;
+  // the module the latest change was to: _cache_hint()
+  dt_iop_module_t *edited;
 
   // guards everything below; never held across a render
   GMutex lock;
@@ -1164,6 +1166,7 @@ static void _apply_pending(dte_session *s, GList *pending)
     const _pending_t *p = l->data;
     dt_iop_module_t *m = _module(s, p->op);
     if(!m) continue;
+    s->edited = m;
     if(p->text)
     {
       dt_introspection_field_t *f = _text_field(m, p->field);
@@ -1191,6 +1194,31 @@ static void _apply_pending(dte_session *s, GList *pending)
   s->draft_port.pipe->changed |= added;
   dt_pthread_mutex_unlock(&dev->history_mutex);
   g_list_free_full(pending, _pending_free);
+}
+
+// the module whose input a pass keeps in its pipe's cache. on the GPU a
+// pipe keeps only dev->history_last_module's, which an edit sets and
+// every pass clears (important_input in _dev_pixelpipe_process_rec,
+// pixelpipe_hb.c). a drag's drafts keep the edited module's. the full
+// pipe renders after the drag, without having seen it, so it keeps the
+// output of demosaicscale: the raw stages before it are most of a pass,
+// and most edits come after it. call with the history mutex held
+static dt_iop_module_t *_cache_hint(dte_session *s, const gboolean draft)
+{
+  dt_iop_module_t *scale = _module(s, "demosaicscale");
+  if(draft || !scale || (s->edited && s->edited->iop_order < scale->iop_order))
+    return s->edited;
+  // the next module the pipe runs: one switched on may still pass the
+  // image through, as flip does when there is nothing to turn, and those
+  // have no input to keep. the nodes are as the previous pass left them
+  gboolean after = FALSE;
+  for(GList *n = s->dev.full.pipe->nodes; n; n = g_list_next(n))
+  {
+    const dt_dev_pixelpipe_iop_t *piece = n->data;
+    if(after && piece->enabled) return piece->module;
+    after |= piece->module == scale && piece->enabled;
+  }
+  return s->edited;
 }
 
 dte_frame *dte_session_render(dte_session *s)
@@ -1264,6 +1292,9 @@ dte_frame *dte_session_render(dte_session *s)
   // starts no other pipe while it is loading the image
   dt_dev_viewport_t *port = draft < 1.0f && !dev->full.pipe->loading ? draft_port : &dev->full;
   dt_dev_pixelpipe_t *pipe = port->pipe;
+  dt_pthread_mutex_lock(&dev->history_mutex);
+  dev->history_last_module = _cache_hint(s, port == draft_port);
+  dt_pthread_mutex_unlock(&dev->history_mutex);
   dt_dev_process_image_job(dev, port, pipe, -1, DT_DEVICE_NONE);
 
   dt_pthread_mutex_lock(&pipe->backbuf_mutex);

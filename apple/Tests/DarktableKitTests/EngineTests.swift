@@ -377,6 +377,32 @@ struct AsyncEngineTests {
     #expect(abs(meanLevel(last) - meanLevel(settled)) < 0.03 * meanLevel(settled))
   }
 
+  /// the full-resolution frame after a drag starts where the image is
+  /// first at the view's scale, which the full pipe kept: not from the
+  /// raw, though the drag's module was not edited at its previous pass
+  @Test func theFrameAfterADragStartsFromTheCache() throws {
+    let session = try #require(Fixture.engine.open(path: Fixture.raw))
+    session.setViewport(width: 800, height: 600)
+    let clock = ContinuousClock()
+    var start = clock.now
+    _ = try #require(session.render())
+    let first = clock.now - start
+    // the second pass keeps the scaled image: the first had no nodes yet
+    // to tell which module comes after the scaling
+    session.set(op: "colorbalancergb", field: "chroma_global", value: 0.1)
+    _ = try #require(session.render())
+    session.setDraft(0.25)
+    for ev in stride(from: 0.2, through: 1.0, by: 0.2) {
+      session.set(op: "exposure", field: "exposure", value: ev)
+      _ = try #require(session.render())
+    }
+    session.setDraft(1)
+    start = clock.now
+    _ = try #require(session.render())
+    let settled = clock.now - start
+    #expect(settled < first / 2, "settled in \(settled), first pass \(first)")
+  }
+
   @Test func openAsyncOfMissingFileIsNil() async {
     #expect(await Fixture.engine.openAsync(path: "/nonexistent.cr2") == nil)
   }
