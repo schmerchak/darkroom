@@ -31,7 +31,8 @@ public enum AnchorHue {
 
   /// the whole degrees processing applies
   public static func applied(stored: Double) -> Int {
-    Int(degrees(stored: stored).rounded(.toNearestOrAwayFromZero)) % 360
+    // NaN or an infinity has no hue: 0, red
+    (degrees(stored: stored).rounded(.toNearestOrAwayFromZero).integer() ?? 0) % 360
   }
 
   public static func format(stored: Double) -> String { "\(applied(stored: stored))°" }

@@ -159,7 +159,7 @@ public enum ParamRules {
                              others: [String: [OtherModule]] = [:],
                              showHidden: Bool = false) -> [MenuChoice] {
     let context = Context(values: values, image: image, pipe: pipe, module: module.id, others: others)
-    let current = Int(values[field.name] ?? field.value)
+    let current = (values[field.name] ?? field.value).integer()
     let offers = rules[module.op]?.offers
     return field.options.compactMap { option in
       if option.value == current { return MenuChoice(option: option, offer: .offered) }
@@ -188,7 +188,7 @@ public enum ParamRules {
     guard colorCalibrationAdapts(image: image, others: others) else { return .offered }
     // the camera's illuminant forces CAT16 (channelmixerrgb.c gui_update):
     // adaptation none does not stop it there
-    let camera = (others["channelmixerrgb"] ?? []).contains { $0.enabled && Int($0.values["illuminant"] ?? 0) == 10 }
+    let camera = (others["channelmixerrgb"] ?? []).contains { $0.enabled && ($0.values["illuminant"] ?? 0).integer() == 10 }
     return .unavailable(because: camera
       ? "Color calibration sets the white balance. Turn it off, or choose another illuminant in it, to use a camera preset."
       : "Color calibration sets the white balance. Turn it off, or set its adaptation to none, to use a camera preset.")
@@ -235,9 +235,9 @@ public enum ParamRules {
   public static func colorCalibrationAdapts(image: ImageTraits, others: [String: [OtherModule]]) -> Bool {
     guard !image.contains(.monochrome) else { return false }
     return (others["channelmixerrgb"] ?? []).contains { m in
-      let illuminant = Int(m.values["illuminant"] ?? 0)
+      let illuminant = (m.values["illuminant"] ?? 0).integer()
       let forced = illuminant == 10 || illuminant == 11
-      let applies = m.enabled && !(illuminant == 0 || (Int(m.values["adaptation"] ?? 0) == 4 && !forced))
+      let applies = m.enabled && !(illuminant == 0 || ((m.values["adaptation"] ?? 0).integer() == 4 && !forced))
       return applies && illuminant != 11
     }
   }
@@ -248,9 +248,9 @@ public enum ParamRules {
   public static func colorCalibrationIsActive(image: ImageTraits, others: [String: [OtherModule]]) -> Bool {
     guard !image.contains(.monochrome) else { return false }
     return (others["channelmixerrgb"] ?? []).contains { m in
-      let illuminant = Int(m.values["illuminant"] ?? 0)
+      let illuminant = (m.values["illuminant"] ?? 0).integer()
       let forced = illuminant == 10 || illuminant == 11
-      return m.enabled && !(illuminant == 0 || (Int(m.values["adaptation"] ?? 0) == 4 && !forced))
+      return m.enabled && !(illuminant == 0 || ((m.values["adaptation"] ?? 0).integer() == 4 && !forced))
     }
   }
 
@@ -322,7 +322,7 @@ public enum ParamRules {
     var film: SpektrafilmPack? = nil
     subscript(_ name: String) -> Double { values[name] ?? 0 }
     func on(_ name: String) -> Bool { self[name] != 0 }
-    func `is`(_ name: String, _ value: Int) -> Bool { Int(self[name]) == value }
+    func `is`(_ name: String, _ value: Int) -> Bool { self[name].integer() == value }
   }
 
   struct Rule: Sendable {
@@ -410,11 +410,11 @@ public enum ParamRules {
     // into one per sensor type
     "demosaic": Rule(
       visible: { field, c in
-        let method = Int(c["demosaicing_method"])
+        let method = c["demosaicing_method"].integer()
         let bayer = c.image.contains(.bayer), bayer4 = c.image.contains(.bayer4)
         let mono = c.image.contains(.monochrome) && c.image.contains(.sraw)
         let passing = [3, 4, 1027, 1029].contains(method)
-        let dual = method & 2048 != 0 && !bayer4 && !mono
+        let dual = (method ?? 0) & 2048 != 0 && !bayer4 && !mono
         let needsBayer = when(bayer, "Needs a Bayer sensor.")
         let notFourColor = when(!bayer4, "Doesn't apply to four-color sensors.")
         let notPassing = when(!passing, "Doesn't apply to the passthrough and photosite methods.")
@@ -464,7 +464,7 @@ public enum ParamRules {
       switch field {
       case "preset", "red", "green", "blue", "various": return false
       case "late_correction":
-        return when(Int(c["preset"]) != WhiteBalance.Stored.daylight, "Doesn't apply to the camera reference.")
+        return when(c["preset"].integer() != WhiteBalance.Stored.daylight, "Doesn't apply to the camera reference.")
       default: return true
       }
     }),
@@ -483,7 +483,7 @@ public enum ParamRules {
     // and the checker state have no widget
     "channelmixerrgb": Rule(visible: { field, c in
       let adapting = when(!c.is("adaptation", 4), "Doesn't apply while adaptation is none.")
-      let illuminant = Int(c["illuminant"])
+      let illuminant = c["illuminant"].integer()
       switch field {
       case "illuminant": return adapting
       // gui_update grays it out for the camera's own illuminants, which
@@ -560,7 +560,7 @@ public enum ParamRules {
     // toneequal.c show_guiding_controls(). smoothing is set through a
     // log-scaled "curve smoothing" slider of its own, not as stored
     "toneequal": Rule(visible: { field, c in
-      let details = Int(c["details"])
+      let details = c["details"].integer()
       switch field {
       case "blending", "feathering", "iterations", "quantization":
         return when(details != 0, "Applies when preserve details uses a filter.")
@@ -575,7 +575,7 @@ public enum ParamRules {
     // mode, and the upgrade toggles only until they are on
     "denoiseprofile": Rule(
       visible: { field, c in
-        let mode = Int(c["mode"])
+        let mode = c["mode"].integer()
         let auto = mode == 3 || mode == 4
         let wavelets = mode == 1 || mode == 4
         let upgraded = when(c.on("use_new_vst"), "Applies with the upgraded profiled transform.")
@@ -606,7 +606,7 @@ public enum ParamRules {
     // lens.cc gui_changed: a stack page per method; focal length, aperture
     // and distance are lensfun lookup menus, and crop has no widget
     "lens": Rule(visible: { field, c in
-      let method = Int(c["method"])
+      let method = c["method"].integer()
       let lensfun = when(method == 1, "Applies with the Lensfun database.")
       let metadata = when(method == 0, "Applies with embedded metadata.")
       let color = when(!c.image.contains(.monochrome), "Doesn't apply to monochrome images.")

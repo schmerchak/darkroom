@@ -169,7 +169,7 @@ public struct CurveLayout: Sendable {
   /// the curves that apply in a mode: all with independent channels, the
   /// first alone when linked, as darktable shows its tabs only then
   public func shownChannels(mode value: Double) -> [Int] {
-    Int(value) == independent ? Array(channels.indices) : [0]
+    value.integer() == independent ? Array(channels.indices) : [0]
   }
 
   public func x(_ channel: Int, _ node: Int) -> String { "\(nodes)[\(channel)][\(node)].x" }
@@ -180,9 +180,9 @@ public struct CurveLayout: Sendable {
   /// a channel's curve from the params' values. the count is clamped as
   /// the modules clamp it when committed (_tonecurve_nodes, _rgbcurve_nodes)
   public func curve(_ channel: Int, _ value: (String) -> Double?) -> Curve {
-    let n = min(max(Int(value(count(channel)) ?? 2), 1), Curve.maxNodes)
+    let n = min(max(value(count(channel))?.integer() ?? 2, 1), Curve.maxNodes)
     let nodes = (0..<n).map { CurvePoint(x: value(x(channel, $0)) ?? 0, y: value(y(channel, $0)) ?? 0) }
-    let type = CurveInterpolation(rawValue: Int(value(type(channel)) ?? 2)) ?? .monotonic
+    let type = value(type(channel))?.integer().flatMap(CurveInterpolation.init(rawValue:)) ?? .monotonic
     return Curve(nodes: nodes, interpolation: type)
   }
 
@@ -196,7 +196,7 @@ public struct CurveLayout: Sendable {
       if let old = value(name), Float(old) == Float(v) { return }
       out[name] = v
     }
-    let before = min(max(Int(value(count(channel)) ?? 2), 1), Curve.maxNodes)
+    let before = min(max(value(count(channel))?.integer() ?? 2, 1), Curve.maxNodes)
     for (k, n) in curve.nodes.enumerated() {
       put(x(channel, k), n.x)
       put(y(channel, k), n.y)

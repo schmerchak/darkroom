@@ -83,6 +83,14 @@ public struct WhiteBalance: Sendable, Equatable {
     public static let daylight = 3
   }
 
+  /// the preset a stored value names: as shot before the module is read,
+  /// and unknown for NaN or an infinity, which the multipliers then name,
+  /// as for a legacy edit
+  public static func preset(_ stored: Double?) -> Int {
+    guard let stored else { return Stored.asShot }
+    return stored.integer() ?? Stored.unknown
+  }
+
   /// what the white balance is set to, as its menu offers it
   public enum Mode: Hashable, Sendable {
     case asShot

@@ -26,7 +26,7 @@ struct WhiteBalanceControls: View {
 
   private func field(_ name: String) -> FieldState? { module.field(named: name) }
 
-  private var preset: Int { Int(field("preset")?.value ?? 0) }
+  private var preset: Int { WhiteBalance.preset(field("preset")?.value) }
   private var stored: [Double] { WhiteBalance.channels.map { field($0)?.value ?? 1 } }
 
   var body: some View {

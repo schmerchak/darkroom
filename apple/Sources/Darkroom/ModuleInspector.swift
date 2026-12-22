@@ -1400,7 +1400,8 @@ struct FieldControl: View {
       }
     case (_, .choice):
       Picker(title, selection: Binding(
-        get: { Int(field.value) }, set: { set(Double($0)) })) {
+        // NaN or an infinity selects no choice, as ParamRules.choices lists none as current
+        get: { field.value.integer() ?? .min }, set: { set(Double($0)) })) {
         let hidden = choices.filter { if case .hidden = $0.offer { true } else { false } }
         ForEach(choices.filter { if case .hidden = $0.offer { false } else { true } }, id: \.option.value) {
           menuItem($0)
@@ -1699,7 +1700,7 @@ struct ProfilePicker: View {
 
   var body: some View {
     let profiles = model.profiles(for: slot)
-    let type = module.fields.first { $0.info.name == slot.typeField }.map { Int($0.value) }
+    let type = module.fields.first { $0.info.name == slot.typeField }.flatMap { $0.value.integer() }
     let file = module.texts[slot.fileField] ?? ""
     let selected = type.flatMap { ColorProfile.selected(in: profiles, type: $0, filename: file) }
     Picker(slot.label, selection: Binding(

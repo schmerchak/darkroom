@@ -1059,7 +1059,7 @@ final class Automation {
     guard let slot = slots[r.string("slot") ?? ""] else { return .failure("profile input, work or export") }
     guard let m = module(slot.op) else { return noModule(r) }
     let profiles = model.profiles(for: slot)
-    let type = m.fields.first { $0.info.name == slot.typeField }.map { Int($0.value) }
+    let type = m.fields.first { $0.info.name == slot.typeField }.flatMap { $0.value.integer() }
     let selected = type.flatMap { ColorProfile.selected(in: profiles, type: $0, filename: m.texts[slot.fileField] ?? "") }
     let offered = ColorProfile.offered(profiles, selected: selected)
     if let name = r.string("name"), !name.isEmpty {
@@ -1082,7 +1082,7 @@ final class Automation {
     let format = WhiteBalance.signedTintFormat()
     func read() -> (Double, Double) {
       let stored = WhiteBalance.channels.map { m.field(named: $0)?.value ?? 1 }
-      return model.temperatureAndTint(of: wb.applied(preset: Int(m.field(named: "preset")?.value ?? 0), stored: stored),
+      return model.temperatureAndTint(of: wb.applied(preset: WhiteBalance.preset(m.field(named: "preset")?.value), stored: stored),
                                       in: wb)
     }
     let (temperature, _) = read()
@@ -1147,7 +1147,7 @@ final class Automation {
         }
         let stored = WhiteBalance.channels.map { m.field(named: $0)?.value ?? 1 }
         let (temperature, tint) = model.temperatureAndTint(
-          of: wb.applied(preset: Int(m.field(named: "preset")?.value ?? 0), stored: stored), in: wb)
+          of: wb.applied(preset: WhiteBalance.preset(m.field(named: "preset")?.value), stored: stored), in: wb)
         let done = control == .temperature
           ? model.setWhiteBalance(m, wb, temperature: value, tint: tint, action: control.undoName)
           : model.setTint(m, wb, temperature: temperature, signed: value)
@@ -1163,7 +1163,7 @@ final class Automation {
        let m = model.adjustModule(control, in: modules) {
       let stored = WhiteBalance.channels.map { m.field(named: $0)?.value ?? 1 }
       let (t, tint) = model.temperatureAndTint(
-        of: wb.applied(preset: Int(m.field(named: "preset")?.value ?? 0), stored: stored), in: wb)
+        of: wb.applied(preset: WhiteBalance.preset(m.field(named: "preset")?.value), stored: stored), in: wb)
       answer["temperature"] = .number(t)
       answer["tint"] = .number(WhiteBalance.signedTint(tint))
       answer["enabled"] = .bool(m.enabled)

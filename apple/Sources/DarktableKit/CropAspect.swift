@@ -55,13 +55,23 @@ public enum CropAspect {
   /// none is kept here, so it is freehand, as darktable's is at first
   /// (gui_reset, crop.c:1193-1195)
   public static func preset(d: Double, n: Double) -> Preset? {
-    let d = Int(d), n = Int(n)
+    guard let (d, n) = stored(d: d, n: n) else { return freehand }
     if (d == -1 && n == -1) || n == 0 && abs(d) != 1 { return freehand }
     return presets.first { $0.d == abs(d) && $0.n == n }
   }
 
   /// "3:2" for a ratio not in the list
-  public static func customName(d: Double, n: Double) -> String { "\(abs(Int(d))):\(Int(n))" }
+  public static func customName(d: Double, n: Double) -> String {
+    guard let (d, n) = stored(d: d, n: n) else { return "?" }
+    return "\(abs(d)):\(n)"
+  }
+
+  /// the params' ints (crop.c:66-67). nil for NaN, an infinity or a value
+  /// past an int, which no ratio is: freehand, as the default -1 and -1
+  private static func stored(d: Double, n: Double) -> (Int, Int)? {
+    guard let d = d.integer(as: Int32.self), let n = n.integer(as: Int32.self) else { return nil }
+    return (Int(d), Int(n))
+  }
 
   /// a box fixed to a ratio, which can be turned round: not freehand, not
   /// square
@@ -73,7 +83,7 @@ public enum CropAspect {
   /// the box's width over its height in the image, in pixels, or nil for
   /// freehand. `input` is the size of the image crop is given
   public static func ratio(d: Double, n: Double, input: (width: Double, height: Double)) -> Double? {
-    let d = Int(d), n = Int(n)
+    guard let (d, n) = stored(d: d, n: n) else { return nil }
     guard input.width > 0, input.height > 0 else { return nil }
     let long: Double
     if n == 0 {

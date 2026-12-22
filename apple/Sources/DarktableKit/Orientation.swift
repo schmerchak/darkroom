@@ -38,7 +38,9 @@ public struct Orientation: Hashable, Sendable, CustomStringConvertible {
   /// turns nothing
   public static func effective(stored: Double, enabled: Bool, image: Orientation) -> Orientation {
     guard enabled else { return .none }
-    let value = Int32(stored)
+    // NaN, an infinity or a value past an int reads as the default,
+    // autodetect (flip.c:520)
+    let value = stored.integer(as: Int32.self) ?? autodetect
     return value == autodetect ? image : Orientation(rawValue: value)
   }
 

@@ -23,7 +23,7 @@ struct CurveControls: View {
     let shown = channels.contains(channel) ? channel : channels[0]
     if let mode {
       Picker(DisplayText.sentence(mode.info.label), selection: Binding(
-        get: { Int(mode.value) },
+        get: { mode.value.integer() ?? .min },
         set: { model.setCurveMode(module, layout, Double($0)) })) {
         ForEach(mode.info.options.filter { !$0.legacy }, id: \.value) {
           Text(DisplayText.sentence($0.label)).tag($0.value)

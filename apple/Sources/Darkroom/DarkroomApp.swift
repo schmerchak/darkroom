@@ -487,7 +487,7 @@ final class EditorModel {
     lastTemperature = nil
     if let wb, let temperature = modules.first(where: { $0.info.id == "temperature#0" }) {
       let stored = WhiteBalance.channels.map { temperature.field(named: $0)?.value ?? 1 }
-      customWhiteBalance = wb.applied(preset: Int(temperature.field(named: "preset")?.value ?? 0), stored: stored)
+      customWhiteBalance = wb.applied(preset: WhiteBalance.preset(temperature.field(named: "preset")?.value), stored: stored)
     }
     imagePath = url.path
     let spektrafilm = modules.first { $0.info.id == "spektrafilm#0" }
@@ -755,7 +755,7 @@ final class EditorModel {
   /// curve while they are straight, as darktable does
   func setCurveMode(_ module: ModuleState, _ layout: CurveLayout, _ mode: Double) {
     var values = [layout.mode: mode]
-    if Int(mode) == layout.independent {
+    if mode.integer() == layout.independent {
       values.merge(layout.independentStart { module.field(named: $0)?.value }) { $1 }
     }
     set(module, values, action: "Curve Mode")
@@ -891,7 +891,7 @@ final class EditorModel {
   /// the pack and table the edit names; zeros before the module is used
   private var filmHashes: (pack: UInt32, table: UInt32, upsampling: UInt32) {
     let fields = modules.first { $0.info.id == "spektrafilm#0" }?.fields ?? []
-    func hash(_ name: String) -> UInt32 { UInt32(fields.first { $0.info.name == name }?.value ?? 0) }
+    func hash(_ name: String) -> UInt32 { (fields.first { $0.info.name == name }?.value ?? 0).integer(as: UInt32.self) ?? 0 }
     return (hash("pack_hash"), hash("lut_hash"), hash("upsampling_hash"))
   }
 

@@ -18,10 +18,10 @@ struct NegadoctorControls: View {
   private func field(_ name: String) -> FieldState? { module.field(named: name) }
 
   var body: some View {
-    let stock = Negadoctor.Stock(rawValue: Int(field("film_stock")?.value ?? 1)) ?? .color
+    let stock = (field("film_stock")?.value ?? 1).integer().flatMap(Negadoctor.Stock.init(rawValue:)) ?? .color
     if let film = field("film_stock") {
       Picker("Film", selection: Binding(
-        get: { Int(film.value) },
+        get: { film.value.integer() ?? .min },
         set: { model.set(module, film, value: Double($0)) })) {
         Text("Black and white").tag(Negadoctor.Stock.blackAndWhite.rawValue)
         Text("Color").tag(Negadoctor.Stock.color.rawValue)

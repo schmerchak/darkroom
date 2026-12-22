@@ -204,7 +204,7 @@ public enum Negadoctor {
   /// the film base each channel is read against, as commit_params() uses
   /// it (negadoctor.c:250-254)
   static func filmBase(_ values: [String: Double]) -> [Double] {
-    let stock = Stock(rawValue: Int(values["film_stock"] ?? 1)) ?? .color
+    let stock = (values["film_stock"] ?? 1).integer().flatMap(Stock.init(rawValue:)) ?? .color
     let dmin = (0..<3).map { values["Dmin[\($0)]"] ?? 1 }
     return stock == .blackAndWhite ? Array(repeating: dmin[0], count: 3) : dmin
   }
@@ -249,7 +249,7 @@ public enum Negadoctor {
   /// offsets' range needs; the paper black and print exposure then fit
   /// the print to the moved bias
   public static func autoPrint(in image: PixelBuffer, base: [Double], _ values: [String: Double]) -> [String: Double] {
-    let stock = Stock(rawValue: Int(values["film_stock"] ?? 1)) ?? .color
+    let stock = (values["film_stock"] ?? 1).integer().flatMap(Stock.init(rawValue:)) ?? .color
     let dmin = filmBase(values)
     guard let range = range(in: image, base: base) else { return [:] }
     let wbHigh = (0..<3).map { values["wb_high[\($0)]"] ?? 1 }
