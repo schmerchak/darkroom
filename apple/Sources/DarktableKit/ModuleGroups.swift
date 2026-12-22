@@ -128,15 +128,32 @@ public enum ModuleGroups {
 /// it; not an edit, so no undo
 public enum Favorites {
   public static let key = "favoriteModules"
-  /// a new user's: exposure, white balance, color calibration, the default
-  /// workflow's tone mapper (scene-referred sigmoid, darktableconfig.xml.in
-  /// plugins/darkroom/workflow), color balance rgb and local contrast
-  public static let starter = ["exposure", "temperature", "channelmixerrgb", "sigmoid", "colorbalancergb", "bilat"]
+  /// a new user's: color calibration, the default workflow's tone mapper
+  /// (scene-referred sigmoid, darktableconfig.xml.in
+  /// plugins/darkroom/workflow) and local contrast. exposure, white
+  /// balance and color balance rgb are in the Adjust panel
+  /// (design-adjust.md, decision 3)
+  public static let starter = ["channelmixerrgb", "sigmoid", "bilat"]
+  /// the starter set before Adjust, which someone who used the app then
+  /// keeps
+  public static let earlierStarter = ["exposure", "temperature", "channelmixerrgb", "sigmoid", "colorbalancergb",
+                                      "bilat"]
 
-  /// the starter set only while the key has never been written: a user
-  /// who removed every favorite keeps none
-  public static func load(from defaults: UserDefaults = .standard) -> [String] {
-    defaults.object(forKey: key) == nil ? starter : defaults.stringArray(forKey: key) ?? []
+  /// the user's favorites. while the key has never been written, the
+  /// starter set, or the earlier one for someone who used the app before
+  /// it changed (`usedBefore`), written down so that it stays theirs. a
+  /// user who removed every favorite keeps none
+  public static func load(from defaults: UserDefaults = .standard, usedBefore: Bool) -> [String] {
+    if defaults.object(forKey: key) != nil { return defaults.stringArray(forKey: key) ?? [] }
+    let first = usedBefore ? earlierStarter : starter
+    save(first, to: defaults)
+    return first
+  }
+
+  /// whether the app ran before, from its defaults as they were when it
+  /// started: any key at all, a window's frame included
+  public static func usedBefore(_ domain: [String: Any]?) -> Bool {
+    !(domain ?? [:]).isEmpty
   }
 
   public static func save(_ ops: [String], to defaults: UserDefaults = .standard) {

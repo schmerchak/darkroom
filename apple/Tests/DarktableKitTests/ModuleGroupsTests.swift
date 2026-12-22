@@ -132,16 +132,43 @@ struct FavoritesTests {
   @Test func starterSetOnlyOnFirstRun() throws {
     let (defaults, suite) = try Self.defaults()
     defer { defaults.removePersistentDomain(forName: suite) }
-    #expect(Favorites.load(from: defaults) == Favorites.starter)
+    #expect(Favorites.load(from: defaults, usedBefore: false) == Favorites.starter)
+    // kept from the first run on, so a later starter set changes nobody's
+    #expect(defaults.stringArray(forKey: Favorites.key) == Favorites.starter)
+    #expect(Favorites.load(from: defaults, usedBefore: true) == Favorites.starter)
     Favorites.save([], to: defaults)
-    #expect(Favorites.load(from: defaults) == [])
+    #expect(Favorites.load(from: defaults, usedBefore: false) == [])
     Favorites.save(["bilat", "exposure"], to: defaults)
-    #expect(Favorites.load(from: defaults) == ["bilat", "exposure"])
+    #expect(Favorites.load(from: defaults, usedBefore: false) == ["bilat", "exposure"])
   }
 
-  // the scene-referred default workflow (sigmoid) and the everyday ones
+  // the scene-referred default workflow (sigmoid) and local contrast.
+  // exposure, white balance and color balance rgb left it when the Adjust
+  // panel took them over (design-adjust.md, decision 3)
   @Test func starterSet() {
-    #expect(Favorites.starter == ["exposure", "temperature", "channelmixerrgb", "sigmoid", "colorbalancergb", "bilat"])
+    #expect(Favorites.starter == ["channelmixerrgb", "sigmoid", "bilat"])
+    #expect(Favorites.earlierStarter
+            == ["exposure", "temperature", "channelmixerrgb", "sigmoid", "colorbalancergb", "bilat"])
+  }
+
+  // someone who used the app before the change, and never changed their
+  // favorites, keeps the set they had: the change is for new users only
+  @Test func anEarlierUserKeepsTheEarlierStarterSet() throws {
+    let (defaults, suite) = try Self.defaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+    #expect(Favorites.load(from: defaults, usedBefore: true) == Favorites.earlierStarter)
+    #expect(Favorites.load(from: defaults, usedBefore: false) == Favorites.earlierStarter)
+    Favorites.save(["bilat"], to: defaults)
+    #expect(Favorites.load(from: defaults, usedBefore: true) == ["bilat"])
+  }
+
+  // whether the app ran before: anything in its defaults
+  @Test func usedBeforeIsAnythingInTheDefaults() throws {
+    let (defaults, suite) = try Self.defaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+    #expect(!Favorites.usedBefore(defaults.persistentDomain(forName: suite)))
+    defaults.set(true, forKey: "showInspector")
+    #expect(Favorites.usedBefore(defaults.persistentDomain(forName: suite)))
   }
 
   @Test func addAndRemove() {

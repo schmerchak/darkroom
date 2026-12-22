@@ -209,7 +209,11 @@ final class InspectorState {
   private(set) var hiddenOps = HiddenModules.load()
 
   /// the favorite ops, in the user's order (Favorites)
-  private(set) var favorites = Favorites.load()
+  private(set) var favorites = Favorites.load(usedBefore: InspectorState.usedBefore)
+  /// whether the app ran before this launch, read as the app delegate
+  /// makes the model, before this run has written any default
+  private static let usedBefore = Favorites.usedBefore(
+    UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? ""))
   /// modules switched off in the Active view, still listed in place
   private(set) var lingering = ModuleGroups.Lingering()
   /// the Image Pipeline group's open state as the user left it, and their
