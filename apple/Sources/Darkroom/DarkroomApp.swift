@@ -27,6 +27,7 @@ struct DarkroomApp: App {
       InspectorCommands()
       HiddenSettingsCommands()
       ZoomCommands(model: model)
+      ImageCommands(model: model)
     }
   }
 }
@@ -307,6 +308,8 @@ final class EditorModel {
     spektrafilm?.startingValues = SpektrafilmPack.defaultFilm(hash: Engine.spektrafilmStockHash)
     pipe = PipeOrder(infos)
     image = session.image
+    cameraOrientation = session.imageOrientation
+    view?.orientation = shownOrientation
     let undo = EditUndo(session: session, capture: { [weak self] in self?.snapshot() ?? EditorSnapshot() },
                         apply: { [weak self] in self?.show($0) })
     undo.undoManager = undoManager
@@ -466,9 +469,17 @@ final class EditorModel {
   /// a negadoctor measure waiting for an area to be drawn on the canvas
   private(set) var picking: NegativePick?
   @ObservationIgnored private var pickingModule: ModuleState?
-  /// the last area each measure was drawn on, in fractions of the image;
-  /// none measures the whole image. kept while the image is open
-  @ObservationIgnored private var pickedAreas: [NegativePick: CGRect] = [:]
+  /// the last area each measure was drawn on, in fractions of the image
+  /// as it was turned then; none measures the whole image. kept while the
+  /// image is open
+  @ObservationIgnored private var pickedAreas: [NegativePick: (area: CGRect, orientation: Orientation)] = [:]
+
+  /// a picked area where it lies on the image as it is turned now, so that
+  /// it stays on the same part of the picture through a rotation or flip
+  private func pickedArea(_ pick: NegativePick) -> CGRect? {
+    guard let picked = pickedAreas[pick] else { return nil }
+    return shownOrientation.relative(to: picked.orientation).map(picked.area)
+  }
   /// negadoctor is open in the inspector: its areas show on the canvas
   @ObservationIgnored var showsPickedAreas = false {
     didSet { if showsPickedAreas != oldValue { showPickedAreas() } }
@@ -502,13 +513,13 @@ final class EditorModel {
   /// an area was drawn on the canvas
   private func picked(_ area: CGRect) {
     guard let pick = picking, let module = pickingModule else { return }
-    pickedAreas[pick] = area
+    pickedAreas[pick] = (area, shownOrientation)
     cancelPick()
     measureNegative(module, pick)
   }
 
   private func showPickedAreas() {
-    view?.pickedAreas = showsPickedAreas || picking != nil ? Array(pickedAreas.values) : []
+    view?.pickedAreas = showsPickedAreas || picking != nil ? pickedAreas.keys.compactMap(pickedArea) : []
   }
 
   /// measure negadoctor's film base on the image as it enters the module,
@@ -522,7 +533,7 @@ final class EditorModel {
     measuringNegative = true
     let op = module.info.op
     let values = Dictionary(uniqueKeysWithValues: module.editable.map { ($0.info.name, $0.value) })
-    let baseArea = pickedAreas[.filmBase], printArea = pick == .autoAdjust ? pickedAreas[.autoAdjust] : nil
+    let baseArea = pickedArea(.filmBase), printArea = pick == .autoAdjust ? pickedArea(.autoAdjust) : nil
     Task {
       let measured = await Task.detached(priority: .userInitiated) {
         () -> (values: [String: Double], base: Negadoctor.FilmBase.Source)? in
@@ -670,6 +681,60 @@ final class EditorModel {
     }
   }
 
+  /// the orientation the camera recorded, which the orientation module
+  /// applies by default
+  private var cameraOrientation = Orientation.none
+
+  private var orientationModule: ModuleState? {
+    modules.first { $0.info.op == "flip" && $0.info.instance == 0 }
+  }
+
+  /// Image > Rotate Left and the rest can turn the open image
+  var canTurn: Bool { imageOpen && orientationModule != nil }
+
+  /// how the edit turns the image
+  var shownOrientation: Orientation {
+    guard let flip = orientationModule, let field = flip.field(named: "orientation") else { return .none }
+    return Orientation.effective(stored: field.value, enabled: flip.enabled, image: cameraOrientation)
+  }
+
+  /// rotate or flip the image as shown: Image > Rotate Left and the rest,
+  /// and the orientation module's buttons. one step of undo named for the
+  /// turn. as in darktable, a crop turns with the image (crop.c:1301-1316)
+  /// and the module switches on; unlike darktable, a module switched off
+  /// turns from upright, which is what is shown, not from the camera's
+  /// orientation
+  func turn(_ turn: Orientation.Turn) {
+    guard let session, let flip = orientationModule, let field = flip.field(named: "orientation") else { return }
+    if picking != nil { cancelPick() }
+    let next = Double(shownOrientation.applying(turn).rawValue)
+    let changed = step(turn.title) {
+      guard session.set(op: flip.info.op, field: field.info.name, value: next) else { return false }
+      field.value = next
+      switchOn(flip)
+      turnCrop(turn)
+      return true
+    }
+    if changed { edited() }
+  }
+
+  /// crop's rectangle, turned with the image, in the caller's batch. its
+  /// switch stays as it was, as crop.c's handler adds its history item
+  /// with the module's own enabled state
+  private func turnCrop(_ turn: Orientation.Turn) {
+    guard let session, let crop = modules.first(where: { $0.info.op == "crop" && $0.info.instance == 0 }) else { return }
+    let fields = ["cx", "cy", "cw", "ch"].compactMap { crop.field(named: $0) }
+    guard fields.count == 4 else { return }
+    let v = fields.map(\.value)
+    guard v != [0, 0, 1, 1] else { return }
+    let e = Orientation.cropEdges((v[0], v[1], v[2], v[3]), after: turn)
+    for (field, value) in zip(fields, [e.left, e.top, e.right, e.bottom]) {
+      if session.set(op: crop.info.op, field: field.info.name, value: value) { field.value = value }
+    }
+    // the engine switches a module on when a setting changes
+    if !crop.enabled { _ = session.setEnabled(op: crop.info.op, false) }
+  }
+
   /// one edit, one step of undo named `name`, if `body` changed something.
   /// its changes are queued as one batch
   private func step(_ name: String, _ body: () -> Bool) -> Bool {
@@ -708,6 +773,12 @@ final class EditorModel {
 
   private func edited() {
     guard let session else { return }
+    // the canvas turns what it shows at once, ahead of the render
+    let shown = shownOrientation
+    if let view, view.orientation != shown {
+      view.orientation = shown
+      showPickedAreas()
+    }
     edits.append((session.generation, .now))
     loop?.kick()
   }

@@ -49,7 +49,7 @@ final class FrameUploader: @unchecked Sendable {
     tex.replace(region: MTLRegionMake2D(0, 0, frame.width, frame.height), mipmapLevel: 0,
                 withBytes: base, bytesPerRow: frame.width * 16)
     return UploadedFrame(texture: tex, generation: frame.generation, region: frame.region,
-                         geometry: frame.geometry)
+                         geometry: frame.geometry, orientation: frame.orientation)
   }
 }
 
@@ -59,6 +59,7 @@ struct UploadedFrame: @unchecked Sendable {
   let generation: UInt64
   let region: FrameRegion
   let geometry: UInt64
+  let orientation: Orientation
 }
 
 /// where the sensor clipped, over the whole image, for frames of one
@@ -90,7 +91,7 @@ final class MetalImageView: NSView {
   private lazy var pipeline: MTLRenderPipelineState = {
     let lib = try! device.makeLibrary(source: CanvasShader.source, options: nil)
     let d = MTLRenderPipelineDescriptor()
-    d.vertexFunction = lib.makeFunction(name: "vmain")
+    d.vertexFunction = lib.makeFunction(name: "vframe")
     d.fragmentFunction = lib.makeFunction(name: "fmain")
     d.colorAttachments[0].pixelFormat = .rgba16Float
     return try! device.makeRenderPipelineState(descriptor: d)
@@ -98,7 +99,7 @@ final class MetalImageView: NSView {
   private lazy var rawPipeline: MTLRenderPipelineState = {
     let lib = try! device.makeLibrary(source: CanvasShader.source, options: nil)
     let d = MTLRenderPipelineDescriptor()
-    d.vertexFunction = lib.makeFunction(name: "vmain")
+    d.vertexFunction = lib.makeFunction(name: "vframe")
     d.fragmentFunction = lib.makeFunction(name: "fraw")
     d.colorAttachments[0].pixelFormat = .rgba16Float
     return try! device.makeRenderPipelineState(descriptor: d)
@@ -137,6 +138,21 @@ final class MetalImageView: NSView {
   }
   /// the geometry of the frame on top, which the raw mask must match
   var shownGeometry: UInt64? { (detail ?? whole)?.geometry }
+
+  /// how the edit turns the image. a change turns the view at once, as
+  /// Preview does: the frames on screen are drawn turned until frames
+  /// rendered turned replace them, and a zoomed view keeps its scale on
+  /// the same part of the picture
+  var orientation = Orientation.none {
+    didSet {
+      guard orientation != oldValue else { return }
+      if var z = zoom {
+        z.turn(by: orientation.relative(to: oldValue))
+        update(z)
+      }
+      setNeedsRedraw()
+    }
+  }
 
   /// a drag draws an area for a module to measure, instead of panning,
   /// and a double-click does not punch in. pinch and two-finger scroll
@@ -258,16 +274,18 @@ final class MetalImageView: NSView {
     }
     textureGeneration = frame.generation
     // the image's size is known from its first frame, and changes with a
-    // crop
+    // crop. a frame rendered before a turn has the size from before it
     let size = frame.region.imageSize
     if size.width > 0, size.height > 0 {
       if var z = zoom {
-        if z.image != size {
+        if z.image != size, frame.orientation == orientation {
           z.resize(image: size)
           update(z)
         }
       } else {
-        update(CanvasZoom(canvas: canvas, image: size))
+        var z = CanvasZoom(canvas: canvas, image: size)
+        z.turn(by: orientation.relative(to: frame.orientation))
+        update(z)
       }
     }
     // during a gesture the display link draws: a draw of its own here too
@@ -437,9 +455,17 @@ final class MetalImageView: NSView {
     draw()
   }
 
-  /// where a frame lies on the canvas, in clip space
-  private func clipRect(_ frame: UploadedFrame, _ z: CanvasZoom) -> SIMD4<Float> {
-    clipRect(frame.region.imageRect, z)
+  /// where a frame lies on the canvas, in clip space, and how it is
+  /// turned there: by the turn since it was rendered
+  private func placement(_ frame: UploadedFrame, _ z: CanvasZoom) -> (rect: SIMD4<Float>, turn: UInt32) {
+    let turn = orientation.relative(to: frame.orientation)
+    guard turn != .none else { return (clipRect(frame.region.imageRect, z), 0) }
+    let size = frame.region.imageSize, r = frame.region.imageRect
+    let fraction = turn.map(CGRect(x: r.minX / size.width, y: r.minY / size.height,
+                                   width: r.width / size.width, height: r.height / size.height))
+    let turned = CGRect(x: fraction.minX * z.image.width, y: fraction.minY * z.image.height,
+                        width: fraction.width * z.image.width, height: fraction.height * z.image.height)
+    return (clipRect(turned, z), UInt32(turn.rawValue))
   }
 
   /// where a rectangle of the image lies on the canvas, in clip space
@@ -512,17 +538,25 @@ final class MetalImageView: NSView {
       var overlay = CanvasOverlay(clipping: showClipping)
       enc.setFragmentBytes(&overlay, length: MemoryLayout<CanvasOverlay>.size, index: 0)
       for frame in [whole, detail].compactMap({ $0 }) {
-        var rect = clipRect(frame, zoom)
+        var (rect, turn) = placement(frame, zoom)
         enc.setVertexBytes(&rect, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
+        enc.setVertexBytes(&turn, length: MemoryLayout<UInt32>.size, index: 1)
         enc.setFragmentTexture(frame.texture, index: 0)
         enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
       }
-      if showRawClipping, let mask = rawMask, mask.geometry == shownGeometry, mask.size == zoom.image {
-        enc.setRenderPipelineState(rawPipeline)
-        var rect = clipRect(CGRect(origin: .zero, size: mask.size), zoom)
-        enc.setVertexBytes(&rect, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
-        enc.setFragmentTexture(mask.texture, index: 0)
-        enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+      // a mask is of the frame on top's geometry, so it turns with it
+      if showRawClipping, let mask = rawMask, let top = detail ?? whole, mask.geometry == top.geometry {
+        let turn = orientation.relative(to: top.orientation)
+        let size = turn.swapsAxes ? CGSize(width: mask.size.height, height: mask.size.width) : mask.size
+        if size == zoom.image {
+          enc.setRenderPipelineState(rawPipeline)
+          var rect = clipRect(CGRect(origin: .zero, size: size), zoom)
+          var bits = UInt32(turn.rawValue)
+          enc.setVertexBytes(&rect, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
+          enc.setVertexBytes(&bits, length: MemoryLayout<UInt32>.size, index: 1)
+          enc.setFragmentTexture(mask.texture, index: 0)
+          enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        }
       }
       drawPickAreas(enc, zoom)
     }

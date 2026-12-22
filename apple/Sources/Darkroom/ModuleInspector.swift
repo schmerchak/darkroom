@@ -147,9 +147,10 @@ struct ModuleInspector: View {
       // the engine edits a module's first instance only, so far
       guard m.instance == 0, !m.hidden, !m.deprecated else { return false }
       let fields = controlled(m)
-      // spektrafilm's film menus and data status, and white balance's
-      // menu and sliders, are controls of their own
+      // spektrafilm's film menus and data status, white balance's menu
+      // and sliders, and orientation's buttons are controls of their own
       let hasSettings = m.otherFields > 0 || !m.textFields.isEmpty || m.op == "spektrafilm" || m.op == "temperature"
+        || m.op == "flip"
         || fields.contains { showHidden || $0.visibility == .shown }
       if !filter.isEmpty {
         // a setting found by name shows even while hidden, so a search
@@ -212,6 +213,7 @@ struct ModuleSection: View {
       if module.info.op == "negadoctor" {
         NegadoctorControls(model: model, module: module, showHidden: showHidden)
       }
+      if module.info.op == "flip" { OrientationControls(model: model) }
       let values = Dictionary(uniqueKeysWithValues: module.fields.map { ($0.info.name, $0.value) })
       let others = model.others(consultedBy: module.info.op)
       let visibility = Dictionary(uniqueKeysWithValues: ParamRules.fieldVisibility(
@@ -482,6 +484,67 @@ enum HiddenSettings {
   /// a search for this setting's name
   static func matches(_ field: ParamField, op: String, _ filter: String) -> Bool {
     !filter.isEmpty && ParamRules.label(of: field, op: op).localizedCaseInsensitiveContains(filter)
+  }
+}
+
+/// the orientation module's buttons, in place of its menu of the eight
+/// orientations: each turns the image as shown, as Image > Rotate Left
+/// and the rest do, with Preview's symbols
+struct OrientationControls: View {
+  let model: EditorModel
+
+  var body: some View {
+    HStack {
+      ControlGroup {
+        button(.rotateLeft)
+        button(.rotateRight)
+      }
+      ControlGroup {
+        button(.flipHorizontal)
+        button(.flipVertical)
+      }
+    }
+    .fixedSize()
+  }
+
+  private func button(_ turn: Orientation.Turn) -> some View {
+    Button(turn.title, systemImage: turn.symbol) { model.turn(turn) }
+      .labelStyle(.iconOnly)
+      .help(turn.title)
+  }
+}
+
+extension Orientation.Turn {
+  /// Preview's symbols for its Tools menu's items
+  var symbol: String {
+    switch self {
+    case .rotateLeft: "rotate.left"
+    case .rotateRight: "rotate.right"
+    case .flipHorizontal: "arrow.trianglehead.left.and.right.righttriangle.left.righttriangle.right"
+    case .flipVertical: "arrow.trianglehead.up.and.down.righttriangle.up.righttriangle.down"
+    }
+  }
+}
+
+/// the Image menu: turning the image, with Preview's names and shortcuts
+/// (⌘L, ⌘R; none for the flips). Preview keeps these in Tools and Photos
+/// in an Image menu; this app has no Tools menu, and the HIG places
+/// app-specific menus between View and Window
+struct ImageCommands: Commands {
+  let model: EditorModel
+
+  var body: some Commands {
+    CommandMenu("Image") {
+      item(.rotateLeft).keyboardShortcut("l")
+      item(.rotateRight).keyboardShortcut("r")
+      item(.flipHorizontal)
+      item(.flipVertical)
+    }
+  }
+
+  private func item(_ turn: Orientation.Turn) -> some View {
+    Button(turn.title) { model.turn(turn) }
+      .disabled(!model.canTurn)
   }
 }
 
