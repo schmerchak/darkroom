@@ -40,6 +40,24 @@ struct DarkroomApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
   let model = EditorModel()
 
+  // darktable starts on a worker as the app launches, while AppKit and
+  // SwiftUI put up the window
+  func applicationWillFinishLaunching(_ notification: Notification) {
+    model.start()
+  }
+
+  // exiting while darktable starts would run its libraries' exit handlers
+  // under it: put the window away, and quit once it has started
+  func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    guard model.starting else { return .terminateNow }
+    for window in sender.windows { window.orderOut(nil) }
+    Task {
+      await model.waitUntilStarted()
+      sender.reply(toApplicationShouldTerminate: true)
+    }
+    return .terminateLater
+  }
+
   // the session is never released at quit, so its own save on close would
   // not run: edits were lost
   func applicationWillTerminate(_ notification: Notification) {
@@ -158,8 +176,11 @@ final class EditorModel {
   /// Edit > Find asked for the inspector's search field; it takes the
   /// keyboard focus and clears this
   var findRequested = false
-  /// darktable starting in the background, or an image being opened
-  private(set) var busy: String? = "Starting darktable…"
+  /// darktable is starting on a worker. the window is up meanwhile, and
+  /// an image asked for opens once it has started
+  private(set) var starting = true
+  /// an image being opened
+  private(set) var busy: String?
 
   private var engine: Task<Engine?, Never>?
   /// the open image's file
@@ -180,28 +201,25 @@ final class EditorModel {
   // here ran twice (two OpenCL starts at once corrupted Apple's compiler)
   init() {}
 
-  private var started = false
-
-  /// start darktable, once. call from the window's .task
-  func start() async {
-    guard !started else { return }
-    started = true
-    // the window gets a frame drawn before dt_init blocks
-    try? await Task.sleep(for: .milliseconds(50))
+  /// start darktable, once, on a worker: about 1.7 s, while the window
+  /// comes up. the app delegate calls it as the app launches
+  func start() {
+    guard engine == nil else { return }
     engine = Task {
-      // dt_init runs here, on the main thread: it changes process-wide
-      // locale and environment state. OpenCL, the slow part, starts after
+      // the environment and locale are set here, on the main thread;
+      // dt_init then runs on a worker. OpenCL, the slow part on a first
+      // launch, starts after
       let engine = try? await Engine.start(
         root: Paths.repo.appending(path: "build").path,
         configDirectory: Paths.support.path,
         library: Paths.support.appending(path: "library.db").path)
+      starting = false
       launch.engine = LaunchTiming.sinceLaunch()
-      if !openRequested { launch.finish() }
+      if engine == nil || !openRequested { launch.finish() }
       if engine == nil {
         fail("darktable could not start.",
              "Check that darktable is built in \(Paths.repo.appending(path: "build").path).")
       }
-      if busy == "Starting darktable…" { busy = nil }
       if let engine {
         outputProfiles = engine.outputProfiles()
         Task { workProfiles = await Task.detached { engine.workProfiles() }.value }
@@ -260,9 +278,17 @@ final class EditorModel {
   func zoomToFit() { view?.zoomToFit() }
   func actualSize() { view?.actualSize() }
 
+  /// wait for darktable to have started, or failed to
+  func waitUntilStarted() async {
+    _ = await engine?.value
+  }
+
   /// an image was asked for during the launch: it ends once that is on
   /// screen
   @ObservationIgnored private var openRequested = false
+  /// opens asked for: one asked for while darktable starts replaces those
+  /// still waiting for it
+  @ObservationIgnored private var openRequests = 0
 
   func open(_ url: URL) {
     if !launch.over { openRequested = true }
@@ -270,8 +296,15 @@ final class EditorModel {
   }
 
   private func openAsync(_ url: URL) async {
-    guard let engine = await engine?.value else { return }
+    start()
+    openRequests += 1
+    let request = openRequests
     busy = "Opening \(url.lastPathComponent)…"
+    guard let engine = await engine?.value else {
+      busy = nil
+      return
+    }
+    guard request == openRequests else { return }
     let session = await engine.openAsync(path: url.path)
     busy = nil
     guard let session else {
@@ -1170,6 +1203,11 @@ struct ContentView: View {
             Label("No Image", systemImage: "photo")
           } description: {
             Text("Open a raw file, or drag one here.")
+            // the window is up before darktable: an image opened now waits
+            // for it
+            if model.starting {
+              Text("Starting…").font(.caption)
+            }
           } actions: {
             Button("Open…") { model.importing = true }
           }
@@ -1208,7 +1246,7 @@ struct ContentView: View {
       .onChange(of: model.findRequested) { if model.findRequested { showInspector = true } }
       .onAppear { model.launch.windowAppeared() }
       .task {
-        await model.start()
+        model.start()
         // run.sh passes an image to open this way: a path given to `open`
         // as a document stops SwiftUI from opening its window
         if let path = ProcessInfo.processInfo.environment["DARKROOM_OPEN"] {

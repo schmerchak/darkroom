@@ -26,8 +26,8 @@ enum Fixture {
     return copy.path
   }
 
-  // dt_init must run on the main thread; the tests then render on the
-  // GPU as the app does
+  // started on the main thread, where it may prepare itself (StartupTests
+  // has the app's way); the tests then render on the GPU as the app does
   @MainActor static let engine: Engine = {
     let config = scratch.appending(path: "config")
     try! FileManager.default.createDirectory(at: config, withIntermediateDirectories: true)

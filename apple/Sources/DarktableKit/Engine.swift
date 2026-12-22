@@ -7,13 +7,20 @@ public struct EngineError: Error, CustomStringConvertible {
 
 /// darktable's core, started without a GUI. one per process
 public final class Engine: Sendable {
-  /// on the main thread: darktable's startup changes process-wide state
-  /// (setlocale, the environment) that is unsafe with other threads running
-  @MainActor
+  /// start darktable: about 1.7 s. any thread once prepare has run on the
+  /// main thread; without it this prepares itself, safely on the main
+  /// thread only. one per process: a later call gets the running one
   public init(root: String, configDirectory: String, library: String) throws {
     guard dte_init(root, configDirectory, library) == 0 else {
       throw EngineError(description: "darktable failed to start (root \(root))")
     }
+  }
+
+  /// the part of darktable's startup that changes what other threads
+  /// read, the environment and the C locale: on the main thread, before
+  /// init. quick
+  @MainActor public static func prepare(configDirectory: String) {
+    dte_prepare(configDirectory)
   }
 
   /// import an image and open it for editing
@@ -407,9 +414,14 @@ public final class Frame: @unchecked Sendable {
 }
 
 extension Engine {
+  /// prepare on the main thread, then start darktable on a worker: the
+  /// main thread stays free while it starts
   @MainActor
   public static func start(root: String, configDirectory: String, library: String) async throws -> Engine {
-    try Engine(root: root, configDirectory: configDirectory, library: library)
+    prepare(configDirectory: configDirectory)
+    return try await Task.detached(priority: .userInitiated) {
+      try Engine(root: root, configDirectory: configDirectory, library: library)
+    }.value
   }
 
   /// start OpenCL, blocking: seconds, longer on a first launch while its

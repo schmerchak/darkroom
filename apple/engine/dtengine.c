@@ -6,6 +6,7 @@
 #include "common/colormatrices.c"
 #include "common/dng_opcode.h"
 #include "common/darktable.h"
+#include "common/file_location.h"
 #include "common/film.h"
 #include "common/history.h"
 #include "common/image.h"
@@ -25,6 +26,7 @@
 
 #include <inttypes.h>
 #include <json-glib/json-glib.h>
+#include <locale.h>
 #include <string.h>
 
 struct dte_frame
@@ -147,20 +149,85 @@ static void _apply_pending(dte_session *s, GList *pending);
 static gboolean _can_move(const dt_develop_t *dev, dt_iop_module_t *m, const gboolean later);
 static void _checkpoint_free(gpointer data);
 
+// from src/external/whereami, which libdarktable links privately: the
+// function dt_loc_init() finds the application directory with
+int wai_getExecutablePath(char *out, int capacity, int *dirname_length);
+
+static gboolean _prepared = FALSE;
+
+void dte_prepare(const char *configdir)
+{
+  if(_prepared) return;
+  _prepared = TRUE;
+
+  // spektrafilm's data packs live under g_get_user_data_dir()
+  // (common/spektra_fetch.c), which is ~/.local/share and shared with any
+  // darktable on the machine: give the engine its own. glib reads this
+  // once, on first use
+  g_setenv("XDG_DATA_HOME", configdir, TRUE);
+
+  // dt_init() puts its share directory in XDG_DATA_DIRS unless it is
+  // there already (common/darktable.c, after dt_loc_init()). put it there
+  // as dt_init() would, from the directory dt_loc_init() finds, so that
+  // dt_init() leaves the environment alone
+  int dirname_length = 0;
+  const int length = wai_getExecutablePath(NULL, 0, &dirname_length);
+  if(length > 0)
+  {
+    char *appdir = g_malloc0(length + 1);
+    wai_getExecutablePath(appdir, length, &dirname_length);
+    appdir[dirname_length] = '\0';
+    dt_loc_init_sharedir(appdir);
+    g_free(appdir);
+    const char *sharedir = darktable.sharedir;
+    const char *dirs = g_getenv("XDG_DATA_DIRS");
+    gboolean found = FALSE;
+    if(dirs && *dirs)
+    {
+      gchar **tokens = g_strsplit(dirs, G_SEARCHPATH_SEPARATOR_S, 0);
+      for(char **t = tokens; *t; t++)
+        if(!g_strcmp0(sharedir, *t)) found = TRUE;
+      g_strfreev(tokens);
+    }
+    if(sharedir && !found)
+    {
+      gchar *value =
+        dirs && *dirs
+          ? g_strjoin(G_SEARCHPATH_SEPARATOR_S, sharedir, dirs, NULL)
+          : g_strdup_printf("%s" G_SEARCHPATH_SEPARATOR_S "/usr/local/share/"
+                            G_SEARCHPATH_SEPARATOR_S "/usr/share/", sharedir);
+      g_setenv("XDG_DATA_DIRS", value, TRUE);
+      g_free(value);
+    }
+    // dt_init() makes its own
+    g_free(darktable.sharedir);
+    darktable.sharedir = NULL;
+  }
+
+  // dt_init() and dt_l10n_init() both set the C locale from the
+  // environment, through libintl, which picks the system language when
+  // LANG is unset. done here first, their calls find it set and change
+  // nothing (libc's loadlocale returns early for an unchanged category)
+  setlocale(LC_ALL, "");
+}
+
 int dte_init(const char *root, const char *configdir, const char *library)
 {
-  if(_initialized) return 0;
+  // one start, however many threads ask: a later caller waits for it
+  static GMutex lock;
+  g_mutex_lock(&lock);
+  if(_initialized)
+  {
+    g_mutex_unlock(&lock);
+    return 0;
+  }
+  dte_prepare(configdir);
 
   gchar *datadir = g_build_filename(root, "share", "darktable", NULL);
   gchar *moduledir = g_build_filename(root, "lib", "darktable", NULL);
   // its own caches (thumbnails, compiled OpenCL kernels), not those of a
   // darktable installed on the same machine
   gchar *cachedir = g_build_filename(configdir, "cache", NULL);
-  // and its own user data: spektrafilm's data packs live under
-  // g_get_user_data_dir() (common/spektra_fetch.c), which is
-  // ~/.local/share and shared with any darktable on the machine. glib
-  // reads this once, on first use, so it is set before dt_init
-  g_setenv("XDG_DATA_HOME", configdir, TRUE);
 
   // DTENGINE_DEBUG takes darktable's -d values, such as "perf" or "pipe"
   const char *debug = g_getenv("DTENGINE_DEBUG");
@@ -180,7 +247,11 @@ int dte_init(const char *root, const char *configdir, const char *library)
   g_free(datadir);
   g_free(moduledir);
   g_free(cachedir);
-  if(failed) return 1;
+  if(failed)
+  {
+    g_mutex_unlock(&lock);
+    return 1;
+  }
 
   // frames are composited by Core Animation in extended linear sRGB, so
   // the pipe renders straight to that and the OS does the display
@@ -196,6 +267,7 @@ int dte_init(const char *root, const char *configdir, const char *library)
   dt_colorspaces_set_window_output(DT_COLORSPACE_DISPLAY, &output);
 
   _initialized = TRUE;
+  g_mutex_unlock(&lock);
   return 0;
 }
 

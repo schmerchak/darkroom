@@ -15,16 +15,22 @@ extern "C" {
 typedef struct dte_session dte_session;
 typedef struct dte_frame dte_frame;
 
+/* the part of starting darktable that changes process-wide state, which
+   other threads read: the environment and the C locale. call it on the
+   main thread before dte_init(), with the same configdir. it is quick */
+void dte_prepare(const char *configdir);
 /* start darktable without a GUI. root is a directory holding
    share/darktable and lib/darktable (a build tree or an app bundle's
    Resources). configdir holds darktablerc and the caches; library is a
-   path to library.db, or ":memory:". 0 on success. a second call does
-   nothing */
+   path to library.db, or ":memory:". 0 on success. it takes about 1.7 s.
+   after dte_prepare() it may run on any thread: it then changes neither
+   the environment nor the C locale for good, though lensfun flips
+   LC_NUMERIC to "C" and back while it loads its database. without, it
+   prepares itself, which is safe on the main thread only. one start: a
+   later or concurrent call waits for it and does nothing */
 int dte_init(const char *root, const char *configdir, const char *library);
-/* dte_init() changes process-wide state (setlocale, the environment),
-   which is unsafe while other threads run: call it on the main thread.
-   it starts without OpenCL, which is slow to start (it compiles its
-   kernels on the first launch); start it with this, from a worker. until
+/* dte_init() starts without OpenCL, which is slow to start (it compiles
+   its kernels on the first launch); start it with this, from a worker. until
    it returns, pipes render on the CPU. it starts OpenCL once; a later or
    concurrent call waits for that and returns its result. non-zero if
    OpenCL is in use */
