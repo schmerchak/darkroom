@@ -61,8 +61,10 @@
 #                                (fractions of the image) or the whole one
 #   appstate click <x> <y> [count]   a click (count 2: double-click) at a
 #                                point of the window's content, in points
-#                                from its top left, posted to our app's own
-#                                event queue: no pointer, no focus taken
+#                                from its top left, sent to our window in
+#                                the app: no pointer, no focus taken. the
+#                                window stays inactive, so only views that
+#                                take a first click (text fields) get it
 #   appstate key esc|return|tab|delete|<text> [cmd]   keys to our window's
 #                                first responder, the same way
 #   appstate film missing|read   spektrafilm's data pack: act as if none

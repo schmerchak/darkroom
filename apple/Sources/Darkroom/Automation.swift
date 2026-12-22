@@ -720,11 +720,13 @@ final class Automation {
   }
 
   /// a click at a point of the window's content (points, from its top
-  /// left), as AppKit would deliver one: posted to this app's own event
-  /// queue for the window, never to the system, so the pointer, the focus
+  /// left), as AppKit would deliver one: sent to the window within this
+  /// app, never to the system, so the pointer, the focus
   /// and the frontmost app stay the user's. "count" 2 is a double-click
-  /// (a click, then one with clickCount 2). for what responds to a click:
-  /// first responders, the curve graph, the canvas
+  /// (a click, then one with clickCount 2). the window stays inactive, so
+  /// only views that take a first click get it (text fields do; the
+  /// canvas and the curve graph do not, as for a person clicking into an
+  /// inactive window)
   private func click(_ r: AutomationRequest) -> AutomationResponse {
     guard let window = model.window, let content = window.contentView else { return .failure("no window yet") }
     guard let x = r.number("x"), let y = r.number("y") else { return .failure("click needs \"x\" and \"y\"") }
@@ -733,21 +735,26 @@ final class Automation {
     }
     let at = NSPoint(x: x, y: content.bounds.height - y)
     let count = max(1, Int(r.number("count") ?? 1))
+    func event(_ type: NSEvent.EventType, _ n: Int) -> NSEvent? {
+      NSEvent.mouseEvent(with: type, location: at, modifierFlags: [],
+                         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                         context: nil, eventNumber: 0, clickCount: n, pressure: type == .leftMouseDown ? 1 : 0)
+    }
+    // straight to the window: NSApp routes a press in an inactive window
+    // to activating it, which a test must not do. the release is queued
+    // first, for a control that tracks the press until it comes
     for n in 1...count {
-      for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-        guard let e = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [],
-                                         timestamp: ProcessInfo.processInfo.systemUptime,
-                                         windowNumber: window.windowNumber, context: nil,
-                                         eventNumber: 0, clickCount: n, pressure: type == .leftMouseDown ? 1 : 0)
-        else { return .failure("could not make the event") }
-        NSApp.postEvent(e, atStart: false)
+      guard let down = event(.leftMouseDown, n), let up = event(.leftMouseUp, n) else {
+        return .failure("could not make the event")
       }
+      NSApp.postEvent(up, atStart: false)
+      window.sendEvent(down)
     }
     return .success(["clicked": .array([.number(x), .number(y)]), "count": .number(Double(count))])
   }
 
   /// a key typed, as AppKit would deliver it to the window's first
-  /// responder, through this app's own event queue: esc, return, tab,
+  /// responder, within this app: esc, return, tab,
   /// delete, or text (one key per character). "command" adds ⌘
   private func key(_ r: AutomationRequest) -> AutomationResponse {
     guard let window = model.window else { return .failure("no window yet") }
@@ -764,7 +771,9 @@ final class Automation {
                                        windowNumber: window.windowNumber, context: nil, characters: chars,
                                        charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)
         else { return .failure("could not make the event") }
-        NSApp.postEvent(e, atStart: false)
+        // to the window itself: NSApp sends keys to the key window, which
+        // a background app has none of
+        window.sendEvent(e)
       }
     }
     return .success(["typed": .string(name)])
