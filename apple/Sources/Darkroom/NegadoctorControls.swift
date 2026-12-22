@@ -27,6 +27,7 @@ struct NegadoctorControls: View {
         Text("Color").tag(Negadoctor.Stock.color.rawValue)
       }
       .help("Black-and-white film has one film base; color film has one per channel.")
+      .readableLabel()
     }
 
     filmBase(stock)
@@ -52,7 +53,7 @@ struct NegadoctorControls: View {
           .fixedSize(horizontal: false, vertical: true)
       }
       .font(.caption)
-      .foregroundStyle(.secondary)
+      .foregroundStyle(.readableSecondary)
     }
 
     control("D_max", "Density range",
@@ -67,11 +68,13 @@ struct NegadoctorControls: View {
             help: "Highlights past this level are compressed gradually instead of clipping, as on matte paper.")
     PrintExposure(model: model, module: module)
 
-    DisclosureGroup("Color correction", isExpanded: $corrections) {
+    DisclosureGroup(isExpanded: $corrections) {
       channels("wb_low", ["Shadows red", "Shadows green", "Shadows blue"],
                help: "Offsets the shadows' color so blacks are neutral. Auto Adjust sets these for black-and-white film.")
       channels("wb_high", ["Highlights red", "Highlights green", "Highlights blue"],
                help: "Gains on the highlights' color so whites are neutral, or toned.")
+    } label: {
+      Text("Color correction").foregroundStyle(.readableSecondary)
     }
   }
 
@@ -93,7 +96,7 @@ struct NegadoctorControls: View {
               .disabled(true)
             Text("Black-and-white film reads one film base.")
               .font(.caption)
-              .foregroundStyle(.secondary)
+              .foregroundStyle(.readableSecondary)
           }
         }
       }
@@ -145,6 +148,7 @@ private struct PrintExposure: View {
           ValueField(label: "Print exposure", value: ev, format: ValueFormat(fractionLength: 2), commit: set)
             .frame(width: 64)
         }
+        .readableLabel()
         Slider(value: Binding(get: { ev }, set: set), in: -1...1) { Text("Print exposure") }
           onEditingChanged: { editing($0) }
           .labelsHidden()

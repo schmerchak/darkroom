@@ -276,10 +276,22 @@ struct ModuleInspector: View {
       RenameSheet(title: module.title, name: $newName) { model.renameInstance(module, to: newName) }
     }
     .overlay {
+      // in the readable colors: the system's own left the title at 3:1
+      // and the search's description below 4.5:1
       if model.modules.isEmpty {
-        ContentUnavailableView("No Image", systemImage: "camera.aperture")
+        ContentUnavailableView {
+          Label { Text("No Image").foregroundStyle(.readableSecondary) } icon: {
+            Image(systemName: "camera.aperture").foregroundStyle(.readableTertiary)
+          }
+        }
       } else if searching ? results.isEmpty : visible.isEmpty {
-        ContentUnavailableView.search(text: state.filter)
+        ContentUnavailableView {
+          Label { Text("No Results for “\(state.filter)”").foregroundStyle(.readableSecondary) } icon: {
+            Image(systemName: "magnifyingglass").foregroundStyle(.readableTertiary)
+          }
+        } description: {
+          Text("Check the spelling or try a new search.").foregroundStyle(.readableSecondary)
+        }
       }
     }
   }
@@ -397,17 +409,20 @@ struct SearchResultRow: View {
   let open: () -> Void
 
   var body: some View {
+    // a hidden setting's name grayed out, as in the list, and why it is
+    // hidden readable as text
     VStack(alignment: .leading, spacing: 1) {
       Text(result.title)
         .lineLimit(1)
         .truncationMode(.middle)
+        .foregroundStyle(selected ? AnyShapeStyle(.white) : result.reason == nil ? AnyShapeStyle(.primary) : AnyShapeStyle(.readableTertiary))
       if let reason = result.reason {
         Text(reason)
           .font(.caption)
           .lineLimit(1)
+          .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.readableSecondary))
       }
     }
-    .foregroundStyle(selected ? AnyShapeStyle(.white) : result.reason == nil ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
     .padding(.horizontal, 8)
     .padding(.vertical, 4)
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -451,7 +466,7 @@ struct ModuleSection: View {
       if !showHidden, let note = ParamRules.note(of: module.info, image: model.image, others: others) {
         Text(note)
           .font(.caption)
-          .foregroundStyle(.secondary)
+          .foregroundStyle(.readableSecondary)
       }
       let shown = module.fields.filter { reason(visibility[$0.info.name], $0.info) != nil }
       // keyed as the search's results are, "module id/param name": the list
@@ -473,7 +488,7 @@ struct ModuleSection: View {
               control.disabled(true)
               Text(why)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.readableSecondary)
             }
           } else {
             control
@@ -484,7 +499,7 @@ struct ModuleSection: View {
       if module.withoutControls > 0 {
         Text("\(module.withoutControls) more settings without controls yet")
           .font(.caption)
-          .foregroundStyle(.secondary)
+          .foregroundStyle(.readableSecondary)
       }
     } header: {
       // the switch leads: a sidebar list keeps the trailing edge for its
@@ -501,12 +516,12 @@ struct ModuleSection: View {
         .disabled(!module.info.canDisable)
         .help(module.info.canDisable ? "Turn the module on or off" : "This module is always on")
         Text(name)
-          .foregroundStyle(module.enabled ? .primary : .secondary)
+          .foregroundStyle(module.enabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.readableSecondary))
         // a name given by hand stands for the module's: which one it is
         // follows, quieter
         if module.label.named {
           Text(DisplayText.sentence(module.info.name))
-            .foregroundStyle(.tertiary)
+            .foregroundStyle(.readableSecondary)
         }
         Spacer()
         Menu {
@@ -613,7 +628,7 @@ struct RenameSheet: View {
         .onSubmit { rename(); dismiss() }
       Text("Leave the name empty to number the instance.")
         .font(.caption)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(.readableSecondary)
       HStack {
         Spacer()
         Button("Cancel", role: .cancel) { dismiss() }
@@ -644,9 +659,6 @@ struct FieldControl: View {
 
   var body: some View {
     control
-      // a disabled slider loses its fill, but its label, value and knob
-      // kept full contrast and read as live. faded as a whole
-      .opacity(isEnabled ? 1 : 0.45)
       .contextMenu {
         // hidden, not dimmed, when there is nothing to reset
         if isEnabled, field.value != info.defaultValue {
@@ -659,26 +671,42 @@ struct FieldControl: View {
     let binding = Binding(get: { field.value }, set: set)
     switch info.kind {
     case .toggle:
-      Toggle(title, isOn: Binding(
+      let toggle = Toggle(title, isOn: Binding(
         get: { field.value != 0 }, set: { set($0 ? 1 : 0) }))
-      .tint(.neutralControl)
+        .tint(.neutralControl)
+      if isEnabled {
+        toggle
+      } else {
+        // a disabled checkbox's title is the system's disabled text, about
+        // 1.9:1 on the panel: too faint to read the setting's name by
+        HStack(spacing: 6) {
+          toggle.labelsHidden()
+          Text(title).foregroundStyle(.readableTertiary)
+        }
+      }
     case .choice:
       Picker(title, selection: Binding(
         get: { Int(field.value) }, set: { set(Double($0)) })) {
         ForEach(options, id: \.value) { Text(DisplayText.sentence($0.label)).tag($0.value) }
       }
+      .readableLabel()
     case .float, .int:
       if let range = sliderRange {
         let label = title
         VStack(alignment: .leading, spacing: 2) {
           LabeledContent(label) {
-            // an exact value is typed here; the slider is for feel. typed
-            // values are clamped: the slider's range is the parameter's
-            ValueField(label: label, value: field.value, format: format) {
-              set(min(max($0, range.lowerBound), range.upperBound))
+            if isEnabled {
+              // an exact value is typed here; the slider is for feel. typed
+              // values are clamped: the slider's range is the parameter's
+              ValueField(label: label, value: field.value, format: format) {
+                set(min(max($0, range.lowerBound), range.upperBound))
+              }
+              .frame(width: 64)
+            } else {
+              disabledValue
             }
-            .frame(width: 64)
           }
+          .readableLabel()
           // labeled for VoiceOver; the label shows above
           Group {
             if info.kind == .int, let step = SliderStops.step(for: range) {
@@ -693,18 +721,35 @@ struct FieldControl: View {
           .labelsHidden()
           // not on the pop-ups: tinted, their text looked disabled
           .tint(.neutralControl)
+          // disabled, it loses its fill but keeps a bright knob that reads
+          // as live. a control's shape, not text: the name and value above
+          // say what it is
+          .opacity(isEnabled ? 1 : 0.45)
         }
       } else {
         let label = title
         LabeledContent(label) {
-          ValueField(label: label, value: field.value, format: format, commit: set)
-            .frame(maxWidth: 80)
+          if isEnabled {
+            ValueField(label: label, value: field.value, format: format, commit: set)
+              .frame(maxWidth: 80)
+          } else {
+            disabledValue
+          }
         }
+        .readableLabel()
       }
     }
   }
 
   private var format: ValueFormat { ValueFormat(fractionLength: info.kind == .int ? 0 : 2) }
+
+  /// a grayed-out setting's value: a disabled text field kept the value's
+  /// full contrast, which read as live, and took no color of ours
+  private var disabledValue: some View {
+    Text(format.format(field.value))
+      .monospacedDigit()
+      .foregroundStyle(.readableTertiary)
+  }
 
   // fields without a declared range get their type's full range, which no
   // slider can use
@@ -788,6 +833,7 @@ struct ProfilePicker: View {
       }
     }
     .help(slot.help)
+    .readableLabel()
   }
 }
 

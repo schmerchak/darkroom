@@ -54,7 +54,7 @@ struct WhiteBalanceControls: View {
         if let lock {
           Text(lock)
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.readableSecondary)
         }
       }
     }
@@ -91,6 +91,7 @@ struct WhiteBalanceControls: View {
       }
     }
     .help("What to balance the colors for: the camera's setting, D65 daylight, which color calibration adapts from, your own temperature and tint, or one of the camera's presets.")
+    .readableLabel()
   }
 
   private func pick(_ choice: Choice, in wb: WhiteBalance, from current: WhiteBalance.Mode,
@@ -193,8 +194,10 @@ struct WhiteBalanceControls: View {
       }
     }
     if wb.convertible {
-      DisclosureGroup("Channel multipliers", isExpanded: Binding(
-        get: { showsMultipliers ?? showHidden }, set: { showsMultipliers = $0 })) { sliders }
+      DisclosureGroup(isExpanded: Binding(
+        get: { showsMultipliers ?? showHidden }, set: { showsMultipliers = $0 })) { sliders } label: {
+        Text("Channel multipliers").foregroundStyle(.readableSecondary)
+      }
         .help("The gain on each of the sensor's color channels, which temperature and tint set.")
     } else {
       sliders
@@ -209,9 +212,10 @@ struct WhiteBalanceControls: View {
         HStack(spacing: 2) {
           ValueField(label: label, value: value, format: format, commit: commit)
             .frame(width: 64)
-          if let unit { Text(unit).foregroundStyle(.secondary) }
+          if let unit { Text(unit).foregroundStyle(.readableSecondary) }
         }
       }
+      .readableLabel()
       Group {
         if let step {
           Slider(value: slider, in: range, step: step) { Text(label) } onEditingChanged: { editing($0) }
@@ -232,7 +236,7 @@ struct WhiteBalanceControls: View {
       Text(high)
     }
     .font(.caption2)
-    .foregroundStyle(.secondary)
+    .foregroundStyle(.readableSecondary)
     .accessibilityHidden(true)
   }
 }

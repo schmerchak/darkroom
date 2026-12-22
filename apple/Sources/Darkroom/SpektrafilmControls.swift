@@ -50,6 +50,7 @@ private struct StockPickers: View {
         }
       }
     }
+    .readableLabel()
     development("development_min", label: "Film development", stock: film, values: values,
                 hidden: "This film is characterized at one development time.")
 
@@ -84,6 +85,7 @@ private struct StockPickers: View {
       }
     }
     .help("The paper the film is printed on. Automatic follows the film's own print stock.")
+    .readableLabel()
   }
 
   /// a stock's development time: a menu of the times it is characterized
@@ -99,8 +101,10 @@ private struct StockPickers: View {
         ForEach(stock.developmentTimes, id: \.self) { Text(minutes($0)).tag($0) }
       }
       .help("Development time. \(stock.name) is characterized at these times.")
+      .readableLabel()
     } else if showHidden {
       Picker(label, selection: .constant(0.0)) { Text("Standard").tag(0.0) }
+        .readableLabel()
         .disabled(true)
         .hiddenReason(reason)
     }
@@ -128,6 +132,7 @@ private struct StockPickers: View {
       Text("Custom").tag(-1.0)
     }
     .help("The film's size. Grain, halation and diffusion are sized on the film.")
+    .readableLabel()
     if preset == nil, let field = module.fields.first(where: { $0.info.name == "film_format_mm" }) {
       FieldControl(field: field, options: []) { model.set(module, field, value: $0) }
     }
@@ -138,10 +143,10 @@ private extension View {
   /// grayed out under View > Show Hidden Settings, saying why
   func hiddenReason(_ reason: String) -> some View {
     VStack(alignment: .leading, spacing: 2) {
-      self.opacity(0.45)
+      self.disabled(true)
       Text(reason)
         .font(.caption)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(.readableSecondary)
     }
   }
 }
@@ -158,7 +163,7 @@ private struct FilmDataStatus: View {
         .font(.headline)
       Text(message)
         .font(.caption)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(.readableSecondary)
         .fixedSize(horizontal: false, vertical: true)
       switch model.filmDownload {
       case .running(let message, let progress):
@@ -169,7 +174,7 @@ private struct FilmDataStatus: View {
       case .failed(let reason):
         Text("The download failed: \(reason).")
           .font(.caption)
-          .foregroundStyle(.secondary)
+          .foregroundStyle(.readableSecondary)
         Button("Try Again") { model.downloadFilmPack() }
       default:
         Button(pack.state == .substitute ? "Download Its Film Data" : "Download Film Data") {
