@@ -8,7 +8,7 @@ import Foundation
 /// renders again at full resolution
 final class RenderLoop: @unchecked Sendable {
   /// the draft's share of the viewport's width and height
-  static let draft = 0.5
+  static let draft = 0.25
   /// how long changes must stop before the full-resolution render
   static let settle = DispatchTimeInterval.milliseconds(150)
 
