@@ -66,6 +66,10 @@ enum Paths {
 /// EditorModel.modules, and what goes with them
 struct EditorSnapshot {
   struct Module {
+    /// the instance, and what the engine said of it then: undo brings back
+    /// instances deleted since, renumbered or moved
+    var state: ModuleState
+    var info: ModuleInfo
     var enabled: Bool
     var fields: [Double]
     var arrays: [Double]
@@ -302,6 +306,8 @@ final class EditorModel {
       (session.modules(), session.inputProfiles(), session.whiteBalance())
     }.value
     modules = infos.map(ModuleState.init)
+    nameInstances()
+    changingInstances = false
     inputProfiles = inputs
     whiteBalance = wb
     lastTemperature = nil
@@ -396,7 +402,7 @@ final class EditorModel {
     guard let session, field.value != value || !module.enabled else { return }
     let fresh = module.untouched
     let changed = step(module.title) {
-      guard session.set(op: module.info.op, field: field.info.name, value: value) else { return false }
+      guard session.set(op: module.info.op, instance: module.info.instance, field: field.info.name, value: value) else { return false }
       field.value = value
       // as in the engine: changing a setting switches the module on
       switchOn(module, fresh: fresh, keeping: [field.info.name])
@@ -413,12 +419,12 @@ final class EditorModel {
       var changed = false
       for field in module.editable where field.value != module.startingValue(of: field) {
         let value = module.startingValue(of: field)
-        guard session.set(op: module.info.op, field: field.info.name, value: value) else { continue }
+        guard session.set(op: module.info.op, instance: module.info.instance, field: field.info.name, value: value) else { continue }
         field.value = value
         changed = true
       }
       for text in module.info.textFields where module.texts[text.name] != text.defaultValue {
-        guard session.setText(op: module.info.op, field: text.name, value: text.defaultValue)
+        guard session.setText(op: module.info.op, instance: module.info.instance, field: text.name, value: text.defaultValue)
         else { continue }
         module.texts[text.name] = text.defaultValue
         changed = true
@@ -457,7 +463,7 @@ final class EditorModel {
       var changed = false
       for (name, value) in values {
         guard let field = module.field(named: name),
-              session.set(op: module.info.op, field: name, value: value) else { continue }
+              session.set(op: module.info.op, instance: module.info.instance, field: name, value: value) else { continue }
         field.value = value
         changed = true
       }
@@ -491,7 +497,7 @@ final class EditorModel {
       for k in 0..<n { names += [layout.x(c, k), layout.y(c, k)] }
     }
     guard let mapped = session.middleGrey(
-      op: module.info.op, names.map { module.field(named: $0)?.value ?? 0 }, compensate: on)
+      op: module.info.op, instance: module.info.instance, names.map { module.field(named: $0)?.value ?? 0 }, compensate: on)
     else { return }
     var values = Dictionary(uniqueKeysWithValues: zip(names, mapped))
     values[field.info.name] = on ? 1 : 0
@@ -661,12 +667,122 @@ final class EditorModel {
     return others
   }
 
+  /// an instance being made, removed, renamed or moved: until the engine
+  /// has applied it and the modules are read back, no other can start
+  private(set) var changingInstances = false
+
+  /// a new instance of the module, right after it in the pipe, at its
+  /// defaults or with its settings (duplicate), as darktable's module menu
+  /// makes one. it opens in the inspector
+  func newInstance(of module: ModuleState, duplicate: Bool) {
+    let op = module.info.op, instance = module.info.instance
+    changeInstances(duplicate ? "Duplicate \(module.title)" : "New \(module.title) Instance",
+                    open: op) {
+      $0.newInstance(op: op, instance: instance, duplicate: duplicate)
+    }
+  }
+
+  /// remove an instance; a module's only one stays. undo brings it back,
+  /// so nothing asks first
+  func deleteInstance(_ module: ModuleState) {
+    let op = module.info.op, instance = module.info.instance
+    changeInstances("Delete \(module.title)") { $0.deleteInstance(op: op, instance: instance) }
+  }
+
+  /// name an instance; an empty name gives back its number
+  func renameInstance(_ module: ModuleState, to name: String) {
+    let op = module.info.op, instance = module.info.instance
+    let trimmed = name.trimmingCharacters(in: .whitespaces)
+    guard trimmed != (module.label.named ? module.label.suffix ?? "" : "") else { return }
+    changeInstances("Rename \(module.title)") { $0.renameInstance(op: op, instance: instance, name: trimmed) }
+  }
+
+  /// move an instance up the inspector's list, which is later in the pipe,
+  /// or down, past the next module darktable shows
+  func moveInstance(_ module: ModuleState, up: Bool) {
+    let op = module.info.op, instance = module.info.instance
+    changeInstances("Move \(module.title) \(up ? "Up" : "Down")") {
+      $0.moveInstance(op: op, instance: instance, later: up)
+    }
+  }
+
+  /// the instance a new one was made for, to open in the inspector: an id
+  /// the inspector clears once it opened it
+  var openedInstance: String?
+
+  /// queue a change to the instances, as one step of undo named `name`,
+  /// then read the modules back once the engine has applied it: on a
+  /// worker, as it waits for a pass in progress. `open` names the op whose
+  /// new instance the inspector opens
+  private func changeInstances(_ name: String, open: String? = nil, _ queue: (EditSession) -> Bool) {
+    guard let session, !changingInstances else { return }
+    if picking != nil { cancelPick() }
+    let pending: EditUndo<EditorSnapshot>.Pending?
+    if let undo {
+      guard let prepared = undo.prepare({ queue(session) }) else { return }
+      pending = prepared
+    } else {
+      guard session.batch({ queue(session) }) else { return }
+      pending = nil
+    }
+    changingInstances = true
+    let before = Set(modules.map(\.id))
+    Task {
+      let infos = await Task.detached(priority: .userInitiated) { () -> [ModuleInfo] in
+        session.sync()
+        return session.modules()
+      }.value
+      guard session === self.session else { return }
+      changingInstances = false
+      showInstances(infos)
+      if let open, let made = infos.first(where: { $0.op == open && !before.contains($0.id) }) {
+        openedInstance = made.id
+      }
+      if let undo, let pending { undo.commit(pending, name) }
+      edited()
+    }
+  }
+
+  /// the modules as the engine lists them after a change to instances.
+  /// an instance keeps its state while it keeps its number and settings:
+  /// one of the op that changed is read anew, as deleting instance 0
+  /// gives its number to another. undo keeps the old states
+  private func showInstances(_ infos: [ModuleInfo]) {
+    let kept = Dictionary(modules.map { ($0.id, $0) }) { first, _ in first }
+    let changed = Set(infos.filter { kept[$0.id] == nil }.map(\.op))
+      .union(modules.filter { m in !infos.contains { $0.id == m.id } }.map(\.info.op))
+    modules = infos.map { info in
+      guard !changed.contains(info.op), let state = kept[info.id] else { return ModuleState(info) }
+      if state.info.multiName != info.multiName || state.info.multiNameHandEdited != info.multiNameHandEdited
+        || state.info.iopOrder != info.iopOrder || state.info.canMoveEarlier != info.canMoveEarlier
+        || state.info.canMoveLater != info.canMoveLater {
+        state.info = info
+      }
+      return state
+    }
+    pipe = PipeOrder(infos)
+    nameInstances()
+  }
+
+  /// each instance's label, from the module list
+  private func nameInstances() {
+    let labels = InstanceNames.labels(of: modules.map(\.info))
+    var counts: [String: Int] = [:]
+    for m in modules { counts[m.info.op, default: 0] += 1 }
+    for m in modules {
+      let label = labels[m.id] ?? .init()
+      if m.label != label { m.label = label }
+      let count = counts[m.info.op] ?? 1
+      if m.instances != count { m.instances = count }
+    }
+  }
+
   /// switch a module on or off, with what comes with that (switched())
   func setEnabled(_ module: ModuleState, _ enabled: Bool) {
     guard let session, module.enabled != enabled else { return }
     let fresh = module.untouched
     let changed = step("\(enabled ? "Turn On" : "Turn Off") \(module.title)") {
-      guard session.setEnabled(op: module.info.op, enabled) else { return false }
+      guard session.setEnabled(op: module.info.op, instance: module.info.instance, enabled) else { return false }
       switched(module, on: enabled, fresh: fresh)
       return true
     }
@@ -789,7 +905,8 @@ final class EditorModel {
   private func snapshot() -> EditorSnapshot {
     EditorSnapshot(
       modules: modules.map {
-        .init(enabled: $0.enabled, fields: $0.fields.map(\.value), arrays: $0.arrays.map(\.value), texts: $0.texts)
+        .init(state: $0, info: $0.info, enabled: $0.enabled, fields: $0.fields.map(\.value),
+              arrays: $0.arrays.map(\.value), texts: $0.texts)
       },
       replaced: replacedTransforms, negativeBase: negativeBase)
   }
@@ -798,6 +915,14 @@ final class EditorModel {
   /// history to match. only what differs is set, so that only the
   /// controls that change redraw
   private func show(_ snapshot: EditorSnapshot) {
+    // the instances there were: the engine restores them, numbers and
+    // order too, with the history
+    if !modules.elementsEqual(snapshot.modules, by: { $0 === $1.state }) {
+      modules = snapshot.modules.map(\.state)
+      pipe = PipeOrder(snapshot.modules.map(\.info))
+    }
+    for kept in snapshot.modules where kept.state.info != kept.info { kept.state.info = kept.info }
+    nameInstances()
     for (module, kept) in zip(modules, snapshot.modules) {
       if module.enabled != kept.enabled { module.enabled = kept.enabled }
       for (field, value) in zip(module.fields, kept.fields) where field.value != value { field.value = value }

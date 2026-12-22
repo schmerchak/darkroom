@@ -8,7 +8,9 @@ import SwiftUI
 // thread more than a frame per edit
 @MainActor @Observable
 final class ModuleState: Identifiable {
-  let info: ModuleInfo
+  /// as the engine last listed it: an instance's name and where it may
+  /// move change, its number and settings do not
+  var info: ModuleInfo
   var enabled: Bool
   let fields: [FieldState]
   /// the elements of short arrays, "name[index]": hand-made controls
@@ -16,7 +18,11 @@ final class ModuleState: Identifiable {
   let arrays: [FieldState]
   /// text params by name: colorout's ICC file name, for one
   var texts: [String: String]
-  nonisolated var id: String { info.id }
+  nonisolated let id: String
+  /// how the inspector names the instance: "Exposure 2", or its name
+  var label = InstanceNames.Label()
+  /// how many instances its module has
+  var instances = 1
 
   /// the scalars and arrays' elements by name: a curve's control reads
   /// more than a hundred of them on each drag
@@ -24,6 +30,7 @@ final class ModuleState: Identifiable {
 
   init(_ info: ModuleInfo) {
     self.info = info
+    id = info.id
     enabled = info.enabled
     fields = info.fields.map(FieldState.init)
     arrays = info.arrayFields.map(FieldState.init)
@@ -31,8 +38,11 @@ final class ModuleState: Identifiable {
     byName = Dictionary((fields + arrays).map { ($0.info.name, $0) }) { first, _ in first }
   }
 
-  /// its name in title case, as Edit > Undo names its edits
-  var title: String { DisplayText.title(info.name) }
+  /// its name in title case, as Edit > Undo names its edits: "Exposure 2"
+  /// for a second instance, or the name it was given
+  var title: String { label.title(info.name) }
+  /// as its header shows it, in sentence case
+  var name: String { label.sentence(info.name) }
 
   /// a scalar or an array's element, by name
   func field(named name: String) -> FieldState? {
@@ -111,6 +121,9 @@ struct ModuleInspector: View {
   /// modules opened or closed by hand during a search, and for which search
   @State private var searchToggled: (filter: String, ids: Set<String>) = ("", [])
   @AppStorage(HiddenSettings.key) private var showHidden = false
+  /// the instance being renamed, and the name typed so far
+  @State private var renaming: ModuleState?
+  @State private var newName = ""
 
   var body: some View {
     VStack(spacing: 0) {
@@ -134,7 +147,10 @@ struct ModuleInspector: View {
       List {
         ForEach(visible, id: \.module.id) { module, match in
           ModuleSection(model: model, module: module, showHidden: showHidden, match: match,
-                        isExpanded: expandedBinding(module.id, match: match))
+                        isExpanded: expandedBinding(module.id, match: match)) { renaming in
+            newName = renaming.label.named ? renaming.label.suffix ?? "" : ""
+            self.renaming = renaming
+          }
         }
       }
       .listStyle(.sidebar)
@@ -142,6 +158,16 @@ struct ModuleInspector: View {
     }
     // negadoctor's picked areas show on the canvas while it is open
     .onChange(of: negadoctorOpen, initial: true) { model.showsPickedAreas = negadoctorOpen }
+    // a new instance opens, to be set up
+    .onChange(of: model.openedInstance) {
+      guard let id = model.openedInstance else { return }
+      expanded.insert(id)
+      model.openedInstance = nil
+    }
+    // a sheet, not an alert: an alert's text field did not take the focus
+    .sheet(item: $renaming) { module in
+      RenameSheet(title: module.title, name: $newName) { model.renameInstance(module, to: newName) }
+    }
     .overlay {
       if model.modules.isEmpty {
         ContentUnavailableView("No Image", systemImage: "camera.aperture")
@@ -155,8 +181,7 @@ struct ModuleInspector: View {
   private var visible: [(module: ModuleState, match: InspectorSearch.Match?)] {
     let found = model.modules.reversed().compactMap { s -> (module: ModuleState, match: InspectorSearch.Match?)? in
       let m = s.info
-      // the engine edits a module's first instance only, so far
-      guard m.instance == 0, !m.hidden, !m.deprecated else { return nil }
+      guard !m.hidden, !m.deprecated else { return nil }
       let fields = controlled(m)
       // spektrafilm's film menus and data status, white balance's menu
       // and sliders, and orientation's buttons are controls of their own
@@ -166,7 +191,7 @@ struct ModuleInspector: View {
       if !filter.isEmpty {
         // a setting found by name shows even while hidden, so a search
         // never misses one
-        let match = InspectorSearch.match(filter, module: m.name, settings: fields.map {
+        let match = InspectorSearch.match(filter, module: s.label.searchable(m.name), settings: fields.map {
           ($0.field.name, ParamRules.label(of: $0.field, op: m.op))
         }, nameCounts: hasSettings)
         return match.map { (s, $0) }
@@ -224,6 +249,8 @@ struct ModuleSection: View {
   /// how a search found it; nil outside a search
   let match: InspectorSearch.Match?
   @Binding var isExpanded: Bool
+  /// asks for a new name for the instance
+  let rename: (ModuleState) -> Void
 
   /// a search found settings, not the module: only they are shown
   private var onlyFound: Bool { match.map { !$0.showsEverything } ?? false }
@@ -276,7 +303,7 @@ struct ModuleSection: View {
     } header: {
       // the switch leads: a sidebar list keeps the trailing edge for its
       // disclosure chevron
-      let name = DisplayText.sentence(module.info.name)
+      let name = module.name
       HStack(spacing: 6) {
         // the label stays, hidden, so VoiceOver says which module it is
         Toggle(name, isOn: Binding(
@@ -289,7 +316,24 @@ struct ModuleSection: View {
         .help(module.info.canDisable ? "Turn the module on or off" : "This module is always on")
         Text(name)
           .foregroundStyle(module.enabled ? .primary : .secondary)
+        // a name given by hand stands for the module's: which one it is
+        // follows, quieter
+        if module.label.named {
+          Text(DisplayText.sentence(module.info.name))
+            .foregroundStyle(.tertiary)
+        }
         Spacer()
+        Menu {
+          instanceActions
+        } label: {
+          Label("Instance", systemImage: "ellipsis.circle")
+        }
+        .menuStyle(.button)
+        .buttonStyle(.borderless)
+        .menuIndicator(.hidden)
+        .labelStyle(.iconOnly)
+        .fixedSize()
+        .help("New instance, duplicate, rename, move or delete")
         Button("Reset \(name)", systemImage: "arrow.counterclockwise") { model.reset(module) }
           .labelStyle(.iconOnly)
           .buttonStyle(.borderless)
@@ -298,10 +342,36 @@ struct ModuleSection: View {
                 ? "Reset the settings shown here to their defaults"
                 : "Reset the module's settings to their defaults")
       }
+      .contextMenu { instanceActions }
       // the list merges the header into one element, the checkbox, and
-      // VoiceOver cannot reach the button inside it: offer it as an action
+      // VoiceOver cannot reach the buttons inside it: offer them as actions
       .accessibilityAction(named: "Reset \(name)") { model.reset(module) }
+      .accessibilityAction(named: "New Instance") { model.newInstance(of: module, duplicate: false) }
+      .accessibilityAction(named: "Duplicate") { model.newInstance(of: module, duplicate: true) }
+      .accessibilityAction(named: "Rename") { rename(module) }
+      .accessibilityAction(named: "Delete") { model.deleteInstance(module) }
     }
+  }
+
+  /// the instance menu's items, in the header's menu and its context
+  /// menu. what does not apply is dimmed, as menus do, not left out. up
+  /// the list is later in the pipe
+  @ViewBuilder private var instanceActions: some View {
+    let busy = model.changingInstances
+    Button("New Instance") { model.newInstance(of: module, duplicate: false) }
+      .disabled(busy || !module.info.canMultiInstance)
+    Button("Duplicate") { model.newInstance(of: module, duplicate: true) }
+      .disabled(busy || !module.info.canMultiInstance)
+    Button("Rename…") { rename(module) }
+      .disabled(busy)
+    Divider()
+    Button("Move Up") { model.moveInstance(module, up: true) }
+      .disabled(busy || !module.info.canMoveLater)
+    Button("Move Down") { model.moveInstance(module, up: false) }
+      .disabled(busy || !module.info.canMoveEarlier)
+    Divider()
+    Button("Delete") { model.deleteInstance(module) }
+      .disabled(busy || module.instances < 2)
   }
 
   /// the modules' own controls, in place of darktable's for some settings
@@ -334,6 +404,37 @@ struct ModuleSection: View {
     case .hidden(let why): showHidden || match?.settings.contains(field.name) == true ? why : nil
     case .never: nil
     }
+  }
+}
+
+/// a new name for an instance, typed straight away
+struct RenameSheet: View {
+  let title: String
+  @Binding var name: String
+  let rename: () -> Void
+  @Environment(\.dismiss) private var dismiss
+  @FocusState private var focused: Bool
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text("Rename \(title)").font(.headline)
+      TextField("Name", text: $name, prompt: Text("Number the instance"))
+        .focused($focused)
+        .onSubmit { rename(); dismiss() }
+      Text("Leave the name empty to number the instance.")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+      HStack {
+        Spacer()
+        Button("Cancel", role: .cancel) { dismiss() }
+          .keyboardShortcut(.cancelAction)
+        Button("Rename") { rename(); dismiss() }
+          .keyboardShortcut(.defaultAction)
+      }
+    }
+    .padding(20)
+    .frame(width: 320)
+    .onAppear { focused = true }
   }
 }
 

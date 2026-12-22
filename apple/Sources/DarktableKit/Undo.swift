@@ -18,7 +18,7 @@ public final class EditUndo<State> {
   private let capture: () -> State
   private let apply: (State) -> Void
 
-  private struct Step {
+  fileprivate struct Step {
     let checkpoint: EditSession.Checkpoint
     let state: State
   }
@@ -56,6 +56,26 @@ public final class EditUndo<State> {
     let (before, changed) = session.batch { (now(), body()) }
     if changed { register(before, name) }
     return changed
+  }
+
+  /// the edit as it was before a change whose result is read back later
+  public struct Pending {
+    fileprivate let before: Step
+  }
+
+  /// a change the app shows only once the engine has applied it, as an
+  /// instance made or removed: `body` queues it, after a checkpoint, in one
+  /// batch. nil if `body` returns false, having queued nothing. once the
+  /// app shows the result, commit(_:_:) makes it one step
+  public func prepare(_ body: () -> Bool) -> Pending? {
+    endGesture()
+    let (before, queued) = session.batch { (now(), body()) }
+    return queued ? Pending(before: before) : nil
+  }
+
+  /// register a prepared change as one step named `name`
+  public func commit(_ pending: Pending, _ name: String) {
+    register(pending.before, name)
   }
 
   /// a drag starts: what it changes until endGesture() is one step
