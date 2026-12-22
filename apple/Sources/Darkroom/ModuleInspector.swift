@@ -25,6 +25,9 @@ final class ModuleState: Identifiable {
     texts = Dictionary(uniqueKeysWithValues: info.textFields.map { ($0.name, $0.value) })
   }
 
+  /// its name in title case, as Edit > Undo names its edits
+  var title: String { DisplayText.title(info.name) }
+
   /// a scalar or an array's element, by name
   func field(named name: String) -> FieldState? {
     fields.first { $0.info.name == name } ?? arrays.first { $0.info.name == name }
@@ -119,6 +122,7 @@ struct ModuleInspector: View {
         }
       }
       .listStyle(.sidebar)
+      .environment(\.sliderEditing) { [model] in model.dragging($0) }
     }
     .searchable(text: $filter, isPresented: $searching, placement: .sidebar, prompt: "Modules and settings")
     // the search field stays in the toolbar while the inspector is hidden:
@@ -292,6 +296,7 @@ struct FieldControl: View {
   private var info: ParamField { field.info }
   private var title: String { label ?? DisplayText.sentence(info.label) }
   @Environment(\.isEnabled) private var isEnabled
+  @Environment(\.sliderEditing) private var editing
 
   var body: some View {
     control
@@ -333,9 +338,9 @@ struct FieldControl: View {
           // labeled for VoiceOver; the label shows above
           Group {
             if info.kind == .int {
-              Slider(value: binding, in: range, step: 1) { Text(label) }
+              Slider(value: binding, in: range, step: 1) { Text(label) } onEditingChanged: { editing($0) }
             } else {
-              Slider(value: binding, in: range) { Text(label) }
+              Slider(value: binding, in: range) { Text(label) } onEditingChanged: { editing($0) }
             }
           }
           .labelsHidden()
@@ -372,6 +377,8 @@ struct ValueField: View {
   let commit: (Double) -> Void
   @State private var text = ""
   @FocusState private var focused: Bool
+  /// the value is changing because this field committed it
+  @State private var committing = false
 
   var body: some View {
     TextField(label, text: $text)
@@ -381,9 +388,20 @@ struct ValueField: View {
       .multilineTextAlignment(.trailing)
       .focused($focused)
       .onSubmit(apply)
-      .onChange(of: focused) { if !focused { apply() } }
-      // the slider, resets, and clamping change the value under the field
-      .onChange(of: value, initial: true) { text = format.format(value) }
+      // a commit that left the value as it was changes nothing to clear
+      // the flag
+      .onChange(of: focused) { if focused { committing = false } else { apply() } }
+      // the slider, resets, undo, and clamping change the value under the
+      // field
+      .onChange(of: value, initial: true) {
+        text = format.format(value)
+        // changed from elsewhere while being typed in: the edit ends. the
+        // field editor took the new text for typing, which a second ⌘Z
+        // put back and leaving the field then committed as a new value;
+        // ending the edit drops its undo
+        if focused && !committing { focused = false }
+        committing = false
+      }
   }
 
   private func apply() {
@@ -395,6 +413,7 @@ struct ValueField: View {
     // `value` is still the old one here; a clamped value arrives through
     // onChange
     text = format.format(typed)
+    committing = true
     commit(typed)
   }
 }
@@ -450,4 +469,10 @@ struct HiddenSettingsCommands: Commands {
         .keyboardShortcut(".", modifiers: [.command, .shift])
     }
   }
+}
+
+extension EnvironmentValues {
+  /// a slider's drag starts (true) or ends: what it changes in between is
+  /// one step of undo
+  @Entry var sliderEditing: (Bool) -> Void = { _ in }
 }

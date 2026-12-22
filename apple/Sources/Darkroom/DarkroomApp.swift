@@ -57,6 +57,21 @@ enum Paths {
 }
 
 /// what negadoctor measures on an area drawn on the canvas
+/// the controls' values, as undo keeps them: per module, in the order of
+/// EditorModel.modules, and what goes with them
+struct EditorSnapshot {
+  struct Module {
+    var enabled: Bool
+    var fields: [Double]
+    var arrays: [Double]
+    var texts: [String: String]
+  }
+  var modules: [Module] = []
+  /// per image, the view transforms spektrafilm replaced
+  var replaced: [String: [String]] = [:]
+  var negativeBase: Negadoctor.FilmBase.Source?
+}
+
 enum NegativePick: Hashable {
   /// Sample Film Base: the film base
   case filmBase
@@ -163,6 +178,12 @@ final class EditorModel {
   private(set) var passTimes: [(render: Duration, upload: Duration, hop: Duration)] = []
   private var session: EditSession?
   private var loop: RenderLoop?
+  /// the window's, for Edit > Undo and Redo
+  @ObservationIgnored weak var undoManager: UndoManager? {
+    didSet { undo?.undoManager = undoManager }
+  }
+  /// each edit of the open image as a step of undo
+  @ObservationIgnored private var undo: EditUndo<EditorSnapshot>?
   private weak var view: MetalImageView?
   // when each queued generation was asked for, to measure edit-to-photon
   private var edits: [(generation: UInt64, at: ContinuousClock.Instant)] = []
@@ -215,6 +236,9 @@ final class EditorModel {
     imageOpen = true
     title = url.lastPathComponent
     loop?.stop()
+    // undo is per image: the steps hold the last image's session
+    undoManager?.removeAllActions()
+    undo = nil
     self.session = session
     view?.reset()
     picking = nil
@@ -232,6 +256,10 @@ final class EditorModel {
     spektrafilm?.startingValues = SpektrafilmPack.defaultFilm(hash: Engine.spektrafilmStockHash)
     pipe = PipeOrder(infos)
     image = session.image
+    let undo = EditUndo(session: session, capture: { [weak self] in self?.snapshot() ?? EditorSnapshot() },
+                        apply: { [weak self] in self?.show($0) })
+    undo.undoManager = undoManager
+    self.undo = undo
     film = nil
     Task { await readFilmPack() }
     if let view {
@@ -304,9 +332,9 @@ final class EditorModel {
   }
 
   func set(_ module: ModuleState, _ field: FieldState, value: Double) {
-    guard let session else { return }
+    guard let session, field.value != value || !module.enabled else { return }
     let fresh = module.untouched
-    let changed = session.batch {
+    let changed = step(module.title) {
       guard session.set(op: module.info.op, field: field.info.name, value: value) else { return false }
       field.value = value
       // as in the engine: changing a setting switches the module on
@@ -320,7 +348,7 @@ final class EditorModel {
   /// darktable, a reset module is switched on
   func reset(_ module: ModuleState) {
     guard let session else { return }
-    let changed = session.batch {
+    let changed = step("Reset \(module.title)") {
       var changed = false
       for field in module.editable where field.value != module.startingValue(of: field) {
         let value = module.startingValue(of: field)
@@ -344,22 +372,29 @@ final class EditorModel {
   /// between the two writes sees half of it, which matters to an export
   /// only: the window's pipe ignores colorout's profile
   func setExportProfile(_ module: ModuleState, _ profile: ColorProfile) {
-    guard let session,
-          let type = module.fields.first(where: { $0.info.name == "type" }),
-          session.setText(op: module.info.op, field: "filename", value: profile.filename),
-          session.set(op: module.info.op, field: "type", value: Double(profile.type))
+    guard let session, let type = module.fields.first(where: { $0.info.name == "type" }),
+          module.texts["filename"] != profile.filename || type.value != Double(profile.type)
     else { return }
-    module.texts["filename"] = profile.filename
-    type.value = Double(profile.type)
-    edited()
+    let changed = step(module.title) {
+      guard session.setText(op: module.info.op, field: "filename", value: profile.filename),
+            session.set(op: module.info.op, field: "type", value: Double(profile.type))
+      else { return false }
+      module.texts["filename"] = profile.filename
+      type.value = Double(profile.type)
+      return true
+    }
+    if changed { edited() }
   }
 
   /// several settings of one module, set together: what one of the
-  /// hand-made controls changes
-  func set(_ module: ModuleState, _ values: [String: Double]) {
-    guard let session else { return }
+  /// hand-made controls changes. `action` names the undo step, the
+  /// module's name if nil
+  func set(_ module: ModuleState, _ values: [String: Double], action: String? = nil) {
+    guard let session,
+          !module.enabled || values.contains(where: { module.field(named: $0.key)?.value != $0.value })
+    else { return }
     let fresh = module.untouched
-    let changed = session.batch {
+    let changed = step(action ?? module.title) {
       var changed = false
       for (name, value) in values {
         guard let field = module.field(named: name),
@@ -468,7 +503,7 @@ final class EditorModel {
         return
       }
       negativeBase = measured.base
-      set(module, measured.values)
+      set(module, measured.values, action: pick == .autoAdjust ? "Auto Adjust" : "Sample Film Base")
     }
   }
 
@@ -532,7 +567,7 @@ final class EditorModel {
   func setEnabled(_ module: ModuleState, _ enabled: Bool) {
     guard let session, module.enabled != enabled else { return }
     let fresh = module.untouched
-    let changed = session.batch {
+    let changed = step("\(enabled ? "Turn On" : "Turn Off") \(module.title)") {
       guard session.setEnabled(op: module.info.op, enabled) else { return false }
       switched(module, on: enabled, fresh: fresh)
       return true
@@ -586,6 +621,42 @@ final class EditorModel {
     }
   }
 
+  /// one edit, one step of undo named `name`, if `body` changed something.
+  /// its changes are queued as one batch
+  private func step(_ name: String, _ body: () -> Bool) -> Bool {
+    if let undo { return undo.edit(name, body) }
+    return session?.batch(body) ?? false
+  }
+
+  /// a slider is being dragged: its edits are one step of undo
+  func dragging(_ active: Bool) {
+    if active { undo?.beginGesture() } else { undo?.endGesture() }
+  }
+
+  /// what undo keeps of the controls' values, besides the engine's history
+  private func snapshot() -> EditorSnapshot {
+    EditorSnapshot(
+      modules: modules.map {
+        .init(enabled: $0.enabled, fields: $0.fields.map(\.value), arrays: $0.arrays.map(\.value), texts: $0.texts)
+      },
+      replaced: replacedTransforms, negativeBase: negativeBase)
+  }
+
+  /// show the values a snapshot kept: undo or redo restored the engine's
+  /// history to match. only what differs is set, so that only the
+  /// controls that change redraw
+  private func show(_ snapshot: EditorSnapshot) {
+    for (module, kept) in zip(modules, snapshot.modules) {
+      if module.enabled != kept.enabled { module.enabled = kept.enabled }
+      for (field, value) in zip(module.fields, kept.fields) where field.value != value { field.value = value }
+      for (field, value) in zip(module.arrays, kept.arrays) where field.value != value { field.value = value }
+      if module.texts != kept.texts { module.texts = kept.texts }
+    }
+    replacedTransforms = snapshot.replaced
+    if negativeBase != snapshot.negativeBase { negativeBase = snapshot.negativeBase }
+    edited()
+  }
+
   private func edited() {
     guard let session else { return }
     edits.append((session.generation, .now))
@@ -616,6 +687,9 @@ final class EditorModel {
     let exposure = modules.first { $0.info.id == "exposure#0" }
     let ev = exposure?.fields.first { $0.info.name == "exposure" }
     let start = clock.now
+    // as a slider drag is: one step of undo
+    dragging(true)
+    defer { dragging(false) }
     for i in 0..<ticks {
       let phase = Double(i) / Double(ticks) * 2 * .pi * 2
       if let exposure, let ev { set(exposure, ev, value: 0.7 + 1.5 * sin(phase)) }
@@ -779,6 +853,7 @@ final class EditorModel {
 
 struct ContentView: View {
   @Bindable var model: EditorModel
+  @Environment(\.undoManager) private var undoManager
   @State private var showInspector = true
   @AppStorage(ZoomCommands.clippingKey) private var showClipping = false
   @AppStorage(ZoomCommands.rawClippingKey) private var showRawClipping = false
@@ -832,6 +907,7 @@ struct ContentView: View {
         model.open(url)
         return true
       }
+      .onChange(of: undoManager, initial: true) { model.undoManager = undoManager }
       .task {
         await model.start()
         // run.sh passes an image to open this way: a path given to `open`

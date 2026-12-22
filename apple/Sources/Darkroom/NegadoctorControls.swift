@@ -134,6 +134,7 @@ struct NegadoctorControls: View {
 private struct PrintExposure: View {
   let model: EditorModel
   let module: ModuleState
+  @Environment(\.sliderEditing) private var editing
 
   var body: some View {
     if let field = module.field(named: "exposure") {
@@ -145,6 +146,7 @@ private struct PrintExposure: View {
             .frame(width: 64)
         }
         Slider(value: Binding(get: { ev }, set: set), in: -1...1) { Text("Print exposure") }
+          onEditingChanged: { editing($0) }
           .labelsHidden()
           .tint(.neutralControl)
       }
