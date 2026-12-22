@@ -24,7 +24,9 @@ latest_crash() {
     grep -q "$exe" "$reports/$f" && { echo "$f"; return; }
   done
 }
-before=$(latest_crash)
+# with no crash report from this build latest_crash fails, and set -e
+# would end the script there without a word
+before=$(latest_crash || true)
 
 DARKROOM_BENCH="$report" ./run.sh "$1" >/dev/null
 # the app may take a moment to appear after open returns
@@ -34,7 +36,7 @@ elapsed=0
 while [ ! -s "$report" ]; do
   if ! running; then
     sleep 2 # the crash report is written after the process is gone
-    latest=$(latest_crash)
+    latest=$(latest_crash || true)
     echo "FAILED: the app exited after ${elapsed}s without a report" >&2
     if [ -n "$latest" ] && [ "$latest" != "$before" ]; then
       echo "crash report: $reports/$latest" >&2
