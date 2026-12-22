@@ -1,3 +1,4 @@
+import AppKit
 import DarktableKit
 import Observation
 import SwiftUI
@@ -96,7 +97,6 @@ struct ModuleInspector: View {
   /// the inspector is showing
   @Binding var isPresented: Bool
   @State private var filter = ""
-  @State private var searching = false
   @State private var showAll = false
   @State private var expanded: Set<String> = ["exposure#0"]
   /// modules opened or closed by hand during a search, and for which search
@@ -105,6 +105,11 @@ struct ModuleInspector: View {
 
   var body: some View {
     VStack(spacing: 0) {
+      // in the panel it filters, as a sidebar's filter field is, not in the
+      // window's toolbar
+      SearchField(text: $filter, prompt: "Modules and settings", focus: $model.findRequested)
+        .padding(.horizontal)
+        .padding(.top, 8)
       Picker("Show", selection: $showAll) {
         Text("Active").tag(false)
         Text("All").tag(true)
@@ -126,11 +131,6 @@ struct ModuleInspector: View {
       .listStyle(.sidebar)
       .environment(\.sliderEditing) { [model] in model.dragging($0) }
     }
-    .searchable(text: $filter, isPresented: $searching, placement: .sidebar, prompt: "Modules and settings")
-    // the search field stays in the toolbar while the inspector is hidden:
-    // starting a search shows it. on focus, not on typing: showing it from
-    // onChange(of: filter) hung the main thread laying out list rows
-    .onChange(of: searching) { if searching { isPresented = true } }
     // negadoctor's picked areas show on the canvas while it is open
     .onChange(of: negadoctorOpen, initial: true) { model.showsPickedAreas = negadoctorOpen }
     .overlay {
@@ -594,4 +594,64 @@ extension EnvironmentValues {
   /// a slider's drag starts (true) or ends: what it changes in between is
   /// one step of undo
   @Entry var sliderEditing: (Bool) -> Void = { _ in }
+}
+
+/// AppKit's search field: SwiftUI's own goes only in a toolbar or a
+/// navigation bar. Esc clears it, as in every search field
+struct SearchField: NSViewRepresentable {
+  @Binding var text: String
+  let prompt: String
+  /// set to take the keyboard focus; cleared once taken
+  @Binding var focus: Bool
+
+  func makeNSView(context: Context) -> NSSearchField {
+    let field = PanelSearchField()
+    field.placeholderString = prompt
+    // each keystroke filters, and so does the clear button
+    field.sendsSearchStringImmediately = true
+    field.target = context.coordinator
+    field.action = #selector(Coordinator.changed(_:))
+    return field
+  }
+
+  func updateNSView(_ field: NSSearchField, context: Context) {
+    context.coordinator.parent = self
+    if field.stringValue != text { field.stringValue = text }
+    guard focus else { return }
+    // shown by the same request: it has no window until the next pass
+    DispatchQueue.main.async {
+      field.refusesFirstResponder = false
+      if field.window?.makeFirstResponder(field) == true { focus = false }
+    }
+  }
+
+  func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+  @MainActor final class Coordinator: NSObject {
+    var parent: SearchField
+    init(_ parent: SearchField) { self.parent = parent }
+    @objc func changed(_ sender: NSSearchField) { parent.text = sender.stringValue }
+  }
+}
+
+/// a search field that takes the keyboard focus only when clicked or asked
+/// for with Edit > Find. as the window's first key view it took it when
+/// the window opened, and J then typed into it instead of showing clipping
+final class PanelSearchField: NSSearchField {
+  override init(frame: NSRect) {
+    super.init(frame: frame)
+    refusesFirstResponder = true
+  }
+
+  required init?(coder: NSCoder) { fatalError("not from a nib") }
+
+  override func mouseDown(with event: NSEvent) {
+    refusesFirstResponder = false
+    super.mouseDown(with: event)
+  }
+
+  override func textDidEndEditing(_ notification: Notification) {
+    super.textDidEndEditing(notification)
+    refusesFirstResponder = true
+  }
 }

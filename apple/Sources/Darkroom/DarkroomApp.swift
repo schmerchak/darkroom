@@ -25,6 +25,10 @@ struct DarkroomApp: App {
           .keyboardShortcut("o")
       }
       InspectorCommands()
+      CommandGroup(after: .textEditing) {
+        Button("Find…") { model.findRequested = true }
+          .keyboardShortcut("f")
+      }
       HiddenSettingsCommands()
       ZoomCommands(model: model)
       ImageCommands(model: model)
@@ -147,6 +151,9 @@ final class EditorModel {
   private(set) var filmDownload: Engine.DownloadState = .idle
   /// the open panel is showing
   var importing = false
+  /// Edit > Find asked for the inspector's search field; it takes the
+  /// keyboard focus and clears this
+  var findRequested = false
   /// darktable starting in the background, or an image being opened
   private(set) var busy: String? = "Starting darktable…"
 
@@ -1028,6 +1035,8 @@ struct ContentView: View {
         return true
       }
       .onChange(of: undoManager, initial: true) { model.undoManager = undoManager }
+      // the search field is in the inspector
+      .onChange(of: model.findRequested) { if model.findRequested { showInspector = true } }
       .task {
         await model.start()
         // run.sh passes an image to open this way: a path given to `open`
