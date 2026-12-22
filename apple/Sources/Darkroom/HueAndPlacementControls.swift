@@ -22,7 +22,7 @@ struct AnchorHueControl: View {
       LabeledContent(label) {
         if isEnabled {
           HStack(spacing: 2) {
-            ValueField(label: label, value: degrees, format: ValueFormat(fractionLength: 0)) {
+            ValueField(label: label, value: degrees, format: ValueFormat(fractionLength: 0, unit: "°")) {
               setDegrees($0.truncatingRemainder(dividingBy: 360) + ($0 < 0 ? 360 : 0))
             }
             .frame(width: 64)

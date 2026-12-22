@@ -189,8 +189,8 @@ extension SliderRange {
 
 extension ValueFormat {
   /// how a setting's number is shown: in its display's precision, or two
-  /// decimals, none for a whole number
+  /// decimals, none for a whole number; its unit may be typed
   public static func of(_ field: ParamField, display: FieldDisplay?) -> ValueFormat {
-    ValueFormat(fractionLength: display?.fractionLength ?? (field.kind == .int ? 0 : 2))
+    ValueFormat(fractionLength: display?.fractionLength ?? (field.kind == .int ? 0 : 2), unit: display?.unit ?? "")
   }
 }

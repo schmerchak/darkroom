@@ -90,7 +90,7 @@ struct FieldUnitsTests {
         }
         // the default, shown and left alone, writes nothing
         let shown = format.format(display.shown(f.defaultValue))
-        #expect(format.edited(shown, from: display.shown(f.defaultValue)) == nil)
+        #expect(try format.edited(shown, from: display.shown(f.defaultValue)) == nil)
       }
     }
     #expect(checked > 1000)

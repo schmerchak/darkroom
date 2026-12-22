@@ -885,8 +885,14 @@ struct ValueField: View {
   }
 
   private func apply() {
-    guard let typed = format.edited(text, from: value) else {
-      // unedited, or a typo: show the value again
+    let typed: Double
+    do {
+      guard let edited = try format.edited(text, from: value) else { return }
+      typed = edited
+    } catch {
+      // not a number: refused whole, as AppKit's formatters refuse one,
+      // with the beep and the value shown again
+      NSSound.beep()
       text = format.format(value)
       return
     }

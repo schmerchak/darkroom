@@ -146,7 +146,7 @@ struct WhiteBalanceControls: View {
     }
     let mireds = -1e6 / WhiteBalance.temperatures.lowerBound ... -1e6 / WhiteBalance.temperatures.upperBound
     return VStack(alignment: .leading, spacing: 0) {
-      labeledSlider("Temperature", value: temperature, format: ValueFormat(fractionLength: 0), unit: "K",
+      labeledSlider("Temperature", value: temperature, format: ValueFormat(fractionLength: 0, unit: "K"), unit: "K",
                     range: mireds, slider: Binding(get: { -1e6 / temperature }, set: { set(-1e6 / $0) }),
                     commit: set)
       ends("Cool", "Warm")

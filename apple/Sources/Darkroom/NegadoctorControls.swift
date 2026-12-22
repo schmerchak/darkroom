@@ -147,7 +147,7 @@ private struct PrintExposure: View {
       let set = { (ev: Double) in model.set(module, field, value: pow(2, min(max(ev, -1), 1))) }
       VStack(alignment: .leading, spacing: 2) {
         LabeledContent("Print exposure") {
-          ValueField(label: "Print exposure", value: ev, format: ValueFormat(fractionLength: 2), commit: set)
+          ValueField(label: "Print exposure", value: ev, format: ValueFormat(fractionLength: 2, unit: " EV"), commit: set)
             .frame(width: 64)
         }
         .readableLabel()

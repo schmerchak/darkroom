@@ -48,6 +48,20 @@ struct SliderRangeTests {
     #expect(range.span(showing: exposure.defaultValue) == range.everyday)
   }
 
+  /// a field reads its own unit, and refuses a typo whole
+  @Test func typedWithTheFieldsUnit() throws {
+    let exposure = try field("exposure", "exposure")
+    let display = ParamRules.display(of: exposure, op: "exposure", values: [:])
+    let range = try #require(ParamRules.sliderRange(of: exposure, op: "exposure", values: [:]))
+    let shown = ValueFormat.of(exposure, display: display)
+    let format = ValueFormat(fractionLength: shown.fractionLength, unit: shown.unit, locale: Locale(identifier: "en_US"))
+    #expect(format.unit == " EV")
+    #expect(range.typed("0.7 EV", display: display, format: format) == 0.7)
+    #expect(range.typed("+1", display: display, format: format) == 1)
+    #expect(range.typed("0.71.5", display: display, format: format) == nil)
+    #expect(range.typed("35%", display: display, format: format) == nil)
+  }
+
   /// typed in the units shown: a percentage is stored as a fraction
   @Test func typedInShownUnits() throws {
     let purity = try field("primaries", "red_purity")
