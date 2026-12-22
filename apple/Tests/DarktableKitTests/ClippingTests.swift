@@ -83,16 +83,16 @@ struct ClippingTests {
     (0..<4).allSatisfy { abs(a[$0] - b[$0]) <= max(1e-3, abs(b[$0]) * 1e-3) }
   }
 
-  /// draws a row of pixels through the canvas's shaders into a target of
-  /// the same size, so each sample lands on its own pixel
+  /// draws a row of pixels through the canvas's image shader onto a canvas
+  /// of the same size, so each sample lands on its own pixel
   private func render(_ pixels: [SIMD4<Float>], clipping: Bool) throws -> [SIMD4<Float>] {
-    let device = try #require(MTLCreateSystemDefaultDevice())
+    let draw = try CanvasDraw()
     let n = pixels.count
-    let src = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Float, width: n, height: 1, mipmapped: false)
-    src.storageMode = .shared
-    let input = try #require(device.makeTexture(descriptor: src))
-    input.replace(region: MTLRegionMake2D(0, 0, n, 1), mipmapLevel: 0, withBytes: pixels, bytesPerRow: n * 16)
-    return try draw("fmain", input, width: n, clipping: clipping)
+    let input = try draw.texture(pixels, width: n, height: 1)
+    let size = CGSize(width: n, height: 1)
+    let region = FrameRegion(x: 0, y: 0, width: n, height: 1, scale: 1, imageWidth: n, imageHeight: 1)
+    return try draw.draw(CanvasZoom(canvas: size, image: size),
+                         whole: CanvasFrame(texture: input, region: region, orientation: .none), clipping: clipping)
   }
 
   /// a texture drawn by one of the canvas's fragment shaders across a

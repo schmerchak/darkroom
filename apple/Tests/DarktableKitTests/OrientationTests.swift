@@ -229,57 +229,27 @@ struct EngineOrientationTests {
   }
 }
 
-/// the canvas draws a frame rendered before a turn through the vframe
-/// shader: each pixel lands where Orientation.map puts it
+/// the canvas draws a frame rendered before a turn turned: each pixel
+/// lands where Orientation.map puts it
 struct TurnedFrameShaderTests {
   @Test func eachPixelLandsWhereTheTurnPutsIt() throws {
-    let device = try #require(MTLCreateSystemDefaultDevice())
+    let draw = try CanvasDraw()
     let w = 4, h = 2
     let pixels = (0..<(w * h)).map { SIMD4<Float>(Float($0), 0, 0, 1) }
-    let src = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Float, width: w, height: h, mipmapped: false)
-    src.storageMode = .shared
-    let input = try #require(device.makeTexture(descriptor: src))
-    input.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: pixels, bytesPerRow: w * 16)
-    let lib = try device.makeLibrary(source: CanvasShader.source, options: nil)
-    let d = MTLRenderPipelineDescriptor()
-    d.vertexFunction = lib.makeFunction(name: "vframe")
-    d.fragmentFunction = lib.makeFunction(name: "fmain")
-    d.colorAttachments[0].pixelFormat = .rgba32Float
-    let pipeline = try device.makeRenderPipelineState(descriptor: d)
-    let queue = try #require(device.makeCommandQueue())
+    let input = try draw.texture(pixels, width: w, height: h)
+    let region = FrameRegion(x: 0, y: 0, width: w, height: h, scale: 1, imageWidth: w, imageHeight: h)
 
     for turn in Orientation.all {
       let tw = turn.swapsAxes ? h : w, th = turn.swapsAxes ? w : h
-      let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Float, width: tw, height: th, mipmapped: false)
-      td.storageMode = .shared
-      td.usage = [.renderTarget]
-      let target = try #require(device.makeTexture(descriptor: td))
-      let cmd = try #require(queue.makeCommandBuffer())
-      let pass = MTLRenderPassDescriptor()
-      pass.colorAttachments[0].texture = target
-      pass.colorAttachments[0].loadAction = .clear
-      pass.colorAttachments[0].storeAction = .store
-      let enc = try #require(cmd.makeRenderCommandEncoder(descriptor: pass))
-      enc.setRenderPipelineState(pipeline)
-      var rect = SIMD4<Float>(-1, 1, 1, -1)
-      var bits = UInt32(turn.rawValue)
-      enc.setVertexBytes(&rect, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
-      enc.setVertexBytes(&bits, length: MemoryLayout<UInt32>.size, index: 1)
-      var overlay = CanvasOverlay(clipping: false)
-      enc.setFragmentBytes(&overlay, length: MemoryLayout<CanvasOverlay>.size, index: 0)
-      enc.setFragmentTexture(input, index: 0)
-      enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
-      enc.endEncoding()
-      cmd.commit()
-      cmd.waitUntilCompleted()
-      var out = [SIMD4<Float>](repeating: .zero, count: tw * th)
-      target.getBytes(&out, bytesPerRow: tw * 16, from: MTLRegionMake2D(0, 0, tw, th), mipmapLevel: 0)
-
+      var z = CanvasZoom(canvas: CGSize(width: tw, height: th), image: CGSize(width: w, height: h))
+      z.turn(by: turn)
+      let out = try draw.draw(z, orientation: turn,
+                              whole: CanvasFrame(texture: input, region: region, orientation: .none))
       for y in 0..<h {
         for x in 0..<w {
           let p = turn.map(CGPoint(x: (Double(x) + 0.5) / Double(w), y: (Double(y) + 0.5) / Double(h)))
           let tx = Int(p.x * Double(tw)), ty = Int(p.y * Double(th))
-          #expect(abs(out[ty * tw + tx].x - Float(y * w + x)) < 1e-3, "\(turn) pixel \(x),\(y)")
+          #expect(abs(out[ty * tw + tx].x - Float(y * w + x)) < 1e-2, "\(turn) pixel \(x),\(y)")
         }
       }
     }

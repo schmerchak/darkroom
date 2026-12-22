@@ -95,9 +95,9 @@ public enum CanvasShader {
     }
 
     // as vmain, with the texture turned by `turn`, Orientation's bits (1
-    // mirrors top to bottom, 2 left to right, 4 swaps x and y): a frame
-    // rendered before the image was turned, drawn as it now is. each quad
-    // corner samples the point Orientation.unmap() gives
+    // mirrors top to bottom, 2 left to right, 4 swaps x and y): a raw
+    // clipping mask made before the image was turned, drawn as it now is.
+    // each quad corner samples the point Orientation.unmap() gives
     vertex VOut vframe(uint vid [[vertex_id]], constant float4 &rect [[buffer(0)]],
                        constant uint &turn [[buffer(1)]]) {
       float2 t = float2(vid & 1, vid >> 1);
@@ -110,18 +110,60 @@ public enum CanvasShader {
       return o;
     }
 
+    // CanvasFrameMap
+    struct FrameMap {
+      float4 rowX;
+      float4 rowY;
+      uint present;
+    };
+
+    // CanvasImageUniforms
+    struct CanvasImage {
+      float4 outline;
+      float4 backdrop;
+      FrameMap frames[2];
+    };
+
+    // a frame at texel point t (texel i spans i to i + 1), held at its
+    // last texel past its edges
+    static float4 sampleFrame(texture2d<float> tex, float2 t) {
+      constexpr sampler lin(filter::linear, address::clamp_to_edge);
+      return tex.sample(lin, t / float2(tex.get_width(), tex.get_height()));
+    }
+
+    static float2 texel(FrameMap m, float2 p) {
+      return float2(dot(m.rowX.xy, p) + m.rowX.z, dot(m.rowY.xy, p) + m.rowY.z);
+    }
+
+    // the image: inside its outline the detail frame where it reaches, the
+    // whole frame under it elsewhere; a pixel the outline crosses is
+    // blended with the backdrop by how much of it the outline covers, so
+    // the edges lie where the outline does, between pixels too. then
     // DisplayClipping.mark(). the frame is sampled filtered, so at fit a
     // displayed pixel is marked by the blend of the frame pixels under it,
     // which is what it shows
-    fragment half4 fmain(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]],
-                         constant Overlay &o [[buffer(0)]]) {
-      constexpr sampler s(filter::linear, address::clamp_to_edge);
-      float4 c = tex.sample(s, in.uv);
-      if (o.clipping != 0) {
-        if (any(c.rgb >= o.highlight)) return half4(o.highlightColor);
-        if (all(c.rgb <= o.shadow)) return half4(o.shadowColor);
+    fragment half4 fimage(VOut in [[stage_in]], texture2d<float> whole [[texture(0)]],
+                          texture2d<float> detail [[texture(1)]], constant Overlay &o [[buffer(0)]],
+                          constant CanvasImage &im [[buffer(1)]]) {
+      float2 p = in.pos.xy;
+      float2 cover = clamp(min(p + 0.5, im.outline.zw) - max(p - 0.5, im.outline.xy), 0.0, 1.0);
+      float coverage = cover.x * cover.y;
+      if (coverage <= 0) return half4(im.backdrop);
+      float4 c;
+      FrameMap d = im.frames[1], w = im.frames[0];
+      float2 td = texel(d, p);
+      if (d.present != 0 && all(td >= 0) && all(td <= float2(d.rowX.w, d.rowY.w))) {
+        c = sampleFrame(detail, td);
+      } else if (w.present != 0) {
+        c = sampleFrame(whole, texel(w, p));
+      } else {
+        return half4(im.backdrop);
       }
-      return half4(c);
+      if (o.clipping != 0) {
+        if (any(c.rgb >= o.highlight)) c = o.highlightColor;
+        else if (all(c.rgb <= o.shadow)) c = o.shadowColor;
+      }
+      return half4(mix(im.backdrop, float4(c.rgb, 1), coverage));
     }
 
     // one color, blended over the canvas: PickOutline's bars

@@ -60,6 +60,8 @@ struct UploadedFrame: @unchecked Sendable {
   let region: FrameRegion
   let geometry: UInt64
   let orientation: Orientation
+
+  var canvasFrame: CanvasFrame { CanvasFrame(texture: texture, region: region, orientation: orientation) }
 }
 
 /// where the sensor clipped, over the whole image, for frames of one
@@ -88,14 +90,7 @@ final class MetalImageView: NSView {
   private let device = MTLCreateSystemDefaultDevice()!
   lazy var uploader = FrameUploader(device: device)
   private lazy var queue = device.makeCommandQueue()!
-  private lazy var pipeline: MTLRenderPipelineState = {
-    let lib = try! device.makeLibrary(source: CanvasShader.source, options: nil)
-    let d = MTLRenderPipelineDescriptor()
-    d.vertexFunction = lib.makeFunction(name: "vframe")
-    d.fragmentFunction = lib.makeFunction(name: "fmain")
-    d.colorAttachments[0].pixelFormat = .rgba16Float
-    return try! device.makeRenderPipelineState(descriptor: d)
-  }()
+  private lazy var imageRenderer = try! CanvasImageRenderer(device: device, pixelFormat: .rgba16Float)
   private lazy var rawPipeline: MTLRenderPipelineState = {
     let lib = try! device.makeLibrary(source: CanvasShader.source, options: nil)
     let d = MTLRenderPipelineDescriptor()
@@ -458,19 +453,6 @@ final class MetalImageView: NSView {
     draw()
   }
 
-  /// where a frame lies on the canvas, in clip space, and how it is
-  /// turned there: by the turn since it was rendered
-  private func placement(_ frame: UploadedFrame, _ z: CanvasZoom) -> (rect: SIMD4<Float>, turn: UInt32) {
-    let turn = orientation.relative(to: frame.orientation)
-    guard turn != .none else { return (clipRect(frame.region.imageRect, z), 0) }
-    let size = frame.region.imageSize, r = frame.region.imageRect
-    let fraction = turn.map(CGRect(x: r.minX / size.width, y: r.minY / size.height,
-                                   width: r.width / size.width, height: r.height / size.height))
-    let turned = CGRect(x: fraction.minX * z.image.width, y: fraction.minY * z.image.height,
-                        width: fraction.width * z.image.width, height: fraction.height * z.image.height)
-    return (clipRect(turned, z), UInt32(turn.rawValue))
-  }
-
   /// where a rectangle of the image lies on the canvas, in clip space
   private func clipRect(_ imageRect: CGRect, _ z: CanvasZoom) -> SIMD4<Float> {
     canvasClipRect(z.canvasRect(imageRect))
@@ -584,16 +566,10 @@ final class MetalImageView: NSView {
     pass.colorAttachments[0].storeAction = .store
     let enc = cmd.makeRenderCommandEncoder(descriptor: pass)!
     if let zoom {
-      enc.setRenderPipelineState(pipeline)
-      var overlay = CanvasOverlay(clipping: showClipping)
-      enc.setFragmentBytes(&overlay, length: MemoryLayout<CanvasOverlay>.size, index: 0)
-      for frame in [whole, detail].compactMap({ $0 }) {
-        var (rect, turn) = placement(frame, zoom)
-        enc.setVertexBytes(&rect, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
-        enc.setVertexBytes(&turn, length: MemoryLayout<UInt32>.size, index: 1)
-        enc.setFragmentTexture(frame.texture, index: 0)
-        enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
-      }
+      let gray = Float(canvasBackdrop)
+      imageRenderer.draw(enc, canvas: canvas, zoom: zoom, orientation: orientation,
+                         whole: whole?.canvasFrame, detail: detail?.canvasFrame,
+                         overlay: CanvasOverlay(clipping: showClipping), backdrop: SIMD4(gray, gray, gray, 1))
       // a mask is of the frame on top's geometry, so it turns with it
       if showRawClipping, let mask = rawMask, let top = detail ?? whole, mask.geometry == top.geometry {
         let turn = orientation.relative(to: top.orientation)
