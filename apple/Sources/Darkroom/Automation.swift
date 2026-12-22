@@ -109,6 +109,7 @@ final class Automation {
     case "key": return key(r)
     case "bench": return await bench(r)
     case "dismiss": return dismiss()
+    case "export": return await export(r)
     case "quit":
       Task {
         try? await Task.sleep(for: .milliseconds(50))
@@ -180,6 +181,7 @@ final class Automation {
     s["search"] = .object(search)
     s["expanded"] = .array(inspector.expanded.sorted().map { .string($0) })
     if let r = inspector.revealed { s["revealed"] = .string(r.id) }
+    s["export"] = exportState()
     if let u = model.undoManager {
       s["undo"] = .object(["canUndo": .bool(u.canUndo), "undoName": .string(u.undoActionName),
                            "canRedo": .bool(u.canRedo), "redoName": .string(u.redoActionName)])
@@ -191,6 +193,9 @@ final class Automation {
   private func alert() -> JSONValue? {
     if model.showingError, let error = model.error {
       return .object(["title": .string(error.title), "message": .string(error.message)])
+    }
+    if model.export.showingFailure, let failure = model.export.failure {
+      return .object(["title": .string(failure.title), "message": .string(failure.message)])
     }
     if let sheet = model.window?.attachedSheet { return .object(["sheet": .string(sheet.title)]) }
     if let modal = NSApp.modalWindow { return .object(["modal": .string(modal.title)]) }
@@ -649,9 +654,105 @@ final class Automation {
 
   /// the alert, answered after the script has read it: its only button is OK
   private func dismiss() -> AutomationResponse {
+    if model.export.showingFailure, let failure = model.export.failure {
+      model.export.showingFailure = false
+      return .success(["dismissed": .string(failure.title)])
+    }
     guard model.showingError, let error = model.error else { return .failure("no alert is open") }
     model.showingError = false
     return .success(["dismissed": .string(error.title)])
+  }
+
+  // MARK: export
+
+  /// the export sheet, and an export running or done
+  private func exportState() -> JSONValue {
+    let export = model.export
+    var s: [String: JSONValue] = ["sheet": .bool(export.showingSheet)]
+    switch export.phase {
+    case .idle: s["phase"] = "idle"
+    case .running(let done, let count):
+      s["phase"] = "running"
+      s["done"] = .number(Double(done))
+      s["count"] = .number(Double(count))
+    case .finished(let result):
+      s["phase"] = "finished"
+      s["result"] = describe(result)
+    }
+    if export.showingSheet {
+      s["settings"] = settingsValue(export.settings)
+      if let names = export.names { s["names"] = .array(names.map { .array($0.map { .string($0) }) }) }
+    }
+    return .object(s)
+  }
+
+  private func describe(_ result: ExportResult) -> JSONValue {
+    .object([
+      "canceled": .bool(result.canceled),
+      "images": .array(result.images.map { image in
+        var o: [String: JSONValue] = ["source": .string(image.source), "status": .string(image.status.rawValue),
+                                      "files": .array(image.files.map { .string($0) })]
+        if let error = image.error { o["error"] = .string(error) }
+        return .object(o)
+      }),
+    ])
+  }
+
+  /// settings with the request's `settings` laid over them
+  private func merged(_ settings: ExportSettings, _ r: AutomationRequest) -> ExportSettings? {
+    var merged = settingsValue(settings).object ?? [:]
+    for (key, value) in r.arguments["settings"]?.object ?? [:] { merged[key] = value }
+    guard let data = try? JSONEncoder().encode(JSONValue.object(merged)) else { return nil }
+    return try? JSONDecoder().decode(ExportSettings.self, from: data)
+  }
+
+  private func settingsValue(_ settings: ExportSettings) -> JSONValue {
+    (try? JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(settings))) ?? .null
+  }
+
+  /// export the open image as the sheet's Export button does, with the
+  /// last used settings changed by `settings` (ExportSettings' keys:
+  /// format, quality, bitDepth, sizeMode, longEdge, folder, template,
+  /// conflict...). `wait` returns once it is done, with what it did
+  /// (`timeout` seconds, 120 by default); `cancel` stops one running.
+  /// with `sheet`: "cancel" or "export" presses the open sheet's button,
+  /// "set" changes its settings as its controls do
+  private func export(_ r: AutomationRequest) async -> AutomationResponse {
+    let export = model.export
+    if let button = r.string("sheet") {
+      guard export.showingSheet else { return .failure("the export sheet is not open") }
+      switch button {
+      case "cancel": export.showingSheet = false
+      case "export": export.start(export.settings)
+      case "set":
+        guard let settings = merged(export.settings, r) else { return .failure("bad export settings") }
+        export.settings = settings
+        return .success(["settings": settingsValue(settings)])
+      default: return .failure("sheet takes cancel, export or set")
+      }
+      return .success(["pressed": .string(button)])
+    }
+    if r.bool("cancel") == true {
+      guard export.running else { return .failure("no export is running") }
+      export.cancel()
+      return .success(["canceled": true])
+    }
+    guard model.imageOpen else { return .failure("no image is open") }
+    guard !export.running else { return .failure("an export is running") }
+    guard let settings = merged(ExportSettings.load(), r) else { return .failure("bad export settings") }
+    export.start(settings)
+    guard r.bool("wait") == true else { return .success(["started": true]) }
+    let deadline = ContinuousClock.now + .seconds(r.number("timeout") ?? 120)
+    while ContinuousClock.now < deadline {
+      if case .finished(let result) = export.phase {
+        var answer: [String: JSONValue] = ["result": describe(result)]
+        if let alert = alert() { answer["alert"] = alert }
+        return .success(answer)
+      }
+      if case .idle = export.phase, let alert = alert() { return .failure("alert", ["alert": alert]) }
+      try? await Task.sleep(for: .milliseconds(50))
+    }
+    return .failure("the export did not finish in time")
   }
 
   // MARK: waiting

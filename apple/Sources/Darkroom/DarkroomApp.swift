@@ -24,6 +24,12 @@ struct DarkroomApp: App {
         Button("Open…") { model.importing = true }
           .keyboardShortcut("o")
       }
+      // ⇧⌘E, as Photos exports
+      CommandGroup(replacing: .importExport) {
+        Button("Export…") { model.export.present() }
+          .keyboardShortcut("e", modifiers: [.command, .shift])
+          .disabled(!model.imageOpen || model.export.running || model.export.showingSheet)
+      }
       InspectorCommands()
       CommandGroup(after: .textEditing) {
         Button("Find…") { model.find() }
@@ -199,6 +205,8 @@ final class EditorModel {
   }
   /// the inspector's search and open modules
   let inspector = InspectorState()
+  /// File > Export, and an export running
+  let export = ExportModel()
   /// darktable is starting on a worker. the window is up meanwhile, and
   /// an image asked for opens once it has started
   private(set) var starting = true
@@ -231,6 +239,7 @@ final class EditorModel {
   /// comes up. the app delegate calls it as the app launches
   func start() {
     guard engine == nil else { return }
+    export.source = { [weak self] save in await self?.exportSource(save: save) }
     engine = Task {
       // the environment and locale are set here, on the main thread;
       // dt_init then runs on a worker. OpenCL, the slow part on a first
@@ -852,6 +861,15 @@ final class EditorModel {
       session?.reprocess()
       loop?.kick()
     }
+  }
+
+  /// what an export takes: the engine and the images, today the open one,
+  /// its edit saved first when asked (on a worker: a save waits for a
+  /// render pass), since an export renders the history the library holds
+  private func exportSource(save: Bool) async -> (engine: Engine, paths: [String])? {
+    guard let engine = await engine?.value, let session, let path = imagePath else { return nil }
+    if save { _ = await Task.detached(priority: .userInitiated) { session.save() }.value }
+    return (engine, [path])
   }
 
   /// write the edit to the library and the image's sidecar. it waits for
@@ -1589,6 +1607,7 @@ struct ContentView: View {
       .overlay(alignment: .bottom) {
         if let pick = model.picking { PickPrompt(model: model, pick: pick) }
       }
+      .overlay(alignment: .bottomTrailing) { ExportProgress(export: model.export) }
       .overlay {
         if let busy = model.busy {
           ProgressView(busy)
@@ -1638,6 +1657,14 @@ struct ContentView: View {
         Button("OK") {}
       } message: {
         Text(model.error?.message ?? "")
+      }
+      .sheet(isPresented: Bindable(model.export).showingSheet) {
+        ExportSheet(export: model.export, profiles: model.outputProfiles, imageCount: 1)
+      }
+      .alert(model.export.failure?.title ?? "", isPresented: Bindable(model.export).showingFailure) {
+        Button("OK") {}
+      } message: {
+        Text(model.export.failure?.message ?? "")
       }
       .fileImporter(isPresented: $model.importing, allowedContentTypes: [.image, .rawImage]) { result in
         if case .success(let url) = result { model.open(url) }
