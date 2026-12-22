@@ -567,6 +567,10 @@ struct ModuleSection: View {
           .labelStyle(.iconOnly)
           .buttonStyle(.borderless)
           .disabled(module.atDefaults)
+          // hidden, not dimmed, with nothing to reset (UI principles); its
+          // room is kept, so that the header does not shift as values change
+          .opacity(module.atDefaults ? 0 : 1)
+          .accessibilityHidden(module.atDefaults)
           .help(module.info.otherFields > 0
                 ? "Reset the settings shown here to their defaults"
                 : "Reset the module's settings to their defaults")
