@@ -22,6 +22,15 @@ struct SliderRangeTests {
     #expect(range.span(showing: exposure.defaultValue) == -5...5)
   }
 
+  @Test func deflickerTargetsUpToTenEVBelowWhite() throws {
+    let target = try field("exposure", "deflicker_target_level")
+    let range = try #require(ParamRules.sliderRange(of: target, op: "exposure", values: [:]))
+    #expect(range.everyday == -10...0)
+    #expect(range.limits == -18...18)
+    // the default, -4 EV, sits inside
+    #expect(range.span(showing: target.defaultValue) == -10...0)
+  }
+
   @Test func typedBeyondTheSliderIsKeptAndShown() throws {
     let exposure = try field("exposure", "exposure")
     let display = ParamRules.display(of: exposure, op: "exposure", values: [:])

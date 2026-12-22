@@ -114,6 +114,9 @@ public struct SliderRange: Sendable, Equatable {
     "diffuse.radius_center": 0...512, // diffuse.c:1818
     "diffuse.sharpness": -0.25...0.25, // diffuse.c:1921
     "exposure.black": -0.1...0.1, // exposure.c:1305
+    // darktable gives no soft range (exposure.c:1273), so the slider spans
+    // -18 to +18 EV. the user's choice: -10 to 0 EV
+    "exposure.deflicker_target_level": -10...0,
     // darktable: -3 to +4 EV (exposure.c:1259). the user's choice: a
     // symmetric -5 to +5 EV
     "exposure.exposure": -5...5,
