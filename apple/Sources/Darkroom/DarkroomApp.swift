@@ -1435,8 +1435,10 @@ struct StatsView: View {
 // all: light enough for a slider's fill to stand out from its track, it
 // left white text on a selected segment unreadable
 extension Color {
-  /// slider fills and checkboxes
-  static let neutralControl = Color(white: 0.68)
+  /// slider fills and checkboxes. a checkbox's mark is white on it in the
+  /// light appearance and dark in the dark: at 0.68, the white mark was
+  /// 2.4:1; at 0.56 it is 3.2:1, and the dark one 4.4:1
+  static let neutralControl = Color(white: 0.56)
   /// a selected segment, under white text
   static let neutralSelection = Color(white: 0.4)
 }
