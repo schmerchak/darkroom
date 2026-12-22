@@ -108,7 +108,8 @@ uint64_t dte_session_checkpoint(dte_session *session);
    values read back (get_value, modules_json) show a queued restore once
    it is applied. 0 on success, non-zero for an unknown checkpoint */
 int dte_session_restore(dte_session *session, uint64_t checkpoint);
-/* release a checkpoint that will not be restored */
+/* release a checkpoint that will not be restored, once what is queued
+   before is applied: a restore already queued still finds it */
 void dte_session_forget(dte_session *session, uint64_t checkpoint);
 /* the history as applied, up to its end, oldest first: a JSON array of
    { op, instance, enabled, hash }, hash being of the item's params and

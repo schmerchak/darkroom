@@ -37,7 +37,7 @@ struct dte_frame
 // module is enabled. a text field's value is in text, NULL for a number.
 // with op NULL, a mark for undo instead: checkpoint names the checkpoint
 // to take there (dte_session_checkpoint()), or with restore set, the one
-// to go back to
+// to go back to, or with forget set, the one to release
 typedef struct _pending_t
 {
   gchar *op;
@@ -45,7 +45,7 @@ typedef struct _pending_t
   double value;
   gchar *text;
   uint64_t checkpoint;
-  gboolean restore;
+  gboolean restore, forget;
 } _pending_t;
 
 // the history as it stood at a checkpoint: the whole list, as darktable's
@@ -602,7 +602,7 @@ static void _queue(dte_session *s, const char *op, const char *field,
   for(GList *l = s->pending; l; l = g_list_next(l))
   {
     _pending_t *p = l->data;
-    if(!p->op)
+    if(!p->op && !p->forget)
       same = NULL;
     else if(!strcmp(p->op, op) && !g_strcmp0(p->field, field))
       same = p;
@@ -714,11 +714,13 @@ static void _checkpoint_free(gpointer data)
   g_free(c);
 }
 
-static void _queue_mark(dte_session *s, const uint64_t checkpoint, const gboolean restore)
+static void _queue_mark(dte_session *s, const uint64_t checkpoint, const gboolean restore,
+                        const gboolean forget)
 {
   _pending_t *p = g_new0(_pending_t, 1);
   p->checkpoint = checkpoint;
   p->restore = restore;
+  p->forget = forget;
   s->pending = g_list_append(s->pending, p);
 }
 
@@ -730,7 +732,7 @@ uint64_t dte_session_checkpoint(dte_session *s)
   uint64_t *key = g_new(uint64_t, 1);
   *key = id;
   g_hash_table_insert(s->checkpoints, key, g_new0(_checkpoint_t, 1));
-  _queue_mark(s, id, FALSE);
+  _queue_mark(s, id, FALSE, FALSE);
   g_mutex_unlock(&s->lock);
   return id;
 }
@@ -742,7 +744,7 @@ int dte_session_restore(dte_session *s, const uint64_t checkpoint)
   const gboolean known = g_hash_table_contains(s->checkpoints, &checkpoint);
   if(known)
   {
-    _queue_mark(s, checkpoint, TRUE);
+    _queue_mark(s, checkpoint, TRUE, FALSE);
     s->generation++;
   }
   g_mutex_unlock(&s->lock);
@@ -752,8 +754,10 @@ int dte_session_restore(dte_session *s, const uint64_t checkpoint)
 void dte_session_forget(dte_session *s, const uint64_t checkpoint)
 {
   if(!s) return;
+  // in line: an undo releases the checkpoint it restores right after
+  // queuing the restore, which must still find it
   g_mutex_lock(&s->lock);
-  g_hash_table_remove(s->checkpoints, &checkpoint);
+  _queue_mark(s, checkpoint, FALSE, TRUE);
   g_mutex_unlock(&s->lock);
 }
 
@@ -764,7 +768,6 @@ static void _take_checkpoint(dte_session *s, const uint64_t id)
   dt_develop_t *dev = &s->dev;
   g_mutex_lock(&s->lock);
   _checkpoint_t *c = g_hash_table_lookup(s->checkpoints, &id);
-  // forgotten before it was reached
   if(c && !c->taken)
   {
     c->history = dt_history_duplicate(dev->history);
@@ -1403,6 +1406,12 @@ static void _apply_pending(dte_session *s, GList *pending)
     {
       if(p->restore)
         _restore(s, p->checkpoint);
+      else if(p->forget)
+      {
+        g_mutex_lock(&s->lock);
+        g_hash_table_remove(s->checkpoints, &p->checkpoint);
+        g_mutex_unlock(&s->lock);
+      }
       else
         _take_checkpoint(s, p->checkpoint);
       continue;

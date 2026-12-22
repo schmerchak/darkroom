@@ -45,6 +45,22 @@ struct EngineUndoTests {
     #expect(session.get(op: "colorbalancergb", field: "chroma_global").map { abs($0 - 0.3) < 1e-6 } == true)
   }
 
+  /// an undo releases the step it restores as soon as it has queued it:
+  /// the restore still happens
+  @Test func aCheckpointReleasedAfterItsRestoreIsQueuedStillRestores() throws {
+    let session = try #require(Fixture.engine.open(path: Fixture.raw))
+    session.setViewport(width: 400, height: 300)
+    _ = try #require(session.render())
+    let ev = try #require(session.get(op: "exposure", field: "exposure"))
+    do {
+      let before = session.checkpoint()
+      session.set(op: "exposure", field: "exposure", value: ev + 1)
+      session.restore(before)
+    }
+    _ = try #require(session.render())
+    #expect(session.get(op: "exposure", field: "exposure") == ev)
+  }
+
   /// a change queued after a checkpoint, before any pass applied either,
   /// is not folded into one queued before it: the checkpoint lies between
   @Test func aCheckpointSeparatesQueuedChangesToOneSetting() throws {
