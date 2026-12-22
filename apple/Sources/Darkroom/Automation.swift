@@ -56,7 +56,8 @@ final class Automation {
 
   static let commands = """
     ping | state | modules | get <module> [field] | set <module> <field> <value> |
-    enable <module> on|off | toggle <module> | open <path> [stall] | wait <what> [timeout] |
+    enable <module> on|off | toggle <module> | instance new|duplicate|delete|up|down <module> |
+    open <path> [stall] | wait <what> [timeout] |
     search <text> | results | select <id|index|title> | undo | redo |
     rotate left|right|flipH|flipV | zoom in|out|fit|actual | menu <path...> |
     pinch to <scale> | by <factor> [events] | pan <dx> <dy> [events] |
@@ -74,6 +75,7 @@ final class Automation {
     case "get": return get(r)
     case "set": return set(r)
     case "enable", "toggle": return enable(r)
+    case "instance": return instance(r)
     case "open": return r.bool("stall") == true ? await openMeasuringStall(r) : open(r)
     case "wait": return await wait(r)
     case "search": return search(r)
@@ -229,6 +231,27 @@ final class Automation {
     let on = r.command == "toggle" ? !m.enabled : (r.bool("on") ?? true)
     model.setEnabled(m, on)
     return .success(["module": .string(m.id), "enabled": .bool(m.enabled)])
+  }
+
+  /// a module header's instance menu: what the engine makes of it shows
+  /// in `modules` once it has been applied
+  private func instance(_ r: AutomationRequest) -> AutomationResponse {
+    guard let m = module(r.string("module")) else { return noModule(r) }
+    guard !model.changingInstances else { return .failure("an instance change is still being applied (its menu is disabled)") }
+    switch r.string("action") {
+    case "new", "duplicate":
+      guard m.info.canMultiInstance else { return .failure("\(m.id) cannot have instances (New Instance is disabled)") }
+      model.newInstance(of: m, duplicate: r.string("action") == "duplicate")
+    case "delete":
+      guard m.instances > 1 else { return .failure("\(m.id) is its module's only instance (Delete is disabled)") }
+      model.deleteInstance(m)
+    case "up", "down":
+      let up = r.string("action") == "up"
+      guard up ? m.info.canMoveLater : m.info.canMoveEarlier else { return .failure("Move \(up ? "Up" : "Down") is disabled") }
+      model.moveInstance(m, up: up)
+    default: return .failure("instance needs \"action\": new, duplicate, delete, up or down")
+    }
+    return .success(["module": .string(m.id), "action": .string(r.string("action") ?? "")])
   }
 
   /// what File > Open does with the file the panel returns

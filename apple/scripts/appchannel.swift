@@ -198,6 +198,12 @@ case "enable", "toggle":
   if cmd == "enable" { c["on"] = args.count < 2 || args[1] == "on" }
   report(request(c), what: "\(cmd) \(args.joined(separator: " "))")
 
+case "instance":
+  guard args.count == 2, ["new", "duplicate", "delete", "up", "down"].contains(args[0]) else {
+    die(2, "usage: appstate instance new|duplicate|delete|up|down <module>")
+  }
+  report(request(["cmd": "instance", "action": args[0], "module": args[1]]), what: "instance \(args.joined(separator: " "))")
+
 case "search":
   let answer = request(["cmd": "search", "text": args.joined(separator: " ")])
   guard (answer["ok"] as? Bool) == true else { report(answer, what: "search") }
