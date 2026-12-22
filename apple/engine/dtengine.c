@@ -36,6 +36,8 @@ struct dte_frame
   int image_width, image_height;
   // dte_frame_geometry()
   uint64_t geometry;
+  // dte_frame_orientation()
+  int orientation;
 };
 
 // a queued change: a params field's value, or with field NULL whether the
@@ -409,6 +411,22 @@ static void _rendered_region(dt_dev_viewport_t *port, dte_frame *out, const dt_f
   out->scale = scale;
   out->image_width = pipe->processed_width;
   out->image_height = pipe->processed_height;
+}
+
+// how the pass just run turned the image: the orientation module's
+// committed orientation, which is its params struct alone
+// (flip.c:44-49, dt_iop_flip_data_t), autodetect resolved
+// (commit_params, flip.c:491-494). a piece commit_params switched off for
+// ORIENTATION_NONE, or a module switched off, turns nothing
+static int _pass_orientation(const dt_dev_pixelpipe_t *pipe)
+{
+  for(const GList *n = pipe->nodes; n; n = g_list_next(n))
+  {
+    const dt_dev_pixelpipe_iop_t *piece = n->data;
+    if(!strcmp(piece->module->op, "flip"))
+      return piece->enabled && piece->data ? *(const dt_image_orientation_t *)piece->data : 0;
+  }
+  return 0;
 }
 
 void dte_session_set_viewport(dte_session *s, int width, int height)
@@ -1777,6 +1795,7 @@ dte_frame *dte_session_render(dte_session *s)
     out = g_new0(dte_frame, 1);
     _rendered_region(port, out, frame);
     out->geometry = dt_dev_hash_distort_plus(dev, pipe, 0, DT_DEV_TRANSFORM_DIR_ALL);
+    out->orientation = _pass_orientation(pipe);
   }
   g_mutex_unlock(&s->render_lock);
 
@@ -1826,6 +1845,16 @@ uint64_t dte_frame_generation(const dte_frame *f)
 uint64_t dte_frame_geometry(const dte_frame *f)
 {
   return f ? f->geometry : 0;
+}
+
+int dte_frame_orientation(const dte_frame *f)
+{
+  return f ? f->orientation : 0;
+}
+
+int dte_session_image_orientation(dte_session *s)
+{
+  return s ? (int)dt_image_orientation(&s->dev.image_storage) : 0;
 }
 
 uint64_t dte_session_geometry(dte_session *s)

@@ -94,6 +94,22 @@ public enum CanvasShader {
       return o;
     }
 
+    // as vmain, with the texture turned by `turn`, Orientation's bits (1
+    // mirrors top to bottom, 2 left to right, 4 swaps x and y): a frame
+    // rendered before the image was turned, drawn as it now is. each quad
+    // corner samples the point Orientation.unmap() gives
+    vertex VOut vframe(uint vid [[vertex_id]], constant float4 &rect [[buffer(0)]],
+                       constant uint &turn [[buffer(1)]]) {
+      float2 t = float2(vid & 1, vid >> 1);
+      VOut o;
+      o.pos = float4(mix(rect.xy, rect.zw, t), 0, 1);
+      float2 uv = (turn & 4) != 0 ? t.yx : t;
+      if ((turn & 2) != 0) uv.x = 1 - uv.x;
+      if ((turn & 1) != 0) uv.y = 1 - uv.y;
+      o.uv = uv;
+      return o;
+    }
+
     // DisplayClipping.mark(). the frame is sampled filtered, so at fit a
     // displayed pixel is marked by the blend of the frame pixels under it,
     // which is what it shows

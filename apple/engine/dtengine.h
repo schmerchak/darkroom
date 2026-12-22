@@ -226,6 +226,9 @@ enum
   DTE_IMAGE_DNG_VIGNETTE = 1 << 12,
 };
 unsigned dte_session_image_traits(dte_session *session);
+/* the orientation the camera recorded, as dt_image_orientation_t (0-7):
+   what the orientation module's default, autodetect, applies */
+int dte_session_image_orientation(dte_session *session);
 
 /* spektrafilm's data pack (common/spektra_fetch.h): whether the pack an
    edit asks for is installed, and its stocks. an edit names its pack by
@@ -323,6 +326,10 @@ uint64_t dte_frame_generation(const dte_frame *frame);
    correction...). frames, and a raw clipping mask, with the same
    geometry map image points alike */
 uint64_t dte_frame_geometry(const dte_frame *frame);
+/* how the frame's pass turned and mirrored the image: darktable's
+   dt_image_orientation_t (0-7) as the orientation module applied it,
+   0 when it was off */
+int dte_frame_orientation(const dte_frame *frame);
 void dte_frame_release(dte_frame *frame);
 
 #ifdef __cplusplus

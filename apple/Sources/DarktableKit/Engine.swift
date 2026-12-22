@@ -246,6 +246,9 @@ public final class EditSession: @unchecked Sendable {
 
   /// what kind of image this is: modules offer settings by it
   public var image: ImageTraits { ImageTraits(rawValue: dte_session_image_traits(handle)) }
+  /// the orientation the camera recorded, which the orientation module
+  /// applies by default
+  public var imageOrientation: Orientation { Orientation(rawValue: dte_session_image_orientation(handle)) }
 
   /// every module in pipeline order, with its editable parameters and
   /// their current values. never waits for a render pass
@@ -334,6 +337,8 @@ public final class Frame: @unchecked Sendable {
   /// frames, and a RawClippingMask, with the same one map image points
   /// alike
   public let geometry: UInt64
+  /// how its pass turned and mirrored the image
+  public let orientation: Orientation
 
   init(_ handle: OpaquePointer) {
     self.handle = handle
@@ -341,6 +346,7 @@ public final class Frame: @unchecked Sendable {
     height = Int(dte_frame_height(handle))
     generation = dte_frame_generation(handle)
     geometry = dte_frame_geometry(handle)
+    orientation = Orientation(rawValue: dte_frame_orientation(handle))
     var x: Int32 = 0, y: Int32 = 0, w: Int32 = 0, h: Int32 = 0
     var scale: Float = 0
     dte_frame_region(handle, &x, &y, &scale, &w, &h)

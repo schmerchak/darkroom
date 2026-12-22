@@ -199,6 +199,22 @@ public struct CanvasZoom: Equatable, Sendable {
     }
   }
 
+  /// the image was turned or mirrored by `turn`: a fitted view fits the
+  /// turned image, a zoomed one keeps its scale and shows the same part of
+  /// the picture, turned, as Preview does
+  public mutating func turn(by turn: Orientation) {
+    guard turn != .none else { return }
+    let fraction = image.width > 0 && image.height > 0
+      ? turn.map(CGPoint(x: center.x / image.width, y: center.y / image.height)) : CGPoint(x: 0.5, y: 0.5)
+    if turn.swapsAxes { image = CGSize(width: image.height, height: image.width) }
+    if fitting || scale <= fitScale {
+      fit()
+    } else {
+      center = CGPoint(x: fraction.x * image.width, y: fraction.y * image.height)
+      clamp()
+    }
+  }
+
   // the center that keeps the canvas on the image where the image is
   // larger, and the image centered where it is smaller
   private func onImage(_ c: Double, _ length: Double, _ view: Double) -> Double {
