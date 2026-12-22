@@ -579,17 +579,19 @@ struct ModuleSection: View {
           .foregroundStyle(.readableSecondary)
       }
       Spacer(minLength: 0)
-      // the three in one color, at 4.5:1: in a row, not a section's
-      // header, the instance menu's icon came out at 2.2:1
+      // the three in one color, at 4.5:1 (SlotHighlight): in a row, not a
+      // section's header, the instance menu's icon came out at 2.2:1. the
+      // last slot's edge is the rows' trailing margin, as the menus' and
+      // the value fields' below
       HStack(spacing: ModuleHeader.spacing) {
         ForEach(ModuleHeader.Slot.allCases, id: \.self) { slot in
-          // the chevron's edge on the rows' trailing margin, as the
-          // menus' and the value fields' below
           trailing(slot, name: name)
-            .frame(width: ModuleHeader.slotWidth, alignment: slot == .disclosure ? .trailing : .center)
+            .frame(width: ModuleHeader.slotWidth)
         }
       }
-      .foregroundStyle(.readableSecondary)
+      // laid out 16 pt tall, as before they filled their square slots:
+      // 22 pt made an open module's next header 6 pt taller
+      .padding(.vertical, -(ModuleHeader.slotWidth - 16) / 2)
     }
     .lineLimit(1)
     .background(highlighted == "\(module.id)/" ? Self.highlight : .clear, in: .rect(cornerRadius: 5))
@@ -614,7 +616,7 @@ struct ModuleSection: View {
     case .reset:
       Button("Reset \(name)", systemImage: "arrow.counterclockwise") { model.reset(module) }
         .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
+        .buttonStyle(SlotButtonStyle())
         .disabled(module.atDefaults)
         // hidden, not dimmed, with nothing to reset (UI principles); its
         // slot stays
@@ -624,16 +626,23 @@ struct ModuleSection: View {
               ? "Reset the settings shown here to their defaults"
               : "Reset the module's settings to their defaults")
     case .more:
-      Menu {
-        instanceActions
-      } label: {
-        Label("Instance", systemImage: "ellipsis.circle")
+      // the hover fill drawn around the menu: a menu takes no button
+      // style but its own, and shows no pressed state; the open menu is
+      // its own
+      SlotHighlight {
+        Menu {
+          instanceActions
+        } label: {
+          Label("Instance", systemImage: "ellipsis.circle")
+            .frame(width: ModuleHeader.slotWidth, height: ModuleHeader.slotWidth)
+            .contentShape(.rect)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .labelStyle(.iconOnly)
+        .fixedSize()
       }
-      .menuStyle(.button)
-      .buttonStyle(.plain)
-      .menuIndicator(.hidden)
-      .labelStyle(.iconOnly)
-      .fixedSize()
       .help("New instance, duplicate, rename, move or delete")
     case .disclosure:
       // always shown, not on hover as a sidebar's: which modules are open
@@ -713,8 +722,8 @@ struct ModuleSection: View {
   }
 }
 
-/// a disclosure button in a slot ModuleHeader.slotWidth wide, its
-/// chevron on the slot's trailing edge, which is the rows' trailing margin.
+/// a disclosure button filling a slot ModuleHeader.slotWidth square, its
+/// chevron centered in the slot, whose edge is the rows' trailing margin.
 /// with keyboard navigation on, right opens and left closes, as an
 /// outline view's arrows do; Option goes to every module
 struct DisclosureChevron: View {
@@ -733,15 +742,45 @@ struct DisclosureChevron: View {
         .labelStyle(.iconOnly)
         .fontWeight(.semibold)
         .rotationEffect(.degrees(isExpanded ? 90 : 0))
-        .frame(width: ModuleHeader.slotWidth, height: 16, alignment: .trailing)
-        .contentShape(Rectangle())
     }
-    .buttonStyle(.borderless)
+    .buttonStyle(SlotButtonStyle())
     .onKeyPress(keys: [.leftArrow, .rightArrow]) { press in
       disclose(press.key == .rightArrow, press.modifiers.contains(.option))
       return .handled
     }
     .help(help)
+  }
+}
+
+/// an icon-only button filling its slot, square, with ButtonHighlight's
+/// hover and pressed fills inside it
+struct SlotButtonStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    SlotHighlight(pressed: configuration.isPressed) { configuration.label }
+  }
+}
+
+/// ButtonHighlight's fill behind a control in a slot ModuleHeader.slotWidth
+/// square, shown while the pointer is over it. the pointer stays the
+/// arrow: the HIG keeps the pointing hand for links
+struct SlotHighlight<Content: View>: View {
+  var pressed = false
+  @ViewBuilder let content: Content
+  @State private var hovered = false
+  @Environment(\.isEnabled) private var isEnabled
+  @Environment(\.colorScheme) private var colorScheme
+
+  var body: some View {
+    let phase = ButtonHighlight.phase(hovered: hovered, pressed: pressed, enabled: isEnabled)
+    content
+      .frame(width: ModuleHeader.slotWidth, height: ModuleHeader.slotWidth)
+      .foregroundStyle(ButtonHighlight.iconIsPrimary(phase) ? AnyShapeStyle(.primary)
+                                                            : AnyShapeStyle(.readableSecondary))
+      .background(
+        RoundedRectangle(cornerRadius: ButtonHighlight.cornerRadius)
+          .fill((colorScheme == .dark ? Color.white : .black).opacity(ButtonHighlight.fillAlpha(phase))))
+      .contentShape(.rect)
+      .onHover { hovered = $0 }
   }
 }
 

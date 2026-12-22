@@ -152,17 +152,32 @@ private struct PlacementCell: ButtonStyle {
     } ?? false
     return NSColor(white: dark ? 0.5 : 0.4, alpha: 1)
   })
-  @Environment(\.isEnabled) private var isEnabled
 
   func makeBody(configuration: Configuration) -> some View {
-    configuration.label
-      .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
-      .frame(width: 26, height: 18)
-      .background(
-        RoundedRectangle(cornerRadius: 4)
-          .fill(selected ? AnyShapeStyle(Self.selection)
-                : AnyShapeStyle(.quaternary.opacity(configuration.isPressed ? 2 : 1))))
-      .contentShape(.rect)
-      .opacity(isEnabled ? 1 : 0.45)
+    Cell(label: configuration.label, selected: selected, pressed: configuration.isPressed)
+  }
+
+  private struct Cell<Label: View>: View {
+    let label: Label
+    let selected: Bool
+    let pressed: Bool
+    @State private var hovered = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+      // the unchosen points' fill, stronger under the pointer and pressed,
+      // as the inspector's other icon buttons (ButtonHighlight)
+      let phase = ButtonHighlight.phase(hovered: hovered, pressed: pressed, enabled: isEnabled && !selected)
+      label
+        .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+        .frame(width: 26, height: 18)
+        .background(
+          RoundedRectangle(cornerRadius: 4)
+            .fill(selected ? AnyShapeStyle(PlacementCell.selection)
+                  : AnyShapeStyle(.quaternary.opacity(phase == .pressed ? 2 : phase == .hovered ? 1.5 : 1))))
+        .contentShape(.rect)
+        .onHover { hovered = $0 }
+        .opacity(isEnabled ? 1 : 0.45)
+    }
   }
 }
