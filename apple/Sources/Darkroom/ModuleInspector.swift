@@ -859,6 +859,8 @@ struct ValueField: View {
   @FocusState private var focused: Bool
   /// the value is changing because this field committed it
   @State private var committing = false
+  /// Return was pressed: the focus the list takes next goes back
+  @State private var returned = false
 
   var body: some View {
     TextField(label, text: $text)
@@ -867,10 +869,37 @@ struct ValueField: View {
       .monospacedDigit()
       .multilineTextAlignment(.trailing)
       .focused($focused)
-      .onSubmit(apply)
+      .onSubmit {
+        apply()
+        returned = true
+        // only the focus taken right after Return; a later click on the
+        // canvas still takes it
+        Task {
+          try? await Task.sleep(for: .milliseconds(300))
+          returned = false
+        }
+      }
+      // Esc puts back the value an edit replaced, as Esc does in the
+      // search field; in an unedited field it leaves it, so that keys
+      // reach the canvas's shortcuts (J) again
+      .onExitCommand {
+        if text != format.format(value) { text = format.format(value) } else { focused = false }
+      }
       // a commit that left the value as it was changes nothing to clear
       // the flag
-      .onChange(of: focused) { if focused { committing = false } else { apply() } }
+      .onChange(of: focused) {
+        if focused {
+          committing = false
+        } else if returned {
+          // the list ends a row's edit by taking the focus itself, as
+          // NSTableView does; Return keeps it in the field, text
+          // selected, as NSTextField's Return does everywhere else
+          returned = false
+          focused = true
+        } else {
+          apply()
+        }
+      }
       // the slider, resets, undo, and clamping change the value under the
       // field
       .onChange(of: value, initial: true) {
