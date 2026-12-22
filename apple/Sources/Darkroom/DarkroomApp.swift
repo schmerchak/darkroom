@@ -70,6 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     for window in sender.windows { window.orderOut(nil) }
     Task {
       await model.waitUntilStarted()
+      await model.waitUntilClosed()
       sender.reply(toApplicationShouldTerminate: true)
     }
     return .terminateLater
@@ -79,6 +80,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   // not run: edits were lost
   func applicationWillTerminate(_ notification: Notification) {
     model.save()
+  }
+}
+
+/// the references to an image's render loop and session that the main
+/// thread held, handed to a worker that lets them go there: the last one
+/// let go closes the session (EditSession.deinit)
+private final class Retired: @unchecked Sendable {
+  private var loop: RenderLoop?
+  private var session: EditSession?
+
+  init(loop: RenderLoop?, session: EditSession?) {
+    self.loop = loop
+    self.session = session
+  }
+
+  func release() {
+    loop = nil
+    session = nil
   }
 }
 
@@ -422,6 +441,17 @@ final class EditorModel {
     _ = await engine?.value
   }
 
+  /// the last image's session, closing on a worker: closing saves its edit
+  /// to the library and the sidecar, and waits for a render pass in
+  /// progress, on the main thread 3-4 ms of an open's own frame at best
+  @ObservationIgnored private var closing: Task<Void, Never>?
+
+  /// until the last image's edit is saved: before an image is opened, which
+  /// may be that one, and before the app quits
+  func waitUntilClosed() async {
+    await closing?.value
+  }
+
   /// an image was asked for during the launch: it ends once that is on
   /// screen
   @ObservationIgnored private var openRequested = false
@@ -443,6 +473,7 @@ final class EditorModel {
       busy = nil
       return
     }
+    await waitUntilClosed()
     guard request == openRequests else { return }
     let session = await engine.openAsync(path: url.path)
     busy = nil
@@ -455,6 +486,7 @@ final class EditorModel {
     error = nil
     imageOpen = true
     title = url.lastPathComponent
+    let retired = Retired(loop: loop, session: self.session)
     loop?.stop()
     // undo is per image: the steps hold the last image's session
     undoManager?.removeAllActions()
@@ -534,6 +566,7 @@ final class EditorModel {
       Task { @MainActor in self?.readHistograms(at: histograms) }
     }
     loop?.kick()
+    closing = Task.detached(priority: .userInitiated) { retired.release() }
   }
 
   /// the curve modules' histograms, once the engine has new ones. it
