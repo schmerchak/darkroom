@@ -387,13 +387,19 @@ unsigned char *dte_session_raw_clipping(dte_session *session, int *width, int *h
    counts), the module's input binned in its own space: rgbcurve's
    working RGB 0-1 per channel (middle gray at the center when it
    compensates), tonecurve's Lab, L 0-100 and a, b -128-128
-   (histogram.c, _bin_rgb / _bin_Lab). collected on full-resolution
-   passes, over the region they render, never on drafts. copied out under
-   a short lock; it never waits for a pass. -1 when there is none: before
+   (histogram.c, _bin_rgb / _bin_Lab). collected over the whole image,
+   at every zoom, by dte_session_render_histograms(). copied out under a
+   short lock; it never waits for a pass. -1 when there is none: before
    such a pass, or while the module is off */
 int dte_session_histogram(dte_session *session, const char *op, int instance, uint32_t *bins);
 /* moves whenever a histogram changes. cheap, lock-free, any thread */
 uint64_t dte_session_histogram_serial(const dte_session *session);
+/* bring the histograms up to date with what was applied: a pass of the
+   whole image at low resolution on a pipe of its own, only while a curve
+   module is on and only when the edit changed since the last one. blocks
+   as dte_session_render() does and shares its lock: call it from the
+   render thread after a frame is handed on. 1 if it rendered */
+int dte_session_render_histograms(dte_session *session);
 
 /* apply what was queued and render one pass, blocking. one render at a
    time per session; call it from a worker thread. NULL on failure */

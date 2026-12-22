@@ -56,6 +56,13 @@ struct CurveHistogramShapeTests {
 /// the engine's copy of the histogram the full pipe collects
 @Suite(.serialized) @MainActor
 struct CurveHistogramEngineTests {
+  /// a full-resolution pass, then the histograms, as the render loop has
+  /// them once changes stop
+  func settle(_ session: EditSession) throws {
+    _ = try #require(session.render())
+    session.renderHistograms()
+  }
+
   /// darktable's binning of the module's input, from the input itself
   func binned(_ input: PixelBuffer, channel: Int, scale: Float, shift: Float) -> [Double] {
     var bins = [Double](repeating: 0, count: 256)
@@ -79,12 +86,12 @@ struct CurveHistogramEngineTests {
     let session = try #require(Fixture.engine.open(path: Fixture.raw))
     session.setViewport(width: 600, height: 400)
     // off, it has none, as darktable draws none
-    _ = try #require(session.render())
+    try settle(session)
     #expect(session.histogram(op: "rgbcurve") == nil)
 
     #expect(session.setEnabled(op: "rgbcurve", true))
     let before = session.histogramSerial
-    _ = try #require(session.render())
+    try settle(session)
     let h = try #require(session.histogram(op: "rgbcurve"))
     #expect(session.histogramSerial != before)
     // every pixel of the pass is counted once per channel
@@ -108,18 +115,18 @@ struct CurveHistogramEngineTests {
     let session = try #require(Fixture.engine.open(path: Fixture.raw))
     session.setViewport(width: 600, height: 400)
     #expect(session.setEnabled(op: "rgbcurve", true))
-    _ = try #require(session.render())
+    try settle(session)
     let start = try #require(session.histogram(op: "rgbcurve"))
     let serial = session.histogramSerial
 
     // a curve point dragged: the full pass after it bins the same input
     #expect(session.set(op: "rgbcurve", field: "curve_nodes[0][1].y", value: 0.8))
-    _ = try #require(session.render())
+    try settle(session)
     #expect(session.histogram(op: "rgbcurve") == start)
     #expect(session.histogramSerial == serial)
 
     // exposure raised on a draft: the curve's input moved, but drafts
-    // collect nothing
+    // collect nothing, nor does the frame without renderHistograms()
     let ev = try #require(session.get(op: "exposure", field: "exposure"))
     session.setDraft(0.25)
     #expect(session.set(op: "exposure", field: "exposure", value: ev + 2))
@@ -129,7 +136,7 @@ struct CurveHistogramEngineTests {
 
     // the settled pass brings it: two stops brighter, it moves up
     session.setDraft(1)
-    _ = try #require(session.render())
+    try settle(session)
     let brighter = try #require(session.histogram(op: "rgbcurve"))
     #expect(session.histogramSerial != serial)
     #expect(mean(normalized(brighter, 1)) > mean(normalized(start, 1)) + 10)
@@ -139,10 +146,10 @@ struct CurveHistogramEngineTests {
     let session = try #require(Fixture.engine.open(path: Fixture.raw))
     session.setViewport(width: 600, height: 400)
     #expect(session.setEnabled(op: "rgbcurve", true))
-    _ = try #require(session.render())
+    try settle(session)
     let linear = try #require(session.histogram(op: "rgbcurve"))
     #expect(session.set(op: "rgbcurve", field: "compensate_middle_grey", value: 1))
-    _ = try #require(session.render())
+    try settle(session)
     let compensated = try #require(session.histogram(op: "rgbcurve"))
     // Lab lightness lifts the shadows: 18% gray goes to the center
     let mid = try #require(session.middleGrey(op: "rgbcurve", [mean(normalized(linear, 1)) / 255], compensate: true))
@@ -156,7 +163,7 @@ struct CurveHistogramEngineTests {
     let session = try #require(Fixture.engine.open(path: Fixture.raw))
     session.setViewport(width: 600, height: 400)
     #expect(session.setEnabled(op: "tonecurve", true))
-    _ = try #require(session.render())
+    try settle(session)
     let h = try #require(session.histogram(op: "tonecurve"))
     // its input in Lab, as the module takes it: L 0-100, a and b
     // -128-128 (histogram.c _bin_Lab)
@@ -171,8 +178,92 @@ struct CurveHistogramEngineTests {
     }
     // switched off, it has none
     #expect(session.setEnabled(op: "tonecurve", false))
-    _ = try #require(session.render())
+    try settle(session)
     #expect(session.histogram(op: "tonecurve") == nil)
+  }
+
+  /// the darkest quarter-size corner of the image, by the curve's input
+  func darkestCorner(_ session: EditSession) throws -> (x: Double, y: Double) {
+    var best: (x: Double, y: Double, mean: Double)?
+    for (x, y) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+      let area = CGRect(x: x * 0.75, y: y * 0.75, width: 0.25, height: 0.25)
+      let input = try #require(session.moduleInput(op: "rgbcurve", area: area, maxSize: 300))
+      let m = mean(binned(input, channel: 1, scale: 1, shift: 0))
+      if best == nil || m < best!.mean { best = (x, y, m) }
+    }
+    return (best!.x, best!.y)
+  }
+
+  @Test func zoomedIntoADarkCornerItStillShowsTheWholeImage() throws {
+    let session = try #require(Fixture.engine.open(path: Fixture.raw))
+    session.setViewport(width: 600, height: 400)
+    #expect(session.setEnabled(op: "rgbcurve", true))
+    // a bright image: two stops up
+    let ev = try #require(session.get(op: "exposure", field: "exposure"))
+    #expect(session.set(op: "exposure", field: "exposure", value: ev + 2))
+    let fit = try #require(session.render()).region
+    session.renderHistograms()
+    let fitted = try #require(session.histogram(op: "rgbcurve"))
+
+    // a quarter of the image's width and height in view
+    let corner = try darkestCorner(session)
+    session.setZoom(.region(scale: 4 * fit.scale, x: 0.125 + 0.75 * corner.x, y: 0.125 + 0.75 * corner.y))
+    let frame = try #require(session.render())
+    session.renderHistograms()
+    #expect(!frame.region.isWhole)
+    // what the zoomed pass shows is much darker than the whole
+    let r = frame.region
+    let w = Double(r.imageWidth) * r.scale, h = Double(r.imageHeight) * r.scale
+    let shown = CGRect(x: Double(r.x) / w, y: Double(r.y) / h, width: Double(r.width) / w, height: Double(r.height) / h)
+    let region = try #require(session.moduleInput(op: "rgbcurve", area: shown, maxSize: 600))
+    let regionMean = mean(binned(region, channel: 1, scale: 1, shift: 0))
+    #expect(regionMean < mean(normalized(fitted, 1)) - 10, "region \(regionMean) vs whole \(mean(normalized(fitted, 1)))")
+
+    // the histogram is still the whole image's, as at fit
+    let zoomed = try #require(session.histogram(op: "rgbcurve"))
+    for c in 0..<3 {
+      #expect(abs(mean(normalized(zoomed, c)) - mean(normalized(fitted, c))) < 1)
+      let overlap = zip(normalized(zoomed, c), normalized(fitted, c)).reduce(0) { $0 + min($1.0, $1.1) }
+      #expect(overlap > 0.97, "channel \(c): overlap \(overlap)")
+    }
+  }
+
+  @Test func anEditWhileZoomedUpdatesTheWholeImagesHistogram() throws {
+    let session = try #require(Fixture.engine.open(path: Fixture.raw))
+    session.setViewport(width: 600, height: 400)
+    #expect(session.setEnabled(op: "rgbcurve", true))
+    try settle(session)
+    let fit = try #require(session.render()).region
+    let corner = try darkestCorner(session)
+    session.setZoom(.region(scale: 4 * fit.scale, x: 0.125 + 0.75 * corner.x, y: 0.125 + 0.75 * corner.y))
+    try settle(session)
+    let before = try #require(session.histogram(op: "rgbcurve"))
+    let serial = session.histogramSerial
+
+    // a pan alone leaves it as it was, without a pass
+    session.setZoom(.region(scale: 4 * fit.scale, x: 0.875 - 0.75 * corner.x, y: 0.125 + 0.75 * corner.y))
+    _ = try #require(session.render())
+    #expect(!session.renderHistograms())
+    #expect(session.histogramSerial == serial)
+
+    let ev = try #require(session.get(op: "exposure", field: "exposure"))
+    #expect(session.set(op: "exposure", field: "exposure", value: ev + 2))
+    // not before the change's frame
+    #expect(!session.renderHistograms())
+    _ = try #require(session.render())
+    #expect(session.renderHistograms())
+    #expect(session.histogramSerial != serial)
+    let after = try #require(session.histogram(op: "rgbcurve"))
+    #expect(mean(normalized(after, 1)) > mean(normalized(before, 1)) + 10)
+    // and it is the whole input's, as it now stands
+    let input = try #require(session.moduleInput(op: "rgbcurve", maxSize: 600))
+    for c in 0..<3 {
+      let mine = binned(input, channel: c, scale: 1, shift: 0)
+      let engine = normalized(after, c)
+      #expect(abs(mean(mine) - mean(engine)) < 2, "channel \(c): \(mean(mine)) vs \(mean(engine))")
+      let overlap = zip(mine, engine).reduce(0) { $0 + min($1.0, $1.1) }
+      #expect(overlap > 0.9, "channel \(c): overlap \(overlap)")
+    }
   }
 }
 

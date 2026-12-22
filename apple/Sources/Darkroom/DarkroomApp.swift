@@ -426,13 +426,16 @@ final class EditorModel {
         self?.renderTime = took
         self?.passTimes.append((took, uploaded_at - start, clock.now - uploaded_at))
       }
+    } onHistograms: { [weak self] in
+      let histograms = session.histogramSerial
+      Task { @MainActor in self?.readHistograms(at: histograms) }
     }
     loop?.kick()
   }
 
   /// the curve modules' histograms, once the engine has new ones. it
   /// reads them on a worker; the serial is read first, so a change made
-  /// while they are read is read again with the next frame
+  /// while they are read is read again
   func readHistograms(at serial: UInt64) {
     guard serial != histogramSerial, !readingHistograms, let session else { return }
     let curves = modules.filter { CurveLayout.of($0.info.op) != nil }.map { ($0.id, $0.info.op, $0.info.instance) }
@@ -449,6 +452,9 @@ final class EditorModel {
       guard session === self.session else { return }
       histogramSerial = read
       if histograms != curveHistograms { curveHistograms = histograms }
+      // collected again while these were read: no frame may follow
+      let now = session.histogramSerial
+      if now != read { readHistograms(at: now) }
     }
   }
 

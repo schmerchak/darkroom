@@ -19,10 +19,15 @@ final class RenderLoop: @unchecked Sendable {
   private let stopped = ManagedAtomicFlag()
   private let holding = ManagedAtomicFlag()
   private let onFrame: @Sendable (Frame, Duration) -> Void
+  private let onHistograms: @Sendable () -> Void
 
-  init(session: EditSession, onFrame: @escaping @Sendable (Frame, Duration) -> Void) {
+  /// onHistograms: the curves' histograms were collected again, after the
+  /// frame onFrame was handed
+  init(session: EditSession, onFrame: @escaping @Sendable (Frame, Duration) -> Void,
+       onHistograms: @escaping @Sendable () -> Void = {}) {
     self.session = session
     self.onFrame = onFrame
+    self.onHistograms = onHistograms
     // the thread keeps the loop alive until stop()
     let thread = Thread { [self] in run() }
     thread.name = "darktable render"
@@ -55,7 +60,9 @@ final class RenderLoop: @unchecked Sendable {
           if holding.isSet { continue }
           session.setDraft(1)
           drafted = false
-          pass()
+          // the curves' histograms after the sharp frame is out: never
+          // before it, and not during a drag's drafts
+          if pass(), session.renderHistograms() { onHistograms() }
           continue
         }
       } else {

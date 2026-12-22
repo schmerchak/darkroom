@@ -353,9 +353,9 @@ public final class EditSession: @unchecked Sendable {
 }
 
 extension EditSession {
-  /// the module's input histogram from the last full-resolution pass that
-  /// collected one, over the region it rendered. nil before one, and while
-  /// the module is off. it never waits for a pass; still, call it from a
+  /// the module's input histogram over the whole image, at every zoom, as
+  /// renderHistograms() last collected it. nil before that, and while the
+  /// module is off. it never waits for a pass; still, call it from a
   /// worker, as everything that crosses into the engine
   public func histogram(op: String, instance: Int = 0) -> CurveHistogram? {
     var bins = [UInt32](repeating: 0, count: 4 * CurveHistogram.binCount)
@@ -367,6 +367,14 @@ extension EditSession {
 
   /// moves whenever a histogram changes. lock-free, any thread
   public var histogramSerial: UInt64 { dte_session_histogram_serial(handle) }
+
+  /// brings the histograms up to date with what render() applied: a small
+  /// pass over the whole image, run only while a curve module is on, the
+  /// edit changed since the last and no change waits for its frame.
+  /// blocks as render() does: call it on the render thread once a frame
+  /// is handed on. true if it rendered
+  @discardableResult
+  public func renderHistograms() -> Bool { dte_session_render_histograms(handle) != 0 }
 }
 
 /// one byte per pixel of the image as the pipe outputs it, 255 where the

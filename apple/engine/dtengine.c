@@ -106,6 +106,13 @@ struct dte_session
   // cannot disagree about the edit, only lag it until they next render.
   // only the render thread touches it
   dt_dev_viewport_t draft_port;
+  // the curve modules' histograms come from a pipe of their own that
+  // renders the whole image, fitted into a small box: the full pipe
+  // renders only the visible region when zoomed in, and the drafts follow
+  // it. its fixed region means a curve's output taken from its cache was
+  // binned from the same input. dte_session_render_histograms(); only the
+  // render thread touches it
+  dt_dev_viewport_t hist_port;
   // the module the latest change was to: _cache_hint()
   dt_iop_module_t *edited;
   // instances deleted, or undone, while the session is open. they are
@@ -150,6 +157,9 @@ static gboolean _initialized = FALSE;
 // what the draft pipe's cache may hold: a draft's line at full screen is
 // about 4 MB
 #define _DRAFT_CACHE_MB 64
+// the histogram pipe's box, and its cache: a line is about 3 MB
+#define _HIST_BOX 512
+#define _HIST_CACHE_MB 16
 
 static GList *_take_pending(dte_session *s);
 static void _apply_pending(dte_session *s, GList *pending);
@@ -395,6 +405,17 @@ dte_session *dte_session_open(const char *path)
   s->draft_port.pipe->loading = TRUE;
   s->draft_port.pipe->changed |= DT_DEV_PIPE_SYNCH;
 
+  // the same kind of pipe again, always fitted
+  s->hist_port = dev->full;
+  s->hist_port.pipe = malloc(sizeof(dt_dev_pixelpipe_t));
+  dt_dev_pixelpipe_init(s->hist_port.pipe);
+  s->hist_port.pipe->window = DT_COLORSPACE_DISPLAY;
+  s->hist_port.pipe->cache.mem_fraction = MAX(1, dt_get_available_mem() / (_HIST_CACHE_MB * DT_MEGA));
+  s->hist_port.pipe->loading = TRUE;
+  s->hist_port.pipe->changed |= DT_DEV_PIPE_SYNCH;
+  s->hist_port.width = s->hist_port.orig_width = _HIST_BOX;
+  s->hist_port.height = s->hist_port.orig_height = _HIST_BOX;
+
   s->width = 1024;
   s->height = 768;
   s->viewport_changed = TRUE;
@@ -449,6 +470,8 @@ void dte_session_close(dte_session *s)
   // before the modules its nodes belong to are gone
   dt_dev_pixelpipe_cleanup(s->draft_port.pipe);
   free(s->draft_port.pipe);
+  dt_dev_pixelpipe_cleanup(s->hist_port.pipe);
+  free(s->hist_port.pipe);
   // dt_dev_cleanup() frees the modules of dev.iop and dev.alliop: the
   // retired ones not brought back go to the latter, once each
   for(GList *l = s->retired; l; l = g_list_next(l))
@@ -2370,6 +2393,7 @@ static void _apply_pending(dte_session *s, GList *pending)
   const dt_dev_pixelpipe_change_t added = dev->full.pipe->changed;
   dev->full.pipe->changed = held | added;
   s->draft_port.pipe->changed |= added;
+  s->hist_port.pipe->changed |= added;
   dt_pthread_mutex_unlock(&dev->history_mutex);
   g_list_free_full(pending, _pending_free);
 }
@@ -2378,10 +2402,12 @@ static void _apply_pending(dte_session *s, GList *pending)
 // pipe keeps only dev->history_last_module's, which an edit sets and
 // every pass clears (important_input in _dev_pixelpipe_process_rec,
 // pixelpipe_hb.c). a drag's drafts keep the edited module's. the full
-// pipe renders after the drag, without having seen it, so it keeps the
-// output of demosaicscale: the raw stages before it are most of a pass,
-// and most edits come after it. call with the history mutex held
-static dt_iop_module_t *_cache_hint(dte_session *s, const gboolean draft)
+// and histogram pipes render after the drag, without having seen it, so
+// they keep the output of demosaicscale: the raw stages before it are
+// most of a pass, and most edits come after it. call with the history
+// mutex held
+static dt_iop_module_t *_cache_hint(dte_session *s, const dt_dev_pixelpipe_t *pipe,
+                                     const gboolean draft)
 {
   dt_iop_module_t *scale = _module(s, "demosaicscale", 0);
   if(draft || !scale || (s->edited && s->edited->iop_order < scale->iop_order))
@@ -2392,7 +2418,7 @@ static dt_iop_module_t *_cache_hint(dte_session *s, const gboolean draft)
   // in for the nodes; distorting ones are passed over, as they often pass
   // the image through (flip with nothing to turn), and a later module's
   // input is still the scaled image with them applied
-  if(!s->dev.full.pipe->nodes)
+  if(!pipe->nodes)
   {
     dt_iop_module_t *next = NULL;
     for(GList *m = s->dev.iop; m; m = g_list_next(m))
@@ -2409,7 +2435,7 @@ static dt_iop_module_t *_cache_hint(dte_session *s, const gboolean draft)
   // image through, as flip does when there is nothing to turn, and those
   // have no input to keep. the nodes are as the previous pass left them
   gboolean after = FALSE;
-  for(GList *n = s->dev.full.pipe->nodes; n; n = g_list_next(n))
+  for(GList *n = pipe->nodes; n; n = g_list_next(n))
   {
     const dt_dev_pixelpipe_iop_t *piece = n->data;
     if(after && piece->enabled) return piece->module;
@@ -2422,7 +2448,8 @@ static dt_iop_module_t *_cache_hint(dte_session *s, const gboolean draft)
 // collects it for their graphs on the preview pipe only: their
 // commit_params switch it on there and off on every other pipe
 // (rgbcurve.c:1754-1762, tonecurve.c:741-744). the engine has no preview
-// pipe, so it collects on the full one
+// pipe, so it collects on the histogram pipe, which renders as darktable's
+// preview does: the whole image, small
 static gboolean _keeps_histogram(const dt_iop_module_t *m)
 {
   return !strcmp(m->op, "rgbcurve") || !strcmp(m->op, "tonecurve");
@@ -2431,17 +2458,23 @@ static gboolean _keeps_histogram(const dt_iop_module_t *m)
 #define _HISTOGRAM_BINS 256
 #define _HISTOGRAM_SIZE (sizeof(uint32_t) * 4 * _HISTOGRAM_BINS)
 
-// the module's own commit_params, then the histogram asked of the full
-// pipe's piece as the module asks it of the preview's. without a GUI the
-// pipe collects only what is not DT_REQUEST_ONLY_IN_GUI
-// (_collect_histogram_on_CPU, pixelpipe_hb.c). drafts collect none: their
-// pipe renders during drags, and a curve's input does not change while
-// only the curve does
+// the session a module was loaded into: its develop is the session's
+// first member
+static dte_session *_session_of(const dt_iop_module_t *m)
+{
+  return (dte_session *)((char *)m->dev - offsetof(dte_session, dev));
+}
+
+// the module's own commit_params, then the histogram asked of the
+// histogram pipe's piece as the module asks it of the preview's. without a
+// GUI the pipe collects only what is not DT_REQUEST_ONLY_IN_GUI
+// (_collect_histogram_on_CPU, pixelpipe_hb.c). the full and draft pipes
+// collect none: they may render a region only
 static void _commit_with_histogram(dt_iop_module_t *self, dt_iop_params_t *params,
                                    dt_dev_pixelpipe_t *pipe, dt_dev_pixelpipe_iop_t *piece)
 {
   self->so->commit_params(self, params, pipe, piece);
-  if(pipe != self->dev->full.pipe) return;
+  if(pipe != _session_of(self)->hist_port.pipe) return;
   piece->request_histogram |= DT_REQUEST_ON;
   piece->request_histogram &= ~DT_REQUEST_ONLY_IN_GUI;
   // rgb curve bins its input as its graph's x axis has it, middle gray
@@ -2465,14 +2498,15 @@ static void _ask_histograms(dt_develop_t *dev)
   }
 }
 
-// after a full pass, on the render thread: each curve module's histogram,
-// copied out of its piece. a piece whose output came from the cache was
-// not run and keeps the histogram it last collected, of the same input.
-// one switched off has none, as darktable's graph draws none
-static void _keep_histograms(dte_session *s)
+// after a histogram pass, on the render thread: each curve module's
+// histogram, copied out of its piece. a piece whose output came from the
+// cache was not run and keeps the histogram it last collected, of the same
+// input, as the pipe's region never moves. one switched off has none, as
+// darktable's graph draws none; with pipe NULL there are none at all
+static void _keep_histograms(dte_session *s, const dt_dev_pixelpipe_t *pipe)
 {
   GHashTable *kept = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
-  for(GList *n = s->dev.full.pipe->nodes; n; n = g_list_next(n))
+  for(GList *n = pipe ? pipe->nodes : NULL; n; n = g_list_next(n))
   {
     const dt_dev_pixelpipe_iop_t *piece = n->data;
     if(!_keeps_histogram(piece->module) || !piece->enabled || !piece->histogram
@@ -2515,6 +2549,51 @@ int dte_session_histogram(dte_session *s, const char *op, const int instance, ui
 uint64_t dte_session_histogram_serial(const dte_session *s)
 {
   return s ? __atomic_load_n(&s->histogram_serial, __ATOMIC_ACQUIRE) : 0;
+}
+
+int dte_session_render_histograms(dte_session *s)
+{
+  if(!s) return 0;
+  g_mutex_lock(&s->render_lock);
+  dt_develop_t *dev = &s->dev;
+  dt_dev_pixelpipe_t *pipe = s->hist_port.pipe;
+  // a change queued meanwhile has its frame to render first; the pass
+  // after it brings the histograms
+  g_mutex_lock(&s->lock);
+  const gboolean waiting = s->generation != s->applied;
+  g_mutex_unlock(&s->lock);
+
+  dt_pthread_mutex_lock(&dev->history_mutex);
+  gboolean wanted = FALSE;
+  for(GList *m = dev->iop; m && !wanted; m = g_list_next(m))
+  {
+    const dt_iop_module_t *module = m->data;
+    wanted = module->enabled && _keeps_histogram(module);
+  }
+  // what was applied since its last pass has marked it; without marks its
+  // histograms are those of the edit as it stands
+  const gboolean current = !pipe->loading && pipe->status == DT_DEV_PIXELPIPE_VALID
+                           && pipe->changed == DT_DEV_PIPE_UNCHANGED;
+  // the full pipe loads the image; a pass started before that renders
+  // nothing (dt_dev_process_image_job)
+  const gboolean run = wanted && !current && !waiting && !dev->full.pipe->loading;
+  if(run)
+  {
+    dev->history_last_module = _cache_hint(s, pipe, FALSE);
+    _ask_histograms(dev);
+  }
+  dt_pthread_mutex_unlock(&dev->history_mutex);
+
+  if(run)
+  {
+    dt_dev_process_image_job(dev, &s->hist_port, pipe, -1, DT_DEVICE_NONE);
+    if(pipe->status == DT_DEV_PIXELPIPE_VALID) _keep_histograms(s, pipe);
+  }
+  // none on: none to show, and the pipe catches up when one is switched on
+  else if(!wanted)
+    _keep_histograms(s, NULL);
+  g_mutex_unlock(&s->render_lock);
+  return run;
 }
 
 dte_frame *dte_session_render(dte_session *s)
@@ -2576,9 +2655,10 @@ dte_frame *dte_session_render(dte_session *s)
     // as dt_dev_reprocess_center(): every module committed again, every
     // cached output dropped. spektrafilm reloads its pack on commit when
     // a download changed what is installed (_ensure_sim)
-    for(int i = 0; i < 2; i++)
+    dt_dev_pixelpipe_t *pipes[] = { dev->full.pipe, draft_port->pipe, s->hist_port.pipe };
+    for(size_t i = 0; i < G_N_ELEMENTS(pipes); i++)
     {
-      dt_dev_pixelpipe_t *p = i ? draft_port->pipe : dev->full.pipe;
+      dt_dev_pixelpipe_t *p = pipes[i];
       p->changed |= DT_DEV_PIPE_SYNCH;
       p->cache_obsolete_order = 0;
     }
@@ -2589,12 +2669,10 @@ dte_frame *dte_session_render(dte_session *s)
   dt_dev_viewport_t *port = draft < 1.0f && !dev->full.pipe->loading ? draft_port : &dev->full;
   dt_dev_pixelpipe_t *pipe = port->pipe;
   dt_pthread_mutex_lock(&dev->history_mutex);
-  dev->history_last_module = _cache_hint(s, port == draft_port);
-  _ask_histograms(dev);
+  dev->history_last_module = _cache_hint(s, pipe, port == draft_port);
   GArray *before_pass = _piece_rois(pipe);
   dt_pthread_mutex_unlock(&dev->history_mutex);
   dt_dev_process_image_job(dev, port, pipe, -1, DT_DEVICE_NONE);
-  if(pipe == dev->full.pipe) _keep_histograms(s);
 
   dt_pthread_mutex_lock(&pipe->backbuf_mutex);
   dt_frame_t *frame = dt_frame_ref(pipe->frame);
