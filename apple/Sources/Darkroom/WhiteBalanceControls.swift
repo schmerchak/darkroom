@@ -17,6 +17,9 @@ struct WhiteBalanceControls: View {
   var essentials = false
   /// the Adjust control opened from the search a moment ago, highlighted
   var highlighted: Adjust.Control? = nil
+  /// while the list fills: how many of the menu, temperature and tint
+  /// show yet, as a sub-group's rows go in a few a frame. nil: all
+  var rows: Int? = nil
   @State private var showsMultipliers: Bool?
   @Environment(\.sliderEditing) private var editing
 
@@ -38,8 +41,11 @@ struct WhiteBalanceControls: View {
       let applied = wb.applied(preset: preset, stored: stored)
       let mode = wb.mode(preset: preset, stored: stored)
 
-      menu(wb, mode: mode, adapted: adapted, others: others)
-        .modifier(SettingHighlight(on: highlighted == .whiteBalancePreset))
+      let rows = rows ?? .max
+      if rows > 0 {
+        menu(wb, mode: mode, adapted: adapted, others: others)
+          .modifier(SettingHighlight(on: highlighted == .whiteBalancePreset))
+      }
 
       // what the hidden settings say when Show Hidden Settings shows them
       let lock = adapted ? ParamRules.colorCalibrationSetsWhiteBalance : nil
@@ -51,10 +57,14 @@ struct WhiteBalanceControls: View {
           }
           if wb.convertible {
             let (temperature, tint) = model.temperatureAndTint(of: applied, in: wb)
-            temperatureSlider(wb, temperature: temperature, tint: tint)
-              .modifier(SettingHighlight(on: highlighted == .temperature))
-            tintSlider(wb, temperature: temperature, tint: tint)
-              .modifier(SettingHighlight(on: highlighted == .tint))
+            if rows > 1 {
+              temperatureSlider(wb, temperature: temperature, tint: tint)
+                .modifier(SettingHighlight(on: highlighted == .temperature))
+            }
+            if rows > 2 {
+              tintSlider(wb, temperature: temperature, tint: tint)
+                .modifier(SettingHighlight(on: highlighted == .tint))
+            }
           }
           if !essentials { multipliers(wb, applied: applied) }
         }

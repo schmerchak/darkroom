@@ -176,6 +176,8 @@ struct AdjustRows: View {
       let reset = { model.resetAdjust(group.group) }
       let mark = highlighted?.group == group.group ? highlighted : nil
       let showing = { (control: Adjust.Control) in showHidden || control == revealed }
+      // the last sub-group while the list fills: its controls in so far
+      let filling = partial != nil && group.group == listed.last?.group ? group.controls.count : nil
       if group.group == .film, let module = module(entries[.film]?.module) {
         FilmGroup(model: model, module: module, group: group, isExpanded: open,
                   showHidden: showHidden || revealed?.group == .film, reset: reset, modified: modified,
@@ -186,7 +188,7 @@ struct AdjustRows: View {
       } else {
         SettingsDisclosure(title: group.group.title, isExpanded: open, reset: reset, modified: modified,
                            highlighted: mark != nil && mark?.control == nil) {
-          rows(group, entries, showing: showing, highlighted: mark?.control)
+          rows(group, entries, showing: showing, highlighted: mark?.control, filling: filling)
         }
       }
     }
@@ -209,17 +211,15 @@ struct AdjustRows: View {
   /// draw the menus
   @ViewBuilder private func rows(_ group: Adjust.Listed, _ entries: [Adjust.Control: AdjustEntry],
                                  showing: @escaping (Adjust.Control) -> Bool, highlighted: Adjust.Control?,
-                                 filmPickers: Bool = false) -> some View {
+                                 filling: Int? = nil, filmPickers: Bool = false) -> some View {
     switch group.group {
     case .whiteBalance:
       // F5's controls as they are, the module's own: the menu, then
-      // temperature and tint. while the list fills, all three or none
-      if group.controls.isEmpty {
-        EmptyView()
-      } else if let module = module(entries[.whiteBalancePreset]?.module) {
+      // temperature and tint
+      if let module = module(entries[.whiteBalancePreset]?.module) {
         WhiteBalanceControls(model: model, module: module,
                              showHidden: group.controls.contains { $0 != .whiteBalancePreset && showing($0) },
-                             essentials: true, highlighted: highlighted)
+                             essentials: true, highlighted: highlighted, rows: filling)
         // what they leave out without saying: a camera whose colors give
         // no temperature. color calibration's lock they say themselves
         ForEach(group.controls.filter { $0 != .whiteBalancePreset }, id: \.self) { control in
