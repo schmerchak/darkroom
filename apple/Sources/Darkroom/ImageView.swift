@@ -473,7 +473,7 @@ final class MetalImageView: NSView {
     canvasClipRect(z.canvasRect(imageRect))
   }
 
-  /// the areas picked before, faintly, and the one being drawn. a point
+  /// the areas picked before, dashed, and the one being drawn. a point
   /// wide each way, light inside dark
   private func drawPickAreas(_ enc: MTLRenderCommandEncoder, _ z: CanvasZoom) {
     let imageSize = z.image
@@ -487,13 +487,12 @@ final class MetalImageView: NSView {
     guard !areas.isEmpty else { return }
     let line = metalLayer.contentsScale
     enc.setRenderPipelineState(solidPipeline)
-    for (area, faint) in areas where !area.isEmpty {
+    for (area, picked) in areas where !area.isEmpty {
       let r = z.canvasRect(area).integral
-      for (rect, color) in [(r.insetBy(dx: -line, dy: -line), faint ? PickOutline.faintDark : PickOutline.dark),
-                            (r, faint ? PickOutline.faintLight : PickOutline.light)] {
+      for (rect, color) in [(r.insetBy(dx: -line, dy: -line), PickOutline.dark), (r, PickOutline.light)] {
         var color = color
         enc.setFragmentBytes(&color, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
-        for bar in PickOutline.bars(rect, width: line) {
+        for bar in PickOutline.bars(rect, width: line, dash: picked ? PickOutline.dash * line : nil) {
           var clip = canvasClipRect(bar)
           enc.setVertexBytes(&clip, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
           enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
