@@ -160,8 +160,14 @@ case "wait":
   report(request(c), what: "wait \(args.joined(separator: " "))")
 
 case "open":
-  guard let path = args.first else { die(2, "usage: appstate open <path>") }
+  let stall = flag("--stall")
+  guard let path = args.first else { die(2, "usage: appstate open <path> [--stall]") }
   let full = URL(filePath: path).standardizedFileURL.path
+  if stall {
+    // the main thread's worst stall from the open until its image's first
+    // frame has been on screen 1.5 s
+    report(request(["cmd": "open", "path": full, "stall": true, "timeout": max(timeout, 30)]), what: "open \(full)")
+  }
   let opening = request(["cmd": "open", "path": full])
   guard (opening["ok"] as? Bool) == true else { report(opening, what: "open \(full)") }
   report(request(["cmd": "wait", "for": "open", "name": URL(filePath: full).lastPathComponent, "timeout": max(timeout, 30)]),

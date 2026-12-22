@@ -56,7 +56,7 @@ final class Automation {
 
   static let commands = """
     ping | state | modules | get <module> [field] | set <module> <field> <value> |
-    enable <module> on|off | toggle <module> | open <path> | wait <what> [timeout] |
+    enable <module> on|off | toggle <module> | open <path> [stall] | wait <what> [timeout] |
     search <text> | results | select <id|index|title> | undo | redo |
     rotate left|right|flipH|flipV | zoom in|out|fit|actual | menu <path...> |
     pinch to <scale> | by <factor> [events] | pan <dx> <dy> [events] |
@@ -74,7 +74,7 @@ final class Automation {
     case "get": return get(r)
     case "set": return set(r)
     case "enable", "toggle": return enable(r)
-    case "open": return open(r)
+    case "open": return r.bool("stall") == true ? await openMeasuringStall(r) : open(r)
     case "wait": return await wait(r)
     case "search": return search(r)
     case "results": return .success(results())
@@ -237,6 +237,54 @@ final class Automation {
     guard FileManager.default.fileExists(atPath: path) else { return .failure("no file at \(path)") }
     model.open(URL(filePath: path))
     return .success(["opening": .string(path)])
+  }
+
+  /// File > Open with the main thread watched: a heartbeat every 4 ms,
+  /// from the open until `after` seconds (default 1.5) past the opened
+  /// image's first frame, so that the inspector filling in counts too.
+  /// answers the longest gap between beats and when it ended
+  private func openMeasuringStall(_ r: AutomationRequest) async -> AutomationResponse {
+    guard let path = r.string("path") else { return .failure("open needs a \"path\"") }
+    guard FileManager.default.fileExists(atPath: path) else { return .failure("no file at \(path)") }
+    let name = URL(filePath: path).lastPathComponent
+    guard name != model.title else { return .failure("\(name) is open already: open another file to tell the two apart") }
+    let clock = ContinuousClock()
+    let start = clock.now
+    var worst = Duration.zero
+    var worstAt = Duration.zero
+    var beating = true
+    let heartbeat = Task { @MainActor in
+      var last = clock.now
+      while beating {
+        try? await Task.sleep(for: .milliseconds(4))
+        let now = clock.now
+        if now - last > worst { worst = now - last; worstAt = now - start }
+        last = now
+      }
+    }
+    model.open(URL(filePath: path))
+    let timeout = Duration.seconds(r.number("timeout") ?? 30)
+    var framed: Duration?
+    while clock.now - start < timeout {
+      if let alert = alert() {
+        beating = false
+        return .failure("an alert is open", ["alert": alert, "state": .object(state())])
+      }
+      if model.imageOpen, model.title == name, model.busy == nil, model.framesArrived > 0 {
+        framed = clock.now - start
+        break
+      }
+      try? await Task.sleep(for: .milliseconds(10))
+    }
+    guard let framed else {
+      beating = false
+      return .failure("timed out waiting for \(name) to open", ["state": .object(state())])
+    }
+    try? await Task.sleep(for: .seconds(r.number("after") ?? 1.5))
+    beating = false
+    await heartbeat.value
+    return .success(["frameMs": .number(milliseconds(framed)), "worstStallMs": .number(milliseconds(worst)),
+                     "worstStallEndedMs": .number(milliseconds(worstAt))])
   }
 
   /// typed into the inspector's search field
