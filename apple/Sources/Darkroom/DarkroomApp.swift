@@ -475,11 +475,7 @@ final class EditorModel {
   /// sweep exposure from the main thread at 120 Hz, as a fast drag would,
   /// and report latency, image updates and main thread stalls
   func benchmark(seconds: Double = 4) async -> String {
-    // steady state: an image on screen and OpenCL started
-    while !hasImage || gpu == nil { try? await Task.sleep(for: .milliseconds(50)) }
-    pinViewport(Self.benchViewport)
-    // settle, and let the resize render its frame at the new size
-    try? await Task.sleep(for: .seconds(1))
+    let setup = await prepareBenchmark()
     latencies = []
     passTimes = []
     framesPresented = 0
@@ -513,17 +509,51 @@ final class EditorModel {
       worst main-thread tick \(ms(worstTick)) (8.3 ms is on time), \(lateTicks) of \(ticks) ticks over 12.5 ms
       startup: engine \(startup.engine.map(ms) ?? "-"), OpenCL \(startup.openCL.map(ms) ?? "-"), first frame \(startup.firstFrame.map(ms) ?? "-"), worst main-thread stall \(ms(startup.worstStall))
       per pass mean: render \(mean(passTimes.map(\.render))) upload \(mean(passTimes.map(\.upload))) main-thread hop \(mean(passTimes.map(\.hop)))
-      viewport \(view.map { "\(Int($0.bounds.width))x\(Int($0.bounds.height)) pt" } ?? "-")
+      viewport \(view.map { "\(Int($0.bounds.width))x\(Int($0.bounds.height)) pt" } ?? "-")\(setup)
       """
+  }
+
+  /// wait for steady state (an image on screen, OpenCL started), then set
+  /// the canvas up as the environment asks:
+  /// - DARKROOM_BENCH_WINDOW=full: a full-screen window instead of the
+  ///   pinned benchViewport
+  /// - DARKROOM_BENCH_FILM=1: spektrafilm on, on its default film
+  /// - DARKROOM_BENCH_ZOOM=actual: at 100%, about the center
+  /// returns what was set up, for the report
+  private func prepareBenchmark() async -> String {
+    while !hasImage || gpu == nil { try? await Task.sleep(for: .milliseconds(50)) }
+    let env = ProcessInfo.processInfo.environment
+    var setup = ""
+    if env["DARKROOM_BENCH_WINDOW"] == "full", let window = view?.window {
+      // not restored at the next launch, which would start full screen
+      window.isRestorable = false
+      window.setFrameAutosaveName("")
+      if !window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
+      for _ in 0..<100 where !window.styleMask.contains(.fullScreen) {
+        try? await Task.sleep(for: .milliseconds(50))
+      }
+      setup += ", full screen"
+    } else {
+      pinViewport(Self.benchViewport)
+    }
+    if env["DARKROOM_BENCH_FILM"] == "1", let film = modules.first(where: { $0.info.id == "spektrafilm#0" }) {
+      setEnabled(film, true)
+      setup += ", spektrafilm on"
+    }
+    if env["DARKROOM_BENCH_ZOOM"] == "actual" {
+      actualSize()
+      setup += ", zoomed to 100%"
+    }
+    // settle, and let the changes render their frames
+    try? await Task.sleep(for: .seconds(3))
+    return setup
   }
 
   /// pinch in, pan around and pinch out at 120 Hz from the main thread, as
   /// a trackpad gesture does, and report how the main thread kept up and
   /// how many renders of the new view arrived meanwhile
   func benchmarkZoom(seconds: Double = 4) async -> String {
-    while !hasImage || gpu == nil { try? await Task.sleep(for: .milliseconds(50)) }
-    pinViewport(Self.benchViewport)
-    try? await Task.sleep(for: .seconds(1))
+    let setup = await prepareBenchmark()
     guard let view else { return "no view" }
     let clock = ContinuousClock()
     let ticks = Int(seconds * 120)
@@ -561,7 +591,7 @@ final class EditorModel {
       frames from the engine meanwhile: \(view.framesShown - shown.0), zoomed regions among them \(view.regionsShown - shown.1)
       per event on the main thread: mean \(ms(gestureWork / ticks)) worst \(ms(worstWork))
       worst main-thread tick \(ms(worstTick)) (8.3 ms is on time), \(lateTicks) of \(ticks) ticks over 12.5 ms
-      viewport \(Int(view.bounds.width))x\(Int(view.bounds.height)) pt
+      viewport \(Int(view.bounds.width))x\(Int(view.bounds.height)) pt\(setup)
       worst nextDrawable wait \(ms(MetalImageView.worstDrawableWait))
       """
   }
