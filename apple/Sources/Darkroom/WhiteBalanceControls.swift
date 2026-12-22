@@ -127,7 +127,8 @@ struct WhiteBalanceControls: View {
       }
     }
     return labeledSlider("Fine-tune", value: Double(tuning), format: ValueFormat(fractionLength: 0),
-                         range: Double(range.lowerBound)...Double(range.upperBound), step: 1,
+                         range: Double(range.lowerBound)...Double(range.upperBound),
+                         step: SliderStops.step(for: Double(range.lowerBound)...Double(range.upperBound)),
                          slider: Binding(get: { Double(tuning) }, set: set), commit: set)
       .help("The camera's fine-tuning of this preset, as set on the camera.")
   }

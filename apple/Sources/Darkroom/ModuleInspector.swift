@@ -347,8 +347,11 @@ struct FieldControl: View {
           }
           // labeled for VoiceOver; the label shows above
           Group {
-            if info.kind == .int {
-              Slider(value: binding, in: range, step: 1) { Text(label) } onEditingChanged: { editing($0) }
+            if info.kind == .int, let step = SliderStops.step(for: range) {
+              Slider(value: binding, in: range, step: step) { Text(label) } onEditingChanged: { editing($0) }
+            } else if info.kind == .int {
+              Slider(value: Binding(get: { field.value }, set: { set(SliderStops.snap($0, in: range)) }),
+                     in: range) { Text(label) } onEditingChanged: { editing($0) }
             } else {
               Slider(value: binding, in: range) { Text(label) } onEditingChanged: { editing($0) }
             }
