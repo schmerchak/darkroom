@@ -34,6 +34,9 @@
 #   appstate window behind       below every other app's windows, out of
 #                                Stage Manager's strip: `shot` then gets the
 #                                whole window, not the strip's thumbnail
+#   appstate pick filmBase|autoAdjust [whole | cancel | x y w h]
+#                                negadoctor's measures: armed, then an area
+#                                (fractions of the image) or the whole one
 #   appstate appearance light|dark|system
 #                                the app's appearance, leaving the system's
 #                                alone (Increase Contrast cannot be set so)

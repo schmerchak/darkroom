@@ -253,6 +253,14 @@ case "shot":
 case "window":
   report(request(["cmd": "window", "place": args.first ?? ""]), what: "window \(args.first ?? "")")
 
+case "pick":
+  // pick filmBase|autoAdjust [whole | cancel | x y w h]
+  var c: [String: Any] = ["cmd": "pick", "what": args.first ?? ""]
+  let rest = Array(args.dropFirst())
+  if rest.first == "whole" { c["whole"] = true } else if rest.first == "cancel" { c["cancel"] = true }
+  else if rest.count == 4 { c["area"] = rest.compactMap { Double($0) } }
+  report(request(c), what: "pick \(args.joined(separator: " "))")
+
 case "appearance":
   report(request(["cmd": "appearance", "name": args.first ?? ""]), what: "appearance \(args.first ?? "")")
 

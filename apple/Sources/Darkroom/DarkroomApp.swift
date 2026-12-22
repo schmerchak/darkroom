@@ -600,7 +600,7 @@ final class EditorModel {
   }
 
   /// an area was drawn on the canvas
-  private func picked(_ area: CGRect) {
+  func picked(_ area: CGRect) {
     guard let pick = picking, let module = pickingModule else { return }
     pickedAreas[pick] = (area, shownOrientation)
     cancelPick()

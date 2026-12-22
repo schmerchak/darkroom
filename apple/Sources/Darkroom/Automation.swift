@@ -60,6 +60,7 @@ final class Automation {
     search <text> | results | select <id|index|title> | undo | redo |
     rotate left|right|flipH|flipV | zoom in|out|fit|actual | menu <path...> |
     snapshot <path> | window minimized|onscreen|behind | appearance light|dark|system |
+    pick filmBase|autoAdjust [area x y w h | whole | cancel] |
     bench [mode film actual] | dismiss | quit
     """
 
@@ -84,6 +85,7 @@ final class Automation {
     case "snapshot": return await snapshot(r)
     case "window": return window(r)
     case "appearance": return appearance(r)
+    case "pick": return pick(r)
     case "bench": return await bench(r)
     case "dismiss": return dismiss()
     case "quit":
@@ -423,6 +425,32 @@ final class Automation {
     default: return .failure("window \"place\": minimized, onscreen or behind")
     }
     return .success(["window": state()["window"] ?? .null])
+  }
+
+  /// negadoctor's Sample Film Base and Auto Adjust, as their buttons and
+  /// the canvas do them: armed (the canvas waits for an area), then an
+  /// area drawn ("area": [x, y, w, h] in fractions of the image as shown),
+  /// the whole image (Return), or "cancel" (Esc)
+  private func pick(_ r: AutomationRequest) -> AutomationResponse {
+    let what: NegativePick
+    switch r.string("what") {
+    case "filmBase": what = .filmBase
+    case "autoAdjust": what = .autoAdjust
+    default: return .failure("pick filmBase or autoAdjust")
+    }
+    guard let m = module("negadoctor") else { return noModule(r) }
+    if r.bool("cancel") == true {
+      model.cancelPick()
+    } else {
+      if model.picking != what { model.arm(what, m) }
+      guard model.picking == what else { return .failure("could not arm the pick: is a measure running?") }
+      if r.bool("whole") == true {
+        model.pickWholeImage()
+      } else if let a = r.arguments["area"]?.array?.compactMap(\.number), a.count == 4 {
+        model.picked(CGRect(x: a[0], y: a[1], width: a[2], height: a[3]))
+      }
+    }
+    return .success(["picking": .string(model.picking.map { "\($0)" } ?? "none")])
   }
 
   /// the app's appearance, light or dark, for checking contrast in each
