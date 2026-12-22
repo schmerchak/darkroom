@@ -8,6 +8,19 @@ import Testing
 /// (src/libs/history.c, _pop_undo)
 @Suite(.serialized) @MainActor
 struct EngineUndoTests {
+  // a checkpoint released before a pass took it leaves a release mark in
+  // the queue; a value queued after it compared the mark's missing module
+  // name, and crashed
+  @Test func aValueQueuedAfterAReleasedCheckpointIsApplied() throws {
+    let session = try #require(Fixture.engine.open(path: Fixture.raw))
+    session.setViewport(width: 200, height: 150)
+    _ = try #require(session.render())
+    do { _ = session.checkpoint() }
+    #expect(session.set(op: "exposure", field: "exposure", value: 1.5))
+    _ = try #require(session.render())
+    #expect(session.get(op: "exposure", field: "exposure") == 1.5)
+  }
+
   @Test func restoringACheckpointBringsBackTheEditAndItsHistory() throws {
     let session = try #require(Fixture.engine.open(path: Fixture.raw))
     session.setViewport(width: 400, height: 300)

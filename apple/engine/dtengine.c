@@ -608,7 +608,8 @@ static void _queue(dte_session *s, const char *op, const char *field,
     _pending_t *p = l->data;
     if(!p->op && !p->forget)
       same = NULL;
-    else if(!strcmp(p->op, op) && !g_strcmp0(p->field, field))
+    // a release mark has no module and ends no step
+    else if(p->op && !strcmp(p->op, op) && !g_strcmp0(p->field, field))
       same = p;
   }
   if(same)
