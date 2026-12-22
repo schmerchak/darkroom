@@ -15,6 +15,15 @@ swift build -c "$config"
 app=.build/Darkroom.app
 mkdir -p "$app/Contents/MacOS"
 cp ".build/$config/Darkroom" "$app/Contents/MacOS/Darkroom"
+# the app icon: actool turns the Icon Composer document into Assets.car
+# (plus an .icns for older readers); it takes a second, so only when stale
+mkdir -p "$app/Contents/Resources"
+if [ ! -f "$app/Contents/Resources/Assets.car" ] || \
+   [ -n "$(find Darkroom.icon -newer "$app/Contents/Resources/Assets.car")" ]; then
+  xcrun actool Darkroom.icon --compile "$app/Contents/Resources" \
+    --platform macosx --minimum-deployment-target 27.3 --app-icon Darkroom \
+    --output-partial-info-plist .build/icon-partial.plist >/dev/null
+fi
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -23,6 +32,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>Darkroom</string>
   <key>CFBundleExecutable</key><string>Darkroom</string>
   <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleIconName</key><string>Darkroom</string>
+  <key>CFBundleIconFile</key><string>Darkroom</string>
   <key>LSMinimumSystemVersion</key><string>27.3</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
