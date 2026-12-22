@@ -83,11 +83,17 @@ struct WhiteBalanceControls: View {
       Text("Custom").tag(Choice.custom)
       if !wb.presets.isEmpty {
         // grayed out, not hidden, while color calibration adapts: a menu
-        // keeps its items in place (temperature.c _update_controls_lock)
+        // keeps its items in place (temperature.c _update_controls_lock),
+        // and each says what to change
+        let offer = ParamRules.cameraPresetOffer(image: model.image, others: others)
         Section("Camera Presets") {
           ForEach(wb.presets) { camera in
-            Text(DisplayText.title(camera.name)).tag(Choice.camera(camera.position))
-              .selectionDisabled(adapted)
+            let item = Text(DisplayText.title(camera.name)).tag(Choice.camera(camera.position))
+            if case .unavailable(let why) = offer {
+              item.selectionDisabled().help(why)
+            } else {
+              item
+            }
           }
         }
       }
@@ -189,7 +195,7 @@ struct WhiteBalanceControls: View {
       ? ["Red", "Green", "Blue", "Fourth channel"] : ["Red", "Green", "Blue"]
     let sliders = ForEach(Array(names.enumerated()), id: \.offset) { c, name in
       if let f = field(WhiteBalance.channels[c]) {
-        FieldControl(field: f, options: [], label: name) { value in
+        FieldControl(field: f, choices: [], label: name) { value in
           // the others as processing applies them, and the mode set by
           // hand (temperature.c gui_changed)
           var values = WhiteBalance.values(preset: WhiteBalance.Stored.user, applied)

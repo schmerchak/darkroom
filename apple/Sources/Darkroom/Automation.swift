@@ -63,7 +63,7 @@ final class Automation {
     pinch to <scale> | by <factor> [events] | pan <dx> <dy> [events] |
     snapshot <path> | draft hold|release | window minimized|onscreen|behind | appearance light|dark|system |
     pick filmBase|autoAdjust [area x y w h | whole | cancel] | film missing|read |
-    profile input|work|export [name] | instance rename <module> <name> | click <x> <y> [count] | key <esc|return|tab|delete|text> [cmd] |
+    profile input|work|export [name] | choices <module> <field> | instance rename <module> <name> | click <x> <y> [count] | key <esc|return|tab|delete|text> [cmd] |
     bench [mode(zoom|curve|settle) film actual] | dismiss | quit
     """
 
@@ -99,6 +99,7 @@ final class Automation {
     case "pick": return pick(r)
     case "film": return await film(r)
     case "profile": return profile(r)
+    case "choices": return choices(r)
     case "click": return click(r)
     case "key": return key(r)
     case "bench": return await bench(r)
@@ -729,6 +730,29 @@ final class Automation {
       return .success(["picked": .string(DisplayText.sentence(pick.name))])
     }
     return .success(["choices": .array(offered.map { .string(($0 == selected ? "✓ " : "  ") + DisplayText.sentence($0.name)) })])
+  }
+
+  /// a setting's menu as the inspector lists it: each choice, and for
+  /// one that is grayed out, why. SwiftUI builds the menu itself only when
+  /// it opens, so this reads what the inspector hands its pop-up
+  private func choices(_ r: AutomationRequest) -> AutomationResponse {
+    guard let m = module(r.string("module")) else { return noModule(r) }
+    guard let name = r.string("field"), let field = m.field(named: name), field.info.kind == .choice else {
+      return .failure("\(m.id) has no menu \"\(r.string("field") ?? "")\"")
+    }
+    let list = ParamRules.choices(of: field.info, in: m.info, values: m.values, image: model.image, pipe: model.pipe,
+                                  others: model.others(consultedBy: m.info.op), showHidden: showHidden)
+    return .success(["showHidden": .bool(showHidden), "choices": .array(list.map { c in
+      var o: [String: JSONValue] = ["value": .number(Double(c.option.value)),
+                                    "title": .string(DisplayText.sentence(c.option.label)),
+                                    "selected": .bool(Double(c.option.value) == field.value)]
+      switch c.offer {
+      case .offered, .never: o["enabled"] = .bool(true)
+      case .unavailable(let why): o["enabled"] = .bool(false); o["help"] = .string(why); o["kind"] = .string("unavailable")
+      case .hidden(let why): o["enabled"] = .bool(false); o["help"] = .string(why); o["kind"] = .string("hidden")
+      }
+      return .object(o)
+    })])
   }
 
   /// a click at a point of the window's content (points, from its top

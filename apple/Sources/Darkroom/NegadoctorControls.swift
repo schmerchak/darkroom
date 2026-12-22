@@ -85,12 +85,12 @@ struct NegadoctorControls: View {
     ForEach(0..<3, id: \.self) { c in
       if let base = field("Dmin[\(c)]") {
         if shown.contains(c) {
-          FieldControl(field: base, options: [], label: names[c]) { model.set(module, base, value: $0) }
+          FieldControl(field: base, choices: [], label: names[c]) { model.set(module, base, value: $0) }
             .help("The film base's transmission: the clear film's brightness in the scan.")
         } else if showHidden {
           // grayed out, saying why, as ModuleSection shows a hidden setting
           VStack(alignment: .leading, spacing: 2) {
-            FieldControl(field: base, options: [], label: ["Film base red", "Film base green", "Film base blue"][c]) { _ in }
+            FieldControl(field: base, choices: [], label: ["Film base red", "Film base green", "Film base blue"][c]) { _ in }
               .disabled(true)
             Text("Black-and-white film reads one film base.")
               .font(.caption)
@@ -114,7 +114,7 @@ struct NegadoctorControls: View {
   @ViewBuilder
   private func control(_ name: String, _ label: String, help: String) -> some View {
     if let f = field(name) {
-      FieldControl(field: f, options: [], label: label) { model.set(module, f, value: $0) }
+      FieldControl(field: f, choices: [], label: label) { model.set(module, f, value: $0) }
         .help(help)
     }
   }
@@ -123,7 +123,7 @@ struct NegadoctorControls: View {
   private func channels(_ name: String, _ labels: [String], help: String) -> some View {
     ForEach(0..<3, id: \.self) { c in
       if let f = field("\(name)[\(c)]") {
-        FieldControl(field: f, options: [], label: labels[c]) { model.set(module, f, value: $0) }
+        FieldControl(field: f, choices: [], label: labels[c]) { model.set(module, f, value: $0) }
           .help(help)
       }
     }

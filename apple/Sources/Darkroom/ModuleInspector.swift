@@ -523,8 +523,8 @@ struct ModuleSection: View {
     ForEach(rows, id: \.id) { id, field in
       let control = FieldControl(
         field: field,
-        options: ParamRules.options(of: field.info, in: module.info, values: values, image: model.image,
-                                    pipe: model.pipe, others: others),
+        choices: ParamRules.choices(of: field.info, in: module.info, values: values, image: model.image,
+                                    pipe: model.pipe, others: others, showHidden: showHidden),
         label: ParamRules.label(of: field.info, op: module.info.op, values: values),
         display: ParamRules.display(of: field.info, op: module.info.op, values: values),
         special: ParamRules.control(of: field.info, op: module.info.op),
@@ -806,8 +806,8 @@ struct RenameSheet: View {
 /// one parameter, as the control its kind calls for
 struct FieldControl: View {
   let field: FieldState
-  /// for a menu: the choices that apply
-  let options: [ParamField.Option]
+  /// for a menu: its choices, and whether each is offered
+  let choices: [ParamRules.MenuChoice]
   /// a hand-made control's own name for it, instead of darktable's
   var label: String? = nil
   /// a number shown otherwise than its parameter describes it
@@ -864,7 +864,17 @@ struct FieldControl: View {
     case (_, .choice):
       Picker(title, selection: Binding(
         get: { Int(field.value) }, set: { set(Double($0)) })) {
-        ForEach(options, id: \.value) { Text(DisplayText.sentence($0.label)).tag($0.value) }
+        let hidden = choices.filter { if case .hidden = $0.offer { true } else { false } }
+        ForEach(choices.filter { if case .hidden = $0.offer { false } else { true } }, id: \.option.value) {
+          menuItem($0)
+        }
+        // what Show Hidden Settings reveals, apart: another sensor's
+        // methods can share a name with this one's
+        if !hidden.isEmpty {
+          Section("Not for This Image") {
+            ForEach(hidden, id: \.option.value) { menuItem($0) }
+          }
+        }
       }
       .readableLabel()
     case (_, .float), (_, .int):
@@ -929,6 +939,16 @@ struct FieldControl: View {
         }
         .readableLabel()
       }
+    }
+  }
+
+  /// grayed out where it can't be chosen now, as the HIG has a menu item,
+  /// with the reason as its help tag
+  @ViewBuilder private func menuItem(_ choice: ParamRules.MenuChoice) -> some View {
+    let item = Text(DisplayText.sentence(choice.option.label)).tag(choice.option.value)
+    switch choice.offer {
+    case .unavailable(let why), .hidden(let why): item.selectionDisabled().help(why)
+    case .offered, .never: item
     }
   }
 

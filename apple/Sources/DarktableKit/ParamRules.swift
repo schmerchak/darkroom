@@ -121,19 +121,77 @@ public enum ParamRules {
       .filter { $0.visibility == .shown }.map(\.field)
   }
 
-  /// the choices to offer for a menu: described ones the image allows, and
-  /// the current value even if it is neither, as darktable keeps it
+  /// whether a menu offers one of its choices
+  public enum Offer: Sendable, Hashable {
+    case offered
+    /// another setting would make it apply: listed grayed out, with a help
+    /// tag naming the setting to change (the HIG's unavailable menu item)
+    case unavailable(because: String)
+    /// it can never apply to this image: left out, and listed grayed out
+    /// with the reason under View > Show Hidden Settings
+    case hidden(because: String)
+    /// not a choice at all
+    case never
+  }
+
+  /// a menu's choice and whether it is offered
+  public struct MenuChoice: Sendable, Hashable {
+    public let option: ParamField.Option
+    public let offer: Offer
+  }
+
+  /// how a module's rules offer one value of a menu, given the module's
+  /// values and the image
+  public static func offer(of value: Int, field: String, op: String, values: [String: Double],
+                           image: ImageTraits, pipe: PipeOrder? = nil,
+                           others: [String: [OtherModule]] = [:]) -> Offer {
+    let context = Context(values: values, image: image, pipe: pipe, module: op, others: others)
+    return rules[op]?.offers?(field, value, context) ?? .offered
+  }
+
+  /// the choices a menu lists: described ones the rules offer or would
+  /// offer once another setting changes, those that never apply to the
+  /// image when hidden settings are shown, and the current value even if
+  /// it is none of these, as darktable keeps it
+  public static func choices(of field: ParamField, in module: ModuleInfo,
+                             values: [String: Double], image: ImageTraits,
+                             pipe: PipeOrder? = nil,
+                             others: [String: [OtherModule]] = [:],
+                             showHidden: Bool = false) -> [MenuChoice] {
+    let context = Context(values: values, image: image, pipe: pipe, module: module.id, others: others)
+    let current = Int(values[field.name] ?? field.value)
+    let offers = rules[module.op]?.offers
+    return field.options.compactMap { option in
+      if option.value == current { return MenuChoice(option: option, offer: .offered) }
+      if option.legacy { return nil }
+      let offer = offers?(field.name, option.value, context) ?? .offered
+      switch offer {
+      case .offered, .unavailable: return MenuChoice(option: option, offer: offer)
+      case .hidden: return showHidden ? MenuChoice(option: option, offer: offer) : nil
+      case .never: return nil
+      }
+    }
+  }
+
+  /// the choices a menu lists while hidden settings are not shown
   public static func options(of field: ParamField, in module: ModuleInfo,
                              values: [String: Double], image: ImageTraits,
                              pipe: PipeOrder? = nil,
                              others: [String: [OtherModule]] = [:]) -> [ParamField.Option] {
-    let context = Context(values: values, image: image, pipe: pipe, module: module.id, others: others)
-    let current = Int(values[field.name] ?? field.value)
-    let allow = rules[module.op]?.allows
-    return field.options.filter { option in
-      option.value == current
-        || (!option.legacy && (allow?(field.name, option.value, context) ?? true))
-    }
+    choices(of: field, in: module, values: values, image: image, pipe: pipe, others: others).map(\.option)
+  }
+
+  /// white balance's camera presets while color calibration adapts: it
+  /// then sets the white balance (temperature.c _update_controls_lock()),
+  /// and the presets wait for it to stop
+  public static func cameraPresetOffer(image: ImageTraits, others: [String: [OtherModule]]) -> Offer {
+    guard colorCalibrationAdapts(image: image, others: others) else { return .offered }
+    // the camera's illuminant forces CAT16 (channelmixerrgb.c gui_update):
+    // adaptation none does not stop it there
+    let camera = (others["channelmixerrgb"] ?? []).contains { $0.enabled && Int($0.values["illuminant"] ?? 0) == 10 }
+    return .unavailable(because: camera
+      ? "Color calibration sets the white balance. Turn it off, or choose another illuminant in it, to use a camera preset."
+      : "Color calibration sets the white balance. Turn it off, or set its adaptation to none, to use a camera preset.")
   }
 
   /// the modules whose settings a module's rules read, by operation. only
@@ -269,7 +327,8 @@ public enum ParamRules {
 
   struct Rule: Sendable {
     var visible: @Sendable (String, Context) -> Visibility = { _, _ in .shown }
-    var allows: (@Sendable (String, Int, Context) -> Bool)? = nil
+    /// how a menu offers each of its values; nil offers them all
+    var offers: (@Sendable (String, Int, Context) -> Offer)? = nil
   }
 
   /// shown if the condition holds, hidden for the reason otherwise
@@ -317,15 +376,28 @@ public enum ParamRules {
         default: return true
         }
       },
-      // guided laplacians needs a Bayer sensor; LCh, inpaint and
-      // segmentation a color filter array
-      allows: { field, value, c in
-        guard field == "mode" else { return true }
-        switch value {
-        case 3: return c.image.contains(.bayer)
-        case 1, 2, 4: return !c.image.isDisjoint(with: [.bayer, .xtrans, .bayer4])
-        default: return true
+      // reload_defaults builds the menu for the sensor (highlights.c:
+      // 1313-1338): clip only for non-raws and four-color sensors, inpaint
+      // opposed and clip for sraws, and with a color filter array LCh and
+      // segmentation too, plus guided laplacians on Bayer sensors. the
+      // sensor is the image's, so no setting brings the others back.
+      // reconstruct color is in no menu; it stays for old edits
+      offers: { field, value, c in
+        guard field == "mode" else { return .offered }
+        if value == 2 { return .never }
+        let offered: Set<Int>, reason: String
+        if c.image.isDisjoint(with: [.raw, .sraw]) {
+          (offered, reason) = ([0], "Needs a raw file.")
+        } else if c.image.contains(.bayer4) {
+          (offered, reason) = ([0], "Doesn't apply to four-color sensors.")
+        } else if c.image.isDisjoint(with: [.bayer, .xtrans]) {
+          (offered, reason) = ([5, 0], "Needs a sensor with a color filter array.")
+        } else if c.image.contains(.xtrans) {
+          (offered, reason) = ([5, 1, 0, 4], "Needs a Bayer sensor.")
+        } else {
+          (offered, reason) = ([5, 1, 0, 4, 3], "Doesn't apply to this sensor.")
         }
+        return offered.contains(value) ? .offered : .hidden(because: reason)
       }),
 
     // rawprepare.c gui_update: the flat field from DNG gain maps it can
@@ -366,12 +438,22 @@ public enum ParamRules {
         default: return true
         }
       },
-      allows: { field, value, c in
-        guard field == "demosaicing_method" else { return true }
-        if c.image.contains(.xtrans) { return value & 1024 != 0 }
-        if c.image.contains(.bayer4) { return [2, 3, 4].contains(value) }
-        if c.image.contains(.bayer) { return value & 1024 == 0 && value != 7 }
-        return value == 7
+      // gui_init gives each sensor type a menu of its own (demosaic.c:
+      // 2129-2149), and gui_update shows the image's. the sensor is the image's, so the others never
+      // apply
+      offers: { field, value, c in
+        guard field == "demosaicing_method" else { return .offered }
+        let xtrans = value & 1024 != 0, mono = value == 7
+        let applies: Bool
+        if c.image.contains(.xtrans) { applies = xtrans }
+        else if c.image.contains(.bayer4) { applies = [2, 3, 4].contains(value) }
+        else if c.image.contains(.bayer) { applies = !xtrans && !mono }
+        else { applies = mono }
+        if applies { return .offered }
+        if xtrans { return .hidden(because: "Needs an X-Trans sensor.") }
+        if mono { return .hidden(because: "Needs a monochrome sensor.") }
+        if c.image.contains(.bayer4) { return .hidden(because: "Doesn't apply to four-color sensors.") }
+        return .hidden(because: "Needs a Bayer sensor.")
       }),
 
     // temperature.c: the mode and the multipliers have controls of their
@@ -513,8 +595,13 @@ public enum ParamRules {
         }
       },
       // gui_init drops compute variance unless a preference, off by
-      // default, asks for it
-      allows: { field, value, _ in field != "mode" || value != 2 }),
+      // default, asks for it (denoiseprofile.c:3744-3748). a diagnostic,
+      // and no setting here brings it back
+      offers: { field, value, _ in
+        field == "mode" && value == 2
+          ? .hidden(because: "A diagnostic mode, which darktable offers only when a preference asks for it.")
+          : .offered
+      }),
 
     // lens.cc gui_changed: a stack page per method; focal length, aperture
     // and distance are lensfun lookup menus, and crop has no widget
@@ -640,7 +727,7 @@ public enum ParamRules {
         }
       },
       // "unused" marks an empty shape slot, not a tool
-      allows: { field, value, _ in field != "algorithm" || value != 0 }),
+      offers: { field, value, _ in field == "algorithm" && value == 0 ? .never : .offered }),
 
     // dither.c: palette is reserved, no widget
     "dither": Rule(visible: { field, _ in Visibility(booleanLiteral: field != "palette") }),
