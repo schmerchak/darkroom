@@ -1,0 +1,23 @@
+/// a module header's disclosure and trailing controls in the inspector
+public enum ModuleHeader {
+  /// the header's trailing controls, leading to trailing, each in a slot
+  /// of its own that stays when its control hides: the disclosure takes
+  /// the trailing edge, where a Mac sidebar puts a section's; the instance
+  /// menu, always there, sits next to it; reset, shown only when there is
+  /// something to reset, is innermost, nearest the name it acts on
+  public enum Slot: CaseIterable, Sendable { case reset, more, disclosure }
+
+  /// a slot's width, in points: room for a borderless icon button
+  public static let slotWidth = 22.0
+  /// between the slots, in points
+  public static let spacing = 2.0
+
+  /// the open modules once `id` is opened or closed by its disclosure.
+  /// with `all` (Option-click, Option-arrow) every listed module goes the
+  /// same way; modules not listed now keep their state
+  public static func expanded(_ expanded: Set<String>, setting id: String, open: Bool, listed: [String],
+                              all: Bool) -> Set<String> {
+    let ids = all ? Set(listed).union([id]) : [id]
+    return open ? expanded.union(ids) : expanded.subtracting(ids)
+  }
+}

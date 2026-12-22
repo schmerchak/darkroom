@@ -200,13 +200,11 @@ struct WhiteBalanceControls: View {
       }
     }
     if wb.convertible {
-      DisclosureGroup(isExpanded: Binding(
-        get: { showsMultipliers ?? showHidden }, set: { showsMultipliers = $0 })) { sliders } label: {
-        // as the list draws it while the window is active: inactive, it
-        // faded the title to 3:1
-        Text("Channel multipliers").foregroundStyle(.primary)
+      SettingsDisclosure(title: "Channel multipliers",
+                         help: "The gain on each of the sensor's color channels, which temperature and tint set.",
+                         isExpanded: Binding(get: { showsMultipliers ?? showHidden }, set: { showsMultipliers = $0 })) {
+        sliders
       }
-        .help("The gain on each of the sensor's color channels, which temperature and tint set.")
     } else {
       sliders
     }

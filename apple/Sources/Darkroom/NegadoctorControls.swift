@@ -68,15 +68,11 @@ struct NegadoctorControls: View {
             help: "Highlights past this level are compressed gradually instead of clipping, as on matte paper.")
     PrintExposure(model: model, module: module)
 
-    DisclosureGroup(isExpanded: $corrections) {
+    SettingsDisclosure(title: "Color correction", isExpanded: $corrections) {
       channels("wb_low", ["Shadows red", "Shadows green", "Shadows blue"],
                help: "Offsets the shadows' color so blacks are neutral. Auto Adjust sets these for black-and-white film.")
       channels("wb_high", ["Highlights red", "Highlights green", "Highlights blue"],
                help: "Gains on the highlights' color so whites are neutral, or toned.")
-    } label: {
-      // as the list draws it while the window is active: inactive, it
-      // faded the title to 3:1
-      Text("Color correction").foregroundStyle(.primary)
     }
   }
 

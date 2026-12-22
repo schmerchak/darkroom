@@ -313,14 +313,19 @@ struct ModuleInspector: View {
     ScrollViewReader { proxy in
       List {
         let listing = listing
+        let afterOpen = Set(zip(listing.modules, listing.modules.dropFirst())
+          .filter { state.expanded.contains($0.0.id) }.map(\.1.id))
         ForEach(listing.modules, id: \.id) { module in
           ModuleSection(model: model, module: module, showHidden: showHidden,
+                        afterOpen: afterOpen.contains(module.id),
                         settingsLimit: module === listing.modules.last ? listing.partial : nil,
                         revealed: state.revealed?.module == module.id ? state.revealed?.setting : nil,
                         highlighted: state.highlighted?.hasPrefix(module.id + "/") == true ? state.highlighted : nil,
-                        isExpanded: Binding(
-                          get: { state.expanded.contains(module.id) },
-                          set: { if $0 { state.expanded.insert(module.id) } else { state.expanded.remove(module.id) } })) { renaming in
+                        isExpanded: state.expanded.contains(module.id),
+                        expand: { open, all in
+                          state.expanded = ModuleHeader.expanded(state.expanded, setting: module.id, open: open,
+                                                                 listed: visible.map(\.id), all: all)
+                        }) { renaming in
             newName = renaming.label.named ? renaming.label.suffix ?? "" : ""
             self.renaming = renaming
           }
@@ -462,6 +467,8 @@ struct ModuleSection: View {
   let module: ModuleState
   /// View > Show Hidden Settings is on
   let showHidden: Bool
+  /// the module before is open: the header keeps a gap from its settings
+  var afterOpen = false
   /// while the list fills: how many of its rows under the header show
   /// yet (its own controls count as one). nil: all
   var settingsLimit: Int? = nil
@@ -470,121 +477,176 @@ struct ModuleSection: View {
   /// "module id/param name" of a setting, or "module id/" of the module,
   /// opened from the search a moment ago
   let highlighted: String?
-  @Binding var isExpanded: Bool
+  let isExpanded: Bool
+  /// opens (true) or closes the module; with the second true, every
+  /// module listed
+  let expand: (Bool, Bool) -> Void
   /// asks for a new name for the instance
   let rename: (ModuleState) -> Void
 
   var body: some View {
-    Section(isExpanded: $isExpanded) {
-      let ownRows = Self.hasHandMade(module.info.op) ? 1 : 0
-      if (settingsLimit ?? 1) > 0 { handMade }
-      // settings that do not apply, given the others and the image, are
-      // left out, as darktable's own modules hide them
-      let values = Dictionary(uniqueKeysWithValues: module.fields.map { ($0.info.name, $0.value) })
-      let others = model.others(consultedBy: module.info.op)
-      let visibility = Dictionary(uniqueKeysWithValues: ParamRules.fieldVisibility(
-        of: module.info, values: values, image: model.image, pipe: model.pipe, others: others,
-        film: module.info.op == "spektrafilm" ? model.film : nil
-      ).map { ($0.field.name, $0.visibility) })
-      // the hidden settings say this themselves when shown
-      if settingsLimit == nil, !showHidden, let note = ParamRules.note(of: module.info, image: model.image, others: others) {
-        Text(note)
-          .font(.caption)
-          .foregroundStyle(.readableSecondary)
-      }
-      let shown = module.fields.filter { reason(visibility[$0.info.name], $0.info) != nil }
-      // keyed as the search's results are, "module id/param name": the list
-      // scrolls to a row by its ForEach id, not by an .id() on the row
-      let rows = ParamRules.ordered(shown, op: module.info.op, name: \.info.name)
-        .prefix(settingsLimit.map { max(0, $0 - ownRows) } ?? .max)
-        .map { (id: "\(module.id)/\($0.info.name)", field: $0) }
-      ForEach(rows, id: \.id) { id, field in
-        let control = FieldControl(
-          field: field,
-          options: ParamRules.options(of: field.info, in: module.info, values: values, image: model.image,
-                                      pipe: model.pipe, others: others),
-          label: ParamRules.label(of: field.info, op: module.info.op, values: values),
-          display: ParamRules.display(of: field.info, op: module.info.op, values: values),
-          special: ParamRules.control(of: field.info, op: module.info.op),
-          range: ParamRules.sliderRange(of: field.info, op: module.info.op, values: values)
-        ) { model.set(module, field, value: $0) }
-        Group {
-          if let why = reason(visibility[field.info.name], field.info), !why.isEmpty {
-            // shown in place, grayed out and saying why. disabled, which
-            // VoiceOver reads as dimmed
-            VStack(alignment: .leading, spacing: 2) {
-              control.disabled(true)
-              Text(why)
-                .font(.caption)
-                .foregroundStyle(.readableSecondary)
-            }
-          } else {
-            control
-          }
-        }
-        .listRowBackground(highlighted == id ? Self.highlight : nil)
-      }
-      if settingsLimit == nil, module.withoutControls > 0 {
-        Text("\(module.withoutControls) more settings without controls yet")
-          .font(.caption)
-          .foregroundStyle(.readableSecondary)
-      }
-    } header: {
-      // the switch leads: a sidebar list keeps the trailing edge for its
-      // disclosure chevron
-      let name = module.name
-      HStack(spacing: 6) {
-        // the label stays, hidden, so VoiceOver says which module it is
-        Toggle(name, isOn: Binding(
-          get: { module.enabled },
-          set: { model.setEnabled(module, $0) }))
-        .toggleStyle(.checkbox)
-        .labelsHidden()
-        .tint(.neutralControl)
-        .disabled(!module.info.canDisable)
-        .help(module.info.canDisable ? "Turn the module on or off" : "This module is always on")
-        Text(name)
-          .foregroundStyle(module.enabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.readableSecondary))
-        // a name given by hand stands for the module's: which one it is
-        // follows, quieter
-        if module.label.named {
-          Text(DisplayText.sentence(module.info.name))
-            .foregroundStyle(.readableSecondary)
-        }
-        Spacer()
-        Menu {
-          instanceActions
-        } label: {
-          Label("Instance", systemImage: "ellipsis.circle")
-        }
-        .menuStyle(.button)
-        .buttonStyle(.borderless)
-        .menuIndicator(.hidden)
-        .labelStyle(.iconOnly)
-        .fixedSize()
-        .help("New instance, duplicate, rename, move or delete")
-        Button("Reset \(name)", systemImage: "arrow.counterclockwise") { model.reset(module) }
-          .labelStyle(.iconOnly)
-          .buttonStyle(.borderless)
-          .disabled(module.atDefaults)
-          // hidden, not dimmed, with nothing to reset (UI principles); its
-          // room is kept, so that the header does not shift as values change
-          .opacity(module.atDefaults ? 0 : 1)
-          .accessibilityHidden(module.atDefaults)
-          .help(module.info.otherFields > 0
-                ? "Reset the settings shown here to their defaults"
-                : "Reset the module's settings to their defaults")
-      }
-      .background(highlighted == "\(module.id)/" ? Self.highlight : .clear, in: .rect(cornerRadius: 5))
-      .contextMenu { instanceActions }
-      // the list merges the header into one element, the checkbox, and
-      // VoiceOver cannot reach the buttons inside it: offer them as actions
-      .accessibilityAction(named: "Reset \(name)") { model.reset(module) }
-      .accessibilityAction(named: "New Instance") { model.newInstance(of: module, duplicate: false) }
-      .accessibilityAction(named: "Duplicate") { model.newInstance(of: module, duplicate: true) }
-      .accessibilityAction(named: "Rename") { rename(module) }
-      .accessibilityAction(named: "Delete") { model.deleteInstance(module) }
+    // the header is a row, not a section's header: a sidebar list gives a
+    // section header its own disclosure chevron, shown on hover, which
+    // pushed the header's buttons aside as it came and went, and lays the
+    // header out wider than its row, so that its last button ran past the
+    // panel's edge. a row keeps the rows' margins. no Section around
+    // them either: an empty section header still added 13 pt per module
+    Group {
+      header
+      if isExpanded { settings }
     }
+  }
+
+  @ViewBuilder private var settings: some View {
+    let ownRows = Self.hasHandMade(module.info.op) ? 1 : 0
+    if (settingsLimit ?? 1) > 0 { handMade }
+    // settings that do not apply, given the others and the image, are
+    // left out, as darktable's own modules hide them
+    let values = Dictionary(uniqueKeysWithValues: module.fields.map { ($0.info.name, $0.value) })
+    let others = model.others(consultedBy: module.info.op)
+    let visibility = Dictionary(uniqueKeysWithValues: ParamRules.fieldVisibility(
+      of: module.info, values: values, image: model.image, pipe: model.pipe, others: others,
+      film: module.info.op == "spektrafilm" ? model.film : nil
+    ).map { ($0.field.name, $0.visibility) })
+    // the hidden settings say this themselves when shown
+    if settingsLimit == nil, !showHidden, let note = ParamRules.note(of: module.info, image: model.image, others: others) {
+      Text(note)
+        .font(.caption)
+        .foregroundStyle(.readableSecondary)
+    }
+    let shown = module.fields.filter { reason(visibility[$0.info.name], $0.info) != nil }
+    // keyed as the search's results are, "module id/param name": the list
+    // scrolls to a row by its ForEach id, not by an .id() on the row
+    let rows = ParamRules.ordered(shown, op: module.info.op, name: \.info.name)
+      .prefix(settingsLimit.map { max(0, $0 - ownRows) } ?? .max)
+      .map { (id: "\(module.id)/\($0.info.name)", field: $0) }
+    ForEach(rows, id: \.id) { id, field in
+      let control = FieldControl(
+        field: field,
+        options: ParamRules.options(of: field.info, in: module.info, values: values, image: model.image,
+                                    pipe: model.pipe, others: others),
+        label: ParamRules.label(of: field.info, op: module.info.op, values: values),
+        display: ParamRules.display(of: field.info, op: module.info.op, values: values),
+        special: ParamRules.control(of: field.info, op: module.info.op),
+        range: ParamRules.sliderRange(of: field.info, op: module.info.op, values: values)
+      ) { model.set(module, field, value: $0) }
+      Group {
+        if let why = reason(visibility[field.info.name], field.info), !why.isEmpty {
+          // shown in place, grayed out and saying why. disabled, which
+          // VoiceOver reads as dimmed
+          VStack(alignment: .leading, spacing: 2) {
+            control.disabled(true)
+            Text(why)
+              .font(.caption)
+              .foregroundStyle(.readableSecondary)
+          }
+        } else {
+          control
+        }
+      }
+      .listRowBackground(highlighted == id ? Self.highlight : nil)
+    }
+    if settingsLimit == nil, module.withoutControls > 0 {
+      Text("\(module.withoutControls) more settings without controls yet")
+        .font(.caption)
+        .foregroundStyle(.readableSecondary)
+    }
+  }
+
+  /// the switch and the name, then reset, the instance menu and the
+  /// disclosure, each in its own slot (ModuleHeader.Slot)
+  private var header: some View {
+    let name = module.name
+    return HStack(spacing: 6) {
+      // the label stays, hidden, so VoiceOver says which module it is
+      Toggle(name, isOn: Binding(
+        get: { module.enabled },
+        set: { model.setEnabled(module, $0) }))
+      .toggleStyle(.checkbox)
+      .labelsHidden()
+      .tint(.neutralControl)
+      .disabled(!module.info.canDisable)
+      .help(module.info.canDisable ? "Turn the module on or off" : "This module is always on")
+      // the size and weight a sidebar's section header has
+      Text(name)
+        .font(.subheadline.bold())
+        .foregroundStyle(module.enabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.readableSecondary))
+      // a name given by hand stands for the module's: which one it is
+      // follows, quieter
+      if module.label.named {
+        Text(DisplayText.sentence(module.info.name))
+          .font(.subheadline)
+          .foregroundStyle(.readableSecondary)
+      }
+      Spacer(minLength: 0)
+      // the three in one color, at 4.5:1: in a row, not a section's
+      // header, the instance menu's icon came out at 2.2:1
+      HStack(spacing: ModuleHeader.spacing) {
+        ForEach(ModuleHeader.Slot.allCases, id: \.self) { slot in
+          // the chevron's edge on the rows' trailing margin, as the
+          // menus' and the value fields' below
+          trailing(slot, name: name)
+            .frame(width: ModuleHeader.slotWidth, alignment: slot == .disclosure ? .trailing : .center)
+        }
+      }
+      .foregroundStyle(.readableSecondary)
+    }
+    .lineLimit(1)
+    .background(highlighted == "\(module.id)/" ? Self.highlight : .clear, in: .rect(cornerRadius: 5))
+    // about a section's gap above. a row is at least 32 pt, 4 pt of it
+    // the list's own inset each side: without the bottom 4 pt, the gap
+    // above came out of the room below
+    .padding(.top, afterOpen ? 14 : 0)
+    .padding(.bottom, afterOpen ? 4 : 0)
+    .contextMenu { instanceActions }
+    // VoiceOver reaches each control in the row; the header's actions
+    // are offered on each of them too
+    .accessibilityAction(named: isExpanded ? "Collapse" : "Expand") { disclose(!isExpanded, all: false) }
+    .accessibilityAction(named: "Reset \(name)") { model.reset(module) }
+    .accessibilityAction(named: "New Instance") { model.newInstance(of: module, duplicate: false) }
+    .accessibilityAction(named: "Duplicate") { model.newInstance(of: module, duplicate: true) }
+    .accessibilityAction(named: "Rename") { rename(module) }
+    .accessibilityAction(named: "Delete") { model.deleteInstance(module) }
+  }
+
+  @ViewBuilder private func trailing(_ slot: ModuleHeader.Slot, name: String) -> some View {
+    switch slot {
+    case .reset:
+      Button("Reset \(name)", systemImage: "arrow.counterclockwise") { model.reset(module) }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
+        .disabled(module.atDefaults)
+        // hidden, not dimmed, with nothing to reset (UI principles); its
+        // slot stays
+        .opacity(module.atDefaults ? 0 : 1)
+        .accessibilityHidden(module.atDefaults)
+        .help(module.info.otherFields > 0
+              ? "Reset the settings shown here to their defaults"
+              : "Reset the module's settings to their defaults")
+    case .more:
+      Menu {
+        instanceActions
+      } label: {
+        Label("Instance", systemImage: "ellipsis.circle")
+      }
+      .menuStyle(.button)
+      .buttonStyle(.plain)
+      .menuIndicator(.hidden)
+      .labelStyle(.iconOnly)
+      .fixedSize()
+      .help("New instance, duplicate, rename, move or delete")
+    case .disclosure:
+      // always shown, not on hover as a sidebar's: which modules are open
+      // reads down the list, and the keyboard and VoiceOver reach it
+      DisclosureChevron(title: name, isExpanded: isExpanded,
+                        help: isExpanded ? "Hide the settings (Option-click: every module)"
+                                         : "Show the settings (Option-click: every module)",
+                        disclose: disclose)
+    }
+  }
+
+  private func disclose(_ open: Bool, all: Bool) {
+    withAnimation(.easeInOut(duration: 0.2)) { expand(open, all) }
   }
 
   /// the instance menu's items, in the header's menu and its context
@@ -647,6 +709,65 @@ struct ModuleSection: View {
     case .shown: ""
     case .hidden(let why): showHidden || revealed == field.name ? why : nil
     case .never: nil
+    }
+  }
+}
+
+/// a disclosure button in a slot ModuleHeader.slotWidth wide, its
+/// chevron on the slot's trailing edge, which is the rows' trailing margin.
+/// with keyboard navigation on, right opens and left closes, as an
+/// outline view's arrows do; Option goes to every module
+struct DisclosureChevron: View {
+  let title: String
+  let isExpanded: Bool
+  let help: String
+  /// open (true) or close; the second is true with Option
+  let disclose: (Bool, Bool) -> Void
+
+  var body: some View {
+    Button {
+      let option = (NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags).contains(.option)
+      disclose(!isExpanded, option)
+    } label: {
+      Label(isExpanded ? "Collapse \(title)" : "Expand \(title)", systemImage: "chevron.right")
+        .labelStyle(.iconOnly)
+        .fontWeight(.semibold)
+        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+        .frame(width: ModuleHeader.slotWidth, height: 16, alignment: .trailing)
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.borderless)
+    .onKeyPress(keys: [.leftArrow, .rightArrow]) { press in
+      disclose(press.key == .rightArrow, press.modifiers.contains(.option))
+      return .handled
+    }
+    .help(help)
+  }
+}
+
+/// a group of settings in a module that opens and closes, with the
+/// module headers' chevron. not a DisclosureGroup: one in the list gave
+/// the outline room for disclosure triangles, and from then on every row
+/// sat 9 pt further right
+struct SettingsDisclosure<Content: View>: View {
+  let title: String
+  var help = ""
+  @Binding var isExpanded: Bool
+  @ViewBuilder let content: Content
+
+  var body: some View {
+    Group {
+      HStack(spacing: 6) {
+        Text(title)
+        Spacer(minLength: 0)
+        DisclosureChevron(title: title, isExpanded: isExpanded, help: help) { open, _ in
+          withAnimation(.easeInOut(duration: 0.2)) { isExpanded = open }
+        }
+        .foregroundStyle(.readableSecondary)
+      }
+      .help(help)
+      .accessibilityAction(named: isExpanded ? "Collapse" : "Expand") { isExpanded.toggle() }
+      if isExpanded { content }
     }
   }
 }
