@@ -1536,10 +1536,11 @@ struct ContentView: View {
   @State private var showInspector = true
   @AppStorage(ZoomCommands.clippingKey) private var showClipping = false
   @AppStorage(ZoomCommands.rawClippingKey) private var showRawClipping = false
+  @AppStorage(StatsView.key) private var showStats = true
 
   var body: some View {
     ImageView(model: model, showClipping: showClipping, showRawClipping: showRawClipping)
-      .overlay(alignment: .topLeading) { StatsView(model: model) }
+      .overlay(alignment: .topLeading) { if showStats { StatsView(model: model) } }
       .overlay(alignment: .bottom) {
         if let pick = model.picking { PickPrompt(model: model, pick: pick) }
       }
@@ -1653,7 +1654,7 @@ struct PickPrompt: View {
 /// and Pixelmator Pro; ⌘+ and ⌘- step through the zoom stops. then what is
 /// marked on the canvas: clipping, toggled with J as in Lightroom, and
 /// with ⇧J where the sensor clipped, each with a checkmark as Show Hidden
-/// Settings has. a plain letter as a key equivalent does not reach the
+/// Settings has, and the render stats over the canvas. a plain letter as a key equivalent does not reach the
 /// menu while a text field is being typed in: the field editor takes it
 /// first
 struct ZoomCommands: Commands {
@@ -1662,6 +1663,7 @@ struct ZoomCommands: Commands {
   let model: EditorModel
   @AppStorage(clippingKey) private var showClipping = false
   @AppStorage(rawClippingKey) private var showRawClipping = false
+  @AppStorage(StatsView.key) private var showStats = true
 
   var body: some Commands {
     // before the inspector's group, with a divider of its own: a Section
@@ -1686,14 +1688,22 @@ struct ZoomCommands: Commands {
       Toggle("Show Raw Clipping", isOn: $showRawClipping)
         .keyboardShortcut("j", modifiers: .shift)
         .disabled(!model.canShowRawClipping)
+      // a pair of titles, as Show Toolbar / Hide Toolbar, not a checkmark:
+      // it shows or hides a thing on screen rather than turning on a mode
+      Button(showStats ? "Hide Render Stats" : "Show Render Stats") { showStats.toggle() }
       Divider()
     }
   }
 }
 
 /// render time and latency. its own view: they change every frame, and
-/// read by the window's root view they re-laid out the whole window
+/// read by the window's root view they re-laid out the whole window.
+/// View > Hide Render Stats takes it out of the window, so nothing
+/// observes them; the model still keeps them for the automation channel
+/// and bench.sh
 struct StatsView: View {
+  /// shown, a preference kept across launches; on by default
+  static let key = "showRenderStats"
   let model: EditorModel
 
   var body: some View {
