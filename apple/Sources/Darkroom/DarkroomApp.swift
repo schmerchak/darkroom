@@ -198,6 +198,9 @@ final class EditorModel {
   private var replacedTransforms: [String: [String]] = [:]
   /// spektrafilm was on when the image opened: its edit keeps its film
   private var filmInUseAtOpen = false
+  /// spektrafilm went on before its data pack was there, so the view
+  /// transforms stayed on: the pack arriving switches them off
+  private var filmSwitchWaiting = false
   /// how the launch went: when the window, darktable and the first frame
   /// came, and how the main thread kept up meanwhile
   @ObservationIgnored let launch = LaunchTiming()
@@ -361,6 +364,7 @@ final class EditorModel {
     imagePath = url.path
     let spektrafilm = modules.first { $0.info.id == "spektrafilm#0" }
     filmInUseAtOpen = spektrafilm?.enabled ?? false
+    filmSwitchWaiting = false
     spektrafilm?.startingValues = SpektrafilmPack.defaultFilm(hash: Engine.spektrafilmStockHash)
     pipe = PipeOrder(infos)
     image = session.image
@@ -734,6 +738,43 @@ final class EditorModel {
     film = await Task.detached(priority: .utility) {
       engine.spektrafilmPack(pack: hashes.pack, table: hashes.table, upsampling: hashes.upsampling)
     }.value
+    if film?.usable == true, filmSwitchWaiting { filmArrived() }
+  }
+
+  /// spektrafilm's data is there now: the switch from the view transforms
+  /// that waited for it happens, as its own step of undo
+  private func filmArrived() {
+    filmSwitchWaiting = false
+    guard let session, let path = imagePath else { return }
+    let involved = viewTransformModules
+    let result = ViewTransforms.filmArrived(
+      enabled: Dictionary(uniqueKeysWithValues: involved.map { ($0.info.op, $0.enabled) }))
+    guard let first = result.others.keys.sorted().first,
+          let title = involved.first(where: { $0.info.op == first })?.title else { return }
+    let changed = step("Turn Off \(title)") {
+      var any = false
+      for (other, state) in result.others {
+        guard let m = involved.first(where: { $0.info.op == other }), session.setEnabled(op: other, state)
+        else { continue }
+        m.enabled = state
+        any = true
+      }
+      if any { replacedTransforms[path] = result.remembered }
+      return any
+    }
+    if changed { edited() }
+  }
+
+  /// instance 0 of spektrafilm and of the view transforms it replaces
+  private var viewTransformModules: [ModuleState] {
+    modules.filter {
+      $0.info.instance == 0 && ($0.info.op == ViewTransforms.film || ViewTransforms.replaced.contains($0.info.op))
+    }
+  }
+
+  /// as if no pack were installed, until it is read again: for tests
+  func forgetFilmPack() {
+    film = SpektrafilmPack(state: .none, directory: "", table: "", stocks: [])
   }
 
   /// download the pack from darktable's data repository, then show the
@@ -928,13 +969,13 @@ final class EditorModel {
         field.value = value
       }
     }
-    let involved = modules.filter {
-      $0.info.instance == 0 && ($0.info.op == ViewTransforms.film || ViewTransforms.replaced.contains($0.info.op))
-    }
+    let involved = viewTransformModules
     let path = imagePath ?? ""
+    let usable = film?.usable == true
+    if op == ViewTransforms.film { filmSwitchWaiting = on && !usable }
     let result = ViewTransforms.switching(
       op, on: on, enabled: Dictionary(uniqueKeysWithValues: involved.map { ($0.info.op, $0.enabled) }),
-      remembered: replacedTransforms[path] ?? [])
+      remembered: replacedTransforms[path] ?? [], filmUsable: usable)
     replacedTransforms[path] = result.remembered
     for (other, state) in result.others {
       guard let m = involved.first(where: { $0.info.op == other }), session.setEnabled(op: other, state)

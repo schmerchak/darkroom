@@ -62,7 +62,7 @@ final class Automation {
     rotate left|right|flipH|flipV | zoom in|out|fit|actual | menu <path...> |
     pinch to <scale> | by <factor> [events] | pan <dx> <dy> [events] |
     snapshot <path> | draft hold|release | window minimized|onscreen|behind | appearance light|dark|system |
-    pick filmBase|autoAdjust [area x y w h | whole | cancel] |
+    pick filmBase|autoAdjust [area x y w h | whole | cancel] | film missing|read |
     bench [mode(zoom|curve|settle) film actual] | dismiss | quit
     """
 
@@ -95,6 +95,7 @@ final class Automation {
     case "window": return window(r)
     case "appearance": return appearance(r)
     case "pick": return pick(r)
+    case "film": return await film(r)
     case "bench": return await bench(r)
     case "dismiss": return dismiss()
     case "quit":
@@ -675,6 +676,19 @@ final class Automation {
       }
     }
     return .success(["picking": .string(model.picking.map { "\($0)" } ?? "none")])
+  }
+
+  /// spektrafilm's data pack as the app knows it: "missing" makes the app
+  /// behave as with none installed, without touching the installed one
+  /// (other apps of the user's share it); "read" reads it again, as a
+  /// finished download does
+  private func film(_ r: AutomationRequest) async -> AutomationResponse {
+    switch r.string("pack") {
+    case "missing": model.forgetFilmPack()
+    case "read": await model.readFilmPack()
+    default: return .failure("film missing or read")
+    }
+    return .success(["film": .string(model.film.map { "\($0.state)" } ?? "unread")])
   }
 
   /// the app's appearance, light or dark, for checking contrast in each

@@ -50,4 +50,21 @@ struct ViewTransformTests {
     #expect(VT.switching("sigmoid", on: true, enabled: ["sigmoid": true, "spektrafilm": true],
                          remembered: []).others.isEmpty)
   }
+
+  // with no film data spektrafilm renders nothing a view transform should
+  // give way to, so it waits for the pack (user, 2026-12-22)
+  @Test func withoutFilmDataSpektrafilmLeavesTheViewTransformOn() {
+    let s = VT.switching("spektrafilm", on: true, enabled: ["sigmoid": true, "spektrafilm": false],
+                         remembered: [], filmUsable: false)
+    #expect(s.others.isEmpty && s.remembered.isEmpty)
+  }
+
+  @Test func theFilmDataArrivingCompletesTheSwitch() {
+    let on = VT.filmArrived(enabled: ["sigmoid": true, "agx": false, "spektrafilm": true])
+    #expect(on.others == ["sigmoid": false])
+    #expect(on.remembered == ["sigmoid"])
+    // spektrafilm off by then: nothing to replace
+    let off = VT.filmArrived(enabled: ["sigmoid": true, "spektrafilm": false])
+    #expect(off.others.isEmpty && off.remembered.isEmpty)
+  }
 }

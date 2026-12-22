@@ -306,6 +306,9 @@ case "draft":
 case "window":
   report(request(["cmd": "window", "place": args.first ?? ""]), what: "window \(args.first ?? "")")
 
+case "film":
+  // film missing|read
+  report(request(["cmd": "film", "pack": args.first ?? ""]), what: "film \(args.first ?? "")")
 case "pick":
   // pick filmBase|autoAdjust [whole | cancel | x y w h]
   var c: [String: Any] = ["cmd": "pick", "what": args.first ?? ""]

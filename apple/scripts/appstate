@@ -55,6 +55,9 @@
 #   appstate pick filmBase|autoAdjust [whole | cancel | x y w h]
 #                                negadoctor's measures: armed, then an area
 #                                (fractions of the image) or the whole one
+#   appstate film missing|read   spektrafilm's data pack: act as if none
+#                                were installed (the installed one is left
+#                                alone), or read it again as a download does
 #   appstate appearance light|dark|system
 #                                the app's appearance, leaving the system's
 #                                alone (Increase Contrast cannot be set so)
