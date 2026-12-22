@@ -1,11 +1,15 @@
 #include "dtengine.h"
 
 #include "common/colorspaces.h"
+// the camera matrices colorin offers: static tables, included as colorin.c
+// includes them
+#include "common/colormatrices.c"
 #include "common/dng_opcode.h"
 #include "common/darktable.h"
 #include "common/film.h"
 #include "common/history.h"
 #include "common/image.h"
+#include "common/image_cache.h"
 #include "common/introspection.h"
 #include "common/iop_profile.h"
 #include "common/mipmap_cache.h"
@@ -1237,48 +1241,137 @@ void dte_free(void *p)
 
 _Static_assert(DTE_COLORSPACE_FILE == (int)DT_COLORSPACE_FILE, "profile types moved");
 _Static_assert(DTE_COLORSPACE_SRGB == (int)DT_COLORSPACE_SRGB, "profile types moved");
+_Static_assert(DTE_COLORSPACE_LIN_REC2020 == (int)DT_COLORSPACE_LIN_REC2020, "profile types moved");
+_Static_assert(DTE_COLORSPACE_EMBEDDED_ICC == (int)DT_COLORSPACE_EMBEDDED_ICC, "profile types moved");
+_Static_assert(DTE_COLORSPACE_STANDARD_MATRIX == (int)DT_COLORSPACE_STANDARD_MATRIX,
+               "profile types moved");
 
-char *dte_output_profiles_json(void)
+static void _add_profile(JsonBuilder *b, const int type, const char *filename, const char *name)
 {
-  if(!_initialized) return NULL;
-  // in the order of darktable's export menu
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "type");
+  json_builder_add_int_value(b, type);
+  json_builder_set_member_name(b, "filename");
+  json_builder_add_string_value(b, filename);
+  json_builder_set_member_name(b, "name");
+  json_builder_add_string_value(b, name);
+  json_builder_end_object(b);
+}
+
+static int _profile_pos(const dt_colorspaces_color_profile_t *p,
+                        const dt_colorspaces_profile_direction_t direction)
+{
+  return direction == DT_PROFILE_DIRECTION_IN ? p->in_pos
+       : direction == DT_PROFILE_DIRECTION_WORK ? p->work_pos
+       : p->out_pos;
+}
+
+// darktable's profiles of one direction, in the order of its menus: each
+// menu lists a profile at its position for the direction
+static void _add_profiles(JsonBuilder *b, const dt_colorspaces_profile_direction_t direction)
+{
   int count = 0;
   for(GList *l = darktable.color_profiles->profiles; l; l = g_list_next(l))
-  {
-    const dt_colorspaces_color_profile_t *p = l->data;
-    if(p->out_pos >= count) count = p->out_pos + 1;
-  }
+    count = MAX(count, _profile_pos(l->data, direction) + 1);
   const dt_colorspaces_color_profile_t **by_pos =
     g_new0(const dt_colorspaces_color_profile_t *, count + 1);
   for(GList *l = darktable.color_profiles->profiles; l; l = g_list_next(l))
   {
     const dt_colorspaces_color_profile_t *p = l->data;
-    if(p->out_pos > -1) by_pos[p->out_pos] = p;
+    const int pos = _profile_pos(p, direction);
+    if(pos > -1) by_pos[pos] = p;
   }
-
-  JsonBuilder *b = json_builder_new();
-  json_builder_begin_array(b);
   for(int i = 0; i < count; i++)
-  {
-    const dt_colorspaces_color_profile_t *p = by_pos[i];
-    if(!p) continue;
-    json_builder_begin_object(b);
-    json_builder_set_member_name(b, "type");
-    json_builder_add_int_value(b, p->type);
-    json_builder_set_member_name(b, "filename");
-    json_builder_add_string_value(b, p->filename);
-    json_builder_set_member_name(b, "name");
-    json_builder_add_string_value(b, p->name);
-    json_builder_end_object(b);
-  }
-  json_builder_end_array(b);
+    if(by_pos[i]) _add_profile(b, by_pos[i]->type, by_pos[i]->filename, by_pos[i]->name);
   g_free(by_pos);
+}
 
+static char *_finish_json(JsonBuilder *b)
+{
   JsonNode *root = json_builder_get_root(b);
   char *json = json_to_string(root, FALSE);
   json_node_unref(root);
   g_object_unref(b);
   return json;
+}
+
+static char *_profiles_json(const dt_colorspaces_profile_direction_t direction)
+{
+  if(!_initialized) return NULL;
+  JsonBuilder *b = json_builder_new();
+  json_builder_begin_array(b);
+  _add_profiles(b, direction);
+  json_builder_end_array(b);
+  return _finish_json(b);
+}
+
+char *dte_output_profiles_json(void)
+{
+  return _profiles_json(DT_PROFILE_DIRECTION_OUT);
+}
+
+char *dte_work_profiles_json(void)
+{
+  return _profiles_json(DT_PROFILE_DIRECTION_WORK);
+}
+
+static void _add_image_profile(JsonBuilder *b, const dt_colorspaces_color_profile_type_t type)
+{
+  _add_profile(b, type, "", dt_colorspaces_get_name(type, ""));
+}
+
+static gboolean _has_camera_matrix(const char *makermodel, const gboolean ignore_case,
+                                   const dt_profiled_colormatrix_t *table, const int count)
+{
+  for(int k = 0; k < count; k++)
+  {
+    const char *model = table[k].makermodel;
+    if(ignore_case ? !strcasecmp(makermodel, model) : !strcmp(makermodel, model)) return TRUE;
+  }
+  return FALSE;
+}
+
+char *dte_session_input_profiles_json(dte_session *s)
+{
+  if(!s) return NULL;
+  const dt_image_t *storage = &s->dev.image_storage;
+  JsonBuilder *b = json_builder_new();
+  json_builder_begin_array(b);
+
+  // the image's own, as colorin.c update_profile_list() lists them. an
+  // embedded ICC: some formats, JPEG among them, carry one
+  const dt_image_t *cimg = dt_image_cache_get(storage->id, 'r');
+  const gboolean has_dng_look = cimg && cimg->profile_hsm_data;
+  if(cimg && cimg->profile) _add_image_profile(b, DT_COLORSPACE_EMBEDDED_ICC);
+  dt_image_cache_read_release(cimg);
+  const gboolean forward = dt_is_valid_colormatrix(storage->dng_forward_matrix[0]);
+  // the matrix some DNGs and EXRs embed
+  if(dt_is_valid_colormatrix(storage->d65_color_matrix[0]))
+  {
+    _add_image_profile(b, DT_COLORSPACE_EMBEDDED_MATRIX);
+    if(!forward && has_dng_look) _add_image_profile(b, DT_COLORSPACE_DNG_LOOK);
+  }
+  if(forward) _add_image_profile(b, DT_COLORSPACE_FORWARD_MATRIX);
+  if(dt_is_valid_colormatrix(storage->adobe_XYZ_to_CAM[0][0])
+     && !(storage->flags & DT_IMAGE_4BAYER))
+    _add_image_profile(b, DT_COLORSPACE_STANDARD_MATRIX);
+  // darktable's own matrices for the camera. colorin matches the profiled
+  // ones ignoring case and the others exactly
+  const char *model = storage->camera_makermodel;
+  if(_has_camera_matrix(model, TRUE, dt_profiled_colormatrices,
+                        dt_profiled_colormatrix_cnt))
+    _add_image_profile(b, DT_COLORSPACE_ENHANCED_MATRIX);
+  if(_has_camera_matrix(model, FALSE, dt_vendor_colormatrices,
+                        dt_vendor_colormatrix_cnt))
+    _add_image_profile(b, DT_COLORSPACE_VENDOR_MATRIX);
+  if(_has_camera_matrix(model, FALSE, dt_alternate_colormatrices,
+                        dt_alternate_colormatrix_cnt))
+    _add_image_profile(b, DT_COLORSPACE_ALTERNATE_MATRIX);
+
+  // then the built-in ones and the ICC files, for every image
+  _add_profiles(b, DT_PROFILE_DIRECTION_IN);
+  json_builder_end_array(b);
+  return _finish_json(b);
 }
 
 void dte_session_reprocess(dte_session *s)
@@ -1386,6 +1479,25 @@ static GList *_take_pending(dte_session *s)
   return pending;
 }
 
+static gboolean _is_dng_look(const dt_iop_module_t *m, const void *params)
+{
+  const dt_colorspaces_color_profile_type_t type =
+    *(const dt_colorspaces_color_profile_type_t *)m->so->get_p(params, "type");
+  return type == DT_COLORSPACE_FORWARD_MATRIX || type == DT_COLORSPACE_DNG_LOOK;
+}
+
+// whether a change to colorin's profiles needs every module committed
+// again, not colorin's alone: a new working profile, which the modules
+// after colorin read when committed (darktable rebuilds the pipe,
+// colorin.c _workicc_changed), or the DNG look switched on or off, which
+// another module follows (colorin.c _profile_changed)
+static gboolean _colorin_synchs(const dt_iop_module_t *m, const char *field, const void *before)
+{
+  if(strcmp(m->op, "colorin")) return FALSE;
+  if(!strcmp(field, "type_work") || !strcmp(field, "filename_work")) return TRUE;
+  return !strcmp(field, "type") && _is_dng_look(m, before) != _is_dng_look(m, m->params);
+}
+
 // write queued changes into the modules' params and the history, and free
 // them. call with s->render_lock held, so no pass runs meanwhile
 static void _apply_pending(dte_session *s, GList *pending)
@@ -1399,6 +1511,7 @@ static void _apply_pending(dte_session *s, GList *pending)
   // acted on
   const dt_dev_pixelpipe_change_t held = dev->full.pipe->changed;
   dev->full.pipe->changed = DT_DEV_PIPE_UNCHANGED;
+  gboolean synch = FALSE;
   for(GList *l = pending; l; l = g_list_next(l))
   {
     const _pending_t *p = l->data;
@@ -1431,6 +1544,7 @@ static void _apply_pending(dte_session *s, GList *pending)
       // a value the setting already has, picked again from a menu, would
       // add a history item that changes nothing
       const gboolean same = m->enabled && !memcmp(before, m->params, m->params_size);
+      if(!same) synch |= _colorin_synchs(m, p->field, before);
       g_free(before);
       if(same) continue;
       s->edited = m;
@@ -1447,6 +1561,7 @@ static void _apply_pending(dte_session *s, GList *pending)
       dt_dev_add_history_item_ext(dev, m, m->enabled, FALSE);
     }
   }
+  if(synch) dev->full.pipe->changed |= DT_DEV_PIPE_SYNCH;
   const dt_dev_pixelpipe_change_t added = dev->full.pipe->changed;
   dev->full.pipe->changed = held | added;
   s->draft_port.pipe->changed |= added;

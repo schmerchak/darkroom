@@ -22,8 +22,16 @@ public final class Engine: Sendable {
   }
 
   /// the profiles darktable offers for export, in its menu's order
-  public func outputProfiles() -> [ColorProfile] {
-    guard let json = dte_output_profiles_json() else { return [] }
+  public func outputProfiles() -> [ColorProfile] { ColorProfile.decode(dte_output_profiles_json()) }
+
+  /// the working profiles colorin offers, in its menu's order
+  public func workProfiles() -> [ColorProfile] { ColorProfile.decode(dte_work_profiles_json()) }
+}
+
+extension ColorProfile {
+  /// a list the engine made, released here
+  static func decode(_ json: UnsafeMutablePointer<CChar>?) -> [ColorProfile] {
+    guard let json else { return [] }
     defer { dte_free(json) }
     let data = Data(bytes: json, count: strlen(json))
     return (try? JSONDecoder().decode([ColorProfile].self, from: data)) ?? []
@@ -125,6 +133,20 @@ public final class EditSession: @unchecked Sendable {
     guard let text = dte_session_get_text(handle, op, field) else { return nil }
     defer { dte_free(text) }
     return String(cString: text)
+  }
+
+  /// the input profiles colorin offers for this image, in its menu's
+  /// order: the image's own first. it reads the image cache, so it
+  /// belongs off the main thread
+  public func inputProfiles() -> [ColorProfile] { ColorProfile.decode(dte_session_input_profiles_json(handle)) }
+
+  /// queue a profile for a slot, its type and file name as one edit
+  @discardableResult
+  public func setProfile(_ slot: ProfileSlot, _ profile: ColorProfile) -> Bool {
+    batch {
+      setText(op: slot.op, field: slot.fileField, value: profile.filename)
+        && set(op: slot.op, field: slot.typeField, value: Double(profile.type))
+    }
   }
 
   /// queue switching a module on or off

@@ -72,7 +72,7 @@ final class ModuleState: Identifiable {
   }
 
   /// text params a hand-made control edits
-  private static let textControls: Set<String> = ["colorout.filename"]
+  private static let textControls: Set<String> = ["colorout.filename", "colorin.filename", "colorin.filename_work"]
   /// arrays a hand-made control edits
   private static let arrayControls: Set<String> = ["negadoctor.Dmin", "negadoctor.wb_high", "negadoctor.wb_low"]
 }
@@ -197,7 +197,11 @@ struct ModuleSection: View {
     Section(isExpanded: $isExpanded) {
       // settings that do not apply, given the others and the image, are
       // left out, as darktable's own modules hide them
-      if module.info.op == "colorout" { ExportProfilePicker(model: model, module: module) }
+      if module.info.op == "colorin" {
+        ProfilePicker(model: model, module: module, slot: .input)
+        ProfilePicker(model: model, module: module, slot: .work)
+      }
+      if module.info.op == "colorout" { ProfilePicker(model: model, module: module, slot: .export) }
       if module.info.op == "spektrafilm" {
         SpektrafilmControls(model: model, module: module, showHidden: showHidden)
       }
@@ -418,32 +422,51 @@ struct ValueField: View {
   }
 }
 
-/// colorout's profile: a type and, for an ICC file, its name, chosen
-/// together from darktable's export list. darktable's own control is the
-/// same menu (colorout.c, gui_init)
-struct ExportProfilePicker: View {
+/// a profile a module's params name: a type and, for an ICC file, its
+/// name, chosen together from one of darktable's lists. darktable's own
+/// controls are the same menus (colorin.c and colorout.c, gui_init)
+struct ProfilePicker: View {
   let model: EditorModel
   let module: ModuleState
+  let slot: ProfileSlot
 
   var body: some View {
-    let type = module.fields.first { $0.info.name == "type" }.map { Int($0.value) }
-    let selected = type.flatMap {
-      ColorProfile.selected(in: model.outputProfiles, type: $0, filename: module.texts["filename"] ?? "")
-    }
-    Picker("Export profile", selection: Binding(
+    let profiles = model.profiles(for: slot)
+    let type = module.fields.first { $0.info.name == slot.typeField }.map { Int($0.value) }
+    let file = module.texts[slot.fileField] ?? ""
+    let selected = type.flatMap { ColorProfile.selected(in: profiles, type: $0, filename: file) }
+    Picker(slot.label, selection: Binding(
       get: { selected },
-      set: { if let profile = $0 { model.setExportProfile(module, profile) } })) {
-      ForEach(model.outputProfiles) { Text(DisplayText.sentence($0.name)).tag(Optional($0)) }
-      // an ICC file that is no longer installed
+      set: { if let profile = $0 { model.setProfile(module, slot, profile) } })) {
+      ForEach(profiles) { Text(DisplayText.sentence($0.name)).tag(Optional($0)) }
+      // an ICC file that is no longer installed, or a list still loading
       if selected == nil {
-        Text(module.texts["filename"].flatMap { $0.isEmpty ? nil : $0 } ?? "Unknown profile")
-          .tag(ColorProfile?.none)
+        Text(file.isEmpty ? "Unknown profile" : file).tag(ColorProfile?.none)
       }
     }
+    .help(slot.help)
+  }
+}
+
+extension ProfileSlot {
+  /// as the menu, and the undo step, name it
+  var label: String {
+    switch self {
+    case .input: "Input profile"
+    case .work: "Working profile"
+    case .export: "Export profile"
+    }
+  }
+
+  var help: String {
+    switch self {
+    case .input: "How the image's colors are read: the camera's or the file's own profile, or one of these."
+    case .work: "The color space the modules after this one edit in."
     // it does not change the view: darktable shows the image in the
     // display's profile and uses this one for export (colorout.c,
     // _request_output)
-    .help("The profile exported images are converted to. The image here is shown in the display's profile.")
+    case .export: "The profile exported images are converted to. The image here is shown in the display's profile."
+    }
   }
 }
 

@@ -99,6 +99,18 @@ final class EditorModel {
   private(set) var imageOpen = false
   /// what an export can be converted to, from darktable's list
   private(set) var outputProfiles: [ColorProfile] = []
+  /// colorin's working profiles, from darktable's list
+  private(set) var workProfiles: [ColorProfile] = []
+  /// colorin's input profiles for the open image
+  private(set) var inputProfiles: [ColorProfile] = []
+
+  func profiles(for slot: ProfileSlot) -> [ColorProfile] {
+    switch slot {
+    case .input: inputProfiles
+    case .work: workProfiles
+    case .export: outputProfiles
+    }
+  }
   /// spektrafilm's data pack for the open edit, nil until it is read
   private(set) var film: SpektrafilmPack?
   /// a download of it
@@ -163,6 +175,7 @@ final class EditorModel {
       if busy == "Starting darktable…" { busy = nil }
       if let engine {
         outputProfiles = engine.outputProfiles()
+        Task { workProfiles = await Task.detached { engine.workProfiles() }.value }
         Task {
           gpu = await engine.startOpenCLAsync()
           startup.openCL = .now - launched
@@ -248,8 +261,9 @@ final class EditorModel {
     edits = []
     latency = nil
     // describing every module takes milliseconds: more than a frame
-    let infos = await Task.detached { session.modules() }.value
+    let (infos, inputs) = await Task.detached { (session.modules(), session.inputProfiles()) }.value
     modules = infos.map(ModuleState.init)
+    inputProfiles = inputs
     imagePath = url.path
     let spektrafilm = modules.first { $0.info.id == "spektrafilm#0" }
     filmInUseAtOpen = spektrafilm?.enabled ?? false
@@ -368,19 +382,17 @@ final class EditorModel {
     if changed { edited() }
   }
 
-  /// colorout's type and file name, as one choice. a pass that starts
-  /// between the two writes sees half of it, which matters to an export
-  /// only: the window's pipe ignores colorout's profile
-  func setExportProfile(_ module: ModuleState, _ profile: ColorProfile) {
-    guard let session, let type = module.fields.first(where: { $0.info.name == "type" }),
-          module.texts["filename"] != profile.filename || type.value != Double(profile.type)
+  /// a profile's type and file name, as one choice and one step of undo
+  /// named for the menu
+  func setProfile(_ module: ModuleState, _ slot: ProfileSlot, _ profile: ColorProfile) {
+    guard let session, let type = module.fields.first(where: { $0.info.name == slot.typeField }),
+          module.texts[slot.fileField] != profile.filename || type.value != Double(profile.type)
     else { return }
-    let changed = step(module.title) {
-      guard session.setText(op: module.info.op, field: "filename", value: profile.filename),
-            session.set(op: module.info.op, field: "type", value: Double(profile.type))
-      else { return false }
-      module.texts["filename"] = profile.filename
+    let changed = step(DisplayText.title(slot.label)) {
+      guard session.setProfile(slot, profile) else { return false }
+      module.texts[slot.fileField] = profile.filename
       type.value = Double(profile.type)
+      switchOn(module)
       return true
     }
     if changed { edited() }

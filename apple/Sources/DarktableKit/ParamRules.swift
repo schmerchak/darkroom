@@ -339,7 +339,8 @@ public enum ParamRules {
     // flip.c: rotation buttons, not a menu
     "flip": Rule(visible: { field, _ in Visibility(booleanLiteral: field != "orientation") }),
 
-    // colorin.c: profile menus built from the profile list
+    // colorin.c: the profiles have menus of their own (ProfilePicker), the
+    // blue mapping and Lab output flags no control
     "colorin": Rule(visible: { field, _ in
       Visibility(booleanLiteral: !["blue_mapping", "output_rgb"].contains(field))
     }),

@@ -136,12 +136,28 @@ void dte_free(void *p);
    (type DT_COLORSPACE_FILE) only. colorout's type and filename params
    take a pair as is. NULL before dte_init(). release with dte_free() */
 char *dte_output_profiles_json(void);
+/* the working profiles colorin offers, in its menu's order, as
+   dte_output_profiles_json() lists them; colorin's type_work and
+   filename_work params take a pair as is. NULL before dte_init().
+   release with dte_free() */
+char *dte_work_profiles_json(void);
+/* the input profiles colorin offers for the open image, in its menu's
+   order (colorin.c, update_profile_list): the image's own (an embedded
+   ICC, an embedded or DNG forward matrix, the camera matrices darktable
+   has for it), then the built-in ones and the ICC files in the color/in
+   folders. as dte_output_profiles_json() lists them; colorin's type and
+   filename params take a pair as is. NULL without a session. release with
+   dte_free() */
+char *dte_session_input_profiles_json(dte_session *session);
 /* the profile types the frontend names; dtengine.c checks them against
    darktable's */
 enum
 {
   DTE_COLORSPACE_FILE = 0,  // an ICC file, named by filename
   DTE_COLORSPACE_SRGB = 1,
+  DTE_COLORSPACE_LIN_REC2020 = 4,
+  DTE_COLORSPACE_EMBEDDED_ICC = 9,
+  DTE_COLORSPACE_STANDARD_MATRIX = 11,
 };
 
 /* the image as it enters a module (op, its first instance): float RGBA
