@@ -217,6 +217,63 @@ void dte_wb_coefficients(const double xyz_to_cam[12], double temperature, double
 int dte_wb_temperature(const double cam_to_xyz[12], const double coeffs[4],
                        double *temperature, double *tint);
 
+/* export, as darktable's export module runs it (control_jobs.c,
+   _control_export_job_run; imageio/storage/disk.c, store) and
+   darktable-cli does: each image's history as saved in the library,
+   rendered by dt_imageio_export() on a pipe of its own. save an open
+   session first (dte_session_save()) for the export to have its edit.
+
+   settings are a JSON object:
+     { format: a name from dte_export_formats_json(),
+       quality, depth: bits per channel, as that format lists them,
+       max_size: the long edge in pixels, 0 for no limit,
+       scale: a factor (0.5 for half the size), 0 for none,
+       upscale: whether max_size may enlarge,
+       profile_type, profile_filename: as dte_output_profiles_json()
+         lists them; -1 for the image's own (colorout's),
+       metadata: EXIF, darktable's metadata, tags and history,
+       location: the geotag,
+       folder, template: the file is folder/template, template being
+         darktable's variables ($(FILE_NAME), see common/variables.c),
+         without an extension: the format adds its own,
+       on_conflict: "unique" (a name with _01 and up), "overwrite" or
+         "skip" }
+   what is left out takes darktable's defaults. images are paths: an image
+   not in the library yet is imported */
+
+/* the formats this build exports to that the frontend offers, in its
+   menu's order, as a JSON array
+     { name, label, extension,
+       quality?: { min, max, default },
+       depths: [{ bits, float }], depth }
+   quality only for a format that has one, depth being the default. NULL
+   before dte_init(). release with dte_free() */
+char *dte_export_formats_json(void);
+/* the files each image would be written to now, as a JSON array (one
+   per image) of arrays of paths, an empty one where it would be skipped:
+   the template expanded for it and the conflict policy applied to what
+   is on disk. a file of the same export does not count. NULL on bad
+   settings. release with dte_free() */
+char *dte_export_names_json(const char *settings, const char *const *paths, int count);
+
+typedef struct dte_export dte_export;
+/* an export of count images with settings; NULL on bad settings */
+dte_export *dte_export_new(const char *settings, const char *const *paths, int count);
+/* run it, blocking: call it from a worker. images go one at a time, in
+   order. 0 if each was exported or skipped */
+int dte_export_run(dte_export *e);
+/* stop before the next image. darktable cannot stop an image's render
+   once started: its file is finished, then removed. any thread */
+void dte_export_cancel(dte_export *e);
+/* how many images are done, exported or not. any thread */
+int dte_export_done(const dte_export *e);
+/* once it ran, a JSON object
+     { canceled, images: [{ source, status: exported|skipped|failed|canceled,
+                            files: [paths], error? }] }
+   release with dte_free() */
+char *dte_export_result_json(const dte_export *e);
+void dte_export_free(dte_export *e);
+
 /* the profile types the frontend names; dtengine.c checks them against
    darktable's */
 enum

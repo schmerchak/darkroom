@@ -1,6 +1,6 @@
 include_directories(${DARKTABLE_BINDIR})
 
-add_library(dtengine SHARED dtengine.c dte_colorharmonizer.c dte_curve.c dte_spektrafilm.c dte_white_balance.c)
+add_library(dtengine SHARED dtengine.c dte_colorharmonizer.c dte_curve.c dte_export.c dte_spektrafilm.c dte_white_balance.c)
 set_target_properties(dtengine PROPERTIES
                       LINKER_LANGUAGE C
                       LIBRARY_OUTPUT_DIRECTORY ${DARKTABLE_BINDIR}
