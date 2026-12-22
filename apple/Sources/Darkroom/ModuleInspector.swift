@@ -907,7 +907,9 @@ struct ProfilePicker: View {
     Picker(slot.label, selection: Binding(
       get: { selected },
       set: { if let profile = $0 { model.setProfile(module, slot, profile) } })) {
-      ForEach(profiles) { Text(DisplayText.sentence($0.name)).tag(Optional($0)) }
+      ForEach(ColorProfile.offered(profiles, selected: selected)) {
+        Text(DisplayText.sentence($0.name)).tag(Optional($0))
+      }
       // an ICC file that is no longer installed, or a list still loading
       if selected == nil {
         Text(file.isEmpty ? "Unknown profile" : file).tag(ColorProfile?.none)

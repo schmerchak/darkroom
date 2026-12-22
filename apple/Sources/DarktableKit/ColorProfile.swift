@@ -18,6 +18,16 @@ public struct ColorProfile: Decodable, Sendable, Hashable, Identifiable {
   public static let embeddedICC = Int(DTE_COLORSPACE_EMBEDDED_ICC)
   public static let standardMatrix = Int(DTE_COLORSPACE_STANDARD_MATRIX)
 
+  /// darktable's "BRG (for testing)" and "linear infrared BGR"
+  public static let testing: Set<Int> = [Int(DTE_COLORSPACE_BRG), Int(DTE_COLORSPACE_INFRARED)]
+
+  /// the profiles a menu offers: darktable's list without its test
+  /// profiles, unless the edit uses one (UI principles: hide what is not
+  /// needed now)
+  public static func offered(_ profiles: [ColorProfile], selected: ColorProfile?) -> [ColorProfile] {
+    profiles.filter { !testing.contains($0.type) || $0 == selected }
+  }
+
   public init(type: Int, filename: String, name: String) {
     self.type = type
     self.filename = filename

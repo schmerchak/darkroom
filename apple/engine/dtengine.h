@@ -224,8 +224,10 @@ enum
   DTE_COLORSPACE_FILE = 0,  // an ICC file, named by filename
   DTE_COLORSPACE_SRGB = 1,
   DTE_COLORSPACE_LIN_REC2020 = 4,
+  DTE_COLORSPACE_INFRARED = 7,
   DTE_COLORSPACE_EMBEDDED_ICC = 9,
   DTE_COLORSPACE_STANDARD_MATRIX = 11,
+  DTE_COLORSPACE_BRG = 15,
 };
 
 /* the image as it enters a module (op, the instance): float RGBA

@@ -1666,6 +1666,8 @@ _Static_assert(DTE_COLORSPACE_FILE == (int)DT_COLORSPACE_FILE, "profile types mo
 _Static_assert(DTE_COLORSPACE_SRGB == (int)DT_COLORSPACE_SRGB, "profile types moved");
 _Static_assert(DTE_COLORSPACE_LIN_REC2020 == (int)DT_COLORSPACE_LIN_REC2020, "profile types moved");
 _Static_assert(DTE_COLORSPACE_EMBEDDED_ICC == (int)DT_COLORSPACE_EMBEDDED_ICC, "profile types moved");
+_Static_assert(DTE_COLORSPACE_INFRARED == (int)DT_COLORSPACE_INFRARED, "profile types moved");
+_Static_assert(DTE_COLORSPACE_BRG == (int)DT_COLORSPACE_BRG, "profile types moved");
 _Static_assert(DTE_COLORSPACE_STANDARD_MATRIX == (int)DT_COLORSPACE_STANDARD_MATRIX,
                "profile types moved");
 

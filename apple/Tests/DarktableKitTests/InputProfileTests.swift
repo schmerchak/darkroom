@@ -3,6 +3,7 @@ import Foundation
 import ImageIO
 import Testing
 import UniformTypeIdentifiers
+import CDTEngine
 @testable import DarktableKit
 
 /// colorin's profiles: the input profiles that apply to the open image,
@@ -174,5 +175,19 @@ struct InputProfileTests {
     #expect(ColorProfile.selected(in: [file], type: ColorProfile.file, filename: "a.icc") == file)
     #expect(ColorProfile.selected(in: [file], type: ColorProfile.file, filename: "/elsewhere/a.icc") == file)
     #expect(ColorProfile.selected(in: [file], type: ColorProfile.file, filename: "b.icc") == nil)
+  }
+
+  // darktable's test profiles are left out unless the edit uses one
+  @Test func testProfilesAreOfferedOnlyWhenInUse() throws {
+    let s = try #require(Fixture.engine.open(path: Fixture.raw))
+    let all = s.inputProfiles()
+    let brg = try #require(all.first { $0.type == Int(DTE_COLORSPACE_BRG) })
+    #expect(all.contains { $0.type == Int(DTE_COLORSPACE_INFRARED) })
+    let offered = ColorProfile.offered(all, selected: all.first)
+    #expect(offered.count == all.count - 2)
+    #expect(!offered.contains { ColorProfile.testing.contains($0.type) })
+    // Lab, XYZ and the HDR ones stay
+    #expect(offered.contains { $0.name.lowercased().contains("lab") })
+    #expect(ColorProfile.offered(all, selected: brg).contains(brg))
   }
 }
