@@ -16,7 +16,7 @@
 #   appstate open <path>         what File > Open does with a file, then wait
 #   appstate open <path> --stall   the same, answering the main thread's
 #                                worst stall until 1.5 s past its first frame
-#   appstate wait started|open [name]|rendered|settled|alert [--timeout s]
+#   appstate wait started|open [name]|rendered|settled|drafted|alert [--timeout s]
 #                                (default 10 s; any wait but `alert` stops at
 #                                an alert and prints it)
 #   appstate modules | get <module> [field]
@@ -41,6 +41,9 @@
 #   appstate menu <Menu> [Item]  list a menu (- disabled, ✓ checked), or
 #                                perform an item as a click on it would
 #   appstate snapshot <png>      the canvas drawn offscreen (exact pixels)
+#   appstate draft hold|release   keep drafts on the canvas instead of
+#                                settling to full resolution; with `wait
+#                                drafted` a draft can be snapshot
 #   appstate shot <png>          the whole window via screencapture -l: works
 #                                behind other windows, needs no focus
 #   appstate window minimized|onscreen    hide the window entirely; the

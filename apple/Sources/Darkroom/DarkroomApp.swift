@@ -1056,6 +1056,15 @@ final class EditorModel {
 
   var hasImage: Bool { view?.hasTexture ?? false }
 
+  /// for test scripts: RenderLoop.holdDrafts
+  func holdDrafts(_ hold: Bool) { loop?.holdDrafts(hold) }
+
+  /// every edit has rendered, and the canvas holds a draft
+  var drafted: Bool {
+    guard let session, let view else { return false }
+    return framesArrived > 0 && lastFrameGeneration >= session.generation && !view.showsFullResolution
+  }
+
   /// every edit has rendered, and the canvas holds the full-resolution
   /// frame, not a draft
   var settled: Bool {

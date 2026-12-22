@@ -300,6 +300,9 @@ case "shot":
   guard p.terminationStatus == 0 else { die(1, "screencapture failed (\(p.terminationStatus)); Screen Recording permission?") }
   print("SHOT      \(out) (window \(Int(number)), \((w["visible"] as? Bool) == true ? "visible" : "NOT VISIBLE: the picture may be stale")); look at it")
 
+case "draft":
+  report(request(["cmd": "draft", "hold": args.first ?? ""]), what: "draft \(args.first ?? "")")
+
 case "window":
   report(request(["cmd": "window", "place": args.first ?? ""]), what: "window \(args.first ?? "")")
 

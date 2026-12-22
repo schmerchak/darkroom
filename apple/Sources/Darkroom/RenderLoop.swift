@@ -17,6 +17,7 @@ final class RenderLoop: @unchecked Sendable {
   private let wake = DispatchSemaphore(value: 0)
   private var rendered: UInt64 = .max
   private let stopped = ManagedAtomicFlag()
+  private let holding = ManagedAtomicFlag()
   private let onFrame: @Sendable (Frame, Duration) -> Void
 
   init(session: EditSession, onFrame: @escaping @Sendable (Frame, Duration) -> Void) {
@@ -31,6 +32,14 @@ final class RenderLoop: @unchecked Sendable {
 
   func kick() { wake.signal() }
 
+  /// for test scripts: keep the last draft on the canvas, instead of
+  /// rendering the view again at full resolution once changes stop, so
+  /// that a draft and the frame that replaces it can be compared
+  func holdDrafts(_ hold: Bool) {
+    if hold { holding.set() } else { holding.clear() }
+    wake.signal()
+  }
+
   /// end the thread after the pass in progress
   func stop() {
     stopped.set()
@@ -43,6 +52,7 @@ final class RenderLoop: @unchecked Sendable {
     while !stopped.isSet {
       if drafted {
         if wake.wait(timeout: .now() + Self.settle) == .timedOut {
+          if holding.isSet { continue }
           session.setDraft(1)
           drafted = false
           pass()
@@ -77,4 +87,5 @@ final class ManagedAtomicFlag: @unchecked Sendable {
   private var value = false
   var isSet: Bool { lock.withLock { value } }
   func set() { lock.withLock { value = true } }
+  func clear() { lock.withLock { value = false } }
 }

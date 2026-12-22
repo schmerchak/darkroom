@@ -61,7 +61,7 @@ final class Automation {
     search <text> | results | select <id|index|title> | undo | redo |
     rotate left|right|flipH|flipV | zoom in|out|fit|actual | menu <path...> |
     pinch to <scale> | by <factor> [events] | pan <dx> <dy> [events] |
-    snapshot <path> | window minimized|onscreen|behind | appearance light|dark|system |
+    snapshot <path> | draft hold|release | window minimized|onscreen|behind | appearance light|dark|system |
     pick filmBase|autoAdjust [area x y w h | whole | cancel] |
     bench [mode(zoom|curve|settle) film actual] | dismiss | quit
     """
@@ -91,6 +91,7 @@ final class Automation {
     case "pan": return await pan(r)
     case "menu": return menu(r)
     case "snapshot": return await snapshot(r)
+    case "draft": return draft(r)
     case "window": return window(r)
     case "appearance": return appearance(r)
     case "pick": return pick(r)
@@ -559,6 +560,7 @@ final class Automation {
   /// - open: an image is open (named `name`, if given) with a frame of it
   /// - rendered: a frame of the open image has arrived
   /// - settled: every edit has rendered, at full resolution
+  /// - drafted: every edit has rendered, as a draft (`draft hold`)
   /// every wait but `alert` stops at an alert and returns its text
   private func wait(_ r: AutomationRequest) async -> AutomationResponse {
     let what = r.string("for") ?? "settled"
@@ -577,8 +579,9 @@ final class Automation {
         done = model.imageOpen && model.busy == nil && model.framesArrived > 0 && (name == nil || model.title == name)
       case "rendered": done = model.framesArrived > 0 && model.busy == nil
       case "settled": done = model.busy == nil && model.settled
+      case "drafted": done = model.busy == nil && model.drafted
       case "alert": done = alert() != nil
-      default: return .failure("wait for started, open, rendered, settled or alert")
+      default: return .failure("wait for started, open, rendered, settled, drafted or alert")
       }
       if done {
         var answer = state()
@@ -605,6 +608,18 @@ final class Automation {
     CGImageDestinationAddImage(out, image, nil)
     guard CGImageDestinationFinalize(out) else { return .failure("cannot write \(path)") }
     return .success(["path": .string(path), "width": .number(Double(image.width)), "height": .number(Double(image.height))])
+  }
+
+  /// keep drafts on the canvas (hold) instead of settling to full
+  /// resolution, until release: `wait drafted`, snapshot, release, `wait
+  /// settled`, snapshot compares a draft with the frame replacing it
+  private func draft(_ r: AutomationRequest) -> AutomationResponse {
+    switch r.string("hold") {
+    case "hold": model.holdDrafts(true)
+    case "release": model.holdDrafts(false)
+    default: return .failure("draft needs \"hold\": hold or release")
+    }
+    return .success(["drafts": .string(r.string("hold") ?? "")])
   }
 
   /// the window, for runs that should not show it at all: "behind" puts
