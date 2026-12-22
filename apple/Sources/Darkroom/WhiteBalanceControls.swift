@@ -77,7 +77,9 @@ struct WhiteBalanceControls: View {
         pick(choice, in: wb, from: mode, others: others)
       })) {
       Text("As Shot").tag(Choice.asShot)
-      Text("Daylight (D65)").tag(Choice.daylight)
+      // darktable's "camera reference": named apart from the camera's own
+      // Daylight preset, which most cameras list too
+      Text("Camera Reference").tag(Choice.daylight)
       Text("Custom").tag(Choice.custom)
       if !wb.presets.isEmpty {
         // grayed out, not hidden, while color calibration adapts: a menu
@@ -90,7 +92,7 @@ struct WhiteBalanceControls: View {
         }
       }
     }
-    .help("What to balance the colors for: the camera's setting, D65 daylight, which color calibration adapts from, your own temperature and tint, or one of the camera's presets.")
+    .help("What to balance the colors for: the camera's setting, the camera reference (D65 daylight), which color calibration adapts from, your own temperature and tint, or one of the camera's presets.")
     .readableLabel()
   }
 
@@ -152,15 +154,19 @@ struct WhiteBalanceControls: View {
     .help("The color temperature of the light, in kelvin: higher balances for bluer light and warms the image.")
   }
 
+  // green on the left and magenta on the right, as Lightroom and Photos
+  // have it. the number stays darktable's (above 1 is greener), so the
+  // slider runs over its negation
   private func tintSlider(_ wb: WhiteBalance, temperature: Double, tint: Double) -> some View {
     let set = { (value: Double) in
       let value = min(max(value, WhiteBalance.tints.lowerBound), WhiteBalance.tints.upperBound)
       setTemperature(wb, temperature, value, action: "Tint")
     }
     return VStack(alignment: .leading, spacing: 0) {
-      labeledSlider("Tint", value: tint, format: ValueFormat(fractionLength: 3), range: WhiteBalance.tints,
-                    slider: Binding(get: { tint }, set: set), commit: set)
-      ends("Magenta", "Green")
+      labeledSlider("Tint", value: tint, format: ValueFormat(fractionLength: 3),
+                    range: -WhiteBalance.tints.upperBound ... -WhiteBalance.tints.lowerBound,
+                    slider: Binding(get: { -tint }, set: { set(-$0) }), commit: set)
+      ends("Green", "Magenta")
     }
     .help("Corrects a green or magenta cast: 1 is neutral, lower is more magenta, higher more green.")
   }
