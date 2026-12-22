@@ -64,6 +64,10 @@ void dte_session_set_zoom(dte_session *session, float scale, float x, float y);
    which it does not ask for itself: the caller renders it. any thread */
 void dte_session_set_draft(dte_session *session, float fraction);
 
+/* modules are named by their operation (op, "exposure") and instance:
+   darktable's multi_priority, 0 for the first instance, as
+   dte_session_modules_json() lists it */
+
 /* queue a value for a scalar field of a module's params (float, int,
    bool or enum), found by name through introspection, or for a number in
    a top-level array, named by its path: "name[index]" (negadoctor's
@@ -73,28 +77,55 @@ void dte_session_set_draft(dte_session *session, float fraction);
    switched on, as darktable does when a setting changes. it takes effect
    at the start of the next render pass, so a pass in progress is never
    restarted and always delivers a frame. any thread. 0 on success */
-int dte_session_set_value(dte_session *session, const char *op,
+int dte_session_set_value(dte_session *session, const char *op, int instance,
                           const char *field, double value);
 /* the field's value, a queued one if there is one. 0 on success */
-int dte_session_get_value(dte_session *session, const char *op,
+int dte_session_get_value(dte_session *session, const char *op, int instance,
                           const char *field, double *value);
 /* queue a value for a text field of a module's params, a char array such
    as colorout's ICC file name. it must fit with its terminator. applied
    as set_value's are. 0 on success */
-int dte_session_set_text(dte_session *session, const char *op,
+int dte_session_set_text(dte_session *session, const char *op, int instance,
                          const char *field, const char *text);
 /* the text field's value, a queued one if there is one, or NULL if the
    field is not text. release with dte_free() */
-char *dte_session_get_text(dte_session *session, const char *op, const char *field);
+char *dte_session_get_text(dte_session *session, const char *op, int instance,
+                           const char *field);
 /* queue switching a module on or off. modules darktable keeps on (no
    enable button) cannot be switched off. 0 on success */
-int dte_session_set_enabled(dte_session *session, const char *op, int enabled);
+int dte_session_set_enabled(dte_session *session, const char *op, int instance, int enabled);
 /* hold queued changes back from render passes, until a matching
    dte_session_hold(session, 0): changes queued in between take effect
    together, in one pass, as one edit. a pass that starts meanwhile
    renders the edit as it was. holds nest. any thread */
 void dte_session_hold(dte_session *session, int hold);
-int dte_session_get_enabled(dte_session *session, const char *op, int *enabled);
+int dte_session_get_enabled(dte_session *session, const char *op, int instance, int *enabled);
+
+/* instances, as darktable's module menu makes them (develop.c,
+   dt_dev_module_duplicate_ext; imageop.c, its callbacks). each is queued
+   and applied in line with other changes, as one history item or two,
+   and a checkpoint taken before it brings back the instances there were.
+   0 if queued */
+/* a new instance of the module, right after this one in the pipe, at
+   its defaults or (duplicate) with this one's settings, switched on. not
+   for modules darktable keeps to one instance (can_new_instance) */
+int dte_session_new_instance(dte_session *session, const char *op, int instance, int duplicate);
+/* remove an instance, unless it is the module's only one. as in
+   darktable, removing instance 0 makes the next instance 0, so that
+   every module keeps one: the others keep their numbers */
+int dte_session_delete_instance(dte_session *session, const char *op, int instance);
+/* name an instance (multi_name). an empty name, or only spaces, gives
+   it back darktable's own: its number, or a preset's name */
+int dte_session_rename_instance(dte_session *session, const char *op, int instance,
+                                const char *name);
+/* move an instance past the module after it in the pipe (later), or
+   before the one before it, skipping modules darktable never shows, if
+   darktable's ordering rules allow it (can_move_later, can_move_earlier) */
+int dte_session_move_instance(dte_session *session, const char *op, int instance, int later);
+/* apply what is queued now, waiting for a pass in progress, and for a
+   batch being queued (dte_session_hold) to end: a module list read after
+   it shows what was queued before. call it from a worker */
+void dte_session_sync(dte_session *session);
 
 /* undo. a checkpoint marks the edit as it stands once what is queued so
    far is applied: queued in line with changes, it is taken when a pass,
@@ -118,7 +149,9 @@ void dte_session_forget(dte_session *session, uint64_t checkpoint);
 char *dte_session_history_json(dte_session *session);
 
 /* every module in pipeline order, as a JSON array of
-     { op, instance, name, enabled, can_disable, hidden, deprecated,
+     { op, instance, name, multi_name, multi_name_hand_edited, iop_order,
+       can_new_instance, can_move_earlier, can_move_later,
+       enabled, can_disable, hidden, deprecated,
        fields: [{ name, label, kind: float|int|toggle|choice, min?, max?,
                   default, value, options?: [{ value, label, legacy }] }],
        array_fields: [as fields, one per element, named "name[index]"],
@@ -129,7 +162,10 @@ char *dte_session_history_json(dte_session *session);
    of its nested arrays (of arrays or structs) of up to 128, named by
    path ("tonecurve[0][2].x"), text_fields its char
    arrays; other_fields counts the rest (curves, tables, nested structs)
-   and the arrays of numbers too. values include queued changes.
+   and the arrays of numbers too. multi_name is the instance's name,
+   multi_name_hand_edited whether it was given one, and iop_order its
+   place in darktable's order. values include queued changes; the list
+   of instances is the one applied (dte_session_sync()).
    never waits for a render pass. release with dte_free() */
 char *dte_session_modules_json(dte_session *session);
 void dte_free(void *p);
@@ -186,15 +222,15 @@ enum
   DTE_COLORSPACE_STANDARD_MATRIX = 11,
 };
 
-/* the image as it enters a module (op, its first instance): float RGBA
+/* the image as it enters a module (op, the instance): float RGBA
    in the module's input color space (the working RGB for most scene-
    referred modules), the whole image, cropped as edited, scaled to fit
    max_size pixels. it renders a pipe of its own, from the edit as applied
    (not what is queued), taking about as long as a first render: call it
    from a worker. the window's renders go on meanwhile. NULL on failure;
    release with dte_free() */
-float *dte_session_module_input(dte_session *session, const char *op, int max_size,
-                                int *width, int *height);
+float *dte_session_module_input(dte_session *session, const char *op, int instance,
+                                int max_size, int *width, int *height);
 
 /* an area of the module's input, as dte_session_module_input(): the area
    is left, top, right, bottom as fractions of the image the pipe outputs
@@ -202,8 +238,9 @@ float *dte_session_module_input(dte_session *session, const char *op, int max_si
    on, as darktable's color pickers take theirs (color_picker.c,
    dt_color_picker_box), and clipped to the input. scaled to fit max_size
    pixels, never enlarged. NULL if the area holds no pixel of the input */
-float *dte_session_module_input_area(dte_session *session, const char *op, const float area[4],
-                                     int max_size, int *width, int *height);
+float *dte_session_module_input_area(dte_session *session, const char *op, int instance,
+                                     const float area[4], int max_size, int *width,
+                                     int *height);
 
 /* what kind of image the session holds: modules offer settings by it */
 enum
@@ -285,8 +322,8 @@ int dte_curve_sample(int type, int count, const float *x, const float *y, int re
    lightness / 100 (compensate 1), as its nodes are stored while it is on,
    or back (compensate 0), with the working profile the module has now.
    non-zero if it has none */
-int dte_session_middle_grey(dte_session *session, const char *op, float *values, int count,
-                            int compensate);
+int dte_session_middle_grey(dte_session *session, const char *op, int instance, float *values,
+                            int count, int compensate);
 
 /* render the next pass from scratch, as after new data was installed */
 void dte_session_reprocess(dte_session *session);

@@ -109,28 +109,29 @@ public final class EditSession: @unchecked Sendable {
   }
 
   /// queue a value for a scalar params field (float, int, bool as 0/1,
-  /// enum as its value); it is applied at the start of the next render
+  /// enum as its value) of a module's instance, its first by default; it
+  /// is applied at the start of the next render
   @discardableResult
-  public func set(op: String, field: String, value: Double) -> Bool {
-    dte_session_set_value(handle, op, field, value) == 0
+  public func set(op: String, instance: Int = 0, field: String, value: Double) -> Bool {
+    dte_session_set_value(handle, op, Int32(instance), field, value) == 0
   }
 
   /// the field's value, a queued one if there is one
-  public func get(op: String, field: String) -> Double? {
+  public func get(op: String, instance: Int = 0, field: String) -> Double? {
     var value = 0.0
-    return dte_session_get_value(handle, op, field, &value) == 0 ? value : nil
+    return dte_session_get_value(handle, op, Int32(instance), field, &value) == 0 ? value : nil
   }
 
   /// queue a value for a text params field, such as colorout's ICC file
   /// name. false if the field is not text or the value does not fit
   @discardableResult
-  public func setText(op: String, field: String, value: String) -> Bool {
-    dte_session_set_text(handle, op, field, value) == 0
+  public func setText(op: String, instance: Int = 0, field: String, value: String) -> Bool {
+    dte_session_set_text(handle, op, Int32(instance), field, value) == 0
   }
 
   /// the text field's value, a queued one if there is one
-  public func text(op: String, field: String) -> String? {
-    guard let text = dte_session_get_text(handle, op, field) else { return nil }
+  public func text(op: String, instance: Int = 0, field: String) -> String? {
+    guard let text = dte_session_get_text(handle, op, Int32(instance), field) else { return nil }
     defer { dte_free(text) }
     return String(cString: text)
   }
@@ -157,11 +158,45 @@ public final class EditSession: @unchecked Sendable {
     }
   }
 
-  /// queue switching a module on or off
+  /// queue switching a module's instance on or off
   @discardableResult
-  public func setEnabled(op: String, _ enabled: Bool) -> Bool {
-    dte_session_set_enabled(handle, op, enabled ? 1 : 0) == 0
+  public func setEnabled(op: String, instance: Int = 0, _ enabled: Bool) -> Bool {
+    dte_session_set_enabled(handle, op, Int32(instance), enabled ? 1 : 0) == 0
   }
+
+  /// queue a new instance of a module, right after this one in the pipe,
+  /// at the image's defaults or with this one's settings (duplicate). the
+  /// module list shows it once applied: sync() then modules(). false for
+  /// a module darktable keeps to one instance
+  @discardableResult
+  public func newInstance(op: String, instance: Int = 0, duplicate: Bool) -> Bool {
+    dte_session_new_instance(handle, op, Int32(instance), duplicate ? 1 : 0) == 0
+  }
+
+  /// queue removing an instance; false for a module's only one. removing
+  /// instance 0 makes the next instance 0
+  @discardableResult
+  public func deleteInstance(op: String, instance: Int) -> Bool {
+    dte_session_delete_instance(handle, op, Int32(instance)) == 0
+  }
+
+  /// queue naming an instance; an empty name gives back darktable's own
+  @discardableResult
+  public func renameInstance(op: String, instance: Int, name: String) -> Bool {
+    dte_session_rename_instance(handle, op, Int32(instance), name) == 0
+  }
+
+  /// queue moving an instance past the module after it in the pipe
+  /// (later) or before it, where darktable's rules allow
+  @discardableResult
+  public func moveInstance(op: String, instance: Int, later: Bool) -> Bool {
+    dte_session_move_instance(handle, op, Int32(instance), later ? 1 : 0) == 0
+  }
+
+  /// apply what is queued, waiting for a render pass in progress: a
+  /// module list read after it shows the instances queued before. it
+  /// blocks up to a pass, so it belongs on a worker
+  public func sync() { dte_session_sync(handle) }
 
   /// queue several changes as one edit: a render pass that starts
   /// meanwhile renders without any of them, and the next one with all
@@ -206,9 +241,9 @@ public final class EditSession: @unchecked Sendable {
     return (try? JSONDecoder().decode([HistoryItem].self, from: data)) ?? []
   }
 
-  public func isEnabled(op: String) -> Bool? {
+  public func isEnabled(op: String, instance: Int = 0) -> Bool? {
     var enabled: Int32 = 0
-    return dte_session_get_enabled(handle, op, &enabled) == 0 ? enabled != 0 : nil
+    return dte_session_get_enabled(handle, op, Int32(instance), &enabled) == 0 ? enabled != 0 : nil
   }
 
   /// the image as it enters a module, in the module's input color space,
@@ -216,9 +251,10 @@ public final class EditSession: @unchecked Sendable {
   /// it renders a pipe of its own, about as long as a first render, so
   /// it belongs on a worker. it reads the edit as applied, not what is
   /// queued
-  public func moduleInput(op: String, maxSize: Int) -> PixelBuffer? {
+  public func moduleInput(op: String, instance: Int = 0, maxSize: Int) -> PixelBuffer? {
     var width: Int32 = 0, height: Int32 = 0
-    guard let pixels = dte_session_module_input(handle, op, Int32(maxSize), &width, &height) else {
+    guard let pixels = dte_session_module_input(handle, op, Int32(instance), Int32(maxSize), &width, &height)
+    else {
       return nil
     }
     defer { dte_free(pixels) }
@@ -232,10 +268,11 @@ public final class EditSession: @unchecked Sendable {
   /// pipe's output), taken back through the modules from this one on.
   /// a small area is rendered at up to full resolution. nil if the area
   /// misses the image
-  public func moduleInput(op: String, area: CGRect, maxSize: Int) -> PixelBuffer? {
+  public func moduleInput(op: String, instance: Int = 0, area: CGRect, maxSize: Int) -> PixelBuffer? {
     var width: Int32 = 0, height: Int32 = 0
     let box: [Float] = [Float(area.minX), Float(area.minY), Float(area.maxX), Float(area.maxY)]
-    guard let pixels = dte_session_module_input_area(handle, op, box, Int32(maxSize), &width, &height) else {
+    guard let pixels = dte_session_module_input_area(handle, op, Int32(instance), box, Int32(maxSize),
+                                                     &width, &height) else {
       return nil
     }
     defer { dte_free(pixels) }
@@ -248,9 +285,10 @@ public final class EditSession: @unchecked Sendable {
   /// RGB mapped to Lab lightness / 100 (compensate), as its nodes are
   /// stored while it is on, or back. it reads the working profile the
   /// module has now. nil without one
-  public func middleGrey(op: String, _ values: [Double], compensate: Bool) -> [Double]? {
+  public func middleGrey(op: String, instance: Int = 0, _ values: [Double], compensate: Bool) -> [Double]? {
     var v = values.map(Float.init)
-    guard dte_session_middle_grey(handle, op, &v, Int32(v.count), compensate ? 1 : 0) == 0 else { return nil }
+    guard dte_session_middle_grey(handle, op, Int32(instance), &v, Int32(v.count), compensate ? 1 : 0) == 0
+    else { return nil }
     return v.map(Double.init)
   }
 
@@ -395,6 +433,18 @@ public struct ModuleInfo: Decodable, Identifiable, Sendable, Hashable {
   public let instance: Int
   /// darktable's name for it, lowercase
   public let name: String
+  /// the instance's name: one given by hand (multiNameHandEdited), or
+  /// darktable's own, its number or a preset's name
+  public let multiName: String
+  public let multiNameHandEdited: Bool
+  /// its place in darktable's order
+  public let iopOrder: Int
+  /// darktable lets it have more than one instance
+  public let canMultiInstance: Bool
+  /// darktable's rules let it move past the module before it in the
+  /// pipe, or after it
+  public let canMoveEarlier: Bool
+  public let canMoveLater: Bool
   public var enabled: Bool
   public let canDisable: Bool
   /// internal modules darktable never shows
@@ -414,6 +464,8 @@ public struct ModuleInfo: Decodable, Identifiable, Sendable, Hashable {
 
   enum CodingKeys: String, CodingKey {
     case op, instance, name, enabled, hidden, deprecated, fields
+    case multiName = "multi_name", multiNameHandEdited = "multi_name_hand_edited", iopOrder = "iop_order"
+    case canMultiInstance = "can_new_instance", canMoveEarlier = "can_move_earlier", canMoveLater = "can_move_later"
     case canDisable = "can_disable", otherFields = "other_fields", textFields = "text_fields"
     case arrayFields = "array_fields"
   }

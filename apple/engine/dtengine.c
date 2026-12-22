@@ -11,6 +11,7 @@
 #include "common/image.h"
 #include "common/image_cache.h"
 #include "common/introspection.h"
+#include "common/iop_order.h"
 #include "common/iop_profile.h"
 #include "common/mipmap_cache.h"
 #include "common/opencl.h"
@@ -40,28 +41,53 @@ struct dte_frame
   int orientation;
 };
 
-// a queued change: a params field's value, or with field NULL whether the
-// module is enabled. a text field's value is in text, NULL for a number.
-// with op NULL, a mark for undo instead: checkpoint names the checkpoint
-// to take there (dte_session_checkpoint()), or with restore set, the one
-// to go back to, or with forget set, the one to release
+// what a queued change does to its module's instances, besides setting
+// a value
+typedef enum _action_t
+{
+  _ACTION_NONE = 0,
+  _ACTION_NEW,       // value 1 to duplicate
+  _ACTION_DELETE,
+  _ACTION_RENAME,    // to text
+  _ACTION_MOVE,      // value 1 later, 0 earlier
+} _action_t;
+
+// a queued change to an instance of a module: a params field's value, or
+// with field NULL whether the module is enabled, or with action set a
+// change to its instances. a text field's value is in text, NULL for a
+// number. with op NULL, a mark for undo instead: checkpoint names the
+// checkpoint to take there (dte_session_checkpoint()), or with restore
+// set, the one to go back to, or with forget set, the one to release
 typedef struct _pending_t
 {
   gchar *op;
+  int instance;
   gchar *field;
   double value;
   gchar *text;
+  _action_t action;
   uint64_t checkpoint;
   gboolean restore, forget;
 } _pending_t;
 
-// the history as it stood at a checkpoint: the whole list, as darktable's
-// undo keeps it (dt_undo_history_t), and its end. taken when the render
-// thread reaches the checkpoint in the queue
+// an instance as a checkpoint found it: its number is not in the history
+typedef struct _instance_t
+{
+  dt_iop_module_t *module;
+  int multi_priority;
+} _instance_t;
+
+// the edit as it stood at a checkpoint: the whole history, as darktable's
+// undo keeps it (dt_undo_history_t), its end, the order of the modules,
+// and which instances there were. taken when the render thread reaches
+// the checkpoint in the queue
 typedef struct _checkpoint_t
 {
   GList *history;
   int history_end;
+  GList *iop_order_list;
+  _instance_t *instances;
+  int n_instances;
   gboolean taken;
 } _checkpoint_t;
 
@@ -78,6 +104,11 @@ struct dte_session
   dt_dev_viewport_t draft_port;
   // the module the latest change was to: _cache_hint()
   dt_iop_module_t *edited;
+  // instances deleted, or undone, while the session is open. they are
+  // kept until it closes, as darktable keeps them (imageop.c, the end of
+  // _gui_delete_callback): history items in checkpoints name them, and
+  // an undo brings them back. only the render thread touches it
+  GList *retired;
 
   // guards everything below; never held across a render
   GMutex lock;
@@ -113,6 +144,7 @@ static gboolean _initialized = FALSE;
 
 static GList *_take_pending(dte_session *s);
 static void _apply_pending(dte_session *s, GList *pending);
+static gboolean _can_move(const dt_develop_t *dev, dt_iop_module_t *m, const gboolean later);
 static void _checkpoint_free(gpointer data);
 
 int dte_init(const char *root, const char *configdir, const char *library)
@@ -329,6 +361,12 @@ void dte_session_close(dte_session *s)
   // before the modules its nodes belong to are gone
   dt_dev_pixelpipe_cleanup(s->draft_port.pipe);
   free(s->draft_port.pipe);
+  // dt_dev_cleanup() frees the modules of dev.iop and dev.alliop: the
+  // retired ones not brought back go to the latter, once each
+  for(GList *l = s->retired; l; l = g_list_next(l))
+    if(!g_list_find(s->dev.iop, l->data) && !g_list_find(s->dev.alliop, l->data))
+      s->dev.alliop = g_list_append(s->dev.alliop, l->data);
+  g_list_free(s->retired);
   dt_dev_cleanup(&s->dev);
   g_mutex_unlock(&s->render_lock);
   g_list_free_full(s->pending, _pending_free);
@@ -457,9 +495,17 @@ void dte_session_set_draft(dte_session *s, float fraction)
   g_mutex_unlock(&s->lock);
 }
 
-static dt_iop_module_t *_module(dte_session *s, const char *op)
+// an instance of a module. the list changes as instances are made and
+// removed, which the render thread does under the history mutex (which is
+// recursive); a module itself stays until the session closes, so the one
+// returned can be used after the lock is let go
+static dt_iop_module_t *_module(dte_session *s, const char *op, const int instance)
 {
-  return op ? dt_iop_get_module_by_op_priority(s->dev.iop, op, 0) : NULL;
+  if(!op || instance < 0) return NULL;
+  dt_pthread_mutex_lock(&s->dev.history_mutex);
+  dt_iop_module_t *m = dt_iop_get_module_by_op_priority(s->dev.iop, op, instance);
+  dt_pthread_mutex_unlock(&s->dev.history_mutex);
+  return m;
 }
 
 static gboolean _is_number(const dt_introspection_type_t t)
@@ -645,21 +691,27 @@ static gboolean _valid(const dt_introspection_field_t *f, double *v)
   return TRUE;
 }
 
-static void _queue(dte_session *s, const char *op, const char *field,
-                   const double value, const char *text)
+static gboolean _is(const _pending_t *p, const char *op, const int instance, const char *field)
+{
+  return p->op && !p->action && p->instance == instance && !strcmp(p->op, op)
+    && !g_strcmp0(p->field, field);
+}
+
+static void _queue_action(dte_session *s, const char *op, const int instance, const char *field,
+                          const double value, const char *text, const _action_t action)
 {
   g_mutex_lock(&s->lock);
   // a newer value replaces a queued one for the same field, unless an undo
   // mark lies between them: the change before it belongs to the step it
-  // ends
+  // ends. a change to instances, which can renumber them, ends a step too
   _pending_t *same = NULL;
-  for(GList *l = s->pending; l; l = g_list_next(l))
+  for(GList *l = s->pending; l && !action; l = g_list_next(l))
   {
     _pending_t *p = l->data;
-    if(!p->op && !p->forget)
+    if((!p->op && !p->forget) || p->action)
       same = NULL;
     // a release mark has no module and ends no step
-    else if(p->op && !strcmp(p->op, op) && !g_strcmp0(p->field, field))
+    else if(_is(p, op, instance, field))
       same = p;
   }
   if(same)
@@ -672,25 +724,34 @@ static void _queue(dte_session *s, const char *op, const char *field,
   {
     _pending_t *p = g_new0(_pending_t, 1);
     p->op = g_strdup(op);
+    p->instance = instance;
     p->field = g_strdup(field);
     p->value = value;
     p->text = g_strdup(text);
+    p->action = action;
     s->pending = g_list_append(s->pending, p);
   }
   s->generation++;
   g_mutex_unlock(&s->lock);
 }
 
+static void _queue(dte_session *s, const char *op, const int instance, const char *field,
+                   const double value, const char *text)
+{
+  _queue_action(s, op, instance, field, value, text, _ACTION_NONE);
+}
+
 // the latest value queued for a field. a queued restore is not seen: the
 // value it brings back is read once it is applied
-static gboolean _queued(dte_session *s, const char *op, const char *field, double *value)
+static gboolean _queued(dte_session *s, const char *op, const int instance, const char *field,
+                        double *value)
 {
   gboolean found = FALSE;
   g_mutex_lock(&s->lock);
   for(GList *l = s->pending; l; l = g_list_next(l))
   {
     const _pending_t *p = l->data;
-    if(p->op && !strcmp(p->op, op) && !g_strcmp0(p->field, field))
+    if(_is(p, op, instance, field))
     {
       *value = p->value;
       found = TRUE;
@@ -701,14 +762,14 @@ static gboolean _queued(dte_session *s, const char *op, const char *field, doubl
 }
 
 // a copy of the text queued for a field, or NULL
-static gchar *_queued_text(dte_session *s, const char *op, const char *field)
+static gchar *_queued_text(dte_session *s, const char *op, const int instance, const char *field)
 {
   gchar *text = NULL;
   g_mutex_lock(&s->lock);
   for(GList *l = s->pending; l; l = g_list_next(l))
   {
     const _pending_t *p = l->data;
-    if(p->text && p->op && !strcmp(p->op, op) && !g_strcmp0(p->field, field))
+    if(p->text && _is(p, op, instance, field))
     {
       g_free(text);
       text = g_strdup(p->text);
@@ -718,25 +779,24 @@ static gchar *_queued_text(dte_session *s, const char *op, const char *field)
   return text;
 }
 
-int dte_session_set_value(dte_session *s, const char *op,
+int dte_session_set_value(dte_session *s, const char *op, const int instance,
                           const char *field, double value)
 {
   if(!s) return 1;
-  // the module list does not change while a session is open
-  dt_introspection_field_t *f = _field(_module(s, op), field);
+  dt_introspection_field_t *f = _field(_module(s, op, instance), field);
   if(!f || !_valid(f, &value)) return 1;
-  _queue(s, op, field, value, NULL);
+  _queue(s, op, instance, field, value, NULL);
   return 0;
 }
 
-int dte_session_get_value(dte_session *s, const char *op,
+int dte_session_get_value(dte_session *s, const char *op, const int instance,
                           const char *field, double *value)
 {
   if(!s || !value) return 1;
-  dt_iop_module_t *m = _module(s, op);
+  dt_iop_module_t *m = _module(s, op, instance);
   dt_introspection_field_t *f = _field(m, field);
   if(!f) return 1;
-  if(_queued(s, op, field, value)) return 0;
+  if(_queued(s, op, instance, field, value)) return 0;
 
   dt_pthread_mutex_lock(&s->dev.history_mutex);
   *value = _read(f, _field_ptr(m, m->params, field));
@@ -744,13 +804,13 @@ int dte_session_get_value(dte_session *s, const char *op,
   return 0;
 }
 
-int dte_session_set_enabled(dte_session *s, const char *op, int enabled)
+int dte_session_set_enabled(dte_session *s, const char *op, const int instance, int enabled)
 {
   if(!s) return 1;
-  dt_iop_module_t *m = _module(s, op);
+  dt_iop_module_t *m = _module(s, op, instance);
   // modules darktable keeps on, such as rawprepare, have no switch
   if(!m || (m->hide_enable_button && !enabled)) return 1;
-  _queue(s, op, NULL, enabled ? 1.0 : 0.0, NULL);
+  _queue(s, op, instance, NULL, enabled ? 1.0 : 0.0, NULL);
   return 0;
 }
 
@@ -766,6 +826,8 @@ static void _checkpoint_free(gpointer data)
 {
   _checkpoint_t *c = data;
   g_list_free_full(c->history, dt_dev_free_history_item);
+  g_list_free_full(c->iop_order_list, free);
+  g_free(c->instances);
   g_free(c);
 }
 
@@ -827,52 +889,93 @@ static void _take_checkpoint(dte_session *s, const uint64_t id)
   {
     c->history = dt_history_duplicate(dev->history);
     c->history_end = dev->history_end;
+    // as darktable's undo keeps the order (libs/history.c:834)
+    c->iop_order_list = dt_ioppr_iop_order_copy_deep(dev->iop_order_list);
+    c->n_instances = g_list_length(dev->iop);
+    c->instances = g_new(_instance_t, c->n_instances);
+    int i = 0;
+    for(GList *l = dev->iop; l; l = g_list_next(l), i++)
+    {
+      dt_iop_module_t *m = l->data;
+      c->instances[i] = (_instance_t){ m, m->multi_priority };
+    }
     c->taken = TRUE;
   }
   g_mutex_unlock(&s->lock);
 }
 
-// bring back the history a checkpoint took, as darktable's undo swaps
-// histories (src/libs/history.c, _pop_undo): the modules' params replayed
-// from it, and both pipes synchronized with it. the modules are the same
-// ones throughout a session, and nothing here reorders them, so the
-// history items' module pointers and the iop order still hold. call with
+// a module removed from dev.iop, kept until the session closes
+static void _retire(dte_session *s, dt_iop_module_t *m)
+{
+  if(!g_list_find(s->retired, m)) s->retired = g_list_prepend(s->retired, m);
+}
+
+static gboolean _same_modules(GList *a, GList *b)
+{
+  for(; a && b; a = g_list_next(a), b = g_list_next(b))
+    if(a->data != b->data) return FALSE;
+  return !a && !b;
+}
+
+// bring back the edit a checkpoint took, as darktable's undo swaps
+// histories (src/libs/history.c, _pop_undo): the instances there were,
+// with their numbers, the modules' order, and the history, from which
+// the modules' params are replayed; both pipes then synchronize with it.
+// darktable recreates instances an undo needs (_create_deleted_modules);
+// here none was ever freed, so the checkpoint's own come back. call with
 // the history mutex held
 static void _restore(dte_session *s, const uint64_t id)
 {
   dt_develop_t *dev = &s->dev;
-  GList *history = NULL;
+  GList *history = NULL, *order = NULL, *iop = NULL;
   int end = 0;
   gboolean found = FALSE;
   g_mutex_lock(&s->lock);
   const _checkpoint_t *c = g_hash_table_lookup(s->checkpoints, &id);
   if(c && c->taken)
   {
-    // a copy: the checkpoint can be restored again, by undo after redo
+    // copies: the checkpoint can be restored again, by undo after redo
     history = dt_history_duplicate(c->history);
+    order = dt_ioppr_iop_order_copy_deep(c->iop_order_list);
     end = c->history_end;
+    for(int i = c->n_instances - 1; i >= 0; i--)
+    {
+      dt_iop_module_t *m = c->instances[i].module;
+      if(m->multi_priority != c->instances[i].multi_priority)
+        dt_iop_update_multi_priority(m, c->instances[i].multi_priority);
+      iop = g_list_prepend(iop, m);
+    }
     found = TRUE;
   }
   g_mutex_unlock(&s->lock);
   if(!found) return;
 
+  GList *before = dev->iop;
+  for(GList *l = before; l; l = g_list_next(l))
+    if(!g_list_find(iop, l->data)) _retire(s, l->data);
+  dev->iop = iop;
+  g_list_free_full(dev->iop_order_list, free);
+  dev->iop_order_list = order;
   g_list_free_full(dev->history, dt_dev_free_history_item);
   dev->history = history;
   dev->history_end = end;
   dev->history_sealed = FALSE;
+  // it orders dev.iop by the restored order list
   dt_dev_pop_history_items_ext(dev, end);
-  dev->full.pipe->changed |= DT_DEV_PIPE_SYNCH;
+  // other instances, or the same in another order, need new nodes
+  dev->full.pipe->changed |= _same_modules(before, dev->iop) ? DT_DEV_PIPE_SYNCH : DT_DEV_PIPE_REMOVE;
+  g_list_free(before);
   // no one module was edited
   s->edited = NULL;
 }
 
-int dte_session_get_enabled(dte_session *s, const char *op, int *enabled)
+int dte_session_get_enabled(dte_session *s, const char *op, const int instance, int *enabled)
 {
   if(!s || !enabled) return 1;
-  dt_iop_module_t *m = _module(s, op);
+  dt_iop_module_t *m = _module(s, op, instance);
   if(!m) return 1;
   double queued;
-  if(_queued(s, op, NULL, &queued))
+  if(_queued(s, op, instance, NULL, &queued))
   {
     *enabled = queued != 0.0;
     return 0;
@@ -883,24 +986,24 @@ int dte_session_get_enabled(dte_session *s, const char *op, int *enabled)
   return 0;
 }
 
-int dte_session_set_text(dte_session *s, const char *op,
+int dte_session_set_text(dte_session *s, const char *op, const int instance,
                          const char *field, const char *text)
 {
   if(!s || !text) return 1;
-  dt_introspection_field_t *f = _text_field(_module(s, op), field);
+  dt_introspection_field_t *f = _text_field(_module(s, op, instance), field);
   // it must fit with its terminator, or the module would read a cut name
   if(!f || strlen(text) >= f->Array.count) return 1;
-  _queue(s, op, field, 0.0, text);
+  _queue(s, op, instance, field, 0.0, text);
   return 0;
 }
 
-char *dte_session_get_text(dte_session *s, const char *op, const char *field)
+char *dte_session_get_text(dte_session *s, const char *op, const int instance, const char *field)
 {
   if(!s) return NULL;
-  dt_iop_module_t *m = _module(s, op);
+  dt_iop_module_t *m = _module(s, op, instance);
   dt_introspection_field_t *f = _text_field(m, field);
   if(!f) return NULL;
-  gchar *queued = _queued_text(s, op, field);
+  gchar *queued = _queued_text(s, op, instance, field);
   if(queued) return queued;
 
   dt_pthread_mutex_lock(&s->dev.history_mutex);
@@ -919,7 +1022,7 @@ static void _add_text_field(JsonBuilder *b, dte_session *s, dt_iop_module_t *m,
   json_builder_set_member_name(b, "label");
   json_builder_add_string_value(b, f->header.description && *f->header.description
                                    ? f->header.description : name);
-  gchar *value = _queued_text(s, m->op, name);
+  gchar *value = _queued_text(s, m->op, m->multi_priority, name);
   if(!value) value = g_strndup(m->so->get_p(m->params, name), f->Array.count);
   json_builder_set_member_name(b, "value");
   json_builder_add_string_value(b, value);
@@ -969,7 +1072,7 @@ static void _add_field(JsonBuilder *b, dte_session *s, dt_iop_module_t *m,
   json_builder_add_double_value(b, def);
 
   double value;
-  if(!_queued(s, m->op, name, &value))
+  if(!_queued(s, m->op, m->multi_priority, name, &value))
     value = _read(f, _field_ptr(m, m->params, name));
   json_builder_set_member_name(b, "value");
   json_builder_add_double_value(b, value);
@@ -1070,10 +1173,23 @@ char *dte_session_modules_json(dte_session *s)
     json_builder_add_int_value(b, m->multi_priority);
     json_builder_set_member_name(b, "name");
     json_builder_add_string_value(b, m->name());
+    json_builder_set_member_name(b, "multi_name");
+    json_builder_add_string_value(b, m->multi_name);
+    json_builder_set_member_name(b, "multi_name_hand_edited");
+    json_builder_add_boolean_value(b, m->multi_name_hand_edited);
+    json_builder_set_member_name(b, "iop_order");
+    json_builder_add_int_value(b, m->iop_order);
+    json_builder_set_member_name(b, "can_new_instance");
+    json_builder_add_boolean_value(b, !(flags & IOP_FLAGS_ONE_INSTANCE));
+    json_builder_set_member_name(b, "can_move_earlier");
+    json_builder_add_boolean_value(b, _can_move(&s->dev, m, FALSE));
+    json_builder_set_member_name(b, "can_move_later");
+    json_builder_add_boolean_value(b, _can_move(&s->dev, m, TRUE));
 
     double queued;
     json_builder_set_member_name(b, "enabled");
-    json_builder_add_boolean_value(b, _queued(s, m->op, NULL, &queued) ? queued != 0.0 : m->enabled);
+    json_builder_add_boolean_value(b, _queued(s, m->op, m->multi_priority, NULL, &queued)
+                                      ? queued != 0.0 : m->enabled);
     json_builder_set_member_name(b, "can_disable");
     json_builder_add_boolean_value(b, !m->hide_enable_button);
     json_builder_set_member_name(b, "hidden");
@@ -1155,12 +1271,12 @@ static void _picker_box(const float *pts, float *box)
   box[3] = 0.5f * (y[2] + y[3]);
 }
 
-static float *_module_input(dte_session *s, const char *op, const float *area, const int max_size,
-                            int *width, int *height)
+static float *_module_input(dte_session *s, const char *op, const int instance, const float *area,
+                            const int max_size, int *width, int *height)
 {
   if(!s || !op || max_size < 1 || !width || !height) return NULL;
   dt_develop_t *dev = &s->dev;
-  dt_iop_module_t *module = _module(s, op);
+  dt_iop_module_t *module = _module(s, op, instance);
   if(!module) return NULL;
 
   dt_mipmap_buffer_t buf;
@@ -1265,17 +1381,18 @@ static float *_module_input(dte_session *s, const char *op, const float *area, c
   return out;
 }
 
-float *dte_session_module_input(dte_session *s, const char *op, const int max_size,
-                                int *width, int *height)
+float *dte_session_module_input(dte_session *s, const char *op, const int instance,
+                                const int max_size, int *width, int *height)
 {
-  return _module_input(s, op, NULL, max_size, width, height);
+  return _module_input(s, op, instance, NULL, max_size, width, height);
 }
 
-float *dte_session_module_input_area(dte_session *s, const char *op, const float area[4],
-                                     const int max_size, int *width, int *height)
+float *dte_session_module_input_area(dte_session *s, const char *op, const int instance,
+                                     const float area[4], const int max_size, int *width,
+                                     int *height)
 {
   if(!area) return NULL;
-  return _module_input(s, op, area, max_size, width, height);
+  return _module_input(s, op, instance, area, max_size, width, height);
 }
 
 // rawprepare.c _gain_map_covers_image() and _check_gain_maps(), which
@@ -1568,11 +1685,11 @@ char *dte_session_white_balance_json(dte_session *s)
   return _finish_json(b);
 }
 
-int dte_session_middle_grey(dte_session *s, const char *op, float *values, const int count,
-                            const int compensate)
+int dte_session_middle_grey(dte_session *s, const char *op, const int instance, float *values,
+                            const int count, const int compensate)
 {
   if(!s || !values) return 1;
-  dt_iop_module_t *m = _module(s, op);
+  dt_iop_module_t *m = _module(s, op, instance);
   if(!m) return 1;
   // the working profile follows colorin's params, which the render thread
   // writes under the history mutex
@@ -1673,6 +1790,25 @@ char *dte_session_history_json(dte_session *s)
   return json;
 }
 
+void dte_session_sync(dte_session *s)
+{
+  if(!s) return;
+  g_mutex_lock(&s->render_lock);
+  g_mutex_lock(&s->lock);
+  // a batch being queued is applied whole: holds are brief, as a batch is
+  // queued at once
+  while(s->held)
+  {
+    g_mutex_unlock(&s->lock);
+    g_usleep(1000);
+    g_mutex_lock(&s->lock);
+  }
+  GList *pending = _take_pending(s);
+  g_mutex_unlock(&s->lock);
+  _apply_pending(s, pending);
+  g_mutex_unlock(&s->render_lock);
+}
+
 uint64_t dte_session_generation(const dte_session *s)
 {
   if(!s) return 0;
@@ -1710,6 +1846,241 @@ static gboolean _colorin_synchs(const dt_iop_module_t *m, const char *field, con
   return !strcmp(field, "type") && _is_dng_look(m, before) != _is_dng_look(m, m->params);
 }
 
+// a new instance of m, as dt_iop_gui_duplicate() makes one
+// (imageop.c:875-960) without its GUI: m goes into the history first, the
+// instance is placed right after it (dt_dev_module_duplicate_ext,
+// develop.c:4040), takes the image's defaults or m's settings, and its
+// creation is a history item of its own, which switches it on
+static void _new_instance(dte_session *s, dt_iop_module_t *m, const gboolean duplicate)
+{
+  dt_develop_t *dev = &s->dev;
+  if(m->flags() & IOP_FLAGS_ONE_INSTANCE) return;
+  dt_dev_add_history_item_ext(dev, m, FALSE, FALSE);
+  dt_iop_module_t *n = dt_dev_module_duplicate_ext(dev, m, TRUE);
+  if(!n) return;
+  dt_iop_reload_defaults(n);
+  if(duplicate)
+  {
+    memcpy(n->params, m->params, n->params_size);
+    if(n->flags() & IOP_FLAGS_SUPPORTS_BLENDING)
+    {
+      dt_iop_commit_blend_params(n, m->blend_params, NULL);
+      // darktable gives the copy masks of its own (dt_masks_iop_use_same_as),
+      // which works on the GUI's develop only; drawn masks are not edited
+      // here, so the copy has none rather than sharing m's
+      n->blend_params->mask_id = NO_MASKID;
+      n->blend_params->blend_mask_id = NO_MASKID;
+    }
+  }
+  dt_dev_add_history_item_ext(dev, n, TRUE, FALSE);
+  dev->full.pipe->changed |= DT_DEV_PIPE_REMOVE;
+}
+
+// the instance that takes m's place when m is deleted, as
+// _gui_delete_callback() picks it (imageop.c:644-662): the next instance
+// in the pipe, or else the one before
+static dt_iop_module_t *_other_instance(const dt_develop_t *dev, const dt_iop_module_t *m)
+{
+  dt_iop_module_t *other = NULL;
+  gboolean found = FALSE;
+  for(GList *l = dev->iop; l; l = g_list_next(l))
+  {
+    dt_iop_module_t *mod = l->data;
+    if(mod == m)
+    {
+      found = TRUE;
+      if(other) break;
+    }
+    else if(mod->instance == m->instance)
+    {
+      other = mod;
+      if(found) break;
+    }
+  }
+  return other;
+}
+
+// remove an instance, as _gui_delete_callback() does (imageop.c:638-732)
+// without its GUI: its history items go, as dt_dev_module_remove() takes
+// them with a GUI only (develop.c:4146-4163), and instance 0 hands its
+// number on to the first other instance in the history, so a module
+// always has an instance 0
+static void _delete_instance(dte_session *s, dt_iop_module_t *m)
+{
+  dt_develop_t *dev = &s->dev;
+  dt_iop_module_t *next = _other_instance(dev, m);
+  if(!next) return;
+
+  int pos = 0;
+  for(GList *l = dev->history; l;)
+  {
+    GList *following = g_list_next(l);
+    dt_dev_history_item_t *hist = l->data;
+    if(hist->module == m)
+    {
+      dt_dev_free_history_item(hist);
+      dev->history = g_list_delete_link(dev->history, l);
+      if(pos < dev->history_end) dev->history_end--;
+    }
+    else
+      pos++;
+    l = following;
+  }
+  dev->iop = g_list_remove(dev->iop, m);
+
+  if(m->multi_priority == 0)
+  {
+    dt_iop_module_t *first = NULL;
+    for(GList *l = dev->history; l && !first; l = g_list_next(l))
+    {
+      dt_dev_history_item_t *hist = l->data;
+      if(hist->module->instance == m->instance) first = hist->module;
+    }
+    if(!first) first = next;
+    // the first keeps its place: darktable renumbers the module only, and
+    // it then took the removed one's place in the order list, which is
+    // kept by number
+    GList *gone = dt_ioppr_get_iop_order_link(dev->iop_order_list, m->op, 0);
+    if(gone)
+    {
+      free(gone->data);
+      dev->iop_order_list = g_list_delete_link(dev->iop_order_list, gone);
+    }
+    GList *kept = dt_ioppr_get_iop_order_link(dev->iop_order_list, first->op, first->multi_priority);
+    if(kept) ((dt_iop_order_entry_t *)kept->data)->instance = 0;
+    dt_iop_update_multi_priority(first, 0);
+    for(GList *l = dev->history; l; l = g_list_next(l))
+    {
+      dt_dev_history_item_t *hist = l->data;
+      if(hist->module == first) hist->multi_priority = 0;
+    }
+  }
+  // the removed instance's place in the order list goes too
+  // (iop_order.c:1281)
+  dt_ioppr_resync_iop_list(dev);
+  dt_ioppr_resync_modules_order(dev);
+  _retire(s, m);
+  dev->full.pipe->changed |= DT_DEV_PIPE_REMOVE;
+}
+
+// name an instance, as the rename entry does (imageop.c:1014-1049,
+// dt_iop_update_multi_name) without its GUI: a history item records the
+// name. an empty name gives back darktable's own, which adding the item
+// sets (develop.c:1343, _dev_auto_module_label_locked). unlike darktable,
+// the module is not switched on by it
+static void _rename_instance(dte_session *s, dt_iop_module_t *m, const char *text)
+{
+  gchar *name = g_strstrip(g_strdup(text ? text : ""));
+  const gboolean named = *name != '\0';
+  if(named != m->multi_name_hand_edited || (named && strcmp(name, m->multi_name)))
+  {
+    g_strlcpy(m->multi_name, name, sizeof(m->multi_name));
+    m->multi_name_hand_edited = named;
+    dt_dev_add_history_item_ext(&s->dev, m, FALSE, FALSE);
+  }
+  g_free(name);
+}
+
+// the module an instance moves past: the next one after it in the pipe
+// (later) or before it, leaving out those darktable never shows, as the
+// module menu takes the next visible module (imageop.c:768-797, and
+// _get_multi_show 1112-1145). deprecated ones are not shown here either.
+// call with the history mutex held
+static dt_iop_module_t *_neighbor(const dt_develop_t *dev, const dt_iop_module_t *m,
+                                  const gboolean later)
+{
+  GList *at = g_list_find(dev->iop, m);
+  for(GList *l = at ? (later ? g_list_next(at) : g_list_previous(at)) : NULL; l;
+      l = later ? g_list_next(l) : g_list_previous(l))
+  {
+    dt_iop_module_t *mod = l->data;
+    if(!dt_iop_is_hidden(mod) && !(mod->flags() & IOP_FLAGS_DEPRECATED))
+      return mod->iop_order != INT_MAX ? mod : NULL;
+  }
+  return NULL;
+}
+
+// whether darktable's rules let m move past its neighbor
+static gboolean _can_move(const dt_develop_t *dev, dt_iop_module_t *m, const gboolean later)
+{
+  dt_iop_module_t *n = _neighbor(dev, m, later);
+  return n && (later ? dt_ioppr_check_can_move_after_iop(dev->iop, m, n)
+                     : dt_ioppr_check_can_move_before_iop(dev->iop, m, n));
+}
+
+// move an instance past its neighbor, as the module menu's move up and
+// move down do (imageop.c:798-866) without their GUI: a history item
+// records the new place. unlike darktable, it does not switch the module on
+static void _move_instance(dte_session *s, dt_iop_module_t *m, const gboolean later)
+{
+  dt_develop_t *dev = &s->dev;
+  if(!_can_move(dev, m, later)) return;
+  dt_iop_module_t *n = _neighbor(dev, m, later);
+  const gboolean moved = later ? dt_ioppr_move_iop_after(dev, m, n) : dt_ioppr_move_iop_before(dev, m, n);
+  if(!moved) return;
+  dt_dev_add_history_item_ext(dev, m, FALSE, FALSE);
+  dev->full.pipe->changed |= DT_DEV_PIPE_REMOVE;
+}
+
+// apply a queued change to a module's instances. call with the history
+// mutex held
+static void _apply_action(dte_session *s, dt_iop_module_t *m, const _pending_t *p)
+{
+  switch(p->action)
+  {
+    case _ACTION_NEW: _new_instance(s, m, p->value != 0.0); break;
+    case _ACTION_DELETE: _delete_instance(s, m); break;
+    case _ACTION_RENAME: _rename_instance(s, m, p->text); break;
+    case _ACTION_MOVE: _move_instance(s, m, p->value != 0.0); break;
+    case _ACTION_NONE: break;
+  }
+  // the pipe is rebuilt: no module's input is worth keeping in particular
+  s->edited = NULL;
+}
+
+int dte_session_new_instance(dte_session *s, const char *op, const int instance, const int duplicate)
+{
+  if(!s) return 1;
+  dt_iop_module_t *m = _module(s, op, instance);
+  if(!m || (m->flags() & IOP_FLAGS_ONE_INSTANCE)) return 1;
+  _queue_action(s, op, instance, NULL, duplicate ? 1.0 : 0.0, NULL, _ACTION_NEW);
+  return 0;
+}
+
+int dte_session_delete_instance(dte_session *s, const char *op, const int instance)
+{
+  if(!s) return 1;
+  dt_iop_module_t *m = _module(s, op, instance);
+  dt_pthread_mutex_lock(&s->dev.history_mutex);
+  const gboolean other = m && _other_instance(&s->dev, m);
+  dt_pthread_mutex_unlock(&s->dev.history_mutex);
+  if(!other) return 1;
+  _queue_action(s, op, instance, NULL, 0.0, NULL, _ACTION_DELETE);
+  return 0;
+}
+
+int dte_session_rename_instance(dte_session *s, const char *op, const int instance,
+                                const char *name)
+{
+  if(!s || !name) return 1;
+  dt_iop_module_t *m = _module(s, op, instance);
+  if(!m || strlen(name) >= sizeof(m->multi_name)) return 1;
+  _queue_action(s, op, instance, NULL, 0.0, name, _ACTION_RENAME);
+  return 0;
+}
+
+int dte_session_move_instance(dte_session *s, const char *op, const int instance, const int later)
+{
+  if(!s) return 1;
+  dt_iop_module_t *m = _module(s, op, instance);
+  dt_pthread_mutex_lock(&s->dev.history_mutex);
+  const gboolean can = m && _can_move(&s->dev, m, later != 0);
+  dt_pthread_mutex_unlock(&s->dev.history_mutex);
+  if(!can) return 1;
+  _queue_action(s, op, instance, NULL, later ? 1.0 : 0.0, NULL, _ACTION_MOVE);
+  return 0;
+}
+
 // write queued changes into the modules' params and the history, and free
 // them. call with s->render_lock held, so no pass runs meanwhile
 static void _apply_pending(dte_session *s, GList *pending)
@@ -1741,8 +2112,13 @@ static void _apply_pending(dte_session *s, GList *pending)
         _take_checkpoint(s, p->checkpoint);
       continue;
     }
-    dt_iop_module_t *m = _module(s, p->op);
+    dt_iop_module_t *m = _module(s, p->op, p->instance);
     if(!m) continue;
+    if(p->action)
+    {
+      _apply_action(s, m, p);
+      continue;
+    }
     if(p->field)
     {
       dt_introspection_field_t *f = p->text ? _text_field(m, p->field) : _field(m, p->field);
@@ -1790,7 +2166,7 @@ static void _apply_pending(dte_session *s, GList *pending)
 // and most edits come after it. call with the history mutex held
 static dt_iop_module_t *_cache_hint(dte_session *s, const gboolean draft)
 {
-  dt_iop_module_t *scale = _module(s, "demosaicscale");
+  dt_iop_module_t *scale = _module(s, "demosaicscale", 0);
   if(draft || !scale || (s->edited && s->edited->iop_order < scale->iop_order))
     return s->edited;
   // the next module the pipe runs: one switched on may still pass the
