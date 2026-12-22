@@ -4,10 +4,6 @@ import Metal
 import QuartzCore
 import SwiftUI
 
-/// the gray around the image, in linear light. equal channels: a tint here
-/// shifts how the photo's colors are judged
-let canvasBackdrop = 0.11
-
 /// makes textures from frames on the render thread, and from raw clipping
 /// masks on a worker
 final class FrameUploader: @unchecked Sendable {
@@ -153,6 +149,11 @@ final class MetalImageView: NSView {
   /// frames on screen are drawn again, not rendered again
   var showClipping = false {
     didSet { if showClipping != oldValue { setNeedsRedraw() } }
+  }
+  /// the gray around the image: the pass is cleared to it and the image's
+  /// edges blend with it, so both must be the one value
+  var background = CanvasBackground.standard {
+    didSet { if background != oldValue { setNeedsRedraw() } }
   }
   /// mark where the sensor clipped, from rawMask
   var showRawClipping = false {
@@ -601,14 +602,14 @@ final class MetalImageView: NSView {
     let pass = MTLRenderPassDescriptor()
     pass.colorAttachments[0].texture = target
     pass.colorAttachments[0].loadAction = .clear
-    pass.colorAttachments[0].clearColor = MTLClearColor(red: canvasBackdrop, green: canvasBackdrop, blue: canvasBackdrop, alpha: 1)
+    let gray = Double(background.linear)
+    pass.colorAttachments[0].clearColor = MTLClearColor(red: gray, green: gray, blue: gray, alpha: 1)
     pass.colorAttachments[0].storeAction = .store
     let enc = cmd.makeRenderCommandEncoder(descriptor: pass)!
     if let zoom {
-      let gray = Float(canvasBackdrop)
       imageRenderer.draw(enc, canvas: canvas, zoom: zoom, orientation: orientation,
                          whole: whole?.canvasFrame, detail: detail?.canvasFrame,
-                         overlay: CanvasOverlay(clipping: showClipping), backdrop: SIMD4(gray, gray, gray, 1))
+                         overlay: CanvasOverlay(clipping: showClipping), backdrop: background.rgba)
       // a mask is of the frame on top's geometry, so it turns with it
       if showRawClipping, let mask = rawMask, let top = detail ?? whole, mask.geometry == top.geometry {
         let turn = orientation.relative(to: top.orientation)
@@ -633,6 +634,7 @@ struct ImageView: NSViewRepresentable {
   let model: EditorModel
   var showClipping = false
   var showRawClipping = false
+  var background = CanvasBackground.standard
 
   func makeNSView(context: Context) -> MetalImageView {
     let view = MetalImageView(frame: .zero)
@@ -643,6 +645,7 @@ struct ImageView: NSViewRepresentable {
   func updateNSView(_ nsView: MetalImageView, context: Context) {
     nsView.showClipping = showClipping
     nsView.showRawClipping = showRawClipping
+    nsView.background = background
     model.showRawClipping(showRawClipping)
   }
 }

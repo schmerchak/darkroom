@@ -1537,9 +1537,13 @@ struct ContentView: View {
   @AppStorage(ZoomCommands.clippingKey) private var showClipping = false
   @AppStorage(ZoomCommands.rawClippingKey) private var showRawClipping = false
   @AppStorage(StatsView.key) private var showStats = true
+  @AppStorage(ZoomCommands.backgroundKey) private var background = CanvasBackground.standard
 
   var body: some View {
-    ImageView(model: model, showClipping: showClipping, showRawClipping: showRawClipping)
+    // with no image the canvas keeps its default gray: the empty state's
+    // text is drawn for it, and would vanish on white or black
+    ImageView(model: model, showClipping: showClipping, showRawClipping: showRawClipping,
+              background: model.imageOpen ? background : .standard)
       .overlay(alignment: .topLeading) { if showStats { StatsView(model: model) } }
       .overlay(alignment: .bottom) {
         if let pick = model.picking { PickPrompt(model: model, pick: pick) }
@@ -1654,16 +1658,19 @@ struct PickPrompt: View {
 /// and Pixelmator Pro; ⌘+ and ⌘- step through the zoom stops. then what is
 /// marked on the canvas: clipping, toggled with J as in Lightroom, and
 /// with ⇧J where the sensor clipped, each with a checkmark as Show Hidden
-/// Settings has, and the render stats over the canvas. a plain letter as a key equivalent does not reach the
+/// Settings has, the render stats over the canvas, and the gray around
+/// the image. a plain letter as a key equivalent does not reach the
 /// menu while a text field is being typed in: the field editor takes it
 /// first
 struct ZoomCommands: Commands {
   static let clippingKey = "showClipping"
   static let rawClippingKey = "showRawClipping"
+  static let backgroundKey = "canvasBackground"
   let model: EditorModel
   @AppStorage(clippingKey) private var showClipping = false
   @AppStorage(rawClippingKey) private var showRawClipping = false
   @AppStorage(StatsView.key) private var showStats = true
+  @AppStorage(backgroundKey) private var background = CanvasBackground.standard
 
   var body: some Commands {
     // before the inspector's group, with a divider of its own: a Section
@@ -1691,6 +1698,15 @@ struct ZoomCommands: Commands {
       // a pair of titles, as Show Toolbar / Hide Toolbar, not a checkmark:
       // it shows or hides a thing on screen rather than turning on a mode
       Button(showStats ? "Hide Render Stats" : "Show Render Stats") { showStats.toggle() }
+      Divider()
+      // one of several, so a submenu with a checkmark on the current one.
+      // no shortcut: one key cannot pick among six, and cycling through
+      // them with a key would pass white on the way from gray to black
+      Picker("Background", selection: $background) {
+        Text(CanvasBackground.standard.title).tag(CanvasBackground.standard)
+        Divider()
+        ForEach(CanvasBackground.allCases.filter { $0 != .standard }) { Text($0.title).tag($0) }
+      }
       Divider()
     }
   }
