@@ -218,8 +218,14 @@ case "adjust":
   var c: [String: Any] = ["cmd": "adjust"]
   if let control = args.first { c["control"] = control }
   if args.count > 1 {
-    guard let value = Double(args[1]) else { die(2, "usage: appstate adjust [<control> [number]]") }
-    c["value"] = value
+    // a number, on/off for a switch, or a menu's choice by name
+    let text = args.dropFirst().joined(separator: " ")
+    switch text {
+    case "on": c["value"] = 1.0
+    case "off": c["value"] = 0.0
+    default:
+      if let value = Double(text) { c["value"] = value } else { c["choice"] = text }
+    }
   }
   let answer = request(c)
   guard (answer["ok"] as? Bool) == true, args.isEmpty else { report(answer, what: "adjust \(args.joined(separator: " "))") }
@@ -230,6 +236,7 @@ case "adjust":
       var line = "  \(o["label"] ?? ""): \(o["module"] ?? "-")"
       if let field = o["field"] { line += ".\(field) = \(o["value"] ?? "")" }
       if let shown = o["shown"] { line += " (\(shown))" }
+      if (o["enabled"] as? Bool) == false { line += " [off]" }
       if let hidden = o["hidden"] { line += "  hidden: \(hidden)" }
       print(line)
     }

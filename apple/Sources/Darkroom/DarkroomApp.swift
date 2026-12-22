@@ -1100,12 +1100,14 @@ final class EditorModel {
     }
   }
 
-  /// switch a module on or off, with what comes with that (switched())
-  func setEnabled(_ module: ModuleState, _ enabled: Bool) {
+  /// switch a module on or off, with what comes with that (switched()).
+  /// `action` names the undo step, "Turn On" or "Turn Off" the module if
+  /// nil: an Adjust switch's name for it
+  func setEnabled(_ module: ModuleState, _ enabled: Bool, action: String? = nil) {
     guard let session, module.enabled != enabled else { return }
     inspector.switched(module, on: enabled)
     let fresh = module.untouched
-    let changed = step("\(enabled ? "Turn On" : "Turn Off") \(module.title)") {
+    let changed = step(action ?? "\(enabled ? "Turn On" : "Turn Off") \(module.title)") {
       guard session.setEnabled(op: module.info.op, instance: module.info.instance, enabled) else { return false }
       switched(module, on: enabled, fresh: fresh)
       return true

@@ -1121,6 +1121,23 @@ final class Automation {
         o["value"] = .number(field.value)
         if case .number = backing.binding { o.merge(presentation(m, field, adjust: (control, mapper))) { $1 } }
       }
+      // film's menus, as they read
+      if let pack = model.film, pack.usable {
+        let values = m.values
+        switch control {
+        case .filmStock: if let s = pack.film(values) { o["shown"] = .string(s.name) }
+        case .paper:
+          switch pack.paperChoice(values) {
+          case .scan: o["shown"] = .string("None (scan the film)")
+          case .automatic: o["shown"] = .string("Automatic" + (pack.autoPaper(for: pack.film(values)).map { " (\($0.name))" } ?? ""))
+          case .stock: if let s = pack.paper(values) { o["shown"] = .string(s.name) }
+          }
+        case .filmDevelopment, .paperDevelopment:
+          let stock = control == .filmDevelopment ? pack.film(values) : pack.paper(values)
+          if let stock { o["choices"] = .array(stock.developmentTimes.map { .number($0) }) }
+        default: break
+        }
+      }
       return o
     }
     guard let name = r.string("control") else {
@@ -1136,11 +1153,28 @@ final class Automation {
     guard let control = Adjust.Control.named(name), Adjust.inPanel.contains(control) else {
       return .failure("no Adjust control \"\(name)\": \(Adjust.inPanel.map(\.rawValue).joined(separator: ", "))")
     }
-    if let value = r.number("value") {
+    if let choice = r.string("choice") {
+      if case .hidden(let why) = model.adjustVisibility(control, in: modules) {
+        return .failure("\(control.label) is hidden: \(why)")
+      }
+      if let failure = chooseFilm(control, choice, modules) { return .failure(failure) }
+    } else if let value = r.number("value") {
       if case .hidden(let why) = model.adjustVisibility(control, in: modules) {
         return .failure("\(control.label) is hidden: \(why)")
       }
       switch control {
+      case .film:
+        guard let m = model.adjustModule(control, in: modules) else { return .failure("no spektrafilm module") }
+        model.setEnabled(m, value != 0, action: control.undoName)
+      case .filmDevelopment, .paperDevelopment:
+        guard let m = model.adjustModule(control, in: modules), let pack = model.film,
+              let stock = control == .filmDevelopment ? pack.film(m.values) : pack.paper(m.values),
+              let name = Adjust.backing(of: control, toneMapper: nil)?.field else { return .failure("no stock") }
+        // as the menu offers them: the stock's times
+        let time = stock.development(at: value)
+        model.set(m, [name: time], action: control.undoName)
+      case .filmStock, .paper:
+        return .failure("pick \(control.label.lowercased()) by name: adjust \(control.rawValue) <name>")
       case .temperature, .tint:
         guard let m = model.adjustModule(control, in: modules), let wb = model.whiteBalance else {
           return .failure("no white balance")
@@ -1169,6 +1203,37 @@ final class Automation {
       answer["enabled"] = .bool(m.enabled)
     }
     return .success(answer)
+  }
+
+  /// film's stock menus, chosen by a stock's name or id; the paper also
+  /// "automatic" or "scan". as StockPickers sets them. nil when done
+  private func chooseFilm(_ control: Adjust.Control, _ choice: String, _ modules: [ModuleInfo]) -> String? {
+    guard let m = model.adjustModule(control, in: modules), let pack = model.film, pack.usable else {
+      return "no film data"
+    }
+    let values = m.values
+    func stock(printing: Bool) -> SpektrafilmPack.Stock? {
+      pack.stocks.first { $0.printing == printing
+        && ($0.stock == choice || $0.name.localizedCaseInsensitiveCompare(choice) == .orderedSame) }
+    }
+    switch control {
+    case .filmStock:
+      guard let new = stock(printing: false) else { return "no film \"\(choice)\"" }
+      model.set(m, pack.choose(film: new, values), action: control.undoName)
+    case .paper:
+      let picked: SpektrafilmPack.PaperChoice
+      switch choice.lowercased() {
+      case "automatic": picked = .automatic
+      case "scan", "none": picked = .scan
+      default:
+        guard let new = stock(printing: true) else { return "no paper \"\(choice)\"" }
+        picked = .stock(new.hash)
+      }
+      model.set(m, pack.choose(paper: picked, values), action: control.undoName)
+    default:
+      return "\(control.label) takes a number"
+    }
+    return nil
   }
 
   /// a setting's menu as the inspector lists it: each choice, and for

@@ -155,6 +155,16 @@ public enum Adjust {
       self.binding = binding
     }
 
+    /// the parameter a setting's row of the generic kind shows: a
+    /// slider's or a switch's, not a menu's (each menu is a control of its
+    /// own)
+    public var rowField: String? {
+      switch binding {
+      case .number(let f, _, _), .toggle(let f): f
+      default: nil
+      }
+    }
+
     /// the parameter a single-field binding sets
     public var field: String? {
       switch binding {
@@ -287,6 +297,26 @@ public enum Adjust {
     "contrastntexture": "contrast & texture", "spektrafilm": "spektrafilm",
   ]
 
+  /// the stock rules for film's menus, which the module's own pickers
+  /// follow too (StockPickers, SpektrafilmControls.swift): a slide has no
+  /// print stage (spektrafilm.c _update_print_sensitivity()), and a
+  /// development menu needs more than one time to choose from
+  /// (_development_widget_update()). `values` are spektrafilm's
+  public static func filmVisibility(of control: Control, values: [String: Double],
+                                    film: SpektrafilmPack) -> ParamRules.Visibility {
+    switch control {
+    case .paper: return ParamRules.when(film.film(values)?.positive != true, "Slide film isn't printed.")
+    case .filmDevelopment:
+      return ParamRules.when(film.film(values)?.offersDevelopment == true,
+                             "This film is characterized at one development time.")
+    case .paperDevelopment:
+      if film.paperChoice(values) == .scan { return .hidden(because: "Doesn't apply while the film is scanned.") }
+      return ParamRules.when(film.paper(values)?.offersDevelopment == true,
+                             "This paper is characterized at one development time.")
+    default: return .shown
+    }
+  }
+
   /// whether a control is shown, and why not. a control whose module is
   /// off stays (touching it turns the module on); one whose module is
   /// missing, not built or deprecated, is hidden. Whites and Blacks
@@ -325,18 +355,8 @@ public enum Adjust {
     if control.group == .film, control != .film {
       guard instance.enabled else { return .hidden(because: "Applies with film emulation on.") }
       guard let film, filmRenders(film) else { return .hidden(because: "Needs the film data.") }
-      // StockPickers (SpektrafilmControls.swift): a slide has no print
-      // stage, and a development menu needs more than one time
-      switch control {
-      case .paper: return ParamRules.when(film.film(values)?.positive != true, "Slide film isn't printed.")
-      case .filmDevelopment:
-        return ParamRules.when(film.film(values)?.offersDevelopment == true, "This film is characterized at one development time.")
-      case .paperDevelopment:
-        if film.paperChoice(values) == .scan { return .hidden(because: "Doesn't apply while the film is scanned.") }
-        return ParamRules.when(film.paper(values)?.offersDevelopment == true,
-                    "This paper is characterized at one development time.")
-      default: break
-      }
+      let stocks = filmVisibility(of: control, values: values, film: film)
+      if stocks != .shown { return stocks }
     }
 
     if bound.binding == .whiteBalance(.temperature) || bound.binding == .whiteBalance(.tint),
@@ -362,10 +382,12 @@ public enum Adjust {
 // MARK: the panel
 
 extension Adjust {
-  /// the controls the panel has so far (design-adjust.md 5, A2-A5). the
-  /// others are modeled above and come with A6-A7
+  /// the controls the panel has (design-adjust.md 5, A2-A6). film's
+  /// format stays in the module: a frame size is set once, not per edit
   public static let inPanel: [Control] = [.whiteBalancePreset, .temperature, .tint, .exposure, .contrast,
-                                          .highlights, .shadows, .whites, .blacks, .vibrance, .saturation]
+                                          .highlights, .shadows, .whites, .blacks, .vibrance, .saturation,
+                                          .film, .filmStock, .paper, .filmDevelopment, .paperDevelopment,
+                                          .filmExposure, .grain, .grainAmount]
 
   /// how a control's slider shows its parameter: as the module's row
   /// does, or for a control shown as an offset from the default (Whites
@@ -407,6 +429,16 @@ extension Adjust {
 }
 
 extension Adjust.Control {
+  /// drawn by a view of its own rather than as a setting's row: the
+  /// switch in Film's header, and the stock and development menus, which
+  /// list what the data pack has (StockPickers)
+  public var ownControl: Bool {
+    switch self {
+    case .film, .filmStock, .paper, .filmFormat, .filmDevelopment, .paperDevelopment: true
+    default: false
+    }
+  }
+
   /// by its id ("whiteBalancePreset") or its label ("Exposure")
   public static func named(_ name: String) -> Self? {
     Self(rawValue: name) ?? allCases.first { $0.label.localizedCaseInsensitiveCompare(name) == .orderedSame }

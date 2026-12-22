@@ -10,11 +10,16 @@ struct SpektrafilmControls: View {
   let module: ModuleState
   /// View > Show Hidden Settings is on
   let showHidden: Bool
+  /// in the Adjust panel: no format menu, and each step named for its
+  /// menu rather than for the module
+  var adjust = false
 
   var body: some View {
     if let pack = model.film {
       if pack.state != .ok { FilmDataStatus(model: model, pack: pack) }
-      if pack.usable { StockPickers(model: model, module: module, pack: pack, showHidden: showHidden) }
+      if pack.usable {
+        StockPickers(model: model, module: module, pack: pack, showHidden: showHidden, adjust: adjust)
+      }
     } else {
       // reading the pack takes tens of ms, on a worker
       ProgressView("Reading film data…")
@@ -28,6 +33,8 @@ private struct StockPickers: View {
   let module: ModuleState
   let pack: SpektrafilmPack
   let showHidden: Bool
+  /// in the Adjust panel (SpektrafilmControls.adjust)
+  let adjust: Bool
   /// Custom chosen in the format menu while the size is still a preset's
   @State private var customFormat = false
 
@@ -35,14 +42,17 @@ private struct StockPickers: View {
     Dictionary(uniqueKeysWithValues: module.fields.map { ($0.info.name, $0.value) })
   }
 
+  /// the undo step a menu's choice is: the module's, or in Adjust the menu's
+  private func action(_ control: Adjust.Control) -> String? { adjust ? control.undoName : nil }
+
   var body: some View {
     let values = values
     let film = pack.film(values)
-    Picker("Film", selection: Binding(
+    Picker(Adjust.Control.filmStock.label, selection: Binding(
       get: { film?.hash },
       set: { hash in
         guard let new = pack.stocks.first(where: { !$0.printing && $0.hash == hash }) else { return }
-        model.set(module, pack.choose(film: new, values))
+        model.set(module, pack.choose(film: new, values), action: action(.filmStock))
       })) {
       ForEach(pack.filmGroups) { group in
         Section(group.title) {
@@ -51,29 +61,27 @@ private struct StockPickers: View {
       }
     }
     .readableLabel()
-    development("development_min", label: "Film development", stock: film, values: values,
-                hidden: "This film is characterized at one development time.")
+    development("development_min", .filmDevelopment, stock: film, values: values)
 
-    // a slide has no print stage (_update_print_sensitivity()), so the
-    // menu would offer a paper it never sees
-    if film?.positive != true {
-      paperPicker(film: film, values: values)
-    } else if showHidden {
+    // a slide has no print stage, so the menu would offer a paper it
+    // never sees (Adjust.filmVisibility, the rules Adjust's menus follow)
+    switch Adjust.filmVisibility(of: .paper, values: values, film: pack) {
+    case .shown: paperPicker(film: film, values: values)
+    case .hidden(let why) where showHidden:
       paperPicker(film: film, values: values)
         .disabled(true)
-        .hiddenReason("Slide film isn't printed.")
+        .hiddenReason(why)
+    default: EmptyView()
     }
-    development("print_development_min", label: "Paper development", stock: pack.paper(values), values: values,
-                hidden: pack.paperChoice(values) == .scan ? "Doesn't apply while the film is scanned."
-                  : "This paper is characterized at one development time.")
+    development("print_development_min", .paperDevelopment, stock: pack.paper(values), values: values)
 
-    formatPicker(values: values)
+    if !adjust { formatPicker(values: values) }
   }
 
   private func paperPicker(film: SpektrafilmPack.Stock?, values: [String: Double]) -> some View {
-    Picker("Paper", selection: Binding(
+    Picker(Adjust.Control.paper.label, selection: Binding(
       get: { pack.paperChoice(values) },
-      set: { model.set(module, pack.choose(paper: $0, values)) })) {
+      set: { model.set(module, pack.choose(paper: $0, values), action: action(.paper)) })) {
       // the automatic choice names the paper it prints on
       Text(pack.autoPaper(for: film).map { "Automatic (\($0.name))" } ?? "Automatic")
         .tag(SpektrafilmPack.PaperChoice.automatic)
@@ -92,21 +100,22 @@ private struct StockPickers: View {
   /// at, which the value snaps to (spektrafilm.c _development_widget_update()).
   /// labeled for its stock: the film's and the paper's are both shown
   @ViewBuilder
-  private func development(_ name: String, label: String, stock: SpektrafilmPack.Stock?,
-                           values: [String: Double], hidden reason: String) -> some View {
-    if let stock, stock.offersDevelopment {
-      Picker(label, selection: Binding(
+  private func development(_ name: String, _ control: Adjust.Control, stock: SpektrafilmPack.Stock?,
+                           values: [String: Double]) -> some View {
+    let visibility = Adjust.filmVisibility(of: control, values: values, film: pack)
+    if visibility == .shown, let stock {
+      Picker(control.label, selection: Binding(
         get: { stock.development(at: values[name] ?? 0) },
-        set: { model.set(module, [name: $0]) })) {
+        set: { model.set(module, [name: $0], action: action(control)) })) {
         ForEach(stock.developmentTimes, id: \.self) { Text(minutes($0)).tag($0) }
       }
       .help("Development time. \(stock.name) is characterized at these times.")
       .readableLabel()
-    } else if showHidden {
-      Picker(label, selection: .constant(0.0)) { Text("Standard").tag(0.0) }
+    } else if showHidden, case .hidden(let why) = visibility {
+      Picker(control.label, selection: .constant(0.0)) { Text("Standard").tag(0.0) }
         .readableLabel()
         .disabled(true)
-        .hiddenReason(reason)
+        .hiddenReason(why)
     }
   }
 

@@ -1290,32 +1290,62 @@ struct SettingHighlight: ViewModifier {
 /// module headers' chevron. not a DisclosureGroup: one in the list gave
 /// the outline room for disclosure triangles, and from then on every row
 /// sat 9 pt further right
-struct SettingsDisclosure<Content: View>: View {
+struct SettingsDisclosure<Leading: View, Content: View>: View {
   let title: String
   var help = ""
   @Binding var isExpanded: Bool
+  /// false: the header alone, without a chevron, as when there is nothing
+  /// to disclose
+  var expandable = true
+  /// before the title, as a module header's switch
+  let leading: Leading
   @ViewBuilder let content: Content
   @Environment(\.isEnabled) private var isEnabled
+
+  init(title: String, help: String = "", isExpanded: Binding<Bool>, expandable: Bool = true,
+       @ViewBuilder leading: () -> Leading, @ViewBuilder content: () -> Content) {
+    self.title = title
+    self.help = help
+    _isExpanded = isExpanded
+    self.expandable = expandable
+    self.leading = leading()
+    self.content = content()
+  }
 
   var body: some View {
     Group {
       HStack(spacing: 6) {
+        leading
         // in the setting names' colors (ReadableLabeledContentStyle): left
         // to the list, it faded to 3:1 while the window was inactive
         Text(title)
           .foregroundStyle(isEnabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.readableTertiary))
         Spacer(minLength: 0)
-        DisclosureChevron(title: title, isExpanded: isExpanded, help: help) { open, _ in
-          withAnimation(.easeInOut(duration: 0.2)) { isExpanded = open }
+        if expandable {
+          DisclosureChevron(title: title, isExpanded: isExpanded, help: help) { open, _ in
+            withAnimation(.easeInOut(duration: 0.2)) { isExpanded = open }
+          }
+          .foregroundStyle(.readableSecondary)
+          // in the module headers' chevron column, its ink on the margin
+          .padding(.trailing, -ModuleHeader.trailingOverhang)
         }
-        .foregroundStyle(.readableSecondary)
-        // in the module headers' chevron column, its ink on the margin
-        .padding(.trailing, -ModuleHeader.trailingOverhang)
       }
       .help(help)
-      .accessibilityAction(named: isExpanded ? "Collapse" : "Expand") { isExpanded.toggle() }
-      if isExpanded { Group { content }.padding(.leading, ModuleHeader.settingsIndent) }
+      .accessibilityAction(named: isExpanded ? "Collapse" : "Expand") { if expandable { isExpanded.toggle() } }
+      // wrapping, as a module's settings do (ModuleSection): a sidebar
+      // keeps its rows' text to one line
+      if expandable, isExpanded {
+        Group { content }
+          .padding(.leading, ModuleHeader.settingsIndent)
+          .lineLimit(nil)
+      }
     }
+  }
+}
+
+extension SettingsDisclosure where Leading == EmptyView {
+  init(title: String, help: String = "", isExpanded: Binding<Bool>, @ViewBuilder content: () -> Content) {
+    self.init(title: title, help: help, isExpanded: isExpanded, leading: { EmptyView() }, content: content)
   }
 }
 

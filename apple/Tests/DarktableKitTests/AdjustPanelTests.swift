@@ -9,15 +9,30 @@ struct AdjustPanelTests {
 
   // White Balance, then Light with Exposure and Contrast, since A3
   // Highlights and Shadows after Contrast, since A4 Whites and Blacks, and
-  // since A5 Color with Vibrance and Saturation
-  @Test func thePanelHasWhiteBalanceLightAndColor() {
+  // since A5 Color with Vibrance and Saturation, and since A6 Film: its
+  // switch, the stock and development menus, film exposure and grain. the
+  // format stays in the module
+  @Test func thePanelHasWhiteBalanceLightColorAndFilm() {
     #expect(A.inPanel == [.whiteBalancePreset, .temperature, .tint, .exposure, .contrast, .highlights, .shadows,
-                          .whites, .blacks, .vibrance, .saturation])
+                          .whites, .blacks, .vibrance, .saturation,
+                          .film, .filmStock, .paper, .filmDevelopment, .paperDevelopment, .filmExposure, .grain,
+                          .grainAmount])
     let listed = A.listed(visible: { _ in true }, open: { _ in true })
-    #expect(listed.map(\.group) == [.whiteBalance, .light, .color])
+    #expect(listed.map(\.group) == [.whiteBalance, .light, .color, .film])
     #expect(listed.map(\.controls) == [[.whiteBalancePreset, .temperature, .tint],
                                        [.exposure, .contrast, .highlights, .shadows, .whites, .blacks],
-                                       [.vibrance, .saturation]])
+                                       [.vibrance, .saturation],
+                                       [.film, .filmStock, .paper, .filmDevelopment, .paperDevelopment,
+                                        .filmExposure, .grain, .grainAmount]])
+  }
+
+  // the menus Adjust draws itself, and the switch in Film's header; the
+  // rest are rows of the generic kind
+  @Test func filmMenusAreDrawnByThePickers() {
+    #expect(A.Control.film.ownControl && A.Control.filmStock.ownControl && A.Control.paper.ownControl)
+    #expect(A.Control.filmDevelopment.ownControl && A.Control.paperDevelopment.ownControl)
+    #expect(!A.Control.filmExposure.ownControl && !A.Control.grain.ownControl && !A.Control.grainAmount.ownControl)
+    #expect(!A.Control.exposure.ownControl)
   }
 
   // Color's controls are color balance rgb's global vibrance and
@@ -79,7 +94,7 @@ struct AdjustPanelTests {
     #expect(listed.first?.open == false)
     #expect(listed.map(\.rows) == [1])
     let open = A.listed(visible: { $0 != .tint }, open: { _ in true })
-    #expect(open.map(\.rows) == [3, 7, 3])
+    #expect(open.map(\.rows) == [3, 7, 3, 9])
   }
 
   // the panel and each sub-group stay as the user left them, open at first
@@ -104,6 +119,7 @@ struct AdjustPanelTests {
     #expect(A.Control.named("contrast") == .contrast)
     #expect(A.Control.named("Exposure") == .exposure)
     #expect(A.Control.named("whiteBalancePreset") == .whiteBalancePreset)
+    #expect(A.Control.named("Film exposure") == .filmExposure)
     #expect(A.Control.named("nope") == nil)
   }
 }

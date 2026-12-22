@@ -51,14 +51,14 @@ extension EditorModel {
     return self.modules.first { $0.id == info.id }
   }
 
-  /// a slider of the panel set to a value of its parameter: as the
-  /// module's own row sets it, the step named for the control. false if
-  /// the control is no plain number, or its module is missing
+  /// a slider or switch of the panel set to a value of its parameter: as
+  /// the module's own row sets it, the step named for the control. false
+  /// if the control is no plain number or switch, or its module is missing
   @discardableResult
   func setAdjust(_ control: Adjust.Control, value: Double) -> Bool {
     let infos = adjustModules(live: true)
     guard let backing = Adjust.backing(of: control, toneMapper: Adjust.toneMapper(in: infos, film: film)),
-          case .number(let name, _, _) = backing.binding,
+          let name = backing.rowField,
           let module = adjustModule(control, in: infos), let field = module.field(named: name) else { return false }
     // held to the parameter's limits, as a slider or a typed value is
     let held = min(max(value, field.info.min ?? value), field.info.max ?? value)
@@ -92,7 +92,7 @@ extension EditorModel {
     return Dictionary(uniqueKeysWithValues: Adjust.inPanel.map { control in
       let instance = Adjust.module(for: control, in: infos, film: film)
       var entry = AdjustEntry(module: instance?.id, visibility: adjustVisibility(control, in: infos))
-      if let instance, case .number(let name, _, _) = Adjust.backing(of: control, toneMapper: mapper)?.binding,
+      if let instance, let name = Adjust.backing(of: control, toneMapper: mapper)?.rowField,
          let field = instance.fields.first(where: { $0.name == name }) {
         let values = Dictionary(instance.fields.map { ($0.name, $0.value) }, uniquingKeysWith: { a, _ in a })
         entry.field = name
@@ -142,9 +142,15 @@ struct AdjustRows: View {
     let entries = model.adjustLayout.value
     let listed = state.adjust(showHidden: showHidden) { entries[$0]?.visibility }.prefix(limit ?? .max)
     ForEach(listed, id: \.group) { group in
-      SettingsDisclosure(title: group.group.title,
-                         isExpanded: Binding(get: { group.open }, set: { state.setAdjustOpen(group.group, $0) })) {
-        rows(group, entries)
+      let open = Binding(get: { group.open }, set: { state.setAdjustOpen(group.group, $0) })
+      if group.group == .film, let module = module(entries[.film]?.module) {
+        FilmGroup(model: model, module: module, group: group, isExpanded: open, showHidden: showHidden) {
+          rows(group, entries, filmOn: module.enabled)
+        }
+      } else {
+        SettingsDisclosure(title: group.group.title, isExpanded: open) {
+          rows(group, entries)
+        }
       }
     }
   }
@@ -154,7 +160,9 @@ struct AdjustRows: View {
     id.flatMap { id in model.modules.first { $0.id == id } }
   }
 
-  @ViewBuilder private func rows(_ group: Adjust.Listed, _ entries: [Adjust.Control: AdjustEntry]) -> some View {
+  /// `filmOn`: spektrafilm is on, and its own controls draw the menus
+  @ViewBuilder private func rows(_ group: Adjust.Listed, _ entries: [Adjust.Control: AdjustEntry],
+                                 filmOn: Bool = false) -> some View {
     switch group.group {
     case .whiteBalance:
       // F5's controls as they are, the module's own: the menu, then
@@ -169,7 +177,10 @@ struct AdjustRows: View {
         }
       }
     default:
-      ForEach(group.controls, id: \.self) { control in
+      // Film's switch is in its header; with film on, its menus are
+      // SpektrafilmControls'. off, they are grayed here with the rest
+      let generic = group.controls.filter { $0 != .film && !($0.ownControl && filmOn) }
+      ForEach(generic, id: \.self) { control in
         let entry = entries[control]
         let why: String? = if case .hidden(let why) = entry?.visibility { why } else { nil }
         if let entry, let module = module(entry.module), let name = entry.field,
@@ -199,6 +210,37 @@ struct AdjustRows: View {
       Text(why)
         .font(.caption)
         .foregroundStyle(.readableSecondary)
+    }
+  }
+}
+
+/// the Film sub-group: spektrafilm's switch in its header, as a module
+/// header's (design-adjust.md 1), then the module's own stock and
+/// development menus and, with no film data, what to do about it; then
+/// the rest of its rows. switched off, the header alone
+private struct FilmGroup<Rows: View>: View {
+  let model: EditorModel
+  let module: ModuleState
+  let group: Adjust.Listed
+  @Binding var isExpanded: Bool
+  let showHidden: Bool
+  @ViewBuilder let rows: Rows
+
+  var body: some View {
+    let on = module.enabled
+    // grayed rows under Show Hidden Settings still disclose
+    SettingsDisclosure(title: group.group.title, isExpanded: $isExpanded,
+                       expandable: on || group.controls.contains { $0 != .film }) {
+      Toggle(Adjust.Control.film.label, isOn: Binding(
+        get: { module.enabled },
+        set: { model.setEnabled(module, $0, action: Adjust.Control.film.undoName) }))
+      .toggleStyle(.checkbox)
+      .labelsHidden()
+      .tint(.neutralControl)
+      .help("Turn film emulation on or off")
+    } content: {
+      if on { SpektrafilmControls(model: model, module: module, showHidden: showHidden, adjust: true) }
+      rows
     }
   }
 }

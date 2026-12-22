@@ -344,6 +344,27 @@ struct AdjustTests {
     #expect(visibility(.grain, noGrain) == .shown)
     #expect(visibility(.grainAmount, noGrain) == .hidden(because: "Applies when grain is on."))
   }
+
+  // the stock rules on their own, as the module's pickers ask them too
+  // (StockPickers, SpektrafilmControls.swift): one place for both
+  @Test func filmMenusFollowTheStocksWhereverTheyShow() {
+    let pack = Self.pack
+    let negative: [String: Double] = ["film_hash": 11, "paper_hash": 21, "scan_film": 0]
+    #expect(A.filmVisibility(of: .paper, values: negative, film: pack) == .shown)
+    #expect(A.filmVisibility(of: .filmDevelopment, values: negative, film: pack) == .shown)
+    #expect(A.filmVisibility(of: .paperDevelopment, values: negative, film: pack)
+            == .hidden(because: "This paper is characterized at one development time."))
+    let slide: [String: Double] = ["film_hash": 12, "scan_film": 0]
+    #expect(A.filmVisibility(of: .paper, values: slide, film: pack) == .hidden(because: "Slide film isn't printed."))
+    #expect(A.filmVisibility(of: .filmDevelopment, values: slide, film: pack)
+            == .hidden(because: "This film is characterized at one development time."))
+    let scanned: [String: Double] = ["film_hash": 11, "scan_film": 1]
+    #expect(A.filmVisibility(of: .paperDevelopment, values: scanned, film: pack)
+            == .hidden(because: "Doesn't apply while the film is scanned."))
+    // the others have no stock rule
+    #expect(A.filmVisibility(of: .filmStock, values: slide, film: pack) == .shown)
+    #expect(A.filmVisibility(of: .grain, values: slide, film: pack) == .shown)
+  }
 }
 
 /// the table against the engine's own modules: every parameter it names
