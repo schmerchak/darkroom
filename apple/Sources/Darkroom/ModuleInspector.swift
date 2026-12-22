@@ -23,6 +23,8 @@ final class ModuleState: Identifiable {
   var label = InstanceNames.Label()
   /// how many instances its module has
   var instances = 1
+  /// local contrast: each mode's settings as they were when it was left
+  @ObservationIgnored var localContrast = LocalContrast.Memory()
 
   /// the scalars and arrays' elements by name: a curve's control reads
   /// more than a hundred of them on each drag
@@ -173,7 +175,8 @@ final class InspectorState {
       let settings = Self.controlled(m, model, values: values).map { field, visibility in
         var why: String?
         if case .hidden(let reason) = visibility { why = reason }
-        return InspectorSearch.Setting(name: field.name, label: ParamRules.label(of: field, op: m.op), hidden: why)
+        return InspectorSearch.Setting(name: field.name, label: ParamRules.label(of: field, op: m.op, values: values),
+                                       hidden: why)
       }
       return InspectorSearch.Entry(id: s.id, name: s.name, searchable: s.label.searchable(m.name),
                                    settings: settings, nameCounts: Self.hasSettings(m, model, showHidden: showHidden))
@@ -478,7 +481,8 @@ struct ModuleSection: View {
           field: field,
           options: ParamRules.options(of: field.info, in: module.info, values: values, image: model.image,
                                       pipe: model.pipe, others: others),
-          label: ParamRules.label(of: field.info, op: module.info.op)
+          label: ParamRules.label(of: field.info, op: module.info.op, values: values),
+          display: ParamRules.display(of: field.info, op: module.info.op, values: values)
         ) { model.set(module, field, value: $0) }
         Group {
           if let why = reason(visibility[field.info.name], field.info), !why.isEmpty {
@@ -650,10 +654,13 @@ struct FieldControl: View {
   let options: [ParamField.Option]
   /// a hand-made control's own name for it, instead of darktable's
   var label: String? = nil
+  /// a number shown otherwise than its parameter describes it
+  var display: FieldDisplay? = nil
   let set: (Double) -> Void
 
   private var info: ParamField { field.info }
   private var title: String { label ?? DisplayText.sentence(info.label) }
+  private var defaultValue: Double { display?.defaultValue ?? info.defaultValue }
   @Environment(\.isEnabled) private var isEnabled
   @Environment(\.sliderEditing) private var editing
 
@@ -661,10 +668,11 @@ struct FieldControl: View {
     control
       .contextMenu {
         // hidden, not dimmed, when there is nothing to reset
-        if isEnabled, field.value != info.defaultValue {
-          Button("Reset to Default") { set(info.defaultValue) }
+        if isEnabled, field.value != defaultValue {
+          Button("Reset to Default") { set(defaultValue) }
         }
       }
+      .modifier(HelpTag(text: display?.help))
   }
 
   @ViewBuilder private var control: some View {
@@ -698,10 +706,13 @@ struct FieldControl: View {
             if isEnabled {
               // an exact value is typed here; the slider is for feel. typed
               // values are clamped: the slider's range is the parameter's
-              ValueField(label: label, value: field.value, format: format) {
-                set(min(max($0, range.lowerBound), range.upperBound))
+              HStack(spacing: 2) {
+                ValueField(label: label, value: shown(field.value), format: format) {
+                  set(min(max(stored($0), range.lowerBound), range.upperBound))
+                }
+                .frame(width: 64)
+                unit
               }
-              .frame(width: 64)
             } else {
               disabledValue
             }
@@ -730,8 +741,11 @@ struct FieldControl: View {
         let label = title
         LabeledContent(label) {
           if isEnabled {
-            ValueField(label: label, value: field.value, format: format, commit: set)
-              .frame(maxWidth: 80)
+            HStack(spacing: 2) {
+              ValueField(label: label, value: shown(field.value), format: format) { set(stored($0)) }
+                .frame(maxWidth: 80)
+              unit
+            }
           } else {
             disabledValue
           }
@@ -741,12 +755,23 @@ struct FieldControl: View {
     }
   }
 
-  private var format: ValueFormat { ValueFormat(fractionLength: info.kind == .int ? 0 : 2) }
+  private var format: ValueFormat {
+    ValueFormat(fractionLength: display?.fractionLength ?? (info.kind == .int ? 0 : 2))
+  }
+  private func shown(_ value: Double) -> Double { display?.shown(value) ?? value }
+  private func stored(_ value: Double) -> Double { display?.stored(value) ?? value }
+
+  /// "%" after the number, where it is a percentage
+  @ViewBuilder private var unit: some View {
+    if let unit = display?.unit, !unit.isEmpty {
+      Text(unit).foregroundStyle(.readableSecondary).accessibilityHidden(true)
+    }
+  }
 
   /// a grayed-out setting's value: a disabled text field kept the value's
   /// full contrast, which read as live, and took no color of ours
   private var disabledValue: some View {
-    Text(format.format(field.value))
+    Text(format.format(shown(field.value)) + (display?.unit ?? ""))
       .monospacedDigit()
       .foregroundStyle(.readableTertiary)
   }
@@ -754,8 +779,18 @@ struct FieldControl: View {
   // fields without a declared range get their type's full range, which no
   // slider can use
   private var sliderRange: ClosedRange<Double>? {
+    if let range = display?.range { return range }
     guard let lo = info.min, let hi = info.max, lo < hi, hi - lo <= 1e6 else { return nil }
     return lo...hi
+  }
+}
+
+/// a help tag where there is something to say: an empty one on every
+/// control is still a modifier for each to update
+private struct HelpTag: ViewModifier {
+  let text: String?
+  func body(content: Content) -> some View {
+    if let text { content.help(text) } else { content }
   }
 }
 

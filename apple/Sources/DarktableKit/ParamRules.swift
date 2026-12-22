@@ -49,6 +49,21 @@ public enum ParamRules {
     labels["\(op).\(field.name)"] ?? DisplayText.sentence(field.label)
   }
 
+  /// the same, given the module's values: some settings are shown under
+  /// another name as they stand
+  public static func label(of field: ParamField, op: String, values: [String: Double]) -> String {
+    display(of: field, op: op, values: values)?.label ?? label(of: field, op: op)
+  }
+
+  /// how a number is shown where darktable shows it otherwise than its
+  /// parameter describes it, given the module's values; nil for as described
+  public static func display(of field: ParamField, op: String, values: [String: Double]) -> FieldDisplay? {
+    switch op {
+    case LocalContrast.op: LocalContrast.display(of: field.name, mode: values["mode"] ?? LocalContrast.laplacian)
+    default: nil
+    }
+  }
+
   private static let labels = [
     // "enabled", under demosaic.c's "capture sharpen controls" (gui_init)
     "demosaic.cs_enabled": "Capture sharpening",
@@ -67,10 +82,13 @@ public enum ParamRules {
     return items
   }
 
-  /// per module, a switch and the first setting it reveals. params list
-  /// cs_enabled after the settings it gates
+  /// per module, a setting and the one to show it before: a switch
+  /// before the first setting it reveals. params list cs_enabled after the
+  /// settings it gates
   private static let leading: [String: [(String, String)]] = [
     "demosaic": [("cs_enabled", "cs_radius")],
+    // bilat.c gui_init: detail, the main setting, right under the mode
+    "bilat": [("detail", "sigma_r")],
   ]
 
   /// the fields to show, in the module's order

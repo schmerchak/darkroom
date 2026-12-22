@@ -445,6 +445,9 @@ final class EditorModel {
   }
 
   func set(_ module: ModuleState, _ field: FieldState, value: Double) {
+    if module.info.op == LocalContrast.op, field.info.name == "mode", field.value != value {
+      return setLocalContrastMode(module, value)
+    }
     guard let session, field.value != value || !module.enabled else { return }
     let fresh = module.untouched
     let changed = step(module.title) {
@@ -517,6 +520,15 @@ final class EditorModel {
       return changed
     }
     if changed { edited() }
+  }
+
+  /// local contrast's filter. the two read sigma_r and sigma_s as other
+  /// settings, so the new mode gets values of its own with it, as darktable
+  /// gives them (bilat.c gui_changed, 380-391): one batch, one step of undo
+  func setLocalContrastMode(_ module: ModuleState, _ mode: Double) {
+    let values = Dictionary(uniqueKeysWithValues: module.fields.map { ($0.info.name, $0.value) })
+    let change = LocalContrast.switching(to: mode, from: values, memory: &module.localContrast)
+    set(module, change, action: "\(module.title) Mode")
   }
 
   /// a curve module's mode: linked or independent channels. rgb curve,
