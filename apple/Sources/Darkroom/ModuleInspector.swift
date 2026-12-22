@@ -214,9 +214,9 @@ struct ModuleInspector: View {
   /// the instance being renamed, and the name typed so far
   @State private var renaming: ModuleState?
   @State private var newName = ""
-  /// the modules in the list so far, for the image opened `listedFor`:
-  /// an opened image's go in a few rows a frame
-  @State private var listed = 0
+  /// the rows let into the list so far, for the image opened
+  /// `listedFor`: an opened image's go in a few rows a frame
+  @State private var allowed = 0
   @State private var listedFor = 0
 
   private var state: InspectorState { model.inspector }
@@ -304,8 +304,10 @@ struct ModuleInspector: View {
   private var modules: some View {
     ScrollViewReader { proxy in
       List {
-        ForEach(listing, id: \.id) { module in
+        let listing = listing
+        ForEach(listing.modules, id: \.id) { module in
           ModuleSection(model: model, module: module, showHidden: showHidden,
+                        settingsLimit: module === listing.modules.last ? listing.partial : nil,
                         revealed: state.revealed?.module == module.id ? state.revealed?.setting : nil,
                         highlighted: state.highlighted?.hasPrefix(module.id + "/") == true ? state.highlighted : nil,
                         isExpanded: Binding(
@@ -335,33 +337,40 @@ struct ModuleInspector: View {
     }
   }
 
-  /// the visible modules in the list yet: the first frame of an opened
-  /// image gets the first batch, and fill() adds the rest
-  private var listing: ArraySlice<ModuleState> {
+  /// the visible modules in the list yet, and how many of the last
+  /// one's settings rows. the frame an image arrives in lists none: it
+  /// already updates the whole window, and rows in it too stalled the
+  /// main thread 46-52 ms instead of 33-42. fill() adds them
+  private var listing: (modules: ArraySlice<ModuleState>, partial: Int?) {
     let all = visible
-    return all.prefix(listedFor == model.opened ? listed : ListBatches.next(after: 0, rows: rows(all), budget: Self.rowsPerFrame))
+    let shown = ListBatches.shown(rows: rows(all), allowed: listedFor == model.opened ? allowed : 0)
+    return (all.prefix(shown.items), shown.partial)
   }
 
   /// rows the list sizes in one frame, about 7 ms each
-  private static let rowsPerFrame = 4
+  private static let rowsPerFrame = 2
 
-  /// a module's rows: its header and, open, about one per setting
+  /// a module's rows: its header and, open, its own controls and about
+  /// one per setting
   private func rows(_ modules: [ModuleState]) -> [Int] {
-    modules.map { 1 + (state.expanded.contains($0.id) ? $0.fields.count : 0) }
+    modules.map {
+      1 + (state.expanded.contains($0.id) ? $0.fields.count + (ModuleSection.hasHandMade($0.info.op) ? 1 : 0) : 0)
+    }
   }
 
-  /// adds the opened image's modules to the list, a batch a frame
+  /// lets the opened image's modules into the list a few rows a frame: an
+  /// open module's header first, then its settings
   private func fill() async {
     let image = model.opened
-    listed = ListBatches.next(after: 0, rows: rows(visible), budget: Self.rowsPerFrame)
+    allowed = 0
     listedFor = image
-    while listed < visible.count {
+    while allowed < rows(visible).reduce(0, +) {
       try? await Task.sleep(for: .milliseconds(16))
       guard !Task.isCancelled, model.opened == image else { return }
-      listed = ListBatches.next(after: listed, rows: rows(visible), budget: Self.rowsPerFrame)
+      allowed += Self.rowsPerFrame
     }
-    // modules made or shown later go in at once
-    listed = .max
+    // modules made, shown or opened later go in at once
+    allowed = .max
   }
 
   private func open(_ r: InspectorSearch.Result) { state.open(r, in: model) }
@@ -445,6 +454,9 @@ struct ModuleSection: View {
   let module: ModuleState
   /// View > Show Hidden Settings is on
   let showHidden: Bool
+  /// while the list fills: how many of its rows under the header show
+  /// yet (its own controls count as one). nil: all
+  var settingsLimit: Int? = nil
   /// a setting opened from the search: shown even while hidden
   let revealed: String?
   /// "module id/param name" of a setting, or "module id/" of the module,
@@ -456,7 +468,8 @@ struct ModuleSection: View {
 
   var body: some View {
     Section(isExpanded: $isExpanded) {
-      handMade
+      let ownRows = Self.hasHandMade(module.info.op) ? 1 : 0
+      if (settingsLimit ?? 1) > 0 { handMade }
       // settings that do not apply, given the others and the image, are
       // left out, as darktable's own modules hide them
       let values = Dictionary(uniqueKeysWithValues: module.fields.map { ($0.info.name, $0.value) })
@@ -466,7 +479,7 @@ struct ModuleSection: View {
         film: module.info.op == "spektrafilm" ? model.film : nil
       ).map { ($0.field.name, $0.visibility) })
       // the hidden settings say this themselves when shown
-      if !showHidden, let note = ParamRules.note(of: module.info, image: model.image, others: others) {
+      if settingsLimit == nil, !showHidden, let note = ParamRules.note(of: module.info, image: model.image, others: others) {
         Text(note)
           .font(.caption)
           .foregroundStyle(.readableSecondary)
@@ -475,6 +488,7 @@ struct ModuleSection: View {
       // keyed as the search's results are, "module id/param name": the list
       // scrolls to a row by its ForEach id, not by an .id() on the row
       let rows = ParamRules.ordered(shown, op: module.info.op, name: \.info.name)
+        .prefix(settingsLimit.map { max(0, $0 - ownRows) } ?? .max)
         .map { (id: "\(module.id)/\($0.info.name)", field: $0) }
       ForEach(rows, id: \.id) { id, field in
         let control = FieldControl(
@@ -501,7 +515,7 @@ struct ModuleSection: View {
         }
         .listRowBackground(highlighted == id ? Self.highlight : nil)
       }
-      if module.withoutControls > 0 {
+      if settingsLimit == nil, module.withoutControls > 0 {
         Text("\(module.withoutControls) more settings without controls yet")
           .font(.caption)
           .foregroundStyle(.readableSecondary)
@@ -579,6 +593,11 @@ struct ModuleSection: View {
     Divider()
     Button("Delete") { model.deleteInstance(module) }
       .disabled(busy || module.instances < 2)
+  }
+
+  /// whether handMade has controls for the module
+  static func hasHandMade(_ op: String) -> Bool {
+    ["colorin", "colorout", "spektrafilm", "temperature", "negadoctor", "flip"].contains(op) || CurveLayout.of(op) != nil
   }
 
   /// the modules' own controls, in place of darktable's for some settings

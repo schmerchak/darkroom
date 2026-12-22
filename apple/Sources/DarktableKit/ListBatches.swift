@@ -1,19 +1,30 @@
-/// how far a list grows in one frame when it fills up a few rows at a
-/// time. the inspector's List sizes every row it inserts on the main
-/// thread, about 7 ms each: an image's modules inserted at once stalled it
-/// 140-170 ms
+/// how much of a list shows while it fills up a few rows a frame. the
+/// inspector's List sizes every row it inserts on the main thread, about
+/// 7 ms each: an image's modules inserted at once stalled it 140-170 ms,
+/// and an open module with all its settings at once (Exposure) 65-70 ms
 public enum ListBatches {
-  /// the count of items listed after the next frame, from `shown` listed
-  /// now. `rows` is each item's rows (a module and, when open, its
-  /// settings). whole items only, up to `budget` rows; an item over the
-  /// budget by itself goes in alone, so the list always grows
-  public static func next(after shown: Int, rows: [Int], budget: Int) -> Int {
-    var end = shown
-    var used = 0
-    while end < rows.count, end == shown || used + rows[end] <= budget {
-      used += rows[end]
-      end += 1
+  public struct Shown: Equatable, Sendable {
+    /// the items listed
+    public var items: Int
+    /// how many of the last item's rows after its first (a module's
+    /// settings after its header) show; nil when all of them do
+    public var partial: Int?
+
+    public init(items: Int, partial: Int?) {
+      self.items = items
+      self.partial = partial
     }
-    return end
+  }
+
+  /// what shows once `allowed` rows are in, in list order. `rows` is
+  /// each item's rows: a module's header and, when open, its settings
+  public static func shown(rows: [Int], allowed: Int) -> Shown {
+    var left = allowed
+    for (i, count) in rows.enumerated() {
+      guard left > 0 else { return Shown(items: i, partial: nil) }
+      if left < count { return Shown(items: i + 1, partial: left - 1) }
+      left -= count
+    }
+    return Shown(items: rows.count, partial: nil)
   }
 }

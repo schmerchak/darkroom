@@ -2,22 +2,25 @@ import Testing
 @testable import DarktableKit
 
 struct ListBatchesTests {
-  // a frame takes whole modules up to the budget of rows
-  @Test func takesWholeModulesUpToTheBudget() {
-    #expect(ListBatches.next(after: 0, rows: [1, 1, 1, 1, 1, 1], budget: 4) == 4)
-    #expect(ListBatches.next(after: 4, rows: [1, 1, 1, 1, 1, 1], budget: 4) == 6)
+  // rows go in in list order: whole modules while the rows allowed so far
+  // last
+  @Test func listsWholeModulesWhileTheRowsLast() {
+    #expect(ListBatches.shown(rows: [1, 1, 1, 1, 1, 1], allowed: 4) == .init(items: 4, partial: nil))
+    #expect(ListBatches.shown(rows: [1, 1, 1, 1, 1, 1], allowed: 8) == .init(items: 6, partial: nil))
   }
 
-  // an open module counts its settings' rows, and goes in alone when it
-  // is over the budget by itself, so the list always grows
-  @Test func aLargeModuleGoesInAlone() {
-    #expect(ListBatches.next(after: 0, rows: [1, 6, 1], budget: 4) == 1)
-    #expect(ListBatches.next(after: 1, rows: [1, 6, 1], budget: 4) == 2)
-    #expect(ListBatches.next(after: 2, rows: [1, 6, 1], budget: 4) == 3)
+  // an open module's header goes in first, then its settings over the
+  // next frames: no frame sizes a whole open module at once
+  @Test func anOpenModuleGoesInHeaderFirst() {
+    #expect(ListBatches.shown(rows: [9, 1], allowed: 1) == .init(items: 1, partial: 0))
+    #expect(ListBatches.shown(rows: [9, 1], allowed: 4) == .init(items: 1, partial: 3))
+    #expect(ListBatches.shown(rows: [9, 1], allowed: 9) == .init(items: 1, partial: nil))
+    #expect(ListBatches.shown(rows: [9, 1], allowed: 10) == .init(items: 2, partial: nil))
+    #expect(ListBatches.shown(rows: [1, 6, 1], allowed: 4) == .init(items: 2, partial: 2))
   }
 
-  @Test func staysAtTheEnd() {
-    #expect(ListBatches.next(after: 3, rows: [1, 1, 1], budget: 4) == 3)
-    #expect(ListBatches.next(after: 0, rows: [], budget: 4) == 0)
+  @Test func emptyAndNothingAllowed() {
+    #expect(ListBatches.shown(rows: [], allowed: 4) == .init(items: 0, partial: nil))
+    #expect(ListBatches.shown(rows: [3], allowed: 0) == .init(items: 0, partial: nil))
   }
 }
