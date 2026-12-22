@@ -553,8 +553,8 @@ struct ModuleSection: View {
     }
   }
 
-  /// the switch and the name, then reset, the instance menu and the
-  /// disclosure, each in its own slot (ModuleHeader.Slot)
+  /// the switch and the name, then the disclosure, reset and the instance
+  /// menu, each in its own slot (ModuleHeader.Slot)
   private var header: some View {
     let name = module.name
     return HStack(spacing: 6) {
@@ -581,14 +581,17 @@ struct ModuleSection: View {
       Spacer(minLength: 0)
       // the three in one color, at 4.5:1 (SlotHighlight): in a row, not a
       // section's header, the instance menu's icon came out at 2.2:1. the
-      // last slot's edge is the rows' trailing margin, as the menus' and
-      // the value fields' below
+      // last icon's ink lies on the rows' trailing margin, its slot past
+      // it (ModuleHeader.trailingOverhang). the row takes no pointer
+      // there: those 4.5 pt of the menu's hover fill take no click, its
+      // icon does to its edge. negative row insets did no better
       HStack(spacing: ModuleHeader.spacing) {
         ForEach(ModuleHeader.Slot.allCases, id: \.self) { slot in
           trailing(slot, name: name)
             .frame(width: ModuleHeader.slotWidth)
         }
       }
+      .padding(.trailing, -ModuleHeader.trailingOverhang)
     }
     .lineLimit(1)
     // the chevron shows while the pointer is anywhere on the row
@@ -728,7 +731,7 @@ struct ModuleSection: View {
 }
 
 /// a disclosure button filling a slot ModuleHeader.slotWidth square, its
-/// chevron centered in the slot, whose edge is the rows' trailing margin.
+/// chevron centered in the slot.
 /// with keyboard navigation on, right opens and left closes, as an
 /// outline view's arrows do; Option goes to every module
 struct DisclosureChevron: View {

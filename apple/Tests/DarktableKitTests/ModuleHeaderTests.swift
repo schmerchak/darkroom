@@ -34,8 +34,22 @@ struct ModuleHeaderTests {
   // each trailing control has a slot of its own, in a fixed order, so
   // none moves when another shows or hides
   @Test func trailingSlotsAreFixed() {
-    #expect(ModuleHeader.Slot.allCases == [.reset, .more, .disclosure])
+    #expect(ModuleHeader.Slot.allCases == [.disclosure, .reset, .more])
     #expect(ModuleHeader.slotWidth >= 20)
+  }
+
+  // at rest the chevron is hidden and reset often is: the outermost slot
+  // holds the instance menu, always shown, so the header's last visible
+  // icon lies on the trailing margin as the checkbox does on the leading
+  @Test func outermostSlotIsAlwaysShown() {
+    #expect(ModuleHeader.Slot.allCases.last == .more)
+  }
+
+  // the slots reach past the margin by the icon's own inset in its slot,
+  // so its ink, not its hover fill, meets the margin
+  @Test func overhangIsTheIconsInset() {
+    #expect(ModuleHeader.trailingOverhang == (ModuleHeader.slotWidth - ModuleHeader.instanceIconWidth) / 2)
+    #expect(ModuleHeader.trailingOverhang > 0 && ModuleHeader.trailingOverhang < 8)
   }
 }
 
