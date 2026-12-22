@@ -29,6 +29,7 @@ struct CurveControls: View {
           Text(DisplayText.sentence($0.label)).tag($0.value)
         }
       }
+      .readableLabel()
     }
     if channels.count > 1 {
       Picker("Curve", selection: Binding(get: { shown }, set: { channel = $0 })) {
@@ -60,6 +61,7 @@ struct CurveControls: View {
       ForEach(CurveInterpolation.allCases, id: \.self) { Text($0.label).tag($0) }
     }
     .help("How the curve runs between its points, for every channel. Monotonic never overshoots.")
+    .readableLabel()
     HStack {
       Spacer()
       Button(channels.count > 1 ? "Reset \(layout.channels[shown])" : "Reset Curve") {
@@ -250,19 +252,36 @@ final class CurveGraphView: NSView {
     NSColor.quaternaryLabelColor.withAlphaComponent(0.08).setFill()
     NSBezierPath(roundedRect: g, xRadius: 3, yRadius: 3).fill()
 
-    // quarters, and the straight curve
+    // quarters, and the straight curve. the hairlines on the middle of a
+    // device pixel: across two, each was drawn at half strength (1.65:1
+    // where one pixel was 3:1)
+    func crisp(_ v: CGFloat) -> CGFloat {
+      // the view itself may sit between device pixels
+      let b = convertToBacking(CGPoint(x: v, y: v))
+      return convertFromBacking(CGPoint(x: floor(b.x) + 0.5, y: floor(b.y) + 0.5)).x
+    }
+    func crispY(_ v: CGFloat) -> CGFloat {
+      let b = convertToBacking(CGPoint(x: v, y: v))
+      return convertFromBacking(CGPoint(x: floor(b.x) + 0.5, y: floor(b.y) + 0.5)).y
+    }
     let grid = NSBezierPath()
     for k in 1...3 {
       let f = CGFloat(k) / 4
-      grid.move(to: CGPoint(x: g.minX + f * g.width, y: g.minY))
-      grid.line(to: CGPoint(x: g.minX + f * g.width, y: g.maxY))
-      grid.move(to: CGPoint(x: g.minX, y: g.minY + f * g.height))
-      grid.line(to: CGPoint(x: g.maxX, y: g.minY + f * g.height))
+      let x = crisp(g.minX + f * g.width), y = crispY(g.minY + f * g.height)
+      grid.move(to: CGPoint(x: x, y: g.minY))
+      grid.line(to: CGPoint(x: x, y: g.maxY))
+      grid.move(to: CGPoint(x: g.minX, y: y))
+      grid.line(to: CGPoint(x: g.maxX, y: y))
     }
     grid.lineWidth = 0.5
-    NSColor.separatorColor.setStroke()
+    // the graph's edge and quarters at 3:1 on the panel, as WCAG asks of
+    // a control's boundary: the separator color was 1.1-1.5:1. drawn in
+    // the inspector's vibrant appearance, which ReadableColors handles
+    NSColor.readableTertiaryLabel.setStroke()
     grid.stroke()
-    let frame = NSBezierPath(roundedRect: g, xRadius: 3, yRadius: 3)
+    let edge = CGRect(x: crisp(g.minX), y: crispY(g.minY), width: crisp(g.maxX) - crisp(g.minX),
+                      height: crispY(g.maxY) - crispY(g.minY))
+    let frame = NSBezierPath(roundedRect: edge, xRadius: 3, yRadius: 3)
     frame.lineWidth = 0.5
     frame.stroke()
     let diagonal = NSBezierPath()
@@ -270,13 +289,13 @@ final class CurveGraphView: NSView {
     diagonal.line(to: CGPoint(x: g.maxX, y: g.maxY))
     diagonal.lineWidth = 0.5
     diagonal.setLineDash([3, 3], count: 2, phase: 0)
-    NSColor.tertiaryLabelColor.setStroke()
+    NSColor.readableTertiaryLabel.setStroke()
     diagonal.stroke()
 
     let resolution = min(1024, max(64, Int(g.width * (window?.backingScaleFactor ?? 2))))
     ctx.saveGState()
     ctx.clip(to: g)
-    for other in others { line(other, resolution, NSColor.tertiaryLabelColor, 1) }
+    for other in others { line(other, resolution, NSColor.readableTertiaryLabel, 1) }
     let shown = dragged ?? curve
     line(shown, resolution, NSColor.labelColor, 1.5)
     ctx.restoreGState()
