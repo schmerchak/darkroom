@@ -592,17 +592,25 @@ struct ModuleSection: View {
       .tint(.neutralControl)
       .disabled(!module.info.canDisable)
       .help(module.info.canDisable ? "Turn the module on or off" : "This module is always on")
-      // the size and weight a sidebar's section header has
-      Text(name)
-        .font(.subheadline.bold())
-        .foregroundStyle(hiddenModule && grayed ? AnyShapeStyle(.readableTertiary)
-                         : module.enabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.readableSecondary))
-      // a name given by hand stands for the module's: which one it is
-      // follows, quieter
-      if module.label.named {
-        Text(DisplayText.sentence(module.info.name))
-          .font(.subheadline)
-          .foregroundStyle(.readableSecondary)
+      HStack(alignment: .firstTextBaseline, spacing: 4) {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+          // the size and weight a sidebar's section header has
+          Text(name)
+            .font(.subheadline.bold())
+            .foregroundStyle(hiddenModule && grayed ? AnyShapeStyle(.readableTertiary)
+                             : module.enabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.readableSecondary))
+            .accessibilityLabel(ModuleHeader.spokenName(name, modified: !module.atDefaults))
+          // a name given by hand stands for the module's: which one it is
+          // follows, quieter
+          if module.label.named {
+            Text(DisplayText.sentence(module.info.name))
+              .font(.subheadline)
+              .foregroundStyle(.readableSecondary)
+          }
+        }
+        // set apart from the defaults. outside the names, which truncate
+        // before it does
+        if !module.atDefaults { ModifiedDot() }
       }
       // listed while hidden: on in the image, opened from the search, or
       // shown with View > Show Hidden Modules
@@ -628,7 +636,7 @@ struct ModuleSection: View {
       .padding(.trailing, -ModuleHeader.trailingOverhang)
     }
     .lineLimit(1)
-    // the chevron shows while the pointer is anywhere on the row
+    // the chevron and reset show while the pointer is anywhere on the row
     .modifier(HeaderHover())
     .background(highlighted == "\(module.id)/" ? Self.highlight : .clear, in: .rect(cornerRadius: 5))
     // about a section's gap above. a row is at least 32 pt, 4 pt of it
@@ -655,9 +663,7 @@ struct ModuleSection: View {
   @ViewBuilder private func trailing(_ slot: ModuleHeader.Slot, name: String) -> some View {
     switch slot {
     case .reset:
-      Button("Reset \(name)", systemImage: "arrow.counterclockwise") { model.reset(module) }
-        .labelStyle(.iconOnly)
-        .buttonStyle(SlotButtonStyle())
+      ResetButton(name: name, modified: !module.atDefaults) { model.reset(module) }
         .disabled(module.atDefaults)
         // hidden, not dimmed, with nothing to reset (UI principles); its
         // slot stays
@@ -811,6 +817,44 @@ struct DisclosureChevron: View {
   }
 }
 
+/// a module header's reset arrow, shown as its chevron is: while the row
+/// is hovered or the button has the keyboard focus (ModuleHeader.resetShown)
+struct ResetButton: View {
+  let name: String
+  let modified: Bool
+  let reset: () -> Void
+  @Environment(\.headerHovered) private var rowHovered
+  @FocusState private var focused: Bool
+
+  var body: some View {
+    Button("Reset \(name)", systemImage: "arrow.counterclockwise", action: reset)
+      .labelStyle(.iconOnly)
+      // the glyph hidden, not the button, as the chevron's
+      .buttonStyle(SlotButtonStyle(reveal: ModuleHeader.resetShown(modified: modified, rowHovered: rowHovered,
+                                                                   focused: focused)))
+      .accessibilityLabel("Reset \(name)")
+      .focused($focused)
+  }
+}
+
+/// the mark after a modified module's name: drawn only, VoiceOver hears
+/// it in the name (ModuleHeader.spokenName). centered on the lowercase
+/// letters, the way a list's unread dot sits on its text
+struct ModifiedDot: View {
+  static let size = 5.0
+  /// half the header font's x-height above the baseline
+  private static let center = NSFont.systemFont(ofSize: NSFont.preferredFont(forTextStyle: .subheadline).pointSize,
+                                                weight: .bold).xHeight / 2
+
+  var body: some View {
+    Circle()
+      .fill(Color(nsColor: .tertiaryLabelColor))
+      .frame(width: Self.size, height: Self.size)
+      .alignmentGuide(.firstTextBaseline) { $0.height / 2 + Self.center }
+      .accessibilityHidden(true)
+  }
+}
+
 /// an icon-only button filling its slot, square, with ButtonHighlight's
 /// hover and pressed fills inside it
 struct SlotButtonStyle: ButtonStyle {
@@ -849,9 +893,9 @@ struct SlotHighlight<Content: View>: View {
   }
 }
 
-/// whether the pointer is over a module header's row, for its chevron.
-/// kept here, not in the module's view, so that a change redraws the
-/// chevron alone and not the module's settings
+/// whether the pointer is over a module header's row, for its chevron
+/// and reset. kept here, not in the module's view, so that a change
+/// redraws those alone and not the module's settings
 private struct HeaderHover: ViewModifier {
   @State private var hovered = false
 

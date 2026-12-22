@@ -59,3 +59,22 @@ struct ModuleHeaderDisclosureTests {
     #expect(ModuleHeader.disclosureShown(rowHovered: false, focused: false, highlighted: true))
   }
 }
+
+struct ModuleHeaderResetTests {
+  // the reset arrow shows as the chevron does, and only with something to
+  // reset; hidden, its slot stays
+  @Test func resetShowsOnHoverOrFocusWhenModified() {
+    #expect(!ModuleHeader.resetShown(modified: true, rowHovered: false, focused: false))
+    #expect(ModuleHeader.resetShown(modified: true, rowHovered: true, focused: false))
+    #expect(ModuleHeader.resetShown(modified: true, rowHovered: false, focused: true))
+    #expect(ModuleHeader.resetShown(modified: true, rowHovered: false, focused: false, highlighted: true))
+    // nothing to reset: never shown
+    #expect(!ModuleHeader.resetShown(modified: false, rowHovered: true, focused: true, highlighted: true))
+  }
+
+  // the modified dot is decorative; VoiceOver hears it in the name
+  @Test func spokenNameSaysModified() {
+    #expect(ModuleHeader.spokenName("Exposure", modified: true) == "Exposure, modified")
+    #expect(ModuleHeader.spokenName("Exposure", modified: false) == "Exposure")
+  }
+}

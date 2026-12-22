@@ -3,8 +3,8 @@ public enum ModuleHeader {
   /// the header's trailing controls, leading to trailing, each in a slot
   /// of its own that stays when its control hides: reset, the instance
   /// menu, then the disclosure on the trailing edge, where a Mac
-  /// sidebar's is. the chevron shows on hover only, so at rest the menu
-  /// sits a slot in from the margin
+  /// sidebar's is. the chevron and reset show on hover only, so at rest
+  /// the menu sits a slot in from the margin
   public enum Slot: CaseIterable, Sendable { case reset, more, disclosure }
 
   /// a slot's width, in points: room for a borderless icon button
@@ -28,6 +28,19 @@ public enum ModuleHeader {
   /// hover ends while a press is tracked
   public static func disclosureShown(rowHovered: Bool, focused: Bool, highlighted: Bool = false) -> Bool {
     rowHovered || focused || highlighted
+  }
+
+  /// the reset arrow shows as the disclosure does, and only while the
+  /// module has something to reset. hidden, it keeps its slot
+  public static func resetShown(modified: Bool, rowHovered: Bool, focused: Bool,
+                                highlighted: Bool = false) -> Bool {
+    modified && disclosureShown(rowHovered: rowHovered, focused: focused, highlighted: highlighted)
+  }
+
+  /// the module's name as VoiceOver reads it: the dot after a modified
+  /// module's name is drawn only
+  public static func spokenName(_ name: String, modified: Bool) -> String {
+    modified ? "\(name), modified" : name
   }
 
   /// the open modules once `id` is opened or closed by its disclosure.
