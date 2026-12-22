@@ -615,10 +615,10 @@ struct ModuleSection: View {
       Spacer(minLength: 0)
       // the three in one color, at 4.5:1 (SlotHighlight): in a row, not a
       // section's header, the instance menu's icon came out at 2.2:1. the
-      // last icon's ink lies on the rows' trailing margin, its slot past
+      // chevron's ink lies on the rows' trailing margin, its slot past
       // it (ModuleHeader.trailingOverhang). the row takes no pointer
-      // there: those 4.5 pt of the menu's hover fill take no click, its
-      // icon does to its edge. negative row insets did no better
+      // there: the outer part of the chevron's hover fill takes no click,
+      // its glyph does. negative row insets did no better
       HStack(spacing: ModuleHeader.spacing) {
         ForEach(ModuleHeader.Slot.allCases, id: \.self) { slot in
           trailing(slot, name: name)
