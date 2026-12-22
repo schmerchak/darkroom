@@ -29,6 +29,13 @@ struct DarkroomApp: App {
         Button("Export…") { model.export.present() }
           .keyboardShortcut("e", modifiers: [.command, .shift])
           .disabled(!model.imageOpen || model.export.running || model.export.showingSheet)
+        // the last used preset as it is, without the sheet
+        Button(model.export.quickPreset.map { "Export with “\($0.name)”" } ?? "Export with Preset") {
+          model.export.exportWithLastPreset()
+        }
+        .keyboardShortcut("e", modifiers: [.command, .shift, .option])
+        .disabled(!model.imageOpen || model.export.running || model.export.showingSheet
+                  || model.export.quickPreset == nil)
       }
       InspectorCommands()
       CommandGroup(after: .textEditing) {

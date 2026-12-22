@@ -679,7 +679,17 @@ final class Automation {
       s["phase"] = "finished"
       s["result"] = describe(result)
     }
+    s["presets"] = .array(export.presets.all.map { preset in
+      var o: [String: JSONValue] = ["id": .string(preset.id), "name": .string(preset.name),
+                                    "builtIn": .bool(preset.isBuiltIn)]
+      if let reason = export.unavailableReason(preset) { o["unavailable"] = .string(reason) }
+      return .object(o)
+    })
+    if let last = export.presets.lastUsedID { s["lastPreset"] = .string(last) }
+    if let quick = export.quickPreset { s["quickPreset"] = .string(quick.name) }
     if export.showingSheet {
+      s["preset"] = .string(export.presetTitle)
+      s["edited"] = .bool(export.presetEdited)
       s["settings"] = settingsValue(export.settings)
       if let names = export.names { s["names"] = .array(names.map { .array($0.map { .string($0) }) }) }
     }
@@ -716,7 +726,10 @@ final class Automation {
   /// conflict...). `wait` returns once it is done, with what it did
   /// (`timeout` seconds, 120 by default); `cancel` stops one running.
   /// with `sheet`: "cancel" or "export" presses the open sheet's button,
-  /// "set" changes its settings as its controls do
+  /// "set" changes its settings as its controls do, "preset" (`name` or
+  /// `id`) chooses a preset, "savePreset"/"renamePreset" (`name`),
+  /// "updatePreset" and "deletePreset" are the preset menu's commands.
+  /// `lastPreset` is File > Export with “<preset>”
   private func export(_ r: AutomationRequest) async -> AutomationResponse {
     let export = model.export
     if let button = r.string("sheet") {
@@ -728,9 +741,37 @@ final class Automation {
         guard let settings = merged(export.settings, r) else { return .failure("bad export settings") }
         export.settings = settings
         return .success(["settings": settingsValue(settings)])
-      default: return .failure("sheet takes cancel, export or set")
+      case "preset":
+        // the menu's preset items, by name or id
+        let id = r.string("id") ?? export.presets.all.first { $0.name == r.string("name") }?.id
+        guard let preset = export.presets.preset(id) else { return .failure("no such preset") }
+        if let reason = export.unavailableReason(preset) { return .failure(reason) }
+        export.choose(preset.id)
+        return .success(["preset": .string(export.presetTitle), "settings": settingsValue(export.settings)])
+      case "savePreset", "renamePreset":
+        // the name sheet's Save and Rename
+        let name = r.string("name") ?? ""
+        if let problem = export.presets.problem(naming: name, except: button == "renamePreset" ? export.presetID : nil) {
+          return .failure(problem == .taken ? "a preset of that name exists" : "the name is empty")
+        }
+        let done = button == "savePreset" ? export.saveAsPreset(name) : export.renamePreset(name)
+        guard done else { return .failure("a built-in preset cannot be renamed") }
+        return .success(["preset": .string(export.presetTitle)])
+      case "updatePreset", "deletePreset":
+        // the menu's Update Preset, and Delete Preset… once confirmed
+        let done = button == "updatePreset" ? export.updatePreset() : export.deletePreset()
+        guard done else { return .failure("no user preset is chosen") }
+        return .success(["preset": .string(export.presetTitle)])
+      default: return .failure("sheet takes cancel, export, set, preset, savePreset, updatePreset, renamePreset or deletePreset")
       }
       return .success(["pressed": .string(button)])
+    }
+    if r.bool("lastPreset") == true {
+      // File > Export with “<preset>”
+      guard model.imageOpen, export.quickPreset != nil, !export.running, !export.showingSheet
+      else { return .failure("export with the last preset is not available") }
+      export.exportWithLastPreset()
+      return .success(["started": true])
     }
     if r.bool("cancel") == true {
       guard export.running else { return .failure("no export is running") }

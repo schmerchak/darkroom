@@ -20,6 +20,10 @@ final class ExportModel {
   var showingSheet = false
   /// what the sheet shows, saved as the last used when it exports
   var settings = ExportSettings()
+  /// the built-in and the user's presets, and the one exported with last
+  private(set) var presets = ExportPresets.load()
+  /// the preset the sheet's settings came from, nil for none
+  private(set) var presetID: String?
   /// the files the sheet's settings would write now, per image
   private(set) var names: [[String]]?
   private(set) var phase = Phase.idle
@@ -40,12 +44,96 @@ final class ExportModel {
   func present() {
     guard !running else { return }
     settings = ExportSettings.load()
+    presets = ExportPresets.load()
+    presetID = presets.lastUsedID
+    // settings saved before there were presets may be one of them
+    if presetID == nil { presetID = presets.all.first { $0.matches(settings) }?.id }
     names = nil
     showingSheet = true
     Task {
-      guard let (engine, _) = await source?(false) else { return }
-      if formats.isEmpty { formats = await Task.detached(priority: .userInitiated) { engine.exportFormats() }.value }
+      await loadFormats()
       settingsChanged()
+    }
+  }
+
+  private func loadFormats() async {
+    guard formats.isEmpty, let (engine, _) = await source?(false) else { return }
+    formats = await Task.detached(priority: .userInitiated) { engine.exportFormats() }.value
+  }
+
+  // MARK: presets
+
+  /// the preset the settings came from
+  var preset: ExportPreset? { presets.preset(presetID) }
+
+  /// the settings were changed after the preset was chosen
+  var presetEdited: Bool { preset.map { !$0.matches(settings) } ?? false }
+
+  /// the preset's name as the sheet shows it, "Web (Edited)"
+  var presetTitle: String {
+    guard let preset else { return "Custom" }
+    return presetEdited ? "\(preset.name) (Edited)" : preset.name
+  }
+
+  /// why a preset cannot be chosen, if it cannot
+  func unavailableReason(_ preset: ExportPreset) -> String? { preset.unavailableReason(formats: formats) }
+
+  /// fill every setting from a preset; choosing the edited one again
+  /// goes back to it
+  func choose(_ id: String) {
+    guard let preset = presets.preset(id), unavailableReason(preset) == nil else { return }
+    settings = preset.settings
+    presetID = id
+  }
+
+  /// Save as Preset…: the settings as a new preset, which becomes the chosen one
+  @discardableResult
+  func saveAsPreset(_ name: String) -> Bool {
+    guard let preset = presets.add(name: name, settings: settings) else { return false }
+    presetID = preset.id
+    presets.save()
+    return true
+  }
+
+  /// Update Preset: the chosen user preset takes the settings
+  @discardableResult
+  func updatePreset() -> Bool {
+    guard let presetID, presets.update(presetID, settings: settings) else { return false }
+    presets.save()
+    return true
+  }
+
+  @discardableResult
+  func renamePreset(_ name: String) -> Bool {
+    guard let presetID, presets.rename(presetID, to: name) else { return false }
+    presets.save()
+    return true
+  }
+
+  /// the chosen user preset goes; the settings stay as they are
+  @discardableResult
+  func deletePreset() -> Bool {
+    guard let presetID, presets.delete(presetID) else { return false }
+    self.presetID = nil
+    presets.save()
+    return true
+  }
+
+  /// the preset File > Export with exports with, when it can
+  var quickPreset: ExportPreset? {
+    guard let preset = presets.lastUsed, unavailableReason(preset) == nil else { return nil }
+    return preset
+  }
+
+  /// File > Export with “<preset>”: the last used preset's own settings,
+  /// without the sheet
+  func exportWithLastPreset() {
+    guard !running, !showingSheet else { return }
+    Task {
+      await loadFormats()
+      guard let preset = quickPreset else { return }
+      presetID = preset.id
+      start(preset.settings)
     }
   }
 
@@ -73,6 +161,9 @@ final class ExportModel {
     guard !running else { return }
     settings.save()
     self.settings = settings
+    // the sheet opens next time on this preset, edited or not
+    presets.lastUsedID = presetID
+    presets.save()
     showingSheet = false
     dismissing?.cancel()
     phase = .running(done: 0, count: 1)
@@ -148,10 +239,16 @@ struct ExportSheet: View {
   let profiles: [ColorProfile]
   let imageCount: Int
   @State private var choosingFolder = false
+  /// Save as Preset… or Rename…, with the name it starts from
+  @State private var naming: PresetNaming?
+  @State private var confirmingDelete = false
 
   var body: some View {
     VStack(spacing: 0) {
       Form {
+        Section {
+          presetMenu
+        }
         Section {
           Picker("Format", selection: $export.settings.format) {
             ForEach(export.formats) { Text($0.label).tag($0.name) }
@@ -263,10 +360,72 @@ struct ExportSheet: View {
     }
     .fileDialogDefaultDirectory(URL(filePath: export.settings.folder))
     .fileDialogConfirmationLabel("Choose")
+    .sheet(item: $naming) { naming in
+      PresetNameSheet(naming: naming, presets: export.presets) { name in
+        switch naming.kind {
+        case .save: export.saveAsPreset(name)
+        case .rename: export.renamePreset(name)
+        }
+      }
+    }
+    .confirmationDialog("Delete the preset “\(export.preset?.name ?? "")”?", isPresented: $confirmingDelete) {
+      Button("Delete", role: .destructive) { export.deletePreset() }
+    } message: {
+      Text("The current settings stay as they are.")
+    }
     .onChange(of: export.settings) { export.settingsChanged() }
     .onChange(of: export.settings.format) {
       // the bit depth the new format has nearest what was chosen
       if let format = export.format { export.settings.bitDepth = format.depth(for: export.settings.bitDepth) }
+    }
+  }
+
+  /// the presets, the one the settings came from selected, then what can
+  /// be done with them: a pop-up like the sheet's others, with its
+  /// commands after the choices, as the print panel's Presets menu has
+  private var presetMenu: some View {
+    let user = export.preset.map { !$0.isBuiltIn } ?? false
+    let selection = Binding<PresetChoice> {
+      export.presetID.map(PresetChoice.preset) ?? .custom
+    } set: { choice in
+      switch choice {
+      // choosing the edited preset again goes back to it
+      case .preset(let id): export.choose(id)
+      case .custom: break
+      case .save:
+        // unedited, it duplicates the preset: a built-in's only way to change
+        let name = export.preset.map { export.presetEdited ? "" : export.presets.copyName(of: $0.name) } ?? ""
+        naming = PresetNaming(kind: .save, name: name)
+      case .update: export.updatePreset()
+      case .rename: naming = PresetNaming(kind: .rename, name: export.preset?.name ?? "", presetID: export.presetID)
+      case .delete: confirmingDelete = true
+      }
+    }
+    return Picker("Preset", selection: selection) {
+      if export.presetID == nil { Text("Custom").tag(PresetChoice.custom) }
+      presetItems(ExportPresets.builtIns)
+      if !export.presets.user.isEmpty {
+        Divider()
+        presetItems(export.presets.user)
+      }
+      Divider()
+      Text("Save as Preset…").tag(PresetChoice.save)
+      Text("Update Preset").tag(PresetChoice.update)
+        .selectionDisabled(!user || !export.presetEdited)
+      Text("Rename Preset…").tag(PresetChoice.rename)
+        .selectionDisabled(!user)
+      Text("Delete Preset…").tag(PresetChoice.delete)
+        .selectionDisabled(!user)
+    }
+  }
+
+  private func presetItems(_ presets: [ExportPreset]) -> some View {
+    ForEach(presets) { preset in
+      let reason = export.unavailableReason(preset)
+      Text(preset.id == export.presetID ? export.presetTitle : preset.name)
+        .tag(PresetChoice.preset(preset.id))
+        .selectionDisabled(reason != nil)
+        .help(reason ?? "")
     }
   }
 
@@ -315,6 +474,60 @@ struct ExportSheet: View {
       export.settings.profileType = type
       export.settings.profileFilename = offeredProfiles.first { $0.type == type }?.filename ?? ""
     }
+  }
+}
+
+/// an item of the preset pop-up: a preset, or a command
+enum PresetChoice: Hashable {
+  case preset(String), custom, save, update, rename, delete
+}
+
+/// what the preset name sheet is for
+struct PresetNaming: Identifiable {
+  enum Kind { case save, rename }
+  let kind: Kind
+  let name: String
+  /// the preset being renamed
+  var presetID: String?
+  var id: Kind { kind }
+}
+
+/// a name for a new preset, or a preset's new name
+struct PresetNameSheet: View {
+  let naming: PresetNaming
+  let presets: ExportPresets
+  let done: (String) -> Void
+  @State private var name = ""
+  @Environment(\.dismiss) private var dismiss
+
+  private var problem: ExportPresets.NameProblem? {
+    // renaming to its own name is no change, not a clash
+    presets.problem(naming: name, except: naming.presetID)
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text(naming.kind == .save ? "Save the current settings as a preset:" : "Rename the preset:")
+      TextField("Preset Name", text: $name)
+        .labelsHidden()
+        .frame(width: 260)
+      Text(problem == .taken ? "A preset of that name exists." : " ")
+        .font(.callout)
+        .foregroundStyle(.secondary)
+      HStack {
+        Spacer()
+        Button("Cancel", role: .cancel) { dismiss() }
+          .keyboardShortcut(.cancelAction)
+        Button(naming.kind == .save ? "Save" : "Rename") {
+          done(name)
+          dismiss()
+        }
+        .keyboardShortcut(.defaultAction)
+        .disabled(problem != nil)
+      }
+    }
+    .padding(20)
+    .onAppear { name = naming.name }
   }
 }
 
