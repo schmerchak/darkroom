@@ -2249,6 +2249,25 @@ static dt_iop_module_t *_cache_hint(dte_session *s, const gboolean draft)
   dt_iop_module_t *scale = _module(s, "demosaicscale", 0);
   if(draft || !scale || (s->edited && s->edited->iop_order < scale->iop_order))
     return s->edited;
+  // the first pass after opening has no nodes yet. without a hint it keeps
+  // nothing, and the first drag's settle starts from the raw again (400
+  // instead of 210 ms on an ARW at 1800x1200). the modules' switches stand
+  // in for the nodes; distorting ones are passed over, as they often pass
+  // the image through (flip with nothing to turn), and a later module's
+  // input is still the scaled image with them applied
+  if(!s->dev.full.pipe->nodes)
+  {
+    dt_iop_module_t *next = NULL;
+    for(GList *m = s->dev.iop; m; m = g_list_next(m))
+    {
+      dt_iop_module_t *module = m->data;
+      if(module->iop_order > scale->iop_order && module->enabled
+         && !(module->operation_tags() & IOP_TAG_DISTORT)
+         && (!next || module->iop_order < next->iop_order))
+        next = module;
+    }
+    return next ? next : s->edited;
+  }
   // the next module the pipe runs: one switched on may still pass the
   // image through, as flip does when there is nothing to turn, and those
   // have no input to keep. the nodes are as the previous pass left them

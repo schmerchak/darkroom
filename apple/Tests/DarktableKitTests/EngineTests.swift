@@ -423,10 +423,33 @@ struct AsyncEngineTests {
     var start = clock.now
     _ = try #require(session.render())
     let first = clock.now - start
-    // the second pass keeps the scaled image: the first had no nodes yet
-    // to tell which module comes after the scaling
+    // a second pass, so that the hint comes from the nodes the first left
+    // (theFirstDragAfterOpeningSettlesFromTheCache covers the first pass)
     session.set(op: "colorbalancergb", field: "chroma_global", value: 0.1)
     _ = try #require(session.render())
+    session.setDraft(0.25)
+    for ev in stride(from: 0.2, through: 1.0, by: 0.2) {
+      session.set(op: "exposure", field: "exposure", value: ev)
+      _ = try #require(session.render())
+    }
+    session.setDraft(1)
+    start = clock.now
+    _ = try #require(session.render())
+    let settled = clock.now - start
+    #expect(settled < first / 2, "settled in \(settled), first pass \(first)")
+  }
+
+  // the first pass has no nodes yet to tell which module follows the
+  // scaling; it must keep the scaled image all the same, or the first drag
+  // after opening an image settles from the raw (F34: 400 ms on the ARW,
+  // where later drags take 210)
+  @Test func theFirstDragAfterOpeningSettlesFromTheCache() throws {
+    let session = try #require(Fixture.engine.open(path: Fixture.raw))
+    session.setViewport(width: 800, height: 600)
+    let clock = ContinuousClock()
+    var start = clock.now
+    _ = try #require(session.render())
+    let first = clock.now - start
     session.setDraft(0.25)
     for ev in stride(from: 0.2, through: 1.0, by: 0.2) {
       session.set(op: "exposure", field: "exposure", value: ev)
