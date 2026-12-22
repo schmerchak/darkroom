@@ -220,9 +220,9 @@ final class MetalImageView: NSView {
     return CGPoint(x: p.x * scale, y: p.y * scale)
   }
 
-  // pinch
+  // pinch. macOS sends no momentum for it, so the zoom stops on release
   override func magnify(with event: NSEvent) {
-    zoom(by: 1 + event.magnification, about: canvasPoint(event))
+    zoom(by: CanvasZoom.pinchFactor(event.magnification), about: canvasPoint(event))
   }
 
   // two-finger double tap

@@ -125,6 +125,16 @@ public struct CanvasZoom: Equatable, Sendable {
     clamp(margin: margin)
   }
 
+  /// how much further a pinch zooms than the trackpad's magnification:
+  /// at 1, the scale tracked the magnification and felt weak
+  public static let pinchGain = 1.75
+
+  /// the zoom factor for a pinch event's magnification. a power, so that
+  /// pinching back by as much returns to the same scale
+  public static func pinchFactor(_ magnification: Double) -> Double {
+    pow(max(1 + magnification, 1e-3), pinchGain)
+  }
+
   /// zoom by a factor, as a pinch does
   public mutating func zoom(by factor: Double, about point: CGPoint) {
     guard factor > 0 else { return }

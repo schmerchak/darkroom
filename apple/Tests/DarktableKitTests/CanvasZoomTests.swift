@@ -181,6 +181,16 @@ struct CanvasZoomTests {
     #expect(z.canvasPoint(.zero) == CGPoint(x: 500, y: 400))
   }
 
+  @Test func aPinchZoomsMoreThanItsMagnification() {
+    #expect(CanvasZoom.pinchGain >= 1.5 && CanvasZoom.pinchGain <= 2)
+    let m = 0.1
+    #expect(abs(CanvasZoom.pinchFactor(m) - pow(1 + m, CanvasZoom.pinchGain)) < 1e-12)
+    // pinching back by as much returns to where it started
+    let back = 1 / (1 + m) - 1
+    #expect(abs(CanvasZoom.pinchFactor(m) * CanvasZoom.pinchFactor(back) - 1) < 1e-12)
+    #expect(CanvasZoom.pinchFactor(-1) > 0)
+  }
+
   @Test func punchFromPastActualSizeFits() {
     var z = CanvasZoom(canvas: canvas, image: image)
     z.zoom(to: 3, about: .zero)
