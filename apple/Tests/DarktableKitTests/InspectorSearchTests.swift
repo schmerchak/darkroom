@@ -117,4 +117,22 @@ struct InspectorSearchRankTests {
     #expect(InspectorSearch.move("gone", by: 1, in: ids) == "a")
     #expect(InspectorSearch.move(nil, by: 1, in: []) == nil)
   }
+
+  @Test func settingsAlikeAreToldApartByTheirParams() {
+    let entry = InspectorSearch.Entry(id: "splittoning#0", name: "Split-toning", settings: [
+      .init(name: "shadow_hue", label: "Hue"), .init(name: "shadow_saturation", label: "Saturation"),
+      .init(name: "highlight_hue", label: "Hue"), .init(name: "highlight_saturation", label: "Saturation"),
+      .init(name: "balance", label: "Balance"),
+    ])
+    let titles = InspectorSearch.results("satur", in: [entry]).map(\.title)
+    #expect(titles == ["Split-toning › Saturation (shadow)", "Split-toning › Saturation (highlight)"])
+    // the words told apart are searched too
+    #expect(InspectorSearch.results("highlight", in: [entry]).map(\.setting) == ["highlight_hue", "highlight_saturation"])
+    #expect(InspectorSearch.results("bal", in: [entry]).map(\.title) == ["Split-toning › Balance"])
+    let cb = [InspectorSearch.Setting(name: "saturation_midtones", label: "Mid-tones"),
+              .init(name: "chroma_midtones", label: "Mid-tones")]
+    #expect(InspectorSearch.distinctLabels(cb) == ["Mid-tones (saturation)", "Mid-tones (chroma)"])
+    let hues = [InspectorSearch.Setting(name: "shadows_H", label: "Hue"), .init(name: "global_H", label: "Hue")]
+    #expect(InspectorSearch.distinctLabels(hues) == ["Hue (shadows)", "Hue (global)"])
+  }
 }

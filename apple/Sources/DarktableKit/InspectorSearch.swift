@@ -92,14 +92,33 @@ public enum InspectorSearch {
         ranked.append(((fit.rawValue, 0, 0, ranked.count),
                        Result(module: entry.id, moduleName: entry.name, setting: nil, settingLabel: nil, reason: nil)))
       }
-      for setting in entry.settings {
-        guard let fit = fit(filter, in: setting.label) else { continue }
+      for (setting, label) in zip(entry.settings, distinctLabels(entry.settings)) {
+        guard let fit = fit(filter, in: label) else { continue }
         ranked.append(((fit.rawValue, 1, setting.hidden == nil ? 0 : 1, ranked.count),
                        Result(module: entry.id, moduleName: entry.name, setting: setting.name,
-                              settingLabel: setting.label, reason: setting.hidden)))
+                              settingLabel: label, reason: setting.hidden)))
       }
     }
     return ranked.sorted { $0.key < $1.key }.map(\.result)
+  }
+
+  /// the settings' labels, told apart where a module has two alike:
+  /// split-toning's two "Saturation"s are shadow_saturation and
+  /// highlight_saturation, so "Saturation (shadow)" and "Saturation
+  /// (highlight)", from the words of the param's name the label lacks
+  public static func distinctLabels(_ settings: [Setting]) -> [String] {
+    var counts: [String: Int] = [:]
+    for s in settings { counts[s.label.lowercased(), default: 0] += 1 }
+    return settings.map { s in
+      guard counts[s.label.lowercased(), default: 0] > 1 else { return s.label }
+      let said = Set(s.label.lowercased().split { !$0.isLetter && !$0.isNumber })
+      // "midtones" is said by "Mid-tones"; a letter is an abbreviation
+      // (shadows_H is the shadows' hue)
+      let run = String(s.label.lowercased().filter { $0.isLetter || $0.isNumber })
+      let rest = s.name.lowercased().split(separator: "_")
+        .filter { $0.count > 1 && !said.contains($0) && !($0.count >= 4 && run.contains($0)) }
+      return rest.isEmpty ? s.label : "\(s.label) (\(rest.joined(separator: " ")))"
+    }
   }
 
   /// the selection after an arrow key: the first or last line when there
