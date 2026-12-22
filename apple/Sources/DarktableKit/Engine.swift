@@ -244,6 +244,16 @@ public final class EditSession: @unchecked Sendable {
                        pixels: Array(UnsafeBufferPointer(start: pixels, count: count)))
   }
 
+  /// rgb curve's middle gray compensation: values in the module's working
+  /// RGB mapped to Lab lightness / 100 (compensate), as its nodes are
+  /// stored while it is on, or back. it reads the working profile the
+  /// module has now. nil without one
+  public func middleGrey(op: String, _ values: [Double], compensate: Bool) -> [Double]? {
+    var v = values.map(Float.init)
+    guard dte_session_middle_grey(handle, op, &v, Int32(v.count), compensate ? 1 : 0) == 0 else { return nil }
+    return v.map(Double.init)
+  }
+
   /// what kind of image this is: modules offer settings by it
   public var image: ImageTraits { ImageTraits(rawValue: dte_session_image_traits(handle)) }
   /// the orientation the camera recorded, which the orientation module

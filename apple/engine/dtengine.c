@@ -482,37 +482,64 @@ static gboolean _is_number(const dt_introspection_type_t t)
   }
 }
 
-// an element of a top-level array of numbers, as "name[index]": the
-// array, and the index within it, or NULL for any other name
-static dt_introspection_field_t *_array_of(dt_iop_module_t *m, const char *field, size_t *index)
+// a number inside a top-level array, named by its path: "name[index]"
+// for an array of numbers (negadoctor's "Dmin[1]"), and on through
+// nested arrays and structs, "name[i][j].member" (tonecurve's
+// "tonecurve[0][2].x"). the number's description, and its offset from
+// the array's start, or NULL for any other name. introspection describes
+// every element of an array as its first, "name[0]", so the offset is
+// worked out here
+static dt_introspection_field_t *_element(dt_iop_module_t *m, const char *field, size_t *offset)
 {
-  const char *open = strchr(field, '[');
-  if(!open) return NULL;
-  gchar *end = NULL;
-  const guint64 i = g_ascii_strtoull(open + 1, &end, 10);
-  if(end == open + 1 || strcmp(end, "]")) return NULL;
-  gchar *base = g_strndup(field, open - field);
-  dt_introspection_field_t *a = m->so->get_f(base);
+  const size_t base_len = strcspn(field, "[.");
+  if(field[base_len] != '[') return NULL;
+  gchar *base = g_strndup(field, base_len);
+  dt_introspection_field_t *f = m->so->get_f(base);
   g_free(base);
-  if(!a || a->header.type != DT_INTROSPECTION_TYPE_ARRAY
-     || !_is_number(a->Array.type) || i >= a->Array.count)
-    return NULL;
-  *index = i;
-  return a;
+  if(!f || f->header.type != DT_INTROSPECTION_TYPE_ARRAY) return NULL;
+  size_t at = 0;
+  for(const char *c = field + base_len; *c;)
+  {
+    if(*c == '[')
+    {
+      gchar *end = NULL;
+      const guint64 i = g_ascii_strtoull(c + 1, &end, 10);
+      if(f->header.type != DT_INTROSPECTION_TYPE_ARRAY || end == c + 1 || *end != ']'
+         || i >= f->Array.count)
+        return NULL;
+      f = f->Array.field;
+      at += i * f->header.size;
+      c = end + 1;
+    }
+    else if(*c == '.')
+    {
+      if(f->header.type != DT_INTROSPECTION_TYPE_STRUCT) return NULL;
+      const size_t len = strcspn(c + 1, "[.");
+      dt_introspection_field_t *member = NULL;
+      for(dt_introspection_field_t **e = f->Struct.fields; e && *e && !member; e++)
+        if(strlen((*e)->header.field_name) == len && !strncmp((*e)->header.field_name, c + 1, len))
+          member = *e;
+      if(!member) return NULL;
+      // the members' offsets are from the params' start, as the struct's is
+      at += member->header.offset - f->header.offset;
+      f = member;
+      c += 1 + len;
+    }
+    else
+      return NULL;
+  }
+  if(!_is_number(f->header.type)) return NULL;
+  *offset = at;
+  return f;
 }
 
-// a scalar field of the module's params, by name, or an element of an
-// array of numbers, as "name[index]": the element's description, which
-// introspection names "name[0]" for every index
+// a scalar field of the module's params, by name, or a number inside an
+// array, by its path (_element)
 static dt_introspection_field_t *_field(dt_iop_module_t *m, const char *field)
 {
   if(!m || !field || !m->so->have_introspection) return NULL;
-  size_t index;
-  dt_introspection_field_t *a = _array_of(m, field, &index);
-  if(a) return a->Array.field;
-  // get_f() knows "name[0]" too, as the element's description: it is
-  // only reached through _array_of(), with its index
-  if(strchr(field, '[')) return NULL;
+  size_t offset;
+  if(field[strcspn(field, "[.")]) return _element(m, field, &offset);
   dt_introspection_field_t *f = m->so->get_f(field);
   return f && _is_number(f->header.type) ? f : NULL;
 }
@@ -521,11 +548,15 @@ static dt_introspection_field_t *_field(dt_iop_module_t *m, const char *field)
 // m->default_params)
 static void *_field_ptr(dt_iop_module_t *m, void *params, const char *field)
 {
-  size_t index;
-  dt_introspection_field_t *a = _array_of(m, field, &index);
-  if(!a) return m->so->get_p(params, field);
+  const size_t base_len = strcspn(field, "[.");
+  if(!field[base_len]) return m->so->get_p(params, field);
+  size_t offset;
+  if(!_element(m, field, &offset)) return NULL;
   // get_p() takes the array's name, not an element's
-  return (uint8_t *)m->so->get_p(params, a->header.field_name) + index * a->Array.field->header.size;
+  gchar *base = g_strndup(field, base_len);
+  uint8_t *array = m->so->get_p(params, base);
+  g_free(base);
+  return array + offset;
 }
 
 // a char array: a file name or other text, nul-terminated within it
@@ -968,6 +999,56 @@ static void _add_field(JsonBuilder *b, dte_session *s, dt_iop_module_t *m,
 
 // the longest array of numbers dte_session_modules_json() lists
 #define _LISTED_ARRAY_MAX 16
+// the most numbers a nested array (of arrays or structs) it lists may
+// hold: a curve's nodes, as tonecurve's 3 x 20 x and y
+#define _LISTED_NESTED_MAX 128
+
+// how many numbers an array or struct holds, or -1 if it holds anything
+// else
+static int _numbers_in(const dt_introspection_field_t *f)
+{
+  if(_is_number(f->header.type)) return 1;
+  if(f->header.type == DT_INTROSPECTION_TYPE_ARRAY)
+  {
+    const int n = _numbers_in(f->Array.field);
+    return n < 0 ? -1 : n * (int)f->Array.count;
+  }
+  if(f->header.type == DT_INTROSPECTION_TYPE_STRUCT)
+  {
+    int n = 0;
+    for(dt_introspection_field_t **e = f->Struct.fields; e && *e; e++)
+    {
+      const int k = _numbers_in(*e);
+      if(k < 0) return -1;
+      n += k;
+    }
+    return n;
+  }
+  return -1;
+}
+
+// every number in a nested array, named by its path from the array's
+// name (path)
+static void _add_nested(JsonBuilder *b, dte_session *s, dt_iop_module_t *m,
+                        dt_introspection_field_t *f, const char *path)
+{
+  if(_is_number(f->header.type))
+    _add_field(b, s, m, f, path);
+  else if(f->header.type == DT_INTROSPECTION_TYPE_ARRAY)
+    for(size_t i = 0; i < f->Array.count; i++)
+    {
+      gchar *element = g_strdup_printf("%s[%zu]", path, i);
+      _add_nested(b, s, m, f->Array.field, element);
+      g_free(element);
+    }
+  else if(f->header.type == DT_INTROSPECTION_TYPE_STRUCT)
+    for(dt_introspection_field_t **e = f->Struct.fields; e && *e; e++)
+    {
+      gchar *member = g_strdup_printf("%s.%s", path, (*e)->header.field_name);
+      _add_nested(b, s, m, *e, member);
+      g_free(member);
+    }
+}
 
 char *dte_session_modules_json(dte_session *s)
 {
@@ -1020,23 +1101,20 @@ char *dte_session_modules_json(dte_session *s)
         other++;
     }
     json_builder_end_array(b);
-    // short arrays of numbers (per-channel values), element by element.
-    // they are still counted in other_fields: none has a generated
-    // control. longer ones are tables, such as colormapping's thousands
-    // of floats, which made this ten times slower
+    // short arrays of numbers (per-channel values), element by element,
+    // and small nested ones (curves' nodes) number by number. they are
+    // still counted in other_fields: none has a generated control.
+    // longer ones are tables, such as colormapping's thousands of floats,
+    // which made this ten times slower
     json_builder_set_member_name(b, "array_fields");
     json_builder_begin_array(b);
     for(dt_introspection_field_t **f = top; f && *f; f++)
     {
-      if((*f)->header.type != DT_INTROSPECTION_TYPE_ARRAY || !_is_number((*f)->Array.type)
-         || (*f)->Array.count > _LISTED_ARRAY_MAX)
-        continue;
-      for(size_t i = 0; i < (*f)->Array.count; i++)
-      {
-        gchar *element = g_strdup_printf("%s[%zu]", (*f)->header.field_name, i);
-        _add_field(b, s, m, (*f)->Array.field, element);
-        g_free(element);
-      }
+      if((*f)->header.type != DT_INTROSPECTION_TYPE_ARRAY) continue;
+      const gboolean flat = _is_number((*f)->Array.type);
+      const int n = _numbers_in(*f);
+      if(n < 0 || n > (flat ? _LISTED_ARRAY_MAX : _LISTED_NESTED_MAX)) continue;
+      _add_nested(b, s, m, *f, (*f)->header.field_name);
     }
     json_builder_end_array(b);
     json_builder_set_member_name(b, "text_fields");
@@ -1488,6 +1566,24 @@ char *dte_session_white_balance_json(dte_session *s)
 
   json_builder_end_object(b);
   return _finish_json(b);
+}
+
+int dte_session_middle_grey(dte_session *s, const char *op, float *values, const int count,
+                            const int compensate)
+{
+  if(!s || !values) return 1;
+  dt_iop_module_t *m = _module(s, op);
+  if(!m) return 1;
+  // the working profile follows colorin's params, which the render thread
+  // writes under the history mutex
+  dt_pthread_mutex_lock(&s->dev.history_mutex);
+  const dt_iop_order_iccprofile_info_t *const work = dt_ioppr_get_iop_work_profile_info(m, s->dev.iop);
+  if(work)
+    for(int k = 0; k < count; k++)
+      values[k] = compensate ? dt_ioppr_compensate_middle_grey(values[k], work)
+                             : dt_ioppr_uncompensate_middle_grey(values[k], work);
+  dt_pthread_mutex_unlock(&s->dev.history_mutex);
+  return work ? 0 : 1;
 }
 
 void dte_session_reprocess(dte_session *s)

@@ -65,9 +65,10 @@ void dte_session_set_zoom(dte_session *session, float scale, float x, float y);
 void dte_session_set_draft(dte_session *session, float fraction);
 
 /* queue a value for a scalar field of a module's params (float, int,
-   bool or enum), found by name through introspection, or for an element
-   of a top-level array of numbers, named "name[index]" (negadoctor's
-   "Dmin[1]", for one): a number is clamped
+   bool or enum), found by name through introspection, or for a number in
+   a top-level array, named by its path: "name[index]" (negadoctor's
+   "Dmin[1]", for one), and through nested arrays and structs
+   "name[i][j].member" (tonecurve's "tonecurve[0][2].x"): a number is clamped
    to the field's range, an enum must be one of its values. the module is
    switched on, as darktable does when a setting changes. it takes effect
    at the start of the next render pass, so a pass in progress is never
@@ -124,7 +125,9 @@ char *dte_session_history_json(dte_session *session);
        text_fields: [{ name, label, value, default }],
        other_fields }
    fields are the top-level scalars of the params, array_fields the
-   elements of its top-level arrays of up to 16 numbers, text_fields its char
+   elements of its top-level arrays of up to 16 numbers, and the numbers
+   of its nested arrays (of arrays or structs) of up to 128, named by
+   path ("tonecurve[0][2].x"), text_fields its char
    arrays; other_fields counts the rest (curves, tables, nested structs)
    and the arrays of numbers too. values include queued changes.
    never waits for a render pass. release with dte_free() */
@@ -268,6 +271,23 @@ enum
 /* the download's state, a short message and its progress, 0 to 1. any
    thread */
 int dte_spektrafilm_download_status(char *message, int size, double *progress);
+/* a curve as darktable's curve modules (tonecurve.c, rgbcurve.c) render
+   it: their nodes, count of them (x ascending, 0 to 1), interpolated by
+   type (curve_tools.h: 0 cubic spline, 1 centripetal (CATMULL_ROM),
+   2 monotonic (MONOTONE_HERMITE)), sampled at resolution points evenly
+   spaced from x 0 to 1, both included, into values. flat before the
+   first node and after the last, and quantized to 1/65536, as the
+   modules' tables are. pure; any thread. 0 on success */
+int dte_curve_sample(int type, int count, const float *x, const float *y, int resolution,
+                     float *values);
+/* rgb curve's "compensate middle gray" (rgbcurve.c gui_changed): map
+   count values, in place, from the module's working RGB to Lab
+   lightness / 100 (compensate 1), as its nodes are stored while it is on,
+   or back (compensate 0), with the working profile the module has now.
+   non-zero if it has none */
+int dte_session_middle_grey(dte_session *session, const char *op, float *values, int count,
+                            int compensate);
+
 /* render the next pass from scratch, as after new data was installed */
 void dte_session_reprocess(dte_session *session);
 
