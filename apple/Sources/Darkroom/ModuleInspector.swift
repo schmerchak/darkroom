@@ -742,7 +742,7 @@ struct ModuleSection: View {
           control
         }
       }
-      .listRowBackground(highlighted == id ? Self.highlight : nil)
+      .modifier(SettingHighlight(on: highlighted == id))
     }
     if settingsLimit == nil, module.withoutControls > 0 {
       Text("\(module.withoutControls) more settings without controls yet")
@@ -935,7 +935,7 @@ struct ModuleSection: View {
   private static let slotOverhang = (ModuleHeader.slotWidth - 16) / 2
 
   /// what the search opened, for a moment
-  private static let highlight = Color.accentColor.opacity(0.25)
+  private static let highlight = SettingHighlight.color
 
   /// nil to leave the field out, "" to show it, otherwise why it is
   /// hidden: shown that way with Show Hidden Settings, or opened from the search
@@ -1104,6 +1104,28 @@ private struct HeaderHover: ViewModifier {
   }
 }
 
+/// a setting the search opened, hidden or not, for a moment, behind its
+/// row. on the row's content, not the list row's background, so
+/// that it starts at the setting's indent, as the setting does, and ends
+/// on the trailing margin. it reaches up and down over the list's row
+/// insets, as a whole row's background would
+struct SettingHighlight: ViewModifier {
+  let on: Bool
+  static let color = Color.accentColor.opacity(0.25)
+  /// the list's inset above and below a row's content, in points
+  static let rowInset = 4.0
+
+  func body(content: Content) -> some View {
+    content.background {
+      if on {
+        RoundedRectangle(cornerRadius: 5)
+          .fill(Self.color)
+          .padding(.vertical, -Self.rowInset)
+      }
+    }
+  }
+}
+
 /// a group of settings in a module that opens and closes, with the
 /// module headers' chevron. not a DisclosureGroup: one in the list gave
 /// the outline room for disclosure triangles, and from then on every row
@@ -1123,6 +1145,8 @@ struct SettingsDisclosure<Content: View>: View {
           withAnimation(.easeInOut(duration: 0.2)) { isExpanded = open }
         }
         .foregroundStyle(.readableSecondary)
+        // in the module headers' chevron column, its ink on the margin
+        .padding(.trailing, -ModuleHeader.trailingOverhang)
       }
       .help(help)
       .accessibilityAction(named: isExpanded ? "Collapse" : "Expand") { isExpanded.toggle() }
