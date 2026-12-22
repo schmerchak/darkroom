@@ -79,7 +79,7 @@ struct HiddenReasonTests {
     let values = Dictionary(uniqueKeysWithValues: wb.fields.map { ($0.name, $0.value) })
       .merging(["preset": 3]) { $1 }
     #expect(ParamRules.fieldVisibility(of: wb, values: values, image: [.raw, .bayer])
-      .first { $0.field.name == "late_correction" }?.visibility == .hidden(because: "Doesn't apply to daylight (D65)."))
+      .first { $0.field.name == "late_correction" }?.visibility == .hidden(because: "Doesn't apply to the camera reference."))
   }
 
   /// every reason, over each module's settings switched through their

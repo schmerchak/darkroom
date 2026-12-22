@@ -382,7 +382,7 @@ public enum ParamRules {
       switch field {
       case "preset", "red", "green", "blue", "various": return false
       case "late_correction":
-        return when(Int(c["preset"]) != WhiteBalance.Stored.daylight, "Doesn't apply to daylight (D65).")
+        return when(Int(c["preset"]) != WhiteBalance.Stored.daylight, "Doesn't apply to the camera reference.")
       default: return true
       }
     }),
