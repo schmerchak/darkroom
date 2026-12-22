@@ -314,6 +314,14 @@ enum
 /* the download's state, a short message and its progress, 0 to 1. any
    thread */
 int dte_spektrafilm_download_status(char *message, int size, double *progress);
+/* color harmonizer's anchor hue (colorharmonizer.c): the param is a
+   darktable UCS hue, 0 to 1; darktable shows and applies it as a RYB hue,
+   0 to 1 of the painter's wheel. ryb_hue is the module's own conversion
+   (_ucs_to_ryb_fast), ucs_hue its exact inverse. hue_color is the display
+   sRGB (0 to 1, encoded) the module paints a UCS hue with. pure; any thread */
+float dte_colorharmonizer_ryb_hue(float ucs);
+float dte_colorharmonizer_ucs_hue(float ryb);
+void dte_colorharmonizer_hue_color(float ucs, float rgb[3]);
 /* a curve as darktable's curve modules (tonecurve.c, rgbcurve.c) render
    it: their nodes, count of them (x ascending, 0 to 1), interpolated by
    type (curve_tools.h: 0 cubic spline, 1 centripetal (CATMULL_ROM),

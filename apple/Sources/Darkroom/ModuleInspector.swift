@@ -482,7 +482,8 @@ struct ModuleSection: View {
           options: ParamRules.options(of: field.info, in: module.info, values: values, image: model.image,
                                       pipe: model.pipe, others: others),
           label: ParamRules.label(of: field.info, op: module.info.op, values: values),
-          display: ParamRules.display(of: field.info, op: module.info.op, values: values)
+          display: ParamRules.display(of: field.info, op: module.info.op, values: values),
+          special: ParamRules.control(of: field.info, op: module.info.op)
         ) { model.set(module, field, value: $0) }
         Group {
           if let why = reason(visibility[field.info.name], field.info), !why.isEmpty {
@@ -656,6 +657,8 @@ struct FieldControl: View {
   var label: String? = nil
   /// a number shown otherwise than its parameter describes it
   var display: FieldDisplay? = nil
+  /// a control of its own in place of the kind's
+  var special: ParamRules.Control? = nil
   let set: (Double) -> Void
 
   private var info: ParamField { field.info }
@@ -677,8 +680,12 @@ struct FieldControl: View {
 
   @ViewBuilder private var control: some View {
     let binding = Binding(get: { field.value }, set: set)
-    switch info.kind {
-    case .toggle:
+    switch (special, info.kind) {
+    case (.hue, _):
+      AnchorHueControl(label: title, value: field.value, set: set)
+    case (.placement, _):
+      PlacementControl(label: title, value: field.value, set: set)
+    case (_, .toggle):
       let toggle = Toggle(title, isOn: Binding(
         get: { field.value != 0 }, set: { set($0 ? 1 : 0) }))
         .tint(.neutralControl)
@@ -692,13 +699,13 @@ struct FieldControl: View {
           Text(title).foregroundStyle(.readableTertiary)
         }
       }
-    case .choice:
+    case (_, .choice):
       Picker(title, selection: Binding(
         get: { Int(field.value) }, set: { set(Double($0)) })) {
         ForEach(options, id: \.value) { Text(DisplayText.sentence($0.label)).tag($0.value) }
       }
       .readableLabel()
-    case .float, .int:
+    case (_, .float), (_, .int):
       if let range = sliderRange {
         let label = title
         VStack(alignment: .leading, spacing: 2) {

@@ -64,6 +64,21 @@ public enum ParamRules {
     }
   }
 
+  /// a setting with a control of its own, instead of the one its kind
+  /// calls for
+  public enum Control: Sendable, Equatable {
+    /// a hue on darktable's RYB wheel, in degrees (AnchorHue)
+    case hue
+    /// one of nine points (Placement)
+    case placement
+  }
+
+  public static func control(of field: ParamField, op: String) -> Control? {
+    if op == AnchorHue.op, field.name == AnchorHue.field { return .hue }
+    if Placement.fields.contains("\(op).\(field.name)") { return .placement }
+    return nil
+  }
+
   private static let labels = [
     // "enabled", under demosaic.c's "capture sharpen controls" (gui_init)
     "demosaic.cs_enabled": "Capture sharpening",
