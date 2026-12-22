@@ -80,8 +80,10 @@
 #                                after a pinch to 100%, a pan and edits there
 #   appstate dismiss             answer the alert, after reading it
 #   appstate json '<json>'       any channel command, raw answer; among
-#                                them {"cmd":"choices","module":m,"field":f}
-#                                (a menu's choices as the inspector lists them)
+#                                them {"cmd":"tint"} (white balance's tint as
+#                                shown; "text": typed, "reset": true) and
+#                                {"cmd":"choices","module":m,"field":f} (a
+#                                menu's choices as the inspector lists them)
 #   appstate kill | quit         stop our app (by path / politely)
 #   appstate watch-front         log the frontmost app at each change until
 #                                killed; "<- OUR APP" marks a focus theft

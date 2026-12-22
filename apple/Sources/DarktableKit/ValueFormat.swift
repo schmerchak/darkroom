@@ -8,10 +8,14 @@ public struct ValueFormat: ParseableFormatStyle {
   /// the unit shown beside the field, which may be typed after the number
   public let unit: String
   public let locale: Locale
+  /// "+" before a positive value, for a scale signed about a neutral 0
+  public let plusSign: Bool
 
-  public init(fractionLength: Int, unit: String = "", locale: Locale = .autoupdatingCurrent) {
+  public init(fractionLength: Int, unit: String = "", plusSign: Bool = false,
+              locale: Locale = .autoupdatingCurrent) {
     self.fractionLength = fractionLength
     self.unit = unit
+    self.plusSign = plusSign
     self.locale = locale
   }
 
@@ -23,7 +27,8 @@ public struct ValueFormat: ParseableFormatStyle {
     let scale = pow(10, Double(fractionLength))
     let rounded = (value * scale).rounded() / scale
     // -0 == 0: a value rounded to -0 is shown as 0
-    return base.format(rounded == 0 ? 0 : rounded)
+    let text = base.format(rounded == 0 ? 0 : rounded)
+    return plusSign && rounded > 0 ? "+" + text : text
   }
 
   public var parseStrategy: Strategy { Strategy(unit: unit, locale: locale) }

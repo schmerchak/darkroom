@@ -63,7 +63,7 @@ final class Automation {
     pinch to <scale> | by <factor> [events] | pan <dx> <dy> [events] |
     snapshot <path> | draft hold|release | window minimized|onscreen|behind | appearance light|dark|system |
     pick filmBase|autoAdjust [area x y w h | whole | cancel] | film missing|read |
-    profile input|work|export [name] | choices <module> <field> | instance rename <module> <name> | click <x> <y> [count] | key <esc|return|tab|delete|text> [cmd] |
+    profile input|work|export [name] | tint [text <signed> | reset] | choices <module> <field> | instance rename <module> <name> | click <x> <y> [count] | key <esc|return|tab|delete|text> [cmd] |
     bench [mode(zoom|curve|settle) film actual] | dismiss | quit
     """
 
@@ -99,6 +99,7 @@ final class Automation {
     case "pick": return pick(r)
     case "film": return await film(r)
     case "profile": return profile(r)
+    case "tint": return tint(r)
     case "choices": return choices(r)
     case "click": return click(r)
     case "key": return key(r)
@@ -730,6 +731,34 @@ final class Automation {
       return .success(["picked": .string(DisplayText.sentence(pick.name))])
     }
     return .success(["choices": .array(offered.map { .string(($0 == selected ? "✓ " : "  ") + DisplayText.sentence($0.name)) })])
+  }
+
+  /// white balance's tint: without arguments as its field shows it, with
+  /// "text" typed into its field, with "reset" its Reset to Default. the
+  /// same calls the slider, the field and its context menu make
+  private func tint(_ r: AutomationRequest) -> AutomationResponse {
+    guard let m = module("temperature"), let wb = model.whiteBalance, wb.convertible else {
+      return .failure("no white balance with a temperature and tint")
+    }
+    let format = WhiteBalance.signedTintFormat()
+    func read() -> (Double, Double) {
+      let stored = WhiteBalance.channels.map { m.field(named: $0)?.value ?? 1 }
+      return model.temperatureAndTint(of: wb.applied(preset: Int(m.field(named: "preset")?.value ?? 0), stored: stored),
+                                      in: wb)
+    }
+    let (temperature, _) = read()
+    if r.bool("reset") == true {
+      guard model.setTint(m, wb, temperature: temperature, signed: 0) else { return .failure("refused") }
+    } else if let text = r.string("text"), !text.isEmpty {
+      guard let signed = try? format.parseStrategy.parse(text) else { return .failure("\"\(text)\" is not a number") }
+      guard model.setTint(m, wb, temperature: temperature, signed: signed) else {
+        return .failure("the camera cannot represent that light")
+      }
+    }
+    let (t, tint) = read()
+    return .success(["temperature": .number(t), "tint": .number(tint),
+                     "signed": .number(WhiteBalance.signedTint(tint)),
+                     "shown": .string(format.format(WhiteBalance.signedTint(tint)))])
   }
 
   /// a setting's menu as the inspector lists it: each choice, and for

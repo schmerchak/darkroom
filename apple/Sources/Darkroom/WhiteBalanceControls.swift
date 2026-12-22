@@ -161,30 +161,33 @@ struct WhiteBalanceControls: View {
   }
 
   // green on the left and magenta on the right, as Lightroom and Photos
-  // have it. the number stays darktable's (above 1 is greener), so the
-  // slider runs over its negation
+  // have it, on Lightroom's signed scale: 0 at darktable's neutral tint of
+  // 1, magenta positive (WhiteBalance.signedTint). the stored value stays
+  // darktable's multiplier
   private func tintSlider(_ wb: WhiteBalance, temperature: Double, tint: Double) -> some View {
-    let set = { (value: Double) in
-      let value = min(max(value, WhiteBalance.tints.lowerBound), WhiteBalance.tints.upperBound)
-      setTemperature(wb, temperature, value, action: "Tint")
+    let set = { (signed: Double) -> Void in
+      model.setTint(module, wb, temperature: temperature, signed: signed)
     }
+    let shown = WhiteBalance.signedTint(tint)
+    let slider = WhiteBalance.signedTintSlider
+    // a value typed past the everyday span stretches the slider to it
+    let span = min(slider.lowerBound, shown)...max(slider.upperBound, shown)
     return VStack(alignment: .leading, spacing: 0) {
-      labeledSlider("Tint", value: tint, format: ValueFormat(fractionLength: 3),
-                    range: -WhiteBalance.tints.upperBound ... -WhiteBalance.tints.lowerBound,
-                    slider: Binding(get: { -tint }, set: { set(-$0) }), commit: set)
+      labeledSlider("Tint", value: shown, format: WhiteBalance.signedTintFormat(), range: span,
+                    slider: Binding(get: { shown }, set: set), commit: set)
       ends("Green", "Magenta")
     }
-    .help("Corrects a green or magenta cast: 1 is neutral, lower is more magenta, higher more green.")
+    .contextMenu {
+      // hidden, not dimmed, when there is nothing to reset
+      if tint != WhiteBalance.neutralTint {
+        Button("Reset to Default") { set(0) }
+      }
+    }
+    .help("Corrects a green or magenta cast: 0 is neutral, negative adds green, positive adds magenta.")
   }
 
   private func setTemperature(_ wb: WhiteBalance, _ temperature: Double, _ tint: Double, action: String) {
-    // light the camera's matrix cannot represent gives a negative or huge
-    // multiplier: the slider stops short of it
-    let values = wb.values(temperature: temperature, tint: tint)
-    let coefficients = WhiteBalance.channels.map { values[$0] ?? .nan }
-    guard WhiteBalance.storable(coefficients) else { return }
-    model.setTemperature(temperature, tint: tint, coefficients: coefficients)
-    model.set(module, values, action: action)
+    model.setWhiteBalance(module, wb, temperature: temperature, tint: tint, action: action)
   }
 
   /// the multipliers themselves, under a disclosure: open while hidden
@@ -250,5 +253,31 @@ struct WhiteBalanceControls: View {
     .font(.caption2)
     .foregroundStyle(.readableSecondary)
     .accessibilityHidden(true)
+  }
+}
+
+extension EditorModel {
+  /// white balance set to light of a temperature and a tint, as its
+  /// sliders set it. false, and nothing set, for light the camera's matrix
+  /// cannot represent: it gives a negative or huge multiplier, and the
+  /// slider stops short of it
+  @discardableResult
+  func setWhiteBalance(_ module: ModuleState, _ wb: WhiteBalance, temperature: Double, tint: Double,
+                       action: String) -> Bool {
+    let values = wb.values(temperature: temperature, tint: tint)
+    let coefficients = WhiteBalance.channels.map { values[$0] ?? .nan }
+    guard WhiteBalance.storable(coefficients) else { return false }
+    setTemperature(temperature, tint: tint, coefficients: coefficients)
+    set(module, values, action: action)
+    return true
+  }
+
+  /// the tint slider or its field set to a value on the signed scale,
+  /// held to darktable's limits
+  @discardableResult
+  func setTint(_ module: ModuleState, _ wb: WhiteBalance, temperature: Double, signed: Double) -> Bool {
+    let tint = min(max(WhiteBalance.tint(signed: signed), WhiteBalance.tints.lowerBound),
+                   WhiteBalance.tints.upperBound)
+    return setWhiteBalance(module, wb, temperature: temperature, tint: tint, action: "Tint")
   }
 }

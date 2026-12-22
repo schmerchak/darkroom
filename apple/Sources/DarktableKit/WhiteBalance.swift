@@ -23,6 +23,56 @@ public struct WhiteBalance: Sendable, Equatable {
   public static let temperatures = 1901.0...25000.0
   public static let tints = 0.135...2.326
 
+  /// darktable's neutral tint: the light on the blackbody or daylight
+  /// locus
+  public static let neutralTint = 1.0
+
+  // tint as Lightroom shows it: 0 at neutral, magenta positive (right),
+  // green negative (left). darktable's tint divides the light's Y by the
+  // multiplier at constant X and Z (temperature.c
+  // _temperature_tint_to_XYZ), which moves its chromaticity along a
+  // straight line in CIE 1960 uv, the space correlated color temperature
+  // and Adobe's tint are measured in. the scale is the signed distance
+  // along that line from neutral, for the D65 reference light, times 3000
+  // (Adobe's tint units: 150 is 0.05 uv). equal values either way move the
+  // light equally far; a log of the multiplier would not (halving it moves
+  // the light 0.095 uv, doubling it 0.139). darktable's limits land at
+  // -521 and +541. fixed, not per temperature, so a tint keeps its number
+  // while the temperature moves, and the inverse is exact
+  private static let referenceX = 0.95047, referenceZ = 1.08883
+  // uv distance per unit change of 1/(X + 15Y + 3Z)
+  private static let uvPerStep = (16 * referenceX * referenceX
+                                  + 0.16 * pow(referenceX + 3 * referenceZ, 2)).squareRoot()
+  private static let tintUnitsPerUV = 3000.0
+  private static func denominator(_ tint: Double) -> Double {
+    referenceX + 15 / tint + 3 * referenceZ
+  }
+
+  /// darktable's tint multiplier on the signed scale
+  public static func signedTint(_ tint: Double) -> Double {
+    guard tint != neutralTint else { return 0 }
+    let step = 1 / denominator(tint) - 1 / denominator(neutralTint)
+    return -tintUnitsPerUV * uvPerStep * step
+  }
+
+  /// the multiplier for a value on the signed scale
+  public static func tint(signed: Double) -> Double {
+    guard signed != 0 else { return neutralTint }
+    let d = 1 / (1 / denominator(neutralTint) - signed / (tintUnitsPerUV * uvPerStep))
+    return 15 / (d - referenceX - 3 * referenceZ)
+  }
+
+  /// the tint slider's everyday span: Lightroom's
+  public static let signedTintSlider = -150.0...150.0
+  /// what can be typed: darktable's limits
+  public static var signedTintLimits: ClosedRange<Double> {
+    signedTint(tints.upperBound)...signedTint(tints.lowerBound)
+  }
+  /// a tenth of a unit is finer than darktable's three decimals of tint
+  public static func signedTintFormat(locale: Locale = .autoupdatingCurrent) -> ValueFormat {
+    ValueFormat(fractionLength: 1, plusSign: true, locale: locale)
+  }
+
   /// the values of temperature's `preset` param (temperature.c
   /// DT_IOP_TEMP_*): camera presets follow at their menu positions
   public enum Stored {
