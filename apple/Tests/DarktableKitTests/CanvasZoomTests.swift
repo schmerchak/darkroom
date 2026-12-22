@@ -181,6 +181,32 @@ struct CanvasZoomTests {
     #expect(z.canvasPoint(.zero) == CGPoint(x: 500, y: 400))
   }
 
+  // the inspector sliding away and back resizes the canvas a step at a
+  // time: a zoomed image keeps the point at the canvas's center there,
+  // and is back where it was at the end
+  @Test func anInspectorSlidingAwayAndBackKeepsTheCenter() {
+    var z = CanvasZoom(canvas: canvas, image: image)
+    z.zoom(to: 0.5, about: CGPoint(x: 600, y: 500))
+    let center = z.center
+    let widths = stride(from: 1800.0, through: 2440, by: 16).map { $0 }
+    for w in widths + widths.reversed() {
+      z.resize(canvas: CGSize(width: w, height: 1200))
+      #expect(z.center == center)
+      #expect(z.scale == 0.5)
+    }
+  }
+
+  // fitted, it fits again at every step of the slide
+  @Test func aFittedImageRefitsAsTheInspectorSlides() {
+    var z = CanvasZoom(canvas: canvas, image: image)
+    for w in stride(from: 1800.0, through: 2440, by: 16) {
+      z.resize(canvas: CGSize(width: w, height: 1200))
+      #expect(z.fitting)
+      #expect(z.scale == min(w / 6000, 1200 / 4000))
+      #expect(z.center == CGPoint(x: 3000, y: 2000))
+    }
+  }
+
   @Test func aPinchZoomsMoreThanItsMagnification() {
     #expect(CanvasZoom.pinchGain >= 1.5 && CanvasZoom.pinchGain <= 2)
     let m = 0.1

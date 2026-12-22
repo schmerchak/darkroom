@@ -314,6 +314,15 @@ case "rotate":
 case "zoom":
   report(request(["cmd": "zoom", "to": args.first ?? ""]), what: "zoom \(args.first ?? "")")
 
+case "chrome":
+  // chrome [inspector|interface|esc] [--stall] [--after s]
+  let stall = flag("--stall")
+  let after = option("--after").flatMap(Double.init)
+  var c: [String: Any] = ["cmd": "chrome", "action": args.first ?? ""]
+  if stall { c["stall"] = true }
+  if let after { c["after"] = after }
+  report(request(c), what: "chrome \(args.first ?? "")")
+
 case "pinch":
   // pinch to <scale> | by <factor> [events]
   guard args.count >= 2, ["to", "by"].contains(args[0]), let value = Double(args[1]) else {
@@ -335,7 +344,7 @@ case "menu":
   let answer = request(["cmd": "menu", "path": args])
   if args.count == 1, (answer["ok"] as? Bool) == true {
     for i in answer["items"] as? [[String: Any]] ?? [] {
-      print("  \((i["enabled"] as? Bool) == true ? " " : "-") \((i["checked"] as? Bool) == true ? "✓" : " ") \(i["title"] ?? "")")
+      print("  \((i["enabled"] as? Bool) == true ? " " : "-") \((i["checked"] as? Bool) == true ? "✓" : " ") \(i["title"] ?? "")\((i["key"] as? String).map { $0.isEmpty ? "" : "  \($0)" } ?? "")")
     }
     exit(0)
   }

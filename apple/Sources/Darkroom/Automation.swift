@@ -61,6 +61,7 @@ final class Automation {
     search <text> | results | listed [active|all] | select <id|index|title> | undo | redo | instance hide|show|favorite|unfavorite <module> |
     favorites [move <module> <index>] | pipeline open|close |
     rotate left|right|flipH|flipV | zoom in|out|fit|actual | menu <path...> |
+    chrome [inspector|interface|esc] [stall] [after] |
     pinch to <scale> | by <factor> [events] | pan <dx> <dy> [events] |
     snapshot <path> | draft hold|release | window minimized|onscreen|behind | appearance light|dark|system |
     pick filmBase|autoAdjust [area x y w h | whole | cancel] | film missing|read |
@@ -94,6 +95,7 @@ final class Automation {
     case "undo", "redo": return undo(r.command == "redo")
     case "rotate": return rotate(r)
     case "zoom": return zoom(r)
+    case "chrome": return await chrome(r)
     case "pinch": return await pinch(r)
     case "pan": return await pan(r)
     case "menu": return menu(r)
@@ -183,6 +185,7 @@ final class Automation {
     s["expanded"] = .array(inspector.expanded.sorted().map { .string($0) })
     if let r = inspector.revealed { s["revealed"] = .string(r.id) }
     s["export"] = exportState()
+    s["chrome"] = chromeState()
     if let u = model.undoManager {
       s["undo"] = .object(["canUndo": .bool(u.canUndo), "undoName": .string(u.undoActionName),
                            "canRedo": .bool(u.canRedo), "redoName": .string(u.redoActionName)])
@@ -591,6 +594,82 @@ final class Automation {
     return .success(["zoom": state()["zoom"] ?? .null])
   }
 
+  private func chromeState() -> JSONValue {
+    var c: [String: JSONValue] = [
+      "inspector": .bool(model.chrome.inspectorPresented), "inspectorPreference": .bool(model.chrome.inspectorShown),
+      "interfaceHidden": .bool(model.chrome.allHidden),
+    ]
+    c["toolbar"] = .bool(model.chrome.toolbarShown)
+    if let z = model.canvasZoom {
+      c["canvas"] = .array([.number(z.canvas.width), .number(z.canvas.height)])
+      c["scale"] = .number(z.scale)
+      c["center"] = .array([.number(z.center.x), .number(z.center.y)])
+      c["fitting"] = .bool(z.fitting)
+    }
+    return .object(c)
+  }
+
+  /// the View menu's Hide Inspector and Hide Interface, or Esc on the
+  /// canvas, as the canvas gets it. with "stall", the main thread's worst
+  /// stall from the action until "after" seconds past it (the animation
+  /// and the canvas's resize), and the view before and after
+  private func chrome(_ r: AutomationRequest) async -> AutomationResponse {
+    let before = chromeState()
+    let act: () -> Void
+    switch r.string("action") ?? "" {
+    case "inspector": act = { self.model.toggleInspector() }
+    case "interface":
+      guard model.imageOpen || model.chrome.allHidden else { return .failure("Hide Interface is disabled: no image") }
+      act = { self.model.toggleInterface() }
+    case "esc":
+      guard let window = model.window else { return .failure("no window yet") }
+      act = {
+        // to the window's first responder, as a key press would go
+        guard let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                       timestamp: ProcessInfo.processInfo.systemUptime,
+                                       windowNumber: window.windowNumber, context: nil, characters: "\u{1b}",
+                                       charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53) else { return }
+        window.sendEvent(e)
+      }
+    case "": return .success(["chrome": before])
+    default: return .failure("chrome needs \"action\": inspector, interface or esc")
+    }
+    guard r.bool("stall") == true else {
+      act()
+      return .success(["before": before, "chrome": chromeState()])
+    }
+    let clock = ContinuousClock()
+    var worst = Duration.zero
+    var worstAt = Duration.zero
+    // every beat later than 20 ms, as [ended at, length] past the action
+    var late: [JSONValue] = []
+    var start = clock.now
+    var beating = true
+    let heartbeat = Task { @MainActor in
+      var last = clock.now
+      while beating {
+        try? await Task.sleep(for: .milliseconds(4))
+        let now = clock.now
+        if now - last > worst { worst = now - last; worstAt = now - start }
+        if now - last > .milliseconds(20) {
+          late.append(.array([.number(milliseconds(now - start).rounded()), .number(milliseconds(now - last).rounded())]))
+        }
+        last = now
+      }
+    }
+    // a beat first, so the action's own time is measured
+    try? await Task.sleep(for: .milliseconds(20))
+    start = clock.now
+    act()
+    let acted = clock.now - start
+    try? await Task.sleep(for: .seconds(r.number("after") ?? 1))
+    beating = false
+    await heartbeat.value
+    return .success(["before": before, "chrome": chromeState(), "worstStallMs": .number(milliseconds(worst)),
+                     "worstStallEndedMs": .number(milliseconds(worstAt)), "actionMs": .number(milliseconds(acted)),
+                     "late": .array(late)])
+  }
+
   /// a pinch about the canvas's center, as trackpad events at 120 Hz
   /// reach the canvas: to a scale (1 is 100%) or by a factor
   private func pinch(_ r: AutomationRequest) async -> AutomationResponse {
@@ -664,8 +743,18 @@ final class Automation {
     menu.delegate?.menuNeedsUpdate?(menu)
     menu.update()
     return .success(["items": .array(menu.items.filter { !$0.isSeparatorItem }.map {
-      .object(["title": .string($0.title), "enabled": .bool($0.isEnabled), "checked": .bool($0.state == .on)])
+      .object(["title": .string($0.title), "enabled": .bool($0.isEnabled), "checked": .bool($0.state == .on),
+               "key": .string(Self.keyEquivalent($0))])
     })])
+  }
+
+  /// an item's shortcut as the menu shows it, such as ⌥⌘I or ⇥
+  private static func keyEquivalent(_ item: NSMenuItem) -> String {
+    guard !item.keyEquivalent.isEmpty else { return "" }
+    let m = item.keyEquivalentModifierMask
+    let names: [String: String] = ["\t": "⇥", "\u{1b}": "⎋", "\r": "↩", " ": "Space"]
+    return (m.contains(.control) ? "⌃" : "") + (m.contains(.option) ? "⌥" : "") + (m.contains(.shift) ? "⇧" : "")
+      + (m.contains(.command) ? "⌘" : "") + (names[item.keyEquivalent] ?? item.keyEquivalent.uppercased())
   }
 
   /// the alert, answered after the script has read it: its only button is OK

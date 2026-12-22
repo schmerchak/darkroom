@@ -199,15 +199,35 @@ final class MetalImageView: NSView {
       setNeedsRedraw()
     }
   }
+  /// the window shows the image alone: the canvas takes the keyboard, so
+  /// that Esc reaches it and brings the interface back
+  var interfaceHidden = false {
+    didSet {
+      guard interfaceHidden != oldValue else { return }
+      if interfaceHidden {
+        window?.makeFirstResponder(self)
+      } else if !picking, window?.firstResponder === self {
+        window?.makeFirstResponder(nil)
+      }
+    }
+  }
+  /// Esc while the interface is hidden: false when it was not
+  var onEscape: (() -> Bool)?
   /// Esc while picking
   var onCancelPick: (() -> Void)?
   /// Return while picking: the whole image instead of an area
   var onPickWhole: (() -> Void)?
 
-  override var acceptsFirstResponder: Bool { picking }
+  override var acceptsFirstResponder: Bool { picking || interfaceHidden }
 
+  // picking comes first: its prompt stays on the canvas with the interface
+  // hidden, and Esc ends the pick before it shows the interface
   override func cancelOperation(_ sender: Any?) {
-    if picking { onCancelPick?() } else { super.cancelOperation(sender) }
+    if picking {
+      onCancelPick?()
+    } else if onEscape?() != true {
+      super.cancelOperation(sender)
+    }
   }
 
   override func keyDown(with event: NSEvent) {
@@ -215,6 +235,8 @@ final class MetalImageView: NSView {
       onPickWhole?()
     } else if picking, event.keyCode == 53 {
       onCancelPick?()
+    } else if event.keyCode == 53, onEscape?() == true {
+      // the interface is back
     } else {
       super.keyDown(with: event)
     }
@@ -410,7 +432,7 @@ final class MetalImageView: NSView {
   override func mouseDown(with event: NSEvent) {
     // a click on the image leaves the search or a number field, so that
     // keys reach the canvas's shortcuts (J, ⇧J) again
-    if !picking { window?.makeFirstResponder(nil) }
+    if !picking, !interfaceHidden { window?.makeFirstResponder(nil) }
     if picking, let zoom {
       pickFrom = zoom.imagePoint(canvasPoint(event))
       pickTo = pickFrom

@@ -37,7 +37,7 @@ struct DarkroomApp: App {
         .disabled(!model.imageOpen || model.export.running || model.export.showingSheet
                   || model.export.quickPreset == nil)
       }
-      InspectorCommands()
+      ChromeCommands(model: model)
       CommandGroup(after: .textEditing) {
         Button("Find…") { model.find() }
           .keyboardShortcut("f")
@@ -204,7 +204,11 @@ final class EditorModel {
   /// typed quickly. a hidden inspector is shown first, and its field
   /// takes the focus when it appears
   func find() {
-    if let field = searchField, field.window != nil, !field.isHiddenOrHasHiddenAncestor {
+    // the search field is in the inspector
+    if !chrome.inspectorPresented {
+      changeChrome { $0.revealInspector() }
+      findRequested = true
+    } else if let field = searchField, field.window != nil, !field.isHiddenOrHasHiddenAncestor {
       field.takeFocus()
     } else {
       findRequested = true
@@ -212,6 +216,13 @@ final class EditorModel {
   }
   /// the inspector's search and open modules
   let inspector = InspectorState()
+  /// what the window shows around the image: the View menu's Hide
+  /// Inspector and Hide Interface
+  private(set) var chrome = ChromeVisibility.load()
+  /// what the views read, apart: a view that reads only one is not
+  /// updated when the other changes
+  private(set) var inspectorPresented = ChromeVisibility.load().inspectorPresented
+  private(set) var interfaceHidden = false
   /// File > Export, and an export running
   let export = ExportModel()
   /// darktable is starting on a worker. the window is up meanwhile, and
@@ -317,6 +328,7 @@ final class EditorModel {
     view.onPick = { [weak self] area in self?.picked(area) }
     view.onCancelPick = { [weak self] in self?.cancelPick() }
     view.onPickWhole = { [weak self] in self?.pickWholeImage() }
+    view.onEscape = { [weak self] in self?.escapeInterface() ?? false }
     view.onZoomState = { [weak self] state in
       if self?.zoomState != state { self?.zoomState = state }
     }
@@ -330,6 +342,70 @@ final class EditorModel {
   func zoomOut() { view?.zoomOut() }
   func zoomToFit() { view?.zoomToFit() }
   func actualSize() { view?.actualSize() }
+
+  func toggleInspector() { changeChrome { $0.toggleInspector() } }
+  func toggleInterface() { changeChrome { $0.toggleAll() } }
+  /// Esc on the canvas: false when nothing was hidden
+  func escapeInterface() -> Bool {
+    var c = chrome
+    guard c.escape() else { return false }
+    changeChrome { $0 = c }
+    return true
+  }
+
+  /// the inspector, closed or opened by its own means: it animates itself
+  func setInspector(_ shown: Bool) {
+    guard shown != chrome.inspectorPresented else { return }
+    chrome.setInspector(shown)
+    chrome.save()
+    inspectorPresented = chrome.inspectorPresented
+    if interfaceHidden != chrome.allHidden { showInterface(!chrome.allHidden) }
+  }
+
+  // animated as the system shows and hides an inspector, with the canvas
+  // resizing beside it: CanvasZoom keeps the image fitted, or the point at
+  // its center, at every step
+  private func changeChrome(_ change: (inout ChromeVisibility) -> Void) {
+    var c = chrome
+    change(&c)
+    guard c != chrome else { return }
+    chrome = c
+    c.save()
+    let interface = interfaceHidden != c.allHidden
+    if interface { withAnimation { showInterface(!c.allHidden) } }
+    guard inspectorPresented != c.inspectorPresented else { return }
+    guard interface else {
+      withAnimation { inspectorPresented = c.inspectorPresented }
+      return
+    }
+    // a few frames after the rest: in one update the two stalled the main
+    // thread 50-70 ms, each alone 30-45
+    Task { @MainActor in
+      try? await Task.sleep(for: .milliseconds(30))
+      guard inspectorPresented != chrome.inspectorPresented else { return }
+      withAnimation { inspectorPresented = chrome.inspectorPresented }
+    }
+  }
+
+  private func showInterface(_ shown: Bool) {
+    interfaceHidden = !shown
+    view?.interfaceHidden = !shown
+    showTitleBar(shown)
+  }
+
+  // the image alone: the toolbar goes, and the title bar turns into canvas,
+  // its title and buttons hidden. through AppKit: SwiftUI's
+  // .toolbar(.hidden, for: .windowToolbar) rebuilt the window's toolbar
+  // each time, a 20-53 ms stall on the main thread
+  private func showTitleBar(_ shown: Bool) {
+    guard let window else { return }
+    window.toolbar?.isVisible = shown
+    window.titleVisibility = shown ? .visible : .hidden
+    window.titlebarAppearsTransparent = !shown
+    for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+      window.standardWindowButton(button)?.isHidden = !shown
+    }
+  }
 
   /// wait for darktable to have started, or failed to
   func waitUntilStarted() async {
@@ -1596,10 +1672,11 @@ final class EditorModel {
   }
 }
 
-struct ContentView: View {
-  @Bindable var model: EditorModel
-  @Environment(\.undoManager) private var undoManager
-  @State private var showInspector = true
+/// the image, and what floats over it. a view of its own, apart from the
+/// window's root: hiding the interface changes it alone, where read by
+/// the root it updated the inspector's List as well, a 20-60 ms stall
+struct CanvasArea: View {
+  let model: EditorModel
   @AppStorage(ZoomCommands.clippingKey) private var showClipping = false
   @AppStorage(ZoomCommands.rawClippingKey) private var showRawClipping = false
   @AppStorage(StatsView.key) private var showStats = true
@@ -1610,11 +1687,12 @@ struct ContentView: View {
     // text is drawn for it, and would vanish on white or black
     ImageView(model: model, showClipping: showClipping, showRawClipping: showRawClipping,
               background: model.imageOpen ? background : .standard)
-      .overlay(alignment: .topLeading) { if showStats { StatsView(model: model) } }
+      .ignoresSafeArea(.container, edges: model.interfaceHidden ? .top : [])
+      .overlay(alignment: .topLeading) { if showStats, !model.interfaceHidden { StatsView(model: model) } }
       .overlay(alignment: .bottom) {
         if let pick = model.picking { PickPrompt(model: model, pick: pick) }
       }
-      .overlay(alignment: .bottomTrailing) { ExportProgress(export: model.export) }
+      .overlay(alignment: .bottomTrailing) { if !model.interfaceHidden { ExportProgress(export: model.export) } }
       .overlay {
         if let busy = model.busy {
           ProgressView(busy)
@@ -1649,16 +1727,28 @@ struct ContentView: View {
           .environment(\.colorScheme, .dark)
         }
       }
-      .inspector(isPresented: $showInspector) {
-        ModuleInspector(model: model, isPresented: $showInspector)
+  }
+}
+
+struct ContentView: View {
+  @Bindable var model: EditorModel
+  private var inspectorPresented: Binding<Bool> {
+    Binding { model.inspectorPresented } set: { model.setInspector($0) }
+  }
+  @Environment(\.undoManager) private var undoManager
+
+  var body: some View {
+    CanvasArea(model: model)
+      .inspector(isPresented: inspectorPresented) {
+        ModuleInspector(model: model, isPresented: inspectorPresented)
           .inspectorColumnWidth(min: 260, ideal: 320)
       }
       .navigationTitle(model.title)
       .toolbar {
         Button("Open", systemImage: "folder") { model.importing = true }
           .help("Open an image")
-        Button("Inspector", systemImage: "sidebar.trailing") { showInspector.toggle() }
-          .help(showInspector ? "Hide the inspector" : "Show the inspector")
+        Button("Inspector", systemImage: "sidebar.trailing") { model.toggleInspector() }
+          .help(model.inspectorPresented ? "Hide the inspector" : "Show the inspector")
       }
       .alert(model.error?.title ?? "", isPresented: $model.showingError) {
         Button("OK") {}
@@ -1682,8 +1772,6 @@ struct ContentView: View {
         return true
       }
       .onChange(of: undoManager, initial: true) { model.undoManager = undoManager }
-      // the search field is in the inspector
-      .onChange(of: model.findRequested) { if model.findRequested { showInspector = true } }
       .onAppear { model.launch.windowAppeared() }
       .task {
         model.start()
@@ -1783,6 +1871,29 @@ struct ZoomCommands: Commands {
         ForEach(CanvasBackground.allCases.filter { $0 != .standard }) { Text($0.title).tag($0) }
       }
       Divider()
+    }
+  }
+}
+
+/// View menu: the inspector and the rest of the window's interface, as
+/// toggling pairs. ⌥⌘I is the HIG's standard shortcut for an inspector,
+/// and Keynote's and Pages' for theirs; SwiftUI's own InspectorCommands
+/// item stayed disabled while the window was in the background. F hides
+/// the toolbar, inspector and overlays at once, as Lightroom's F shows
+/// the image alone: a plain key, so it does not reach the menu while a
+/// text field is being typed in. not Tab, as darktable and Photoshop
+/// have it: with keyboard navigation on, Tab moves the focus between
+/// controls, and a menu item would take it from them
+struct ChromeCommands: Commands {
+  let model: EditorModel
+
+  var body: some Commands {
+    CommandGroup(replacing: .sidebar) {
+      Button(model.chrome.inspectorTitle) { model.toggleInspector() }
+        .keyboardShortcut("i", modifiers: [.command, .option])
+      Button(model.chrome.allTitle) { model.toggleInterface() }
+        .keyboardShortcut("f", modifiers: [])
+        .disabled(!model.imageOpen && !model.chrome.allHidden)
     }
   }
 }

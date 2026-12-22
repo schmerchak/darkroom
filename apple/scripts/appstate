@@ -50,6 +50,12 @@
 #   appstate search <text> | results | select <index|id|title>
 #   appstate undo | redo | rotate left|right|flipH|flipV
 #   appstate zoom in|out|fit|actual            the View menu's items
+#   appstate chrome [inspector|interface|esc] [--stall] [--after s]
+#                                View > Hide/Show Inspector, Hide/Show
+#                                Interface, or Esc to the canvas; the
+#                                inspector, interface and view before and
+#                                after; --stall: the main thread's worst
+#                                stall until s (default 1) past the action
 #   appstate pinch to <scale> | by <factor> [events]   a pinch about the
 #                                canvas's center, as trackpad events at 120 Hz
 #   appstate pan <dx> <dy> [events]   a two-finger scroll moving the image
