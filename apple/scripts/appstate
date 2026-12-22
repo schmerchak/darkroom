@@ -1,55 +1,84 @@
 #!/bin/sh
-# appstate: read our running app's state, and drive it only through guards.
-# Call `appstate` after every synthetic action and read what it prints.
+# appstate: read our running app's state, and drive it, without taking the
+# screen or the keyboard focus. By default it talks to the app's automation
+# channel (a unix socket the app opens only when launched with
+# DARKROOM_AUTOMATION; `appstate launch` does that, in the background with
+# open -g). Every command goes through the same code the controls and menus
+# call. Read the state it prints after each action.
 #
-#   appstate                     state: frontmost, window title/frame, any
-#                                alert or sheet (full text + buttons), the
-#                                focused element, canvas HUD (frame rendered?),
-#                                inspector search/expanded modules
-#   appstate rows [--rows N]     the same, plus every visible inspector row;
-#                                while searching, each result (selection and
-#                                a hidden setting's reason marked)
-#   appstate tree [filter]       raw AX dump of our window (--alert: the alert)
-#   appstate menu <Menu> [Item]  list a menu's items (enabled, ✓, shortcut),
-#                                or AXPress one
-#   appstate press <label>       AXPress a control by label (--alert to answer
-#                                an alert's button, after reading it)
-#   appstate click <x> <y> | click <label>|search [--field]  (dclick: double;
-#                                --field: only text fields carry the label)
-#   appstate type <text> [--into search|<label>]    refuses unless focused,
-#                                then checks the text arrived
-#   appstate key <spec>          cmd+f, escape, return, shift+cmd+z ...
-#   appstate wait window|title <s>|open <name>|rendered|alert|noalert|
-#                 focused <search|label>|idle [--timeout s]   (default 10 s;
-#                                any wait but `alert` fails early on an alert)
-#   appstate shot <file.png>     screenshot of our window only; then look at it
-#   appstate open <path>         File > Open…, ⇧⌘G, the path, Open, checking
-#                                each step; stops at the first surprise
-#   appstate launch <image>      apple/run.sh <image> (env passes through),
-#                                then wait for it to open
-#   ("rendered" means the HUD shows a render time. The HUD keeps the last
-#   image's time until the next frame, so `open` also waits for it to change)
-#   appstate kill                stop our app, by executable path
+#   appstate                     state: whether the app is in the background
+#                                (it must be), the window, any alert (full
+#                                text), the canvas (frame rendered, settled,
+#                                frames from the engine), the view, the
+#                                inspector's search and open modules, undo
+#   appstate launch <image>      apple/run.sh <image> in the background with
+#                                the channel on, then wait for it to open
+#   appstate open <path>         what File > Open does with a file, then wait
+#   appstate wait started|open [name]|rendered|settled|alert [--timeout s]
+#                                (default 10 s; any wait but `alert` stops at
+#                                an alert and prints it)
+#   appstate modules | get <module> [field]
+#   appstate set <module> <field> <value>      a control set to a value
+#   appstate enable <module> on|off | toggle <module>     its switch
+#   appstate search <text> | results | select <index|id|title>
+#   appstate undo | redo | rotate left|right|flipH|flipV
+#   appstate zoom in|out|fit|actual            the View menu's items
+#   appstate menu <Menu> [Item]  list a menu (- disabled, ✓ checked), or
+#                                perform an item as a click on it would
+#   appstate shot <png>          the whole window via screencapture -l: works
+#                                behind other windows, needs no focus
+#   appstate window minimized|onscreen    hide the window entirely; the
+#                                engine and snapshots keep working, the
+#                                display presents almost nothing meanwhile
+#   appstate bench [zoom|curve] [film] [actual]   benchmark report
+#   appstate dismiss             answer the alert, after reading it
+#   appstate json '<json>'       any channel command, raw answer
+#   appstate kill | quit         stop our app (by path / politely)
+#   appstate watch-front         log the frontmost app at each change until
+#                                killed; "<- OUR APP" marks a focus theft
 #   appstate time                how long one state read takes
+# Modules are named by id (exposure#0), op (exposure) or title.
 #
-# Guards: click/type/key refuse unless our pid is frontmost, the point is in
-# our window and no other app's window covers it, and no alert is open
-# (--alert to act on the alert itself); type also needs the field focused.
-# Every refusal says why and prints the state. Exit: 0 ok, 1 refused /
-# failed / timed out, 2 usage or app not running, 3 app not responding.
-# Only ever touches the process running apple/.build/Darkroom.app.
+# appstate --interactive ...     the old path, for what needs the screen:
+# Accessibility reads and guarded synthetic clicks and keys (the app must be
+# frontmost). Its commands: state, rows, tree, menu, press, click, dclick,
+# type, key, wait, shot, open (through the open panel), launch (in front),
+# time. Their guards refuse unless our pid is frontmost, the point is in our
+# window and not covered, and no alert is open; a refusal is a finding.
+# Batch such checks into one short session, announced to the user first.
+#
+# Exit: 0 ok, 1 refused / failed / timed out, 2 usage or app not running,
+# 3 app not responding (interactive). Only ever touches the process running
+# apple/.build/Darkroom.app.
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 apple=$(dirname "$here")
 export APPSTATE_EXE="$apple/.build/Darkroom.app/Contents/MacOS/Darkroom"
-bin="$apple/.build/appstate"
-if [ ! -x "$bin" ] || [ "$here/appstate.swift" -nt "$bin" ]; then
+# the channel's socket, in a directory only this user can enter; the app
+# refuses to listen anywhere else
+export APPSTATE_SOCKET="${APPSTATE_SOCKET:-${TMPDIR:-/tmp/}darkroom-automation/sock}"
+interactive=
+if [ "$1" = --interactive ]; then interactive=1; shift; fi
+if [ -n "$interactive" ]; then
+  bin="$apple/.build/appstate"; src="$here/appstate.swift"
+else
+  bin="$apple/.build/appchannel"; src="$here/appchannel.swift"
+fi
+if [ ! -x "$bin" ] || [ "$src" -nt "$bin" ]; then
   mkdir -p "$apple/.build"
-  swiftc -O -o "$bin" "$here/appstate.swift" >&2
+  swiftc -O -o "$bin" "$src" >&2
 fi
 case "$1" in
 launch)
   [ -n "$2" ] || { echo "usage: appstate launch <image>"; exit 2; }
+  if [ -z "$interactive" ]; then
+    DARKROOM_AUTOMATION="$APPSTATE_SOCKET" "$apple/run.sh" "$2" >/dev/null
+    # a socket left by a killed run answers nothing: wait for the new one
+    i=0; until "$bin" ping; do
+      i=$((i + 1)); [ $i -gt 200 ] && { echo "NOT RUNNING: the app did not open its channel"; exit 2; }; sleep 0.1
+    done
+    exec "$bin" wait open "$(basename "$2")" --timeout "${APPSTATE_TIMEOUT:-60}"
+  fi
   "$apple/run.sh" "$2" >/dev/null
   # run.sh can return before the process exists
   i=0; until pgrep -f "^$APPSTATE_EXE" >/dev/null; do

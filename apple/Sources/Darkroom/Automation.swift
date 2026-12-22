@@ -58,7 +58,7 @@ final class Automation {
     enable <module> on|off | toggle <module> | open <path> | wait <what> [timeout] |
     search <text> | results | select <id|index|title> | undo | redo |
     rotate left|right|flipH|flipV | zoom in|out|fit|actual | menu <path...> |
-    window minimized|onscreen | dismiss | quit
+    window minimized|onscreen | bench [mode film actual] | dismiss | quit
     """
 
   func handle(_ r: AutomationRequest) async -> AutomationResponse {
@@ -80,6 +80,7 @@ final class Automation {
     case "zoom": return zoom(r)
     case "menu": return menu(r)
     case "window": return window(r)
+    case "bench": return await bench(r)
     case "dismiss": return dismiss()
     case "quit":
       Task {
@@ -395,6 +396,18 @@ final class Automation {
     default: return .failure("window \"place\": minimized or onscreen")
     }
     return .success(["window": state()["window"] ?? .null])
+  }
+
+  /// the benchmark, as bench.sh runs it, without the screen: the report
+  /// tells whether the window could be seen meanwhile
+  private func bench(_ r: AutomationRequest) async -> AutomationResponse {
+    guard model.imageOpen else { return .failure("no image is open") }
+    var options = EditorModel.BenchOptions()
+    options.mode = r.string("mode") ?? ""
+    options.film = r.bool("film") ?? false
+    options.actualSize = r.bool("actual") ?? false
+    let report = options.mode == "zoom" ? await model.benchmarkZoom(options) : await model.benchmark(options)
+    return .success(["report": .string(report)])
   }
 }
 

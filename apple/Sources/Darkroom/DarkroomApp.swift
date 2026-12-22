@@ -1012,10 +1012,30 @@ final class EditorModel {
   /// had taken 24 ms, so runs at different sizes cannot be compared
   static let benchViewport = CGSize(width: 900, height: 600)
 
+  /// how a benchmark runs: from the environment bench.sh sets, or from an
+  /// automation command
+  struct BenchOptions {
+    /// "zoom": a pinch and pan gesture sweep; "curve": a tone curve point
+    /// dragged; otherwise exposure
+    var mode = ""
+    /// full screen instead of the pinned benchViewport
+    var fullScreen = false
+    /// spektrafilm on, on its default film
+    var film = false
+    /// at 100%, about the center
+    var actualSize = false
+
+    static var environment: BenchOptions {
+      let env = ProcessInfo.processInfo.environment
+      return BenchOptions(mode: env["DARKROOM_BENCH_MODE"] ?? "", fullScreen: env["DARKROOM_BENCH_WINDOW"] == "full",
+                          film: env["DARKROOM_BENCH_FILM"] == "1", actualSize: env["DARKROOM_BENCH_ZOOM"] == "actual")
+    }
+  }
+
   /// sweep exposure from the main thread at 120 Hz, as a fast drag would,
   /// and report latency, image updates and main thread stalls
-  func benchmark(seconds: Double = 4) async -> String {
-    let setup = await prepareBenchmark()
+  func benchmark(seconds: Double = 4, _ options: BenchOptions = .environment) async -> String {
+    let setup = await prepareBenchmark(options)
     let memoryBefore = memoryReport()
     latencies = []
     passTimes = []
@@ -1030,7 +1050,7 @@ final class EditorModel {
     let ev = exposure?.fields.first { $0.info.name == "exposure" }
     // DARKROOM_BENCH_MODE=curve: a point of tone curve's curve dragged up
     // and down instead, as the curve graph sends it
-    let tone = ProcessInfo.processInfo.environment["DARKROOM_BENCH_MODE"] == "curve"
+    let tone = options.mode == "curve"
       ? modules.first { $0.info.id == "tonecurve#0" } : nil
     let layout = CurveLayout.tonecurve
     let start = clock.now
@@ -1121,11 +1141,10 @@ final class EditorModel {
   /// - DARKROOM_BENCH_FILM=1: spektrafilm on, on its default film
   /// - DARKROOM_BENCH_ZOOM=actual: at 100%, about the center
   /// returns what was set up, for the report
-  private func prepareBenchmark() async -> String {
+  private func prepareBenchmark(_ options: BenchOptions) async -> String {
     while !hasImage || gpu == nil { try? await Task.sleep(for: .milliseconds(50)) }
-    let env = ProcessInfo.processInfo.environment
     var setup = ""
-    if env["DARKROOM_BENCH_WINDOW"] == "full", let window = view?.window {
+    if options.fullScreen, let window = view?.window {
       // not restored at the next launch, which would start full screen
       window.isRestorable = false
       window.setFrameAutosaveName("")
@@ -1137,11 +1156,11 @@ final class EditorModel {
     } else {
       pinViewport(Self.benchViewport)
     }
-    if env["DARKROOM_BENCH_FILM"] == "1", let film = modules.first(where: { $0.info.id == "spektrafilm#0" }) {
+    if options.film, let film = modules.first(where: { $0.info.id == "spektrafilm#0" }) {
       setEnabled(film, true)
       setup += ", spektrafilm on"
     }
-    if env["DARKROOM_BENCH_ZOOM"] == "actual" {
+    if options.actualSize {
       actualSize()
       setup += ", zoomed to 100%"
     }
@@ -1153,8 +1172,8 @@ final class EditorModel {
   /// pinch in, pan around and pinch out at 120 Hz from the main thread, as
   /// a trackpad gesture does, and report how the main thread kept up and
   /// how many renders of the new view arrived meanwhile
-  func benchmarkZoom(seconds: Double = 4) async -> String {
-    let setup = await prepareBenchmark()
+  func benchmarkZoom(seconds: Double = 4, _ options: BenchOptions = .environment) async -> String {
+    let setup = await prepareBenchmark(options)
     guard let view else { return "no view" }
     let clock = ContinuousClock()
     let ticks = Int(seconds * 120)

@@ -1,0 +1,51 @@
+#!/bin/sh
+# headless-check <image>: a feature-style run of the app entirely through
+# its automation channel, with the app in the background the whole time.
+# It works on a copy of the image (darktable writes an .xmp beside it) and
+# fails if any step fails or our app ever becomes the frontmost app.
+#   open, set exposure, toggle spektrafilm, search and select a result,
+#   undo, rotate, zoom to 100%
+# The frontmost log goes to $OUT (default a new temp directory).
+set -e
+here=$(cd "$(dirname "$0")" && pwd)
+appstate="$here/appstate"
+[ -f "$1" ] || { echo "usage: $0 <image>" >&2; exit 64; }
+out=${OUT:-$(mktemp -d -t headless-check)}
+mkdir -p "$out"
+copy="$out/$(basename "$1")"
+cp "$1" "$copy"
+rm -f "$copy.xmp"
+
+"$appstate" ping >/dev/null 2>&1 || true # builds the client first
+"$appstate" watch-front >"$out/frontmost.log" &
+watcher=$!
+trap 'kill $watcher 2>/dev/null || true' EXIT
+
+step() {
+  echo "== $*"
+  "$appstate" "$@" || { echo "STOPPED at: $*"; exit 1; }
+}
+
+step launch "$copy"
+step set exposure exposure 1.0
+step wait settled
+step toggle spektrafilm
+step wait settled --timeout 30
+step search exposure
+step select 0
+step undo
+step wait settled --timeout 30
+step rotate left
+step wait settled --timeout 30
+step zoom actual
+step wait settled --timeout 30
+"$appstate" quit >/dev/null
+sleep 1
+kill $watcher 2>/dev/null || true
+echo "== frontmost apps during the run ($out/frontmost.log)"
+cat "$out/frontmost.log"
+if grep -q "OUR APP" "$out/frontmost.log"; then
+  echo "FAILED: our app became the frontmost app"
+  exit 1
+fi
+echo "PASSED: every step through the channel; our app never became frontmost. log in $out"

@@ -9,9 +9,25 @@
 # the app is launched through run.sh; if it dies before reporting, the
 # crashing thread of its newest crash report is printed and this fails, so
 # a crash cannot pass for a slow start. timeout in seconds via TIMEOUT
+#
+# by default it runs headless: the app starts in the background with its
+# automation channel (apple/scripts/appstate), never takes the focus, and
+# the benchmark runs through the channel. "frames from the engine" is then
+# the number to compare; "image updates on screen" depends on whether the
+# window could be seen (the report says), since a covered window presents
+# little or nothing. `bench.sh --interactive <image>` is the old path, in
+# front, for on-screen frame rate and edit-to-screen latency; it takes the
+# screen for about 15 s (a minute and more on a cold first launch), and
+# full screen (DARKROOM_BENCH_WINDOW=full) needs it
 set -e
 cd "$(dirname "$0")"
-[ -f "$1" ] || { echo "usage: $0 <image>" >&2; exit 64; }
+interactive=
+if [ "$1" = --interactive ]; then interactive=1; shift; fi
+[ -f "$1" ] || { echo "usage: $0 [--interactive] <image>" >&2; exit 64; }
+if [ -z "$interactive" ] && [ "$DARKROOM_BENCH_WINDOW" = full ]; then
+  echo "full screen takes the screen: run bench.sh --interactive" >&2
+  exit 64
+fi
 timeout=${TIMEOUT:-240}
 report=$(mktemp -t darkroom-bench)
 rm -f "$report"
@@ -29,6 +45,38 @@ latest_crash() {
 # would end the script there without a word
 before=$(latest_crash || true)
 
+if [ -z "$interactive" ]; then
+  appstate=scripts/appstate
+  echo "headless: the app runs in the background and does not take the focus" >&2
+  # each step checks that the app is still alive, so that a crash shows its
+  # stack instead of a timeout
+  crashed() {
+    running && return 1
+    sleep 2
+    latest=$(latest_crash || true)
+    echo "FAILED: the app exited without a report" >&2
+    [ -n "$latest" ] && [ "$latest" != "$before" ] && echo "crash report: $reports/$latest" >&2
+    return 0
+  }
+  if ! APPSTATE_TIMEOUT=$timeout $appstate launch "$1" >"$report.launch"; then
+    cat "$report.launch" >&2
+    crashed || true
+    pkill -f "^$exe" || true
+    exit 1
+  fi
+  args=
+  case "$DARKROOM_BENCH_MODE" in zoom|curve) args="$DARKROOM_BENCH_MODE" ;; esac
+  if [ "$DARKROOM_BENCH_FILM" = 1 ]; then args="$args film"; fi
+  if [ "$DARKROOM_BENCH_ZOOM" = actual ]; then args="$args actual"; fi
+  status=0
+  $appstate bench $args || status=$?
+  if [ $status -ne 0 ]; then crashed || true; fi
+  rm -f "$report.launch"
+  pkill -f "^$exe" || true
+  exit $status
+fi
+
+echo "interactive: the app comes to the front and needs the screen for about 15 s; do not use the computer meanwhile" >&2
 DARKROOM_BENCH="$report" ./run.sh "$1" >/dev/null
 # the app may take a moment to appear after open returns
 for i in $(seq 1 50); do running && break; sleep 0.1; done

@@ -1,0 +1,298 @@
+// appchannel: appstate's default mode. It drives our app through its
+// automation channel (a unix socket the app opens only when launched with
+// DARKROOM_AUTOMATION), so it needs neither the screen nor the keyboard
+// focus: the app stays in the background and the user keeps working. See
+// the appstate wrapper for usage; `appstate --interactive ...` is the old
+// Accessibility and synthetic-event path, for what still needs the screen.
+import AppKit
+import CoreGraphics
+import Foundation
+
+setvbuf(stdout, nil, _IONBF, 0)
+let env = ProcessInfo.processInfo.environment
+let socketPath = env["APPSTATE_SOCKET"] ?? (NSTemporaryDirectory() + "darkroom-automation/sock")
+let exePath = env["APPSTATE_EXE"] ?? ""
+var args = Array(CommandLine.arguments.dropFirst())
+
+func die(_ code: Int32, _ msg: String) -> Never { print(msg); exit(code) }
+
+func option(_ name: String) -> String? {
+  guard let i = args.firstIndex(of: name), i + 1 < args.count else { return nil }
+  let v = args[i + 1]
+  args.removeSubrange(i...(i + 1))
+  return v
+}
+
+func flag(_ name: String) -> Bool {
+  guard let i = args.firstIndex(of: name) else { return false }
+  args.remove(at: i)
+  return true
+}
+
+// MARK: the socket
+
+/// one command, one answer. nil: nothing listens (the app is not running,
+/// or was started without the channel)
+func send(_ command: [String: Any], quiet: Bool = false) -> [String: Any]? {
+  let c = socket(AF_UNIX, SOCK_STREAM, 0)
+  guard c >= 0 else { return nil }
+  defer { close(c) }
+  var on: Int32 = 1
+  setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+  var address = sockaddr_un()
+  address.sun_family = sa_family_t(AF_UNIX)
+  let bytes = Array(socketPath.utf8)
+  guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { die(2, "socket path too long: \(socketPath)") }
+  withUnsafeMutableBytes(of: &address.sun_path) { b in
+    b.copyBytes(from: bytes)
+    b[bytes.count] = 0
+  }
+  let ok = withUnsafePointer(to: &address) {
+    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(c, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+  }
+  guard ok == 0 else { return nil }
+  var line = try! JSONSerialization.data(withJSONObject: command)
+  line.append(UInt8(ascii: "\n"))
+  _ = line.withUnsafeBytes { write(c, $0.baseAddress, $0.count) }
+  var answer = Data()
+  var buffer = [UInt8](repeating: 0, count: 65536)
+  while !answer.contains(UInt8(ascii: "\n")) {
+    let n = read(c, &buffer, buffer.count)
+    guard n > 0 else { break }
+    answer.append(contentsOf: buffer[0..<n])
+  }
+  return (try? JSONSerialization.jsonObject(with: answer)) as? [String: Any]
+}
+
+func request(_ command: [String: Any]) -> [String: Any] {
+  guard let answer = send(command) else {
+    die(2, "NOT RUNNING: nothing answers on \(socketPath). Start the app with `appstate launch <image>` (or DARKROOM_AUTOMATION=<socket> apple/run.sh)")
+  }
+  return answer
+}
+
+// MARK: printing
+
+func ms(_ v: Any?) -> String { (v as? Double).map { String(format: "%.1f ms", $0) } ?? "-" }
+
+func printState(_ s: [String: Any]) {
+  let win = s["window"] as? [String: Any]
+  print("app       pid \(s["pid"] ?? "?"), \((s["active"] as? Bool) == true ? "ACTIVE (it took the focus)" : "in the background"); frontmost: \(s["frontmost"] ?? "-")")
+  if let w = win {
+    let shown = (w["visible"] as? Bool) == true ? "visible" : ((w["minimized"] as? Bool) == true ? "minimized" : "occluded")
+    print("window    \"\(s["title"] ?? "")\" \(w["frame"] ?? ""), \(shown), focus on \(w["focused"] ?? "-")")
+  } else {
+    print("window    NONE (no window yet, or it closed)")
+  }
+  if let a = s["alert"] as? [String: Any] {
+    print("ALERT     \(a["title"] ?? a["sheet"] ?? a["modal"] ?? "")")
+    if let m = a["message"] { print("            text: \(m)") }
+    print("            (read it, then `appstate dismiss`)")
+  } else {
+    print("alert     none")
+  }
+  if (s["starting"] as? Bool) == true { print("engine    starting") }
+  if let busy = s["busy"] { print("busy      \(busy)") }
+  let rendered = (s["rendered"] as? Bool) == true
+  print("canvas    \(rendered ? "frame rendered" : "NO FRAME YET")\(rendered ? ", \((s["settled"] as? Bool) == true ? "settled" : "drafts or edits pending")" : ""): \(s["frame"] ?? "-"); render \(ms(s["renderMs"])), edit->screen \(ms(s["latencyMs"])); frames from the engine \(s["framesArrived"] ?? 0), presented \(s["framesPresented"] ?? 0)")
+  if let z = s["zoom"] as? [String: Any] {
+    print("view      \(s["orientation"] ?? ""); \((z["actualSize"] as? Bool) == true ? "actual size" : (z["canZoomOut"] as? Bool) == true ? "zoomed" : "fit")")
+  }
+  if let search = s["search"] as? [String: Any] {
+    let text = search["text"] as? String ?? ""
+    if text.isEmpty {
+      print("inspector search \"\", expanded: \((s["expanded"] as? [String])?.joined(separator: ", ") ?? "none")")
+    } else {
+      print("inspector search \"\(text)\", \(search["results"] ?? 0) results\(search["selection"].map { ", selected \($0)" } ?? "")")
+    }
+  }
+  if let u = s["undo"] as? [String: Any] {
+    print("undo      \((u["canUndo"] as? Bool) == true ? "Undo \(u["undoName"] ?? "")" : "nothing to undo"); \((u["canRedo"] as? Bool) == true ? "Redo \(u["redoName"] ?? "")" : "nothing to redo")")
+  }
+}
+
+/// an action's answer, then the state it left: read both
+func report(_ answer: [String: Any], what: String) -> Never {
+  var shown = answer
+  shown["ok"] = nil
+  let state = shown.removeValue(forKey: "state") as? [String: Any]
+  if (answer["ok"] as? Bool) == true {
+    let detail = (try? JSONSerialization.data(withJSONObject: shown, options: [.sortedKeys]))
+      .map { String(decoding: $0, as: UTF8.self) } ?? ""
+    print("OK        \(what) \(shown.isEmpty ? "" : detail)")
+    printState(request(["cmd": "state"]))
+    exit(0)
+  }
+  print("FAILED    \(what): \(answer["error"] ?? "?")")
+  if let alert = shown["alert"] as? [String: Any] { print("ALERT     \(alert)") }
+  printState(state ?? request(["cmd": "state"]))
+  exit(1)
+}
+
+// MARK: commands
+
+let cmd = args.isEmpty ? "state" : args.removeFirst()
+let timeout = Double(option("--timeout") ?? "") ?? 10
+
+switch cmd {
+case "state":
+  printState(request(["cmd": "state"]))
+
+case "json":
+  // the raw answer to a command given as JSON, e.g. appstate json '{"cmd":"modules"}'
+  guard let text = args.first, let data = text.data(using: .utf8),
+        let command = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+    die(2, "usage: appstate json '{\"cmd\": ...}'")
+  }
+  let answer = request(command)
+  let out = try! JSONSerialization.data(withJSONObject: answer, options: [.prettyPrinted, .sortedKeys])
+  print(String(decoding: out, as: UTF8.self))
+  exit((answer["ok"] as? Bool) == true ? 0 : 1)
+
+case "ping":
+  // exit 0 once the channel answers; for scripts that wait for a launch
+  exit(send(["cmd": "ping"]) != nil ? 0 : 2)
+
+case "wait":
+  guard let what = args.first else { die(2, "usage: appstate wait started|open [name]|rendered|settled|alert [--timeout s]") }
+  var c: [String: Any] = ["cmd": "wait", "for": what, "timeout": timeout]
+  if args.count > 1 { c["name"] = args[1] }
+  report(request(c), what: "wait \(args.joined(separator: " "))")
+
+case "open":
+  guard let path = args.first else { die(2, "usage: appstate open <path>") }
+  let full = URL(filePath: path).standardizedFileURL.path
+  let opening = request(["cmd": "open", "path": full])
+  guard (opening["ok"] as? Bool) == true else { report(opening, what: "open \(full)") }
+  report(request(["cmd": "wait", "for": "open", "name": URL(filePath: full).lastPathComponent, "timeout": max(timeout, 30)]),
+         what: "open \(full)")
+
+case "modules":
+  let answer = request(["cmd": "modules"])
+  for m in answer["modules"] as? [[String: Any]] ?? [] {
+    print("\((m["enabled"] as? Bool) == true ? "[x]" : "[ ]") \(m["id"] ?? "")  \(m["title"] ?? "")")
+  }
+
+case "get":
+  guard let module = args.first else { die(2, "usage: appstate get <module> [field]") }
+  var c: [String: Any] = ["cmd": "get", "module": module]
+  if args.count > 1 { c["field"] = args[1] }
+  let answer = request(c)
+  guard (answer["ok"] as? Bool) == true else { report(answer, what: "get") }
+  print("\(answer["id"] ?? "") \((answer["enabled"] as? Bool) == true ? "on" : "off")")
+  for (k, v) in (answer["fields"] as? [String: Any] ?? [:]).sorted(by: { $0.key < $1.key }) { print("  \(k) = \(v)") }
+
+case "set":
+  guard args.count == 3, let value = Double(args[2]) else { die(2, "usage: appstate set <module> <field> <number>") }
+  report(request(["cmd": "set", "module": args[0], "field": args[1], "value": value]), what: "set \(args.joined(separator: " "))")
+
+case "enable", "toggle":
+  guard let module = args.first else { die(2, "usage: appstate enable <module> on|off | toggle <module>") }
+  var c: [String: Any] = ["cmd": cmd, "module": module]
+  if cmd == "enable" { c["on"] = args.count < 2 || args[1] == "on" }
+  report(request(c), what: "\(cmd) \(args.joined(separator: " "))")
+
+case "search":
+  let answer = request(["cmd": "search", "text": args.joined(separator: " ")])
+  guard (answer["ok"] as? Bool) == true else { report(answer, what: "search") }
+  let results = answer["results"] as? [[String: Any]] ?? []
+  print("OK        search \"\(answer["text"] ?? "")\": \(results.count) results")
+  for (i, r) in results.enumerated() {
+    print("  \(i)  \(r["id"] ?? "")  \(r["title"] ?? "")\(r["hidden"].map { "  (hidden: \($0))" } ?? "")\((r["selected"] as? Bool) == true ? "  *selected*" : "")")
+  }
+
+case "results":
+  let answer = request(["cmd": "results"])
+  for (i, r) in (answer["results"] as? [[String: Any]] ?? []).enumerated() {
+    print("  \(i)  \(r["id"] ?? "")  \(r["title"] ?? "")\(r["hidden"].map { "  (hidden: \($0))" } ?? "")")
+  }
+
+case "select":
+  var c: [String: Any] = ["cmd": "select"]
+  if let a = args.first { if let i = Int(a) { c["index"] = i } else { c["id"] = args.joined(separator: " ") } }
+  report(request(c), what: "select \(args.joined(separator: " "))")
+
+case "undo", "redo":
+  report(request(["cmd": cmd]), what: cmd)
+
+case "rotate":
+  report(request(["cmd": "rotate", "turn": args.first ?? ""]), what: "rotate \(args.first ?? "")")
+
+case "zoom":
+  report(request(["cmd": "zoom", "to": args.first ?? ""]), what: "zoom \(args.first ?? "")")
+
+case "menu":
+  let answer = request(["cmd": "menu", "path": args])
+  if args.count == 1, (answer["ok"] as? Bool) == true {
+    for i in answer["items"] as? [[String: Any]] ?? [] {
+      print("  \((i["enabled"] as? Bool) == true ? " " : "-") \((i["checked"] as? Bool) == true ? "✓" : " ") \(i["title"] ?? "")")
+    }
+    exit(0)
+  }
+  report(answer, what: "menu \(args.joined(separator: " > "))")
+
+case "shot":
+  // the whole window as the window server has it, even behind other
+  // windows: screencapture -l takes one window and needs no focus
+  let out = args.first ?? "appstate.png"
+  let s = request(["cmd": "state"])
+  guard let w = s["window"] as? [String: Any], let number = w["number"] as? Double else { die(1, "no window to capture") }
+  let p = Process()
+  p.executableURL = URL(filePath: "/usr/sbin/screencapture")
+  p.arguments = ["-o", "-x", "-l", "\(Int(number))", out]
+  try p.run()
+  p.waitUntilExit()
+  guard p.terminationStatus == 0 else { die(1, "screencapture failed (\(p.terminationStatus)); Screen Recording permission?") }
+  print("SHOT      \(out) (window \(Int(number)), \((w["visible"] as? Bool) == true ? "visible" : "NOT VISIBLE: the picture may be stale")); look at it")
+
+case "window":
+  report(request(["cmd": "window", "place": args.first ?? ""]), what: "window \(args.first ?? "")")
+
+case "dismiss":
+  report(request(["cmd": "dismiss"]), what: "dismiss")
+
+case "bench":
+  var c: [String: Any] = ["cmd": "bench"]
+  for a in args {
+    switch a {
+    case "zoom", "curve": c["mode"] = a
+    case "film": c["film"] = true
+    case "actual": c["actual"] = true
+    default: die(2, "usage: appstate bench [zoom|curve] [film] [actual]")
+    }
+  }
+  let answer = request(c)
+  guard (answer["ok"] as? Bool) == true else { report(answer, what: "bench") }
+  print(answer["report"] as? String ?? "")
+
+case "quit":
+  _ = send(["cmd": "quit"])
+  print("QUIT      asked our app to quit")
+
+case "watch-front":
+  // log the frontmost app at the start and at every change until killed:
+  // a check that our app never took the focus. polled every 20 ms, and on
+  // each activation notice
+  var last = ""
+  func check() {
+    let app = NSWorkspace.shared.frontmostApplication
+    let id = app.map { "\($0.bundleIdentifier ?? "?") pid \($0.processIdentifier) \($0.executableURL?.path ?? "")" } ?? "-"
+    guard id != last else { return }
+    last = id
+    print(String(format: "%.3f ", Date().timeIntervalSince1970) + id + (app?.executableURL?.path == exePath ? "  <- OUR APP" : ""))
+  }
+  check()
+  NSWorkspace.shared.notificationCenter.addObserver(
+    forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { _ in check() }
+  Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in check() }
+  RunLoop.main.run()
+
+case "time":
+  let clock = ContinuousClock()
+  let start = clock.now
+  for _ in 0..<10 { _ = request(["cmd": "state"]) }
+  print("one state read takes \((clock.now - start) / 10)")
+
+default:
+  die(2, "unknown command \(cmd); see apple/scripts/appstate")
+}
