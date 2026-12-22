@@ -20,9 +20,11 @@ cp ".build/$config/Darkroom" "$app/Contents/MacOS/Darkroom"
 mkdir -p "$app/Contents/Resources"
 if [ ! -f "$app/Contents/Resources/Assets.car" ] || \
    [ -n "$(find Darkroom.icon -newer "$app/Contents/Resources/Assets.car")" ]; then
-  xcrun actool Darkroom.icon --compile "$app/Contents/Resources" \
+  # actool resolves relative paths against its own working directory,
+  # not ours, so hand it absolute ones
+  xcrun actool "$PWD/Darkroom.icon" --compile "$PWD/$app/Contents/Resources" \
     --platform macosx --minimum-deployment-target 27.3 --app-icon Darkroom \
-    --output-partial-info-plist .build/icon-partial.plist >/dev/null
+    --output-partial-info-plist "$PWD/.build/icon-partial.plist" >/dev/null
 fi
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
