@@ -1312,17 +1312,11 @@ struct FieldControl: View {
 
   var body: some View {
     control
-      .contextMenu {
-        // hidden, not dimmed, when there is nothing to reset
-        if isEnabled, field.value != defaultValue {
-          Button("Reset to Default") { set(defaultValue) }
-        }
-      }
+      .contextMenu { ResetToDefault(field: field, defaultValue: defaultValue, isEnabled: isEnabled, set: set) }
       .modifier(HelpTag(text: display?.help))
   }
 
   @ViewBuilder private var control: some View {
-    let binding = Binding(get: { field.value }, set: set)
     switch (special, info.kind) {
     case (.hue, _):
       AnchorHueControl(label: title, value: field.value, set: set)
@@ -1360,7 +1354,6 @@ struct FieldControl: View {
       .readableLabel()
     case (_, .float), (_, .int):
       if let range = sliderRange {
-        let span = dragSpan ?? range.span(showing: field.value)
         let label = title
         VStack(alignment: .leading, spacing: 2) {
           LabeledContent(label) {
@@ -1369,8 +1362,8 @@ struct FieldControl: View {
               // typed value may go past the slider, which stretches to
               // show it, up to the parameter's limits
               HStack(spacing: 2) {
-                ValueField(label: label, value: shown(field.value), format: format) {
-                  set(range.typed(stored($0)))
+                FieldValue(field: field, label: label, format: format, display: display) {
+                  set(range.typed($0))
                 }
                 .frame(width: 64)
                 unit
@@ -1381,22 +1374,8 @@ struct FieldControl: View {
           }
           .readableLabel()
           // labeled for VoiceOver; the label shows above
-          Group {
-            if info.kind == .int, let step = SliderStops.step(for: span) {
-              Slider(value: binding, in: span, step: step) { Text(label) } onEditingChanged: { drag($0, span) }
-            } else if info.kind == .int {
-              Slider(value: Binding(get: { field.value }, set: { set(SliderStops.snap($0, in: span)) }),
-                     in: span) { Text(label) } onEditingChanged: { drag($0, span) }
-            } else if let display, display.scale < 0 {
-              // shown the other way around: the slider moves with the
-              // number, as darktable reverses it (bauhaus.c:3868)
-              let lo = display.shown(span.upperBound), hi = display.shown(span.lowerBound)
-              Slider(value: Binding(get: { display.shown(field.value) }, set: { set(display.stored($0)) }),
-                     in: lo...hi) { Text(label) } onEditingChanged: { drag($0, span) }
-            } else {
-              Slider(value: binding, in: span) { Text(label) } onEditingChanged: { drag($0, span) }
-            }
-          }
+          FieldSlider(field: field, label: label, range: range, display: display, dragSpan: dragSpan,
+                      set: set, drag: drag)
           .labelsHidden()
           // not on the pop-ups: tinted, their text looked disabled
           .tint(.neutralControl)
@@ -1410,7 +1389,7 @@ struct FieldControl: View {
         LabeledContent(label) {
           if isEnabled {
             HStack(spacing: 2) {
-              ValueField(label: label, value: shown(field.value), format: format) { set(stored($0)) }
+              FieldValue(field: field, label: label, format: format, display: display, commit: set)
                 .frame(maxWidth: 80)
               unit
             }
@@ -1440,7 +1419,6 @@ struct FieldControl: View {
     editing(started)
   }
   private func shown(_ value: Double) -> Double { display?.shown(value) ?? value }
-  private func stored(_ value: Double) -> Double { display?.stored(value) ?? value }
 
   /// "%" after the number, where it is a percentage
   @ViewBuilder private var unit: some View {
@@ -1458,6 +1436,70 @@ struct FieldControl: View {
   }
 
   private var sliderRange: SliderRange? { range ?? SliderRange.of(info, op: "", display: display) }
+}
+
+// the parts of a FieldControl that read the value, each a view of its own:
+// during a drag only they update, not the row around them
+
+/// the number field, in the units shown; commits the stored value
+private struct FieldValue: View {
+  let field: FieldState
+  let label: String
+  let format: ValueFormat
+  let display: FieldDisplay?
+  let commit: (Double) -> Void
+
+  var body: some View {
+    ValueField(label: label, value: display?.shown(field.value) ?? field.value, format: format) {
+      commit(display?.stored($0) ?? $0)
+    }
+  }
+}
+
+/// the slider, over the span the value calls for
+private struct FieldSlider: View {
+  let field: FieldState
+  let label: String
+  let range: SliderRange
+  let display: FieldDisplay?
+  /// the span the drag started with, kept while it lasts
+  let dragSpan: ClosedRange<Double>?
+  let set: (Double) -> Void
+  let drag: (Bool, ClosedRange<Double>) -> Void
+
+  var body: some View {
+    let span = dragSpan ?? range.span(showing: field.value)
+    let binding = Binding(get: { field.value }, set: set)
+    if field.info.kind == .int, let step = SliderStops.step(for: span) {
+      Slider(value: binding, in: span, step: step) { Text(label) } onEditingChanged: { drag($0, span) }
+    } else if field.info.kind == .int {
+      Slider(value: Binding(get: { field.value }, set: { set(SliderStops.snap($0, in: span)) }),
+             in: span) { Text(label) } onEditingChanged: { drag($0, span) }
+    } else if let display, display.scale < 0 {
+      // shown the other way around: the slider moves with the
+      // number, as darktable reverses it (bauhaus.c:3868)
+      let lo = display.shown(span.upperBound), hi = display.shown(span.lowerBound)
+      Slider(value: Binding(get: { display.shown(field.value) }, set: { set(display.stored($0)) }),
+             in: lo...hi) { Text(label) } onEditingChanged: { drag($0, span) }
+    } else {
+      Slider(value: binding, in: span) { Text(label) } onEditingChanged: { drag($0, span) }
+    }
+  }
+}
+
+/// the context menu's reset, hidden, not dimmed, when there is nothing to
+/// reset
+private struct ResetToDefault: View {
+  let field: FieldState
+  let defaultValue: Double
+  let isEnabled: Bool
+  let set: (Double) -> Void
+
+  var body: some View {
+    if isEnabled, field.value != defaultValue {
+      Button("Reset to Default") { set(defaultValue) }
+    }
+  }
 }
 
 /// a help tag where there is something to say: an empty one on every
