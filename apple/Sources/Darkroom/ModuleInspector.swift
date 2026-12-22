@@ -1478,7 +1478,10 @@ struct ValueField: View {
   let format: ValueFormat
   /// false: the value was refused, and the field shows the old one
   let commit: (Double) -> Bool
-  @State private var text = ""
+  /// the text typed, until the value it commits arrives; nil: the field
+  /// shows the value. formatted in the body, not copied into state on
+  /// each change: during a drag that was a second update a tick
+  @State private var edit: String?
   @FocusState private var focused: Bool
   /// the value is changing because this field committed it
   @State private var committing = false
@@ -1495,7 +1498,7 @@ struct ValueField: View {
   }
 
   var body: some View {
-    TextField(label, text: $text)
+    TextField(label, text: Binding(get: { edit ?? format.format(value) }, set: { edit = $0 }))
       .labelsHidden()
       .accessibilityLabel(label)
       .monospacedDigit()
@@ -1515,7 +1518,7 @@ struct ValueField: View {
       // search field; in an unedited field it leaves it, so that keys
       // reach the canvas's shortcuts (J) again
       .onExitCommand {
-        if text != format.format(value) { text = format.format(value) } else { focused = false }
+        if let edit, edit != format.format(value) { self.edit = nil } else { focused = false }
       }
       // a commit that left the value as it was changes nothing to clear
       // the flag
@@ -1534,37 +1537,38 @@ struct ValueField: View {
       }
       // the slider, resets, undo, and clamping change the value under the
       // field
-      .onChange(of: value, initial: true) {
-        text = format.format(value)
+      .onChange(of: value) {
+        // writes only what changed: a write is another update
+        if edit != nil { edit = nil }
         // changed from elsewhere while being typed in: the edit ends. the
         // field editor took the new text for typing, which a second ⌘Z
         // put back and leaving the field then committed as a new value;
         // ending the edit drops its undo
         if focused && !committing { focused = false }
-        committing = false
+        if committing { committing = false }
       }
   }
 
   private func apply() {
     let typed: Double
     do {
-      guard let edited = try format.edited(text, from: value) else { return }
+      guard let typedText = edit, let edited = try format.edited(typedText, from: value) else { return }
       typed = edited
     } catch {
       // not a number: refused whole, as AppKit's formatters refuse one,
       // with the beep and the value shown again
       Refusal.beep()
-      text = format.format(value)
+      edit = nil
       return
     }
     // `value` is still the old one here; a clamped value arrives through
     // onChange
-    text = format.format(typed)
+    edit = format.format(typed)
     committing = true
     if !commit(typed) {
       // a number the setting cannot take: the same beep
       Refusal.beep()
-      text = format.format(value)
+      edit = nil
       committing = false
     }
   }
