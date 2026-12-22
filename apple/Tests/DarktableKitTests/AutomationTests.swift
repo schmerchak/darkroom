@@ -5,14 +5,31 @@ import Testing
 /// the test-only automation channel: off unless asked for, on a unix
 /// socket in a directory only its user can enter, answering only its user
 struct AutomationTests {
+  /// the directories and links a test made, removed when it ends
+  private var made: [String] = []
+
   /// a fresh directory for a socket, with the given permissions. short:
   /// a socket's path holds 103 bytes at most
-  static func directory(mode: mode_t = 0o700) -> String {
-    let path = "/tmp/dk-\(getpid())-\(UInt32.random(in: 0...UInt32.max))"
+  mutating func directory(mode: mode_t = 0o700) -> String {
+    let path = Self.name()
+    made.append(path)
     #expect(mkdir(path, mode) == 0)
     // mkdir applies the umask
     #expect(chmod(path, mode) == 0)
     return path
+  }
+
+  static func name() -> String { "/tmp/dk-\(getpid())-\(UInt32.random(in: 0...UInt32.max))" }
+
+  mutating func link(to target: String) -> String {
+    let path = Self.name()
+    made.append(path)
+    #expect(symlink(target, path) == 0)
+    return path
+  }
+
+  func removeAll() {
+    for path in made.reversed() { try? FileManager.default.removeItem(atPath: path) }
   }
 
   static func echo() -> AutomationChannel.Handler {
@@ -30,8 +47,9 @@ struct AutomationTests {
     #expect(AutomationChannel.socketPath(environment: ["DARKROOM_AUTOMATION": "s"]) == nil)
   }
 
-  @Test func answersACommandAsJSONLines() throws {
-    let dir = Self.directory()
+  @Test mutating func answersACommandAsJSONLines() throws {
+    defer { removeAll() }
+    let dir = directory()
     let channel = try AutomationChannel(path: dir + "/s", handler: Self.echo())
     defer { channel.stop() }
     let reply = try AutomationChannel.send(#"{"cmd":"state","n":2,"on":true,"name":"exposure"}"#, to: dir + "/s")
@@ -50,8 +68,9 @@ struct AutomationTests {
     #expect(JSONValue.parse(lines[1])?.object?["error"] == .string("asked to fail"))
   }
 
-  @Test func refusesWhatIsNotJSON() throws {
-    let dir = Self.directory()
+  @Test mutating func refusesWhatIsNotJSON() throws {
+    defer { removeAll() }
+    let dir = directory()
     let channel = try AutomationChannel(path: dir + "/s", handler: Self.echo())
     defer { channel.stop() }
     let reply = try #require(JSONValue.parse(try AutomationChannel.send("open /etc/passwd", to: dir + "/s"))?.object)
@@ -60,27 +79,28 @@ struct AutomationTests {
     #expect(noCommand["ok"] == .bool(false))
   }
 
-  @Test func listensOnlyInAPrivateDirectory() throws {
-    let open = Self.directory(mode: 0o755)
+  @Test mutating func listensOnlyInAPrivateDirectory() throws {
+    defer { removeAll() }
+    let open = directory(mode: 0o755)
     #expect(throws: AutomationChannel.Failure.self) {
       try AutomationChannel(path: open + "/s", handler: Self.echo())
     }
-    let groupWritable = Self.directory(mode: 0o770)
+    let groupWritable = directory(mode: 0o770)
     #expect(throws: AutomationChannel.Failure.self) {
       try AutomationChannel(path: groupWritable + "/s", handler: Self.echo())
     }
     // a link to a private directory is not one: whoever owns the link's
     // directory could point it elsewhere
-    let target = Self.directory()
-    let link = "/tmp/dk-link-\(getpid())-\(UInt32.random(in: 0...UInt32.max))"
-    #expect(symlink(target, link) == 0)
+    let target = directory()
+    let link = link(to: target)
     #expect(throws: AutomationChannel.Failure.self) {
       try AutomationChannel(path: link + "/s", handler: Self.echo())
     }
   }
 
-  @Test func makesTheDirectoryPrivateAndTheSocketOwnerOnly() throws {
-    let parent = Self.directory()
+  @Test mutating func makesTheDirectoryPrivateAndTheSocketOwnerOnly() throws {
+    defer { removeAll() }
+    let parent = directory()
     let dir = parent + "/new"
     let channel = try AutomationChannel(path: dir + "/s", handler: Self.echo())
     defer { channel.stop() }
@@ -93,8 +113,9 @@ struct AutomationTests {
     #expect(st.st_mode & 0o077 == 0)
   }
 
-  @Test func replacesAStaleSocketButNotAFile() throws {
-    let dir = Self.directory()
+  @Test mutating func replacesAStaleSocketButNotAFile() throws {
+    defer { removeAll() }
+    let dir = directory()
     let first = try AutomationChannel(path: dir + "/s", handler: Self.echo())
     // a crash leaves the socket file behind
     first.stopListening()
@@ -107,16 +128,18 @@ struct AutomationTests {
     #expect(FileManager.default.contents(atPath: dir + "/f") == Data("keep".utf8))
   }
 
-  @Test func removesTheSocketWhenStopped() throws {
-    let dir = Self.directory()
+  @Test mutating func removesTheSocketWhenStopped() throws {
+    defer { removeAll() }
+    let dir = directory()
     let channel = try AutomationChannel(path: dir + "/s", handler: Self.echo())
     channel.stop()
     #expect(!FileManager.default.fileExists(atPath: dir + "/s"))
     #expect(throws: (any Error).self) { try AutomationChannel.send(#"{"cmd":"state"}"#, to: dir + "/s") }
   }
 
-  @Test func aSlowCommandHoldsOnlyItsOwnConnection() async throws {
-    let dir = Self.directory()
+  @Test mutating func aSlowCommandHoldsOnlyItsOwnConnection() async throws {
+    defer { removeAll() }
+    let dir = directory()
     let channel = try AutomationChannel(path: dir + "/s", handler: { request in
       if request.command == "slow" { try? await Task.sleep(for: .seconds(1)) }
       return .success([:])
