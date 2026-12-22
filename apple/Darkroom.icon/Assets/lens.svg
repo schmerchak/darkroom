@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-<g fill="none" stroke="#ffffff" stroke-width="20" stroke-linejoin="miter" stroke-miterlimit="4" stroke-linecap="butt">
+<g fill="none" stroke="#ffffff" stroke-width="16" stroke-linejoin="miter" stroke-miterlimit="4" stroke-linecap="butt">
 <path d="M 254.4 224 A 683.51 683.51 0 0 1 769.6 224 L 769.6 250.4 A 2190.42 2190.42 0 0 0 254.4 250.4 Z"/>
 <path d="M 285.6 316 A 399.24 399.24 0 0 1 738.4 316 L 738.4 373.6 A 1464.96 1464.96 0 0 0 285.6 373.6 Z M 312.8 373.6 L 312.8 445.6 L 352 445.6 A 238.59 238.59 0 0 1 672 445.6 L 711.2 445.6 L 711.2 373.6"/>
 <path d="M 359.2 616.8 L 374.4 616.8 A 319.03 319.03 0 0 0 649.6 616.8 L 664.8 616.8 L 664.8 676.8 L 359.2 676.8 Z"/>
@@ -8,5 +8,4 @@
 <path d="M 284.8 808 A 1411.91 1411.91 0 0 1 739.2 808 L 739.2 832 A 1163.43 1163.43 0 0 1 284.8 832 Z"/>
 <path d="M 234.4 504 L 372 504 M 652 504 L 789.6 504"/>
 </g>
-<path d="M 512 128 L 512 900" fill="none" stroke="#ffffff" stroke-width="12" stroke-dasharray="60 24 12 24" stroke-linecap="butt"/>
 </svg>
