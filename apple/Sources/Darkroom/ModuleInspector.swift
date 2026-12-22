@@ -676,21 +676,8 @@ struct ModuleSection: View {
       // the hover fill drawn around the menu: a menu takes no button
       // style but its own, and shows no pressed state; the open menu is
       // its own
-      SlotHighlight {
-        Menu {
-          instanceActions
-        } label: {
-          Label("Instance", systemImage: "ellipsis.circle")
-            .frame(width: ModuleHeader.slotWidth, height: ModuleHeader.slotWidth)
-            .contentShape(.rect)
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .labelStyle(.iconOnly)
-        .fixedSize()
-      }
-      .help("New instance, duplicate, rename, move, delete or hide")
+      MoreMenu { instanceActions }
+        .help("New instance, duplicate, rename, move, delete or hide")
     case .disclosure:
       // shown while the row is hovered or the chevron has the keyboard
       // focus, as a Mac sidebar's (ModuleHeader.disclosureShown)
@@ -814,6 +801,33 @@ struct DisclosureChevron: View {
       return .handled
     }
     .help(help)
+  }
+}
+
+/// a module header's ⋯ menu, shown as its chevron is: while the row is
+/// hovered or the menu has the keyboard focus (ModuleHeader.disclosureShown).
+/// hidden, it keeps its slot and VoiceOver still reaches it
+struct MoreMenu<Items: View>: View {
+  @ViewBuilder let items: () -> Items
+  @Environment(\.headerHovered) private var rowHovered
+  @FocusState private var focused: Bool
+
+  var body: some View {
+    SlotHighlight(reveal: ModuleHeader.disclosureShown(rowHovered: rowHovered, focused: focused)) {
+      Menu {
+        items()
+      } label: {
+        Label("Instance", systemImage: "ellipsis.circle")
+          .frame(width: ModuleHeader.slotWidth, height: ModuleHeader.slotWidth)
+          .contentShape(.rect)
+      }
+      .menuStyle(.button)
+      .buttonStyle(.plain)
+      .menuIndicator(.hidden)
+      .labelStyle(.iconOnly)
+      .fixedSize()
+      .focused($focused)
+    }
   }
 }
 
