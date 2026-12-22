@@ -1,3 +1,5 @@
+import Foundation
+
 /// the Adjust panel at the top of the inspector: everyday edits under
 /// names of their own, each one a view over a module setting the module
 /// list also shows (.agents/design-adjust.md, sections 2 and 3). this is
@@ -351,5 +353,58 @@ public enum Adjust {
     default:
       return .shown
     }
+  }
+}
+
+// MARK: the panel
+
+extension Adjust {
+  /// the controls the panel has so far (design-adjust.md 5, A2). the
+  /// others are modeled above and come with A3-A7
+  public static let inPanel: [Control] = [.whiteBalancePreset, .temperature, .tint, .exposure, .contrast]
+
+  /// a sub-group as the panel lists it: its header, and while open the
+  /// controls it shows
+  public struct Listed: Equatable, Sendable {
+    public let group: Group
+    public let controls: [Control]
+    public let open: Bool
+
+    /// the list's rows: the header, and one per control while open
+    public var rows: Int { 1 + (open ? controls.count : 0) }
+  }
+
+  /// the sub-groups listed, in order. `visible`: a control is shown, or
+  /// grayed with Show Hidden Settings. a sub-group with none is left out
+  public static func listed(visible: (Control) -> Bool, open: (Group) -> Bool,
+                            controls: [Control] = inPanel) -> [Listed] {
+    Group.allCases.compactMap { group in
+      let shown = controls.filter { $0.group == group && visible($0) }
+      return shown.isEmpty ? nil : Listed(group: group, controls: shown, open: open(group))
+    }
+  }
+}
+
+extension Adjust.Control {
+  /// by its id ("whiteBalancePreset") or its label ("Exposure")
+  public static func named(_ name: String) -> Self? {
+    Self(rawValue: name) ?? allCases.first { $0.label.localizedCaseInsensitiveCompare(name) == .orderedSame }
+  }
+}
+
+/// whether the Adjust panel, and each of its sub-groups, is open: as the
+/// user left it, across images, open at first
+public enum AdjustSection {
+  /// nil: the panel's own
+  public static func key(_ group: Adjust.Group?) -> String {
+    group.map { "adjustOpen.\($0.rawValue)" } ?? "adjustOpen"
+  }
+
+  public static func load(_ group: Adjust.Group?, from defaults: UserDefaults = .standard) -> Bool {
+    defaults.object(forKey: key(group)) as? Bool ?? true
+  }
+
+  public static func save(_ group: Adjust.Group?, open: Bool, to defaults: UserDefaults = .standard) {
+    defaults.set(open, forKey: key(group))
   }
 }

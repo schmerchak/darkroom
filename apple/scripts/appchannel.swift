@@ -207,10 +207,33 @@ case "pipeline":
 
 case "section":
   // section favorites|modules [open|close]: the group's disclosure
-  guard let group = args.first else { die(2, "usage: appstate section favorites|modules [open|close]") }
+  guard let group = args.first else { die(2, "usage: appstate section favorites|modules|adjust|adjust.<group> [open|close]") }
   var c: [String: Any] = ["cmd": "section", "group": group]
   if args.count > 1 { c["open"] = args[1] == "open" }
   report(request(c), what: "section \(args.joined(separator: " "))")
+
+case "adjust":
+  // adjust [<control> [value]]: the Adjust panel, or one control set as its
+  // slider sets it
+  var c: [String: Any] = ["cmd": "adjust"]
+  if let control = args.first { c["control"] = control }
+  if args.count > 1 {
+    guard let value = Double(args[1]) else { die(2, "usage: appstate adjust [<control> [number]]") }
+    c["value"] = value
+  }
+  let answer = request(c)
+  guard (answer["ok"] as? Bool) == true, args.isEmpty else { report(answer, what: "adjust \(args.joined(separator: " "))") }
+  print("adjust \((answer["open"] as? Bool) == false ? "closed" : "open")")
+  for g in answer["groups"] as? [[String: Any]] ?? [] {
+    print("-- \(g["title"] ?? "") \((g["open"] as? Bool) == false ? "(closed)" : "")")
+    for o in g["controls"] as? [[String: Any]] ?? [] {
+      var line = "  \(o["label"] ?? ""): \(o["module"] ?? "-")"
+      if let field = o["field"] { line += ".\(field) = \(o["value"] ?? "")" }
+      if let shown = o["shown"] { line += " (\(shown))" }
+      if let hidden = o["hidden"] { line += "  hidden: \(hidden)" }
+      print(line)
+    }
+  }
 
 case "modules":
   let answer = request(["cmd": "modules"])

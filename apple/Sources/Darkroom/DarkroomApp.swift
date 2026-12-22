@@ -600,7 +600,9 @@ final class EditorModel {
     showingError = true
   }
 
-  func set(_ module: ModuleState, _ field: FieldState, value: Double) {
+  /// `action` names the undo step, the module's name if nil: an Adjust
+  /// control's name for it
+  func set(_ module: ModuleState, _ field: FieldState, value: Double, action: String? = nil) {
     if module.info.op == LocalContrast.op, field.info.name == "mode", field.value != value {
       return setLocalContrastMode(module, value)
     }
@@ -612,7 +614,7 @@ final class EditorModel {
     }
     guard let session, field.value != value || !module.enabled else { return }
     let fresh = module.untouched
-    let changed = step(module.title) {
+    let changed = step(action ?? module.title) {
       guard session.set(op: module.info.op, instance: module.info.instance, field: field.info.name, value: value) else { return false }
       field.value = value
       // as in the engine: changing a setting switches the module on

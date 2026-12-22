@@ -12,6 +12,9 @@ struct WhiteBalanceControls: View {
   let module: ModuleState
   /// View > Show Hidden Settings is on
   let showHidden: Bool
+  /// in the Adjust panel: the menu, temperature and tint only. the
+  /// fine-tuning and the multipliers stay with the module
+  var essentials = false
   @State private var showsMultipliers: Bool?
   @Environment(\.sliderEditing) private var editing
 
@@ -39,7 +42,7 @@ struct WhiteBalanceControls: View {
       let lock = adapted ? ParamRules.colorCalibrationSetsWhiteBalance : nil
       if lock == nil || showHidden {
         Group {
-          if case .camera(let position, let tuning) = mode,
+          if !essentials, case .camera(let position, let tuning) = mode,
              let camera = wb.presets.first(where: { $0.position == position }), camera.tunable {
             fineTune(wb, camera, tuning: tuning)
           }
@@ -48,7 +51,7 @@ struct WhiteBalanceControls: View {
             temperatureSlider(wb, temperature: temperature, tint: tint)
             tintSlider(wb, temperature: temperature, tint: tint)
           }
-          multipliers(wb, applied: applied)
+          if !essentials { multipliers(wb, applied: applied) }
         }
         .disabled(lock != nil)
         if let lock {

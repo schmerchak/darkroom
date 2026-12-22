@@ -160,6 +160,19 @@ final class InspectorState {
     .favorites: GroupSection.load(.favorites), .rest: GroupSection.load(.rest),
   ]
   private(set) var sectionOverride: [ModuleGroups.Group: Bool] = [:]
+  /// the Adjust panel's and its sub-groups' open state, as the user left
+  /// them (AdjustSection); nil keys the panel
+  private(set) var adjustStored: [Adjust.Group?: Bool] = Dictionary(
+    uniqueKeysWithValues: ([nil] + Adjust.Group.allCases.map { $0 }).map { ($0, AdjustSection.load($0)) })
+
+  /// whether the Adjust panel (nil) or one of its sub-groups is open
+  func adjustOpen(_ group: Adjust.Group?) -> Bool { adjustStored[group] ?? true }
+
+  /// the user opens or closes the Adjust panel (nil) or a sub-group
+  func setAdjustOpen(_ group: Adjust.Group?, _ open: Bool) {
+    adjustStored[group] = open
+    AdjustSection.save(group, open: open)
+  }
 
   /// Hide Module and Show Module: every instance of the module's op. a
   /// preference, not an edit, so no undo. a hidden module is no favorite
@@ -464,6 +477,18 @@ struct ModuleInspector: View {
         let listing = listing
         let listed = listing.listed
         let favorites = listed.favorites.filter { listing.shown.contains($0.id) }
+        // the everyday edits first, above the module groups, open or
+        // closed as they are (design-adjust.md 1)
+        if sized, !listing.adjust.isEmpty {
+          Section(isExpanded: Binding(get: { state.adjustOpen(nil) }, set: { open in
+            withAnimation(.easeInOut(duration: 0.2)) { state.setAdjustOpen(nil, open) }
+          })) {
+            AdjustRows(model: model, showHidden: showHidden,
+                       limit: listing.adjustShown < listing.adjust.count ? listing.adjustShown : nil)
+          } header: {
+            Text("Adjust").foregroundStyle(.readableSecondary)
+          }
+        }
         // the groups' headers stay while an image's rows go in: taking
         // them out and back with the rows cost the open 10 ms more
         if sized, !listed.groups.favorites.isEmpty {
@@ -551,6 +576,10 @@ struct ModuleInspector: View {
   /// what the list shows while it fills
   private struct Listing {
     let listed: InspectorState.Listed
+    /// the Adjust panel's sub-groups, and how many of them are in the
+    /// list yet
+    let adjust: [Adjust.Listed]
+    let adjustShown: Int
     /// the modules in the list yet, and how many they are
     let shown: Set<String>
     let count: Int
@@ -569,13 +598,18 @@ struct ModuleInspector: View {
   private var listing: Listing {
     let listed = groups
     let all = listed.modules
-    let shown = ListBatches.shown(rows: rows(all), allowed: listedFor == model.opened ? allowed : 0)
-    let prefix = all.prefix(shown.items)
+    let adjust = self.adjust
+    let adjustRows = self.adjustRows(adjust)
+    let shown = ListBatches.shown(rows: adjustRows + rows(all), allowed: listedFor == model.opened ? allowed : 0)
+    // the panel's sub-groups go in first, each whole
+    let adjustShown = min(shown.items, adjustRows.count)
+    let prefix = all.prefix(shown.items - adjustShown)
     let afterOpen = [listed.favorites, listed.rest, listed.pipeline].flatMap { group in
       zip(group, group.dropFirst()).filter { state.expanded.contains($0.0.id) }.map(\.1.id)
     }
-    return Listing(listed: listed, shown: Set(prefix.map(\.id)), count: prefix.count, last: prefix.last?.id,
-                   partial: shown.partial, afterOpen: Set(afterOpen))
+    return Listing(listed: listed, adjust: adjust, adjustShown: adjustShown, shown: Set(prefix.map(\.id)),
+                   count: prefix.count, last: prefix.last?.id,
+                   partial: shown.items > adjustRows.count ? shown.partial : nil, afterOpen: Set(afterOpen))
   }
 
   /// rows the list sizes in one frame, about 7 ms each
@@ -588,6 +622,14 @@ struct ModuleInspector: View {
       1 + (state.expanded.contains($0.id) ? $0.fields.count + (ModuleSection.hasHandMade($0.info.op) ? 1 : 0) : 0)
     }
   }
+
+  /// the Adjust panel's rows, per sub-group: none while it is closed
+  private func adjustRows(_ adjust: [Adjust.Listed]) -> [Int] {
+    state.adjustOpen(nil) ? adjust.map(\.rows) : []
+  }
+
+  /// the Adjust panel's sub-groups, from the values the image opened with
+  private var adjust: [Adjust.Listed] { state.adjust(model, showHidden: showHidden, live: false) }
 
   /// lets the opened image's modules into the list a few rows a frame: an
   /// open module's header first, then its settings. only while the
@@ -605,7 +647,7 @@ struct ModuleInspector: View {
       guard !Task.isCancelled else { return }
       sized = true
     }
-    while allowed < rows(visible).reduce(0, +) {
+    while allowed < (adjustRows(adjust) + rows(visible)).reduce(0, +) {
       try? await Task.sleep(for: .milliseconds(16))
       guard !Task.isCancelled, model.opened == image else { return }
       allowed += first ? 1 : Self.rowsPerFrame

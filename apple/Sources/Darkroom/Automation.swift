@@ -59,7 +59,8 @@ final class Automation {
     enable <module> on|off | toggle <module> | instance new|duplicate|delete|up|down <module> |
     open <path> [stall] | wait <what> [timeout] |
     search <text> | results | listed [active|all] | select <id|index|title> | undo | redo | instance hide|show|favorite|unfavorite <module> |
-    favorites [move <module> <index>] | pipeline open|close |
+    favorites [move <module> <index>] | pipeline open|close | section favorites|modules|adjust[.<group>] [open|close] |
+    adjust [<control> [value]] |
     rotate left|right|flipH|flipV | zoom in|out|fit|actual | menu <path...> |
     chrome [inspector|interface|esc] [stall] [after] |
     pinch to <scale> | by <factor> [events] | pan <dx> <dy> [events] |
@@ -107,6 +108,7 @@ final class Automation {
     case "film": return await film(r)
     case "profile": return profile(r)
     case "tint": return tint(r)
+    case "adjust": return adjust(r)
     case "choices": return choices(r)
     case "click": return click(r)
     case "key": return key(r)
@@ -522,7 +524,15 @@ final class Automation {
     switch r.string("group") {
     case "favorites": group = .favorites
     case "modules": group = .rest
-    default: return .failure("section takes \"group\": favorites or modules")
+    // the Adjust panel, or one of its sub-groups: "adjust.light"
+    case let name? where name == "adjust" || name.hasPrefix("adjust."):
+      let sub = name == "adjust" ? nil : Adjust.Group(rawValue: String(name.dropFirst("adjust.".count)))
+      if name != "adjust", sub == nil {
+        return .failure("no Adjust group \"\(name)\": \(Adjust.Group.allCases.map { "adjust.\($0.rawValue)" }.joined(separator: ", "))")
+      }
+      if let open = r.bool("open") { model.inspector.setAdjustOpen(sub, open) }
+      return .success(["open": .bool(model.inspector.adjustOpen(sub))])
+    default: return .failure("section takes \"group\": favorites, modules, adjust or adjust.<group>")
     }
     if let open = r.bool("open") { model.inspector.setSectionOpen(group, open) }
     return .success(["open": .bool(model.inspector.sectionOpen(group)),
@@ -1085,6 +1095,76 @@ final class Automation {
     return .success(["temperature": .number(t), "tint": .number(tint),
                      "signed": .number(WhiteBalance.signedTint(tint)),
                      "shown": .string(format.format(WhiteBalance.signedTint(tint)))])
+  }
+
+  /// the Adjust panel: with no control, its sub-groups as listed, each
+  /// control with its module and whether it shows (why not); with one, that
+  /// control, and with a "value" set as its slider sets it: a number
+  /// control's parameter (as `set` takes it), temperature in kelvin, tint
+  /// on the signed scale
+  private func adjust(_ r: AutomationRequest) -> AutomationResponse {
+    guard model.imageOpen else { return .failure("no image is open") }
+    let modules = model.adjustModules(live: true)
+    func describe(_ control: Adjust.Control) -> [String: JSONValue] {
+      var o: [String: JSONValue] = ["control": .string(control.rawValue), "label": .string(control.label)]
+      if case .hidden(let why) = model.adjustVisibility(control, in: modules) { o["hidden"] = .string(why) }
+      guard let m = model.adjustModule(control, in: modules) else { return o }
+      o["module"] = .string(m.id)
+      o["enabled"] = .bool(m.enabled)
+      if let backing = Adjust.backing(of: control, toneMapper: Adjust.toneMapper(in: modules, film: model.film)),
+         let name = backing.field, let field = m.field(named: name) {
+        o["field"] = .string(name)
+        o["value"] = .number(field.value)
+        if case .number = backing.binding { o.merge(presentation(m, field)) { $1 } }
+      }
+      return o
+    }
+    guard let name = r.string("control") else {
+      let listed = model.inspector.adjust(model, showHidden: showHidden, live: true)
+      return .success([
+        "open": .bool(model.inspector.adjustOpen(nil)),
+        "groups": .array(listed.map { g in
+          .object(["group": .string(g.group.rawValue), "title": .string(g.group.title), "open": .bool(g.open),
+                   "controls": .array(g.controls.map { .object(describe($0)) })])
+        }),
+      ])
+    }
+    guard let control = Adjust.Control.named(name), Adjust.inPanel.contains(control) else {
+      return .failure("no Adjust control \"\(name)\": \(Adjust.inPanel.map(\.rawValue).joined(separator: ", "))")
+    }
+    if let value = r.number("value") {
+      if case .hidden(let why) = model.adjustVisibility(control, in: modules) {
+        return .failure("\(control.label) is hidden: \(why)")
+      }
+      switch control {
+      case .temperature, .tint:
+        guard let m = model.adjustModule(control, in: modules), let wb = model.whiteBalance else {
+          return .failure("no white balance")
+        }
+        let stored = WhiteBalance.channels.map { m.field(named: $0)?.value ?? 1 }
+        let (temperature, tint) = model.temperatureAndTint(
+          of: wb.applied(preset: Int(m.field(named: "preset")?.value ?? 0), stored: stored), in: wb)
+        let done = control == .temperature
+          ? model.setWhiteBalance(m, wb, temperature: value, tint: tint, action: control.undoName)
+          : model.setTint(m, wb, temperature: temperature, signed: value)
+        guard done else { return .failure("the camera cannot represent that light") }
+      case .whiteBalancePreset:
+        return .failure("pick a white balance preset in the module; Adjust shows the same menu")
+      default:
+        guard model.setAdjust(control, value: value) else { return .failure("\(control.label) has no module to set") }
+      }
+    }
+    var answer = describe(control)
+    if control == .temperature || control == .tint, let wb = model.whiteBalance,
+       let m = model.adjustModule(control, in: modules) {
+      let stored = WhiteBalance.channels.map { m.field(named: $0)?.value ?? 1 }
+      let (t, tint) = model.temperatureAndTint(
+        of: wb.applied(preset: Int(m.field(named: "preset")?.value ?? 0), stored: stored), in: wb)
+      answer["temperature"] = .number(t)
+      answer["tint"] = .number(WhiteBalance.signedTint(tint))
+      answer["enabled"] = .bool(m.enabled)
+    }
+    return .success(answer)
   }
 
   /// a setting's menu as the inspector lists it: each choice, and for
