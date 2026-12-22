@@ -211,6 +211,21 @@ struct EditUndoTests {
     #expect(!m.canUndo)
   }
 
+  @Test func aCanceledGestureLeavesNoStepAndNoChange() throws {
+    let (e, m) = try editor()
+    let start = e.values
+    let history = e.session.history
+    let before = try #require(e.session.render())
+    e.undo.beginGesture()
+    event(m) { e.set("exposure", 2.0) }
+    e.undo.cancelGesture()
+    #expect(!m.canUndo)
+    #expect(e.values == start)
+    let after = try #require(e.session.render())
+    #expect(abs(meanLevel(after) - meanLevel(before)) < 1e-6)
+    #expect(e.session.history == history)
+  }
+
   @Test func anEditThatChangesNothingIsNoStep() throws {
     let (e, m) = try editor()
     let ev = try #require(e.values["exposure"])

@@ -1050,6 +1050,12 @@ final class EditorModel {
     if active { undo?.beginGesture() } else { undo?.endGesture() }
   }
 
+  /// what the drag under way changed is taken back, with no step of undo
+  func cancelDragging() {
+    undo?.cancelGesture()
+    edited()
+  }
+
   /// what undo keeps of the controls' values, besides the engine's history
   private func snapshot() -> EditorSnapshot {
     EditorSnapshot(

@@ -91,6 +91,17 @@ public final class EditUndo<State> {
     if let name = gesture.name { register(gesture.before, name) }
   }
 
+  /// take back what the gesture changed, as if it had not happened: the
+  /// edit and its history return to where the gesture began, and no step
+  /// is left (a double-click that removes the point its first click added)
+  public func cancelGesture() {
+    guard let gesture else { return }
+    self.gesture = nil
+    guard gesture.name != nil else { return }
+    session.restore(gesture.before.checkpoint)
+    apply(gesture.before.state)
+  }
+
   private func register(_ step: Step, _ name: String) {
     guard let undoManager else { return }
     // a window's manager groups by event, which needs the main run loop;

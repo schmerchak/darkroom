@@ -47,7 +47,8 @@ struct CurveControls: View {
         let values = layout.changes(shown, to: curve, value)
         if !values.isEmpty { model.set(module, values, action: module.title) }
       },
-      end: { model.dragging(false) })
+      end: { model.dragging(false) },
+      cancel: { model.cancelDragging() })
       .aspectRatio(1, contentMode: .fit)
       .help("Click to add a point and drag it. Drag a point off the graph, double-click it or press Delete to remove it.")
 
@@ -96,6 +97,8 @@ struct CurveGraph: NSViewRepresentable {
   /// the curve as the pointer left it, on every move
   let change: (Curve) -> Void
   let end: () -> Void
+  /// the press since begin() is taken back, leaving no step
+  let cancel: () -> Void
 
   func makeNSView(context: Context) -> CurveGraphView { CurveGraphView() }
 
@@ -103,6 +106,7 @@ struct CurveGraph: NSViewRepresentable {
     view.begin = begin
     view.change = change
     view.end = end
+    view.cancel = cancel
     view.others = others
     view.setAccessibilityLabel(label)
     view.curve = curve
@@ -125,12 +129,18 @@ final class CurveGraphView: NSView {
   var begin: () -> Void = {}
   var change: (Curve) -> Void = { _ in }
   var end: () -> Void = {}
+  var cancel: () -> Void = {}
+
+  /// a point a click just added without moving it: its step stays open
+  /// for a double-click's interval, so that the double-click removing it
+  /// takes the click back instead of making two steps of undo
+  private var added: (index: Int, closing: DispatchWorkItem)?
 
   /// the point Delete removes
   private var selected: Int?
   /// a press under way: the curve when it started, the point it holds,
   /// and the point's offset from the pointer, so that it does not jump
-  private var drag: (start: Curve, index: Int, offset: CGVector)?
+  private var drag: (start: Curve, index: Int, offset: CGVector, added: Bool)?
   /// what the drag has made of the curve so far: drawn at once, ahead of
   /// the module
   private var dragged: Curve?
@@ -167,21 +177,40 @@ final class CurveGraphView: NSView {
     curve.node(near: point(p), within: Double(reach), size: graph.size)
   }
 
+  /// the step of a click that added a point closes
+  private func closeAdded() {
+    guard let added else { return }
+    self.added = nil
+    added.closing.cancel()
+    end()
+  }
+
   override func mouseDown(with event: NSEvent) {
     window?.makeFirstResponder(self)
     let p = convert(event.locationInWindow, from: nil)
     if event.clickCount >= 2 {
-      guard let i = nearest(p) else { return }
+      let i = nearest(p)
+      if let added, i == added.index {
+        self.added = nil
+        added.closing.cancel()
+        cancel()
+        selected = nil
+        needsDisplay = true
+        return
+      }
+      closeAdded()
+      guard let i else { return }
       var c = curve
       if c.remove(i) { commit(c) }
       selected = nil
       needsDisplay = true
       return
     }
+    closeAdded()
     begin()
     if let i = nearest(p) {
       let at = location(curve.nodes[i])
-      drag = (curve, i, CGVector(dx: at.x - p.x, dy: at.y - p.y))
+      drag = (curve, i, CGVector(dx: at.x - p.x, dy: at.y - p.y), false)
       selected = i
     } else {
       var c = curve
@@ -189,7 +218,7 @@ final class CurveGraphView: NSView {
         end()
         return
       }
-      drag = (c, i, .zero)
+      drag = (c, i, .zero, true)
       selected = i
       dragged = c
       change(c)
@@ -220,11 +249,22 @@ final class CurveGraphView: NSView {
   }
 
   override func mouseUp(with event: NSEvent) {
-    guard drag != nil else { return }
-    drag = nil
+    guard let drag else { return }
+    self.drag = nil
+    let unmoved = drag.added && dragged == drag.start
     dragged = nil
-    end()
     needsDisplay = true
+    guard unmoved else {
+      end()
+      return
+    }
+    let closing = DispatchWorkItem { [weak self] in
+      guard let self, self.added != nil else { return }
+      self.added = nil
+      self.end()
+    }
+    added = (drag.index, closing)
+    DispatchQueue.main.asyncAfter(deadline: .now() + NSEvent.doubleClickInterval, execute: closing)
   }
 
   override func keyDown(with event: NSEvent) {
@@ -233,6 +273,7 @@ final class CurveGraphView: NSView {
       super.keyDown(with: event)
       return
     }
+    closeAdded()
     var c = curve
     if c.remove(i) { commit(c) }
     selected = nil
