@@ -29,14 +29,18 @@ public enum InspectorSearch {
     /// false for a module with nothing to show, which is not offered for
     /// its name
     public let nameCounts: Bool
+    /// why the whole module is hidden (HiddenModules), nil when it is not:
+    /// it is still found, marked
+    public let hidden: String?
 
     public init(id: String, name: String, searchable: String? = nil, settings: [Setting],
-                nameCounts: Bool = true) {
+                nameCounts: Bool = true, hidden: String? = nil) {
       self.id = id
       self.name = name
       self.searchable = searchable ?? name
       self.settings = settings
       self.nameCounts = nameCounts
+      self.hidden = hidden
     }
   }
 
@@ -47,7 +51,7 @@ public enum InspectorSearch {
     /// the param's name; nil for the module itself
     public let setting: String?
     public let settingLabel: String?
-    /// why the setting is hidden now
+    /// why the setting, or the module, is hidden now
     public let reason: String?
 
     public var id: String { "\(module)/\(setting ?? "")" }
@@ -82,21 +86,23 @@ public enum InspectorSearch {
   }
 
   /// what `filter` finds, best first: word starts before matches inside a
-  /// word, then modules before settings, settings that apply before hidden
-  /// ones, then in the order of `entries`
+  /// word, then modules before settings, what is shown before what is
+  /// hidden, then in the order of `entries`
   public static func results(_ filter: String, in entries: [Entry]) -> [Result] {
     guard !filter.isEmpty else { return [] }
     var ranked: [(key: (Int, Int, Int, Int), result: Result)] = []
     for entry in entries {
       if entry.nameCounts, let fit = fit(filter, in: entry.searchable) {
-        ranked.append(((fit.rawValue, 0, 0, ranked.count),
-                       Result(module: entry.id, moduleName: entry.name, setting: nil, settingLabel: nil, reason: nil)))
+        ranked.append(((fit.rawValue, 0, entry.hidden == nil ? 0 : 1, ranked.count),
+                       Result(module: entry.id, moduleName: entry.name, setting: nil, settingLabel: nil,
+                              reason: entry.hidden)))
       }
       for (setting, label) in zip(entry.settings, distinctLabels(entry.settings)) {
         guard let fit = fit(filter, in: label) else { continue }
-        ranked.append(((fit.rawValue, 1, setting.hidden == nil ? 0 : 1, ranked.count),
+        let reason = setting.hidden ?? entry.hidden
+        ranked.append(((fit.rawValue, 1, reason == nil ? 0 : 1, ranked.count),
                        Result(module: entry.id, moduleName: entry.name, setting: setting.name,
-                              settingLabel: label, reason: setting.hidden)))
+                              settingLabel: label, reason: reason)))
       }
     }
     return ranked.sorted { $0.key < $1.key }.map(\.result)

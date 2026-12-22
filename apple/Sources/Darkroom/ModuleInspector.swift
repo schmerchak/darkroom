@@ -138,6 +138,16 @@ final class InspectorState {
   /// while hidden, and highlighted for a moment
   var revealed: InspectorSearch.Result?
   var highlighted: String?
+  /// the ops hidden from the list (HiddenModules), kept in the user's
+  /// defaults
+  private(set) var hiddenOps = HiddenModules.load()
+
+  /// Hide Module and Show Module: every instance of the module's op. a
+  /// preference, not an edit, so no undo
+  func setHidden(_ op: String, _ hidden: Bool) {
+    if hidden { hiddenOps.insert(op) } else { hiddenOps.remove(op) }
+    HiddenModules.save(hiddenOps)
+  }
 
   var searching: Bool { !filter.isEmpty }
 
@@ -161,14 +171,19 @@ final class InspectorState {
 
   /// the search's results for the text in the field now
   func results(in model: EditorModel, showHidden: Bool) -> [InspectorSearch.Result] {
+    // hidden modules are found whether or not they are listed
     searching ? InspectorSearch.results(filter, in: searchEntries(model, showHidden: showHidden)) : []
   }
 
-  // the last applied module on top, as the image reads from the output back
-  func visible(_ model: EditorModel, showHidden: Bool) -> [ModuleState] {
+  // the last applied module on top, as the image reads from the output back.
+  // `showHidden`: hidden settings (F12); `showHiddenModules`: modules the
+  // user hid
+  func visible(_ model: EditorModel, showHidden: Bool, showHiddenModules: Bool) -> [ModuleState] {
     model.modules.reversed().filter { s in
       guard !s.info.hidden, !s.info.deprecated else { return false }
-      return Self.hasSettings(s.info, model, showHidden: showHidden) && (showAll || s.enabled || pinned.contains(s.id))
+      return Self.hasSettings(s.info, model, showHidden: showHidden)
+        && HiddenModules.listed(hidden: hiddenOps.contains(s.info.op), enabled: s.enabled,
+                                pinned: pinned.contains(s.id), showAll: showAll, showHidden: showHiddenModules)
     }
   }
 
@@ -187,7 +202,8 @@ final class InspectorState {
                                        hidden: why)
       }
       return InspectorSearch.Entry(id: s.id, name: s.name, searchable: s.label.searchable(m.name),
-                                   settings: settings, nameCounts: Self.hasSettings(m, model, showHidden: showHidden))
+                                   settings: settings, nameCounts: Self.hasSettings(m, model, showHidden: showHidden),
+                                   hidden: hiddenOps.contains(m.op) ? HiddenModules.reason : nil)
     }
   }
 
@@ -219,6 +235,7 @@ struct ModuleInspector: View {
   /// the inspector is showing
   @Binding var isPresented: Bool
   @AppStorage(HiddenSettings.key) private var showHidden = false
+  @AppStorage(HiddenModules.showKey) private var showHiddenModules = false
   /// the instance being renamed, and the name typed so far
   @State private var renaming: ModuleState?
   @State private var newName = ""
@@ -317,6 +334,7 @@ struct ModuleInspector: View {
           .filter { state.expanded.contains($0.0.id) }.map(\.1.id))
         ForEach(listing.modules, id: \.id) { module in
           ModuleSection(model: model, module: module, showHidden: showHidden,
+                        hiddenModule: state.hiddenOps.contains(module.info.op), grayed: showHiddenModules,
                         afterOpen: afterOpen.contains(module.id),
                         settingsLimit: module === listing.modules.last ? listing.partial : nil,
                         revealed: state.revealed?.module == module.id ? state.revealed?.setting : nil,
@@ -388,7 +406,9 @@ struct ModuleInspector: View {
 
   private func open(_ r: InspectorSearch.Result) { state.open(r, in: model) }
 
-  private var visible: [ModuleState] { state.visible(model, showHidden: showHidden) }
+  private var visible: [ModuleState] {
+    state.visible(model, showHidden: showHidden, showHiddenModules: showHiddenModules)
+  }
 
   private var negadoctorOpen: Bool {
     guard isPresented, let m = model.modules.first(where: { $0.info.op == "negadoctor" && $0.info.instance == 0 })
@@ -467,6 +487,11 @@ struct ModuleSection: View {
   let module: ModuleState
   /// View > Show Hidden Settings is on
   let showHidden: Bool
+  /// the user hid the module (HiddenModules): listed only while it is on,
+  /// opened from the search, or View > Show Hidden Modules is on
+  var hiddenModule = false
+  /// a hidden module's name is grayed out: Show Hidden Modules is on
+  var grayed = false
   /// the module before is open: the header keeps a gap from its settings
   var afterOpen = false
   /// while the list fills: how many of its rows under the header show
@@ -570,13 +595,22 @@ struct ModuleSection: View {
       // the size and weight a sidebar's section header has
       Text(name)
         .font(.subheadline.bold())
-        .foregroundStyle(module.enabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.readableSecondary))
+        .foregroundStyle(hiddenModule && grayed ? AnyShapeStyle(.readableTertiary)
+                         : module.enabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.readableSecondary))
       // a name given by hand stands for the module's: which one it is
       // follows, quieter
       if module.label.named {
         Text(DisplayText.sentence(module.info.name))
           .font(.subheadline)
           .foregroundStyle(.readableSecondary)
+      }
+      // listed while hidden: on in the image, opened from the search, or
+      // shown with View > Show Hidden Modules
+      if hiddenModule {
+        Text("Hidden")
+          .font(.caption)
+          .foregroundStyle(.readableSecondary)
+          .layoutPriority(1)
       }
       Spacer(minLength: 0)
       // the three in one color, at 4.5:1 (SlotHighlight): in a row, not a
@@ -613,6 +647,9 @@ struct ModuleSection: View {
     .accessibilityAction(named: "Duplicate") { model.newInstance(of: module, duplicate: true) }
     .accessibilityAction(named: "Rename") { rename(module) }
     .accessibilityAction(named: "Delete") { model.deleteInstance(module) }
+    .accessibilityAction(named: hiddenModule ? "Show Module" : "Hide Module") {
+      model.inspector.setHidden(module.info.op, !hiddenModule)
+    }
   }
 
   @ViewBuilder private func trailing(_ slot: ModuleHeader.Slot, name: String) -> some View {
@@ -647,7 +684,7 @@ struct ModuleSection: View {
         .labelStyle(.iconOnly)
         .fixedSize()
       }
-      .help("New instance, duplicate, rename, move or delete")
+      .help("New instance, duplicate, rename, move, delete or hide")
     case .disclosure:
       // shown while the row is hovered or the chevron has the keyboard
       // focus, as a Mac sidebar's (ModuleHeader.disclosureShown)
@@ -681,6 +718,11 @@ struct ModuleSection: View {
     Divider()
     Button("Delete") { model.deleteInstance(module) }
       .disabled(busy || module.instances < 2)
+    Divider()
+    // every instance of the module: the list is kept by op
+    Button(hiddenModule ? "Show Module" : "Hide Module") {
+      model.inspector.setHidden(module.info.op, !hiddenModule)
+    }
   }
 
   /// whether handMade has controls for the module
@@ -1296,6 +1338,7 @@ struct ImageCommands: Commands {
 
 struct HiddenSettingsCommands: Commands {
   @AppStorage(HiddenSettings.key) private var showHidden = false
+  @AppStorage(HiddenModules.showKey) private var showHiddenModules = false
 
   var body: some Commands {
     CommandGroup(after: .sidebar) {
@@ -1303,6 +1346,9 @@ struct HiddenSettingsCommands: Commands {
       // Finder's shortcut for its hidden files
       Toggle("Show Hidden Settings", isOn: $showHidden)
         .keyboardShortcut(".", modifiers: [.command, .shift])
+      // the modules hidden from their ⋯ menus, grayed out. no shortcut:
+      // it is a rare switch, and nearby ones were taken
+      Toggle("Show Hidden Modules", isOn: $showHiddenModules)
     }
   }
 }

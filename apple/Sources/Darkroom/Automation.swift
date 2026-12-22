@@ -58,7 +58,7 @@ final class Automation {
     ping | state | modules | get <module> [field] | set <module> <field> <value> |
     enable <module> on|off | toggle <module> | instance new|duplicate|delete|up|down <module> |
     open <path> [stall] | wait <what> [timeout] |
-    search <text> | results | select <id|index|title> | undo | redo |
+    search <text> | results | listed [active|all] | select <id|index|title> | undo | redo | instance hide|show <module> |
     rotate left|right|flipH|flipV | zoom in|out|fit|actual | menu <path...> |
     pinch to <scale> | by <factor> [events] | pan <dx> <dy> [events] |
     snapshot <path> | draft hold|release | window minimized|onscreen|behind | appearance light|dark|system |
@@ -85,6 +85,7 @@ final class Automation {
     case "wait": return await wait(r)
     case "search": return search(r)
     case "results": return .success(results())
+    case "listed": return listing(r)
     case "select": return select(r)
     case "undo", "redo": return undo(r.command == "redo")
     case "rotate": return rotate(r)
@@ -218,7 +219,7 @@ final class Automation {
     let inspector = model.inspector
     inspector.expanded = ModuleHeader.expanded(
       inspector.expanded, setting: m.id, open: r.bool("on") ?? true,
-      listed: inspector.visible(model, showHidden: showHidden).map(\.id), all: r.bool("all") == true)
+      listed: listed().map(\.id), all: r.bool("all") == true)
     return .success(["expanded": .array(inspector.expanded.sorted().map { .string($0) })])
   }
 
@@ -368,7 +369,11 @@ final class Automation {
     case "rename":
       // the Rename… sheet's name, as its Rename button takes it
       model.renameInstance(m, to: r.string("name") ?? "")
-    default: return .failure("instance needs \"action\": new, duplicate, delete, up, down or rename")
+    case "hide", "show":
+      // Hide Module / Show Module: a preference, by op
+      model.inspector.setHidden(m.info.op, r.string("action") == "hide")
+      return .success(["module": .string(m.id), "hiddenOps": .array(model.inspector.hiddenOps.sorted().map { .string($0) })])
+    default: return .failure("instance needs \"action\": new, duplicate, delete, up, down, rename, hide or show")
     }
     return .success(["module": .string(m.id), "action": .string(r.string("action") ?? "")])
   }
@@ -436,6 +441,35 @@ final class Automation {
   }
 
   private var showHidden: Bool { UserDefaults.standard.bool(forKey: HiddenSettings.key) }
+  private var showHiddenModules: Bool { UserDefaults.standard.bool(forKey: HiddenModules.showKey) }
+
+  /// the modules the inspector lists now, top down
+  private func listed() -> [ModuleState] {
+    model.inspector.visible(model, showHidden: showHidden, showHiddenModules: showHiddenModules)
+  }
+
+  /// the inspector's list: each module with whether the user hid it, as
+  /// its header shows ("Hidden", grayed with Show Hidden Modules). "view"
+  /// active or all picks the list's Active/All segment first
+  private func listing(_ r: AutomationRequest) -> AutomationResponse {
+    switch r.string("view") {
+    case "active": model.inspector.showAll = false
+    case "all": model.inspector.showAll = true
+    case nil: break
+    default: return .failure("listed takes \"view\": active or all")
+    }
+    let hidden = model.inspector.hiddenOps
+    return .success([
+      "listed": .array(listed().map { m in
+        var o: [String: JSONValue] = ["id": .string(m.id), "enabled": .bool(m.enabled)]
+        if hidden.contains(m.info.op) { o["hidden"] = true; o["grayed"] = .bool(showHiddenModules) }
+        return .object(o)
+      }),
+      "hiddenOps": .array(hidden.sorted().map { .string($0) }),
+      "showHiddenModules": .bool(showHiddenModules),
+      "view": .string(model.inspector.showAll ? "all" : "active"),
+    ])
+  }
 
   private func currentResults() -> [InspectorSearch.Result] {
     model.inspector.results(in: model, showHidden: showHidden)

@@ -173,6 +173,18 @@ case "open":
   report(request(["cmd": "wait", "for": "open", "name": URL(filePath: full).lastPathComponent, "timeout": max(timeout, 30)]),
          what: "open \(full)")
 
+case "listed":
+  // the inspector's list as shown: hidden modules marked
+  var c: [String: Any] = ["cmd": "listed"]
+  if let view = args.first { c["view"] = view }
+  let answer = request(c)
+  guard (answer["ok"] as? Bool) == true else { report(answer, what: "listed") }
+  print("hidden: \((answer["hiddenOps"] as? [String] ?? []).joined(separator: " ")); show hidden modules: \(answer["showHiddenModules"] ?? ""); view: \(answer["view"] ?? "")")
+  for m in answer["listed"] as? [[String: Any]] ?? [] {
+    let mark = (m["hidden"] as? Bool) == true ? ((m["grayed"] as? Bool) == true ? "  (hidden, grayed)" : "  (hidden)") : ""
+    print("\((m["enabled"] as? Bool) == true ? "[x]" : "[ ]") \(m["id"] ?? "")\(mark)")
+  }
+
 case "modules":
   let answer = request(["cmd": "modules"])
   for m in answer["modules"] as? [[String: Any]] ?? [] {
@@ -231,8 +243,8 @@ case "instance":
     report(request(["cmd": "instance", "action": "rename", "module": args[1],
                     "name": args.dropFirst(2).joined(separator: " ")]), what: "instance \(args.joined(separator: " "))")
   }
-  guard args.count == 2, ["new", "duplicate", "delete", "up", "down"].contains(args[0]) else {
-    die(2, "usage: appstate instance new|duplicate|delete|up|down <module> | rename <module> [name]")
+  guard args.count == 2, ["new", "duplicate", "delete", "up", "down", "hide", "show"].contains(args[0]) else {
+    die(2, "usage: appstate instance new|duplicate|delete|up|down|hide|show <module> | rename <module> [name]")
   }
   report(request(["cmd": "instance", "action": args[0], "module": args[1]]), what: "instance \(args.joined(separator: " "))")
 

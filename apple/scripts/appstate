@@ -35,6 +35,9 @@
 #                                instance menu; `modules` lists the result
 #   appstate instance rename <module> [name]   the Rename… sheet's name
 #                                (empty: back to its number)
+#   appstate instance hide|show <module>   Hide Module / Show Module (by op)
+#   appstate listed [active|all]   the inspector's list, hidden modules
+#                                marked; active/all picks the segment first
 #   appstate profile input|work|export [name]  a profile menu's choices
 #                                (✓ selected), or pick one by its name
 #   appstate search <text> | results | select <index|id|title>
