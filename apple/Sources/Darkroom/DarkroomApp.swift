@@ -169,10 +169,9 @@ final class EditorModel {
   private var replacedTransforms: [String: [String]] = [:]
   /// spektrafilm was on when the image opened: its edit keeps its film
   private var filmInUseAtOpen = false
-  // startup: when the model was made, and how the main thread kept up
-  private let launched = ContinuousClock.now
-  private(set) var startup: (engine: Duration?, openCL: Duration?, firstFrame: Duration?, worstStall: Duration) =
-    (nil, nil, nil, .zero)
+  /// how the launch went: when the window, darktable and the first frame
+  /// came, and how the main thread kept up meanwhile
+  @ObservationIgnored let launch = LaunchTiming()
   /// nil while OpenCL starts; renders use the CPU until then
   private(set) var gpu: Bool?
 
@@ -187,19 +186,7 @@ final class EditorModel {
   func start() async {
     guard !started else { return }
     started = true
-    let launched = launched
-    // a heartbeat at display rate until the first frame, to catch the main
-    // thread stalling while darktable starts and the image opens. it starts
-    // first, and the window gets a frame drawn, before dt_init blocks
-    Task {
-      var last = ContinuousClock.now
-      while startup.firstFrame == nil && error == nil {
-        try? await Task.sleep(for: .microseconds(8333))
-        let now = ContinuousClock.now
-        startup.worstStall = max(startup.worstStall, now - last)
-        last = now
-      }
-    }
+    // the window gets a frame drawn before dt_init blocks
     try? await Task.sleep(for: .milliseconds(50))
     engine = Task {
       // dt_init runs here, on the main thread: it changes process-wide
@@ -208,7 +195,8 @@ final class EditorModel {
         root: Paths.repo.appending(path: "build").path,
         configDirectory: Paths.support.path,
         library: Paths.support.appending(path: "library.db").path)
-      startup.engine = .now - launched
+      launch.engine = LaunchTiming.sinceLaunch()
+      if !openRequested { launch.finish() }
       if engine == nil {
         fail("darktable could not start.",
              "Check that darktable is built in \(Paths.repo.appending(path: "build").path).")
@@ -219,7 +207,7 @@ final class EditorModel {
         Task { workProfiles = await Task.detached { engine.workProfiles() }.value }
         Task {
           gpu = await engine.startOpenCLAsync()
-          startup.openCL = .now - launched
+          launch.openCL = LaunchTiming.sinceLaunch()
         }
       }
       return engine
@@ -272,7 +260,12 @@ final class EditorModel {
   func zoomToFit() { view?.zoomToFit() }
   func actualSize() { view?.actualSize() }
 
+  /// an image was asked for during the launch: it ends once that is on
+  /// screen
+  @ObservationIgnored private var openRequested = false
+
   func open(_ url: URL) {
+    if !launch.over { openRequested = true }
     Task { await openAsync(url) }
   }
 
@@ -282,6 +275,7 @@ final class EditorModel {
     let session = await engine.openAsync(path: url.path)
     busy = nil
     guard let session else {
+      launch.finish()
       fail("The file “\(url.lastPathComponent)” could not be opened.",
            "darktable could not read this file as an image.")
       return
@@ -1016,7 +1010,7 @@ final class EditorModel {
       image updates on screen: \(framesPresented) (\(String(format: "%.1f", Double(framesPresented) / elapsed)) per second)
       edit->screen latency p50 \(pct(0.5)) p90 \(pct(0.9)) max \(pct(0.999))
       worst main-thread tick \(ms(worstTick)) (8.3 ms is on time), \(lateTicks) of \(ticks) ticks over 12.5 ms
-      startup: engine \(startup.engine.map(ms) ?? "-"), OpenCL \(startup.openCL.map(ms) ?? "-"), first frame \(startup.firstFrame.map(ms) ?? "-"), worst main-thread stall \(ms(startup.worstStall))
+      \(launch.report)
       per pass mean: render \(mean(passTimes.map(\.render))) upload \(mean(passTimes.map(\.upload))) main-thread hop \(mean(passTimes.map(\.hop)))
       viewport \(view.map { "\(Int($0.bounds.width))x\(Int($0.bounds.height)) pt" } ?? "-")\(setup)
       full resolution on screen \(settled.map(ms) ?? "never") after the last edit: \(view?.shownFrame ?? "-")
@@ -1141,7 +1135,10 @@ final class EditorModel {
   }
 
   private func presented(_ generation: UInt64) {
-    if startup.firstFrame == nil, hasImage { startup.firstFrame = .now - launched }
+    if !launch.over, hasImage {
+      launch.framePresented()
+      launch.finish()
+    }
     guard let last = edits.last(where: { $0.generation <= generation }) else { return }
     latency = .now - last.at
     latencies.append(.now - last.at)
@@ -1209,6 +1206,7 @@ struct ContentView: View {
       .onChange(of: undoManager, initial: true) { model.undoManager = undoManager }
       // the search field is in the inspector
       .onChange(of: model.findRequested) { if model.findRequested { showInspector = true } }
+      .onAppear { model.launch.windowAppeared() }
       .task {
         await model.start()
         // run.sh passes an image to open this way: a path given to `open`

@@ -1,6 +1,7 @@
 #!/bin/sh
 # build the app and wrap it in a minimal bundle; a path argument opens
-# that image
+# that image. DARKROOM_STARTUP=<file> has the app write its launch timings
+# there once darktable has started and the image is on screen
 set -e
 cd "$(dirname "$0")"
 config=${CONFIG:-release}
@@ -32,7 +33,8 @@ if [ -n "$1" ]; then
     ${DARKROOM_BENCH_FILM:+--env DARKROOM_BENCH_FILM="$DARKROOM_BENCH_FILM"} \
     ${DARKROOM_BENCH_ZOOM:+--env DARKROOM_BENCH_ZOOM="$DARKROOM_BENCH_ZOOM"} \
     ${DTENGINE_OPENCL:+--env DTENGINE_OPENCL="$DTENGINE_OPENCL"} \
+    ${DARKROOM_STARTUP:+--env DARKROOM_STARTUP="$DARKROOM_STARTUP"} \
     ${DTENGINE_DEBUG:+--env DTENGINE_DEBUG="$DTENGINE_DEBUG" --stdout "$DARKROOM_LOG" --stderr "$DARKROOM_LOG"}
 else
-  open -a "$PWD/$app"
+  open -a "$PWD/$app" ${DARKROOM_STARTUP:+--env DARKROOM_STARTUP="$DARKROOM_STARTUP"}
 fi
