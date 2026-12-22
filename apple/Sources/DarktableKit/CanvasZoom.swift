@@ -261,12 +261,13 @@ public struct CanvasZoom: Equatable, Sendable {
 
   private var canvasCenter: CGPoint { CGPoint(x: canvas.width / 2, y: canvas.height / 2) }
 
-  /// where the image's top-left corner lies on the canvas, in whole
-  /// pixels: a frame rendered at the canvas's scale then lands on device
-  /// pixels exactly, rather than being resampled half a pixel off
+  /// where the image's top-left corner lies on the canvas. not rounded to
+  /// whole pixels: a slow pan or pinch would move the image in 1 px
+  /// steps. off the pixel grid the canvas resamples with Catmull-Rom
+  /// (the shader in Clipping.swift)
   public var origin: CGPoint {
-    CGPoint(x: (canvas.width / 2 - center.x * scale).rounded(),
-            y: (canvas.height / 2 - center.y * scale).rounded())
+    CGPoint(x: canvas.width / 2 - center.x * scale,
+            y: canvas.height / 2 - center.y * scale)
   }
 
   public func canvasPoint(_ p: CGPoint) -> CGPoint {

@@ -198,12 +198,39 @@ struct CanvasZoomTests {
     #expect(z.fitting)
   }
 
-  @Test func actualSizeLandsOnWholePixels() {
+  @Test func aSubPixelPanMovesTheImageByExactlyThatMuch() {
     var z = CanvasZoom(canvas: CGSize(width: 1801, height: 1199), image: image)
     z.actualSize()
+    let point = CGPoint(x: 1234, y: 987)
+    let before = z.canvasPoint(point)
     z.pan(by: CGVector(dx: 0.37, dy: 0.61))
-    let p = z.canvasPoint(CGPoint(x: 1234, y: 987))
-    #expect(p.x == p.x.rounded() && p.y == p.y.rounded())
+    let after = z.canvasPoint(point)
+    #expect(abs(after.x - before.x - 0.37) < 1e-9)
+    #expect(abs(after.y - before.y - 0.61) < 1e-9)
+    // and back: the canvas maps to the image and back without rounding
+    #expect(close(z.imagePoint(after), point, 1e-9))
+  }
+
+  @Test func aSlowPanSweepMovesTheImageWithoutSteps() {
+    var z = CanvasZoom(canvas: canvas, image: image)
+    z.zoom(to: 0.6, about: CGPoint(x: 900, y: 600))
+    let corner = z.canvasPoint(.zero)
+    for i in 1...40 {
+      z.pan(by: CGVector(dx: 0.1, dy: -0.1))
+      let p = z.canvasPoint(.zero)
+      #expect(abs(p.x - corner.x - 0.1 * Double(i)) < 1e-9)
+      #expect(abs(p.y - corner.y + 0.1 * Double(i)) < 1e-9)
+    }
+  }
+
+  @Test func aPinchKeepsThePointUnderThePointerExactly() {
+    var z = CanvasZoom(canvas: canvas, image: image)
+    let pointer = CGPoint(x: 517.3, y: 811.9)
+    let under = z.imagePoint(pointer)
+    for _ in 0..<12 {
+      z.zoom(by: 1.07, about: pointer)
+      #expect(close(z.canvasPoint(under), pointer, 1e-6))
+    }
   }
 
   @Test func zoomInAndOutStepThroughStops() {
