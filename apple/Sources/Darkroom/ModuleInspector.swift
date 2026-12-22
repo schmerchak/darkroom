@@ -1346,9 +1346,10 @@ struct HiddenSettingsCommands: Commands {
       // Finder's shortcut for its hidden files
       Toggle("Show Hidden Settings", isOn: $showHidden)
         .keyboardShortcut(".", modifiers: [.command, .shift])
-      // the modules hidden from their ⋯ menus, grayed out. no shortcut:
-      // it is a rare switch, and nearby ones were taken
+      // the modules hidden from their ⋯ menus, grayed out. ⇧⌘, sits next
+      // to Hidden Settings' ⇧⌘. and clashes with nothing (⌘, is Settings)
       Toggle("Show Hidden Modules", isOn: $showHiddenModules)
+        .keyboardShortcut(",", modifiers: [.command, .shift])
     }
   }
 }
