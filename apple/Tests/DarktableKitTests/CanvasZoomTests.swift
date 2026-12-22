@@ -57,7 +57,7 @@ struct CanvasZoomTests {
     #expect(z.scale == 0.15)
   }
 
-  @Test func panIsClampedToTheImage() {
+  @Test func panReachesHalfTheCanvasPastTheEdges() {
     var z = CanvasZoom(canvas: canvas, image: image)
     z.actualSize()
     #expect(z.center == CGPoint(x: 3000, y: 2000))
@@ -65,11 +65,26 @@ struct CanvasZoomTests {
     // content follows the fingers: the image moves right, so the view
     // looks further left
     #expect(z.center == CGPoint(x: 2900, y: 2050))
+    // the top-left corner as far as the canvas's center, and no further
     z.pan(by: CGVector(dx: 1e6, dy: 1e6))
-    #expect(z.center == CGPoint(x: 900, y: 600))
-    #expect(z.canvasPoint(.zero) == .zero)
+    #expect(z.center == .zero)
+    #expect(z.canvasPoint(.zero) == CGPoint(x: 900, y: 600))
     z.pan(by: CGVector(dx: -1e6, dy: -1e6))
-    #expect(z.canvasPoint(CGPoint(x: 6000, y: 4000)) == CGPoint(x: 1800, y: 1200))
+    #expect(z.canvasPoint(CGPoint(x: 6000, y: 4000)) == CGPoint(x: 900, y: 600))
+  }
+
+  @Test func theRequestStaysOnTheImage() {
+    var z = CanvasZoom(canvas: canvas, image: image)
+    z.actualSize()
+    z.pan(by: CGVector(dx: 1e6, dy: 1e6))
+    // the engine is asked for the canvas's worth at the corner, not for
+    // pixels outside the image
+    #expect(z.request == .region(scale: 1, x: 900.0 / 6000, y: 600.0 / 4000))
+    #expect(z.visibleImageRect == CGRect(x: 0, y: 0, width: 900, height: 600))
+    // moving within the margin asks for nothing new
+    let before = z.request
+    z.pan(by: CGVector(dx: -300, dy: -200))
+    #expect(z.request == before)
   }
 
   @Test func panDoesNothingAtFit() {
@@ -79,13 +94,17 @@ struct CanvasZoomTests {
     #expect(z.fitting)
   }
 
-  @Test func anImageSmallerThanTheCanvasStaysCenteredOnThatAxis() {
+  @Test func anImageSmallerThanTheCanvasStartsCenteredOnThatAxis() {
     // a panorama: zoomed until it fills the width, its height still fits
     var z = CanvasZoom(canvas: canvas, image: CGSize(width: 12000, height: 2000))
     z.zoom(to: 0.5, about: CGPoint(x: 900, y: 600))
-    z.pan(by: CGVector(dx: 0, dy: 500))
     #expect(z.center.y == 1000)
     #expect(z.canvasPoint(.zero).y == 100)
+    #expect(z.request == .region(scale: 0.5, x: 0.5, y: 0.5))
+    // its corners still reach the canvas's center
+    z.pan(by: CGVector(dx: 0, dy: 1e6))
+    #expect(z.canvasPoint(.zero).y == 600)
+    #expect(z.request == .region(scale: 0.5, x: 0.5, y: 0.5))
   }
 
   @Test func punchInGoesToActualSizeAtThePointerAndBack() {
@@ -106,6 +125,60 @@ struct CanvasZoomTests {
     z.punch(at: CGPoint(x: 50, y: 0))
     #expect(z.isActualSize)
     #expect(z.canvasPoint(.zero) == .zero)
+  }
+
+  @Test func punchInWhilePastAnEdgeKeepsThePointUnderThePointer() {
+    var z = CanvasZoom(canvas: canvas, image: image)
+    z.zoom(to: 0.5, about: CGPoint(x: 900, y: 600))
+    z.pan(by: CGVector(dx: 1e6, dy: 1e6))
+    #expect(z.canvasPoint(.zero) == CGPoint(x: 900, y: 600))
+    let pointer = CGPoint(x: 1000, y: 700)
+    let under = z.imagePoint(pointer)
+    #expect(close(under, CGPoint(x: 200, y: 200)))
+    z.punch(at: pointer)
+    #expect(z.isActualSize)
+    #expect(close(z.imagePoint(pointer), under))
+  }
+
+  @Test func zoomingInAboutACornerAtTheCenterKeepsItThere() {
+    var z = CanvasZoom(canvas: canvas, image: image)
+    z.actualSize()
+    z.pan(by: CGVector(dx: 1e6, dy: 1e6))
+    z.zoom(by: 2, about: CGPoint(x: 900, y: 600))
+    #expect(z.scale == 2)
+    #expect(z.canvasPoint(.zero) == CGPoint(x: 900, y: 600))
+  }
+
+  @Test func zoomingOutAddsNoMargin() {
+    var z = CanvasZoom(canvas: canvas, image: image)
+    // the top-left corner at the canvas's top left
+    z.zoom(to: 1, about: .zero)
+    #expect(z.canvasPoint(.zero) == .zero)
+    // about the bottom right, the corner would come to the center
+    z.zoom(by: 0.5, about: CGPoint(x: 1800, y: 1200))
+    #expect(z.scale == 0.5)
+    #expect(z.canvasPoint(.zero) == .zero)
+  }
+
+  @Test func zoomingOutTakesTheMarginAwayByFit() {
+    var z = CanvasZoom(canvas: canvas, image: image)
+    z.actualSize()
+    z.pan(by: CGVector(dx: 1e6, dy: 1e6))
+    // halfway from 100% to fit (0.3): half the margin is left
+    z.zoom(to: 0.65, about: CGPoint(x: 900, y: 600))
+    #expect(close(z.canvasPoint(.zero), CGPoint(x: 450, y: 300)))
+    z.zoom(to: 0.3, about: CGPoint(x: 900, y: 600))
+    #expect(z.fitting)
+    #expect(z.canvasPoint(.zero) == .zero)
+  }
+
+  @Test func aCanvasResizeKeepsTheMargin() {
+    var z = CanvasZoom(canvas: canvas, image: image)
+    z.actualSize()
+    z.pan(by: CGVector(dx: 1e6, dy: 1e6))
+    z.resize(canvas: CGSize(width: 1000, height: 800))
+    #expect(z.center == .zero)
+    #expect(z.canvasPoint(.zero) == CGPoint(x: 500, y: 400))
   }
 
   @Test func punchFromPastActualSizeFits() {

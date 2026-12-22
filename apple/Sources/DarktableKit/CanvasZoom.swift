@@ -49,7 +49,9 @@ public struct FrameRegion: Equatable, Sendable {
 /// 100% on a Retina display, and not one point, which would show four
 /// device pixels per image pixel and hide the sharpness being judged.
 /// the image never zooms out past fitting the canvas, nor in past
-/// `maximum`
+/// `maximum`. zoomed in, it pans up to half the canvas past its edges, so
+/// any corner can be brought to the canvas's center; fitted, it stays
+/// centered
 public struct CanvasZoom: Equatable, Sendable {
   public static let maximum = 4.0
   /// what Zoom In and Zoom Out step through, between fit and maximum
@@ -84,9 +86,13 @@ public struct CanvasZoom: Equatable, Sendable {
   public var canZoomIn: Bool { scale < maxScale - Self.epsilon }
   public var canZoomOut: Bool { !fitting }
 
+  /// the center is kept where the canvas covers only the image, as the
+  /// engine would clamp it: past an edge the canvas's worth at the edge is
+  /// rendered, and moving within the margin asks for nothing new
   public var request: ZoomRequest {
     guard !fitting, image.width > 0, image.height > 0 else { return .fit }
-    return .region(scale: scale, x: center.x / image.width, y: center.y / image.height)
+    let c = onImage
+    return .region(scale: scale, x: c.x / image.width, y: c.y / image.height)
   }
 
   // MARK: changing the view
@@ -98,6 +104,8 @@ public struct CanvasZoom: Equatable, Sendable {
   }
 
   /// zoom to `newScale`, keeping the image point under `point` there
+  /// a zoom shows no more of the margin than was shown, and zooming out
+  /// takes it away in step, so that none is left at fit
   public mutating func zoom(to newScale: Double, about point: CGPoint) {
     let anchor = imagePoint(point)
     let s = min(max(newScale, fitScale), maxScale)
@@ -105,11 +113,16 @@ public struct CanvasZoom: Equatable, Sendable {
       fit()
       return
     }
+    var margin = fitting ? .zero : marginShown
+    if s < scale {
+      let left = (s - fitScale) / (scale - fitScale)
+      margin = CGVector(dx: margin.dx * left, dy: margin.dy * left)
+    }
     scale = s
     fitting = false
     center = CGPoint(x: anchor.x - (point.x - canvas.width / 2) / s,
                      y: anchor.y - (point.y - canvas.height / 2) / s)
-    clamp()
+    clamp(margin: margin)
   }
 
   /// zoom by a factor, as a pinch does
@@ -176,14 +189,39 @@ public struct CanvasZoom: Equatable, Sendable {
     }
   }
 
-  // keep the canvas on the image where the image is larger, and the
-  // image centered where it is smaller
-  private mutating func clamp() {
-    func axis(_ c: Double, _ length: Double, _ view: Double) -> Double {
-      let half = view / 2 / scale
-      return length * scale <= view ? length / 2 : min(max(c, half), length - half)
+  // the center that keeps the canvas on the image where the image is
+  // larger, and the image centered where it is smaller
+  private func onImage(_ c: Double, _ length: Double, _ view: Double) -> Double {
+    let half = view / 2 / scale
+    return length * scale <= view ? length / 2 : min(max(c, half), length - half)
+  }
+
+  private var onImage: CGPoint {
+    CGPoint(x: onImage(center.x, image.width, canvas.width), y: onImage(center.y, image.height, canvas.height))
+  }
+
+  // how far the view is panned past the image, in canvas pixels: negative
+  // past the left or top edge
+  private var marginShown: CGVector {
+    let c = onImage
+    return CGVector(dx: (center.x - c.x) * scale, dy: (center.y - c.y) * scale)
+  }
+
+  // keep the center on the image, so a corner comes no further than the
+  // canvas's center; with `margin`, also within that many canvas pixels
+  // past the image on its side
+  private mutating func clamp(margin: CGVector? = nil) {
+    func axis(_ c: Double, _ length: Double, _ view: Double, _ margin: CGFloat?) -> Double {
+      var lo = 0.0, hi = length
+      if let margin {
+        let on = onImage(c, length, view)
+        lo = max(lo, on + min(margin, 0) / scale)
+        hi = min(hi, on + max(margin, 0) / scale)
+      }
+      return min(max(c, lo), hi)
     }
-    center = CGPoint(x: axis(center.x, image.width, canvas.width), y: axis(center.y, image.height, canvas.height))
+    center = CGPoint(x: axis(center.x, image.width, canvas.width, margin?.dx),
+                     y: axis(center.y, image.height, canvas.height, margin?.dy))
   }
 
   // MARK: mapping
