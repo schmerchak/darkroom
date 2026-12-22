@@ -576,31 +576,41 @@ final class Automation {
     return answer
   }
 
-  /// a menu bar item by its titles, e.g. ["View", "Show Clipping"],
-  /// performed as a click on it would be; a menu's title alone lists it
+  /// a menu bar item by its titles, e.g. ["View", "Show Clipping"] or
+  /// ["View", "Background", "White"], performed as a click on it would
+  /// be; a menu's or submenu's title alone lists it
   private func menu(_ r: AutomationRequest) -> AutomationResponse {
     let path = r.arguments["path"]?.array?.compactMap(\.string) ?? []
     guard let main = NSApp.mainMenu, let top = path.first else { return .failure("menu needs a \"path\" of titles") }
     func plain(_ s: String) -> String { s.replacingOccurrences(of: "…", with: "").replacingOccurrences(of: "...", with: "") }
-    guard let menu = main.items.first(where: { $0.title == top })?.submenu else {
+    guard var menu = main.items.first(where: { $0.title == top })?.submenu else {
       return .failure("no menu \"\(top)\"; menus: \(main.items.map(\.title).joined(separator: ", "))")
     }
-    // SwiftUI sets its items' enabled state as the menu opens: without
-    // this they kept the state from the last time it was shown
+    var shown = top
+    for (n, title) in path.dropFirst().enumerated() {
+      // SwiftUI sets its items' enabled state as the menu opens: without
+      // this they kept the state from the last time it was shown
+      menu.delegate?.menuNeedsUpdate?(menu)
+      menu.update()
+      guard let index = menu.items.firstIndex(where: { plain($0.title) == plain(title) }) else {
+        return .failure("no item \"\(title)\" in \(shown)")
+      }
+      let item = menu.items[index]
+      guard item.isEnabled else { return .failure("\(shown) > \(item.title) is disabled") }
+      shown += " > \(item.title)"
+      if let sub = item.submenu {
+        menu = sub
+        continue
+      }
+      guard n == path.count - 2 else { return .failure("\(shown) has no submenu") }
+      menu.performActionForItem(at: index)
+      return .success(["performed": .string(shown)])
+    }
     menu.delegate?.menuNeedsUpdate?(menu)
     menu.update()
-    guard path.count > 1 else {
-      return .success(["items": .array(menu.items.filter { !$0.isSeparatorItem }.map {
-        .object(["title": .string($0.title), "enabled": .bool($0.isEnabled), "checked": .bool($0.state == .on)])
-      })])
-    }
-    guard let index = menu.items.firstIndex(where: { plain($0.title) == plain(path[1]) }) else {
-      return .failure("no item \"\(path[1])\" in \(top)")
-    }
-    let item = menu.items[index]
-    guard item.isEnabled else { return .failure("\(top) > \(item.title) is disabled") }
-    menu.performActionForItem(at: index)
-    return .success(["performed": .string("\(top) > \(item.title)")])
+    return .success(["items": .array(menu.items.filter { !$0.isSeparatorItem }.map {
+      .object(["title": .string($0.title), "enabled": .bool($0.isEnabled), "checked": .bool($0.state == .on)])
+    })])
   }
 
   /// the alert, answered after the script has read it: its only button is OK
