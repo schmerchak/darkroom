@@ -27,6 +27,7 @@ pkill -f "^$exe" && while pgrep -f "^$exe" >/dev/null; do sleep 0.1; done || tru
 if [ -n "$1" ]; then
   open -a "$PWD/$app" --env DARKROOM_OPEN="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")" \
     ${DARKROOM_BENCH:+--env DARKROOM_BENCH="$DARKROOM_BENCH"} \
+    ${DARKROOM_BENCH_MODE:+--env DARKROOM_BENCH_MODE="$DARKROOM_BENCH_MODE"} \
     ${DTENGINE_OPENCL:+--env DTENGINE_OPENCL="$DTENGINE_OPENCL"} \
     ${DTENGINE_DEBUG:+--env DTENGINE_DEBUG="$DTENGINE_DEBUG" --stdout "$DARKROOM_LOG" --stderr "$DARKROOM_LOG"}
 else

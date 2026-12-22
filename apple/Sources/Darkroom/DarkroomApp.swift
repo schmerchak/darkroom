@@ -26,6 +26,7 @@ struct DarkroomApp: App {
       }
       InspectorCommands()
       HiddenSettingsCommands()
+      ZoomCommands(model: model)
     }
   }
 }
@@ -165,7 +166,25 @@ final class EditorModel {
       self?.loop?.kick()
     }
     view.onPresented = { [weak self] generation in self?.presented(generation) }
+    // only the latest view is rendered: a request replaces one the engine
+    // has not started on
+    view.onZoom = { [weak self] request in
+      self?.session?.setZoom(request)
+      self?.loop?.kick()
+    }
+    view.onZoomState = { [weak self] state in
+      if self?.zoomState != state { self?.zoomState = state }
+    }
   }
+
+  /// what View > Zoom In and the others can do now. it changes only when
+  /// one of them becomes available or not, never per gesture event
+  private(set) var zoomState = ZoomState()
+
+  func zoomIn() { view?.zoomIn() }
+  func zoomOut() { view?.zoomOut() }
+  func zoomToFit() { view?.zoomToFit() }
+  func actualSize() { view?.actualSize() }
 
   func open(_ url: URL) {
     Task { await openAsync(url) }
@@ -186,6 +205,7 @@ final class EditorModel {
     title = url.lastPathComponent
     loop?.stop()
     self.session = session
+    view?.reset()
     edits = []
     latency = nil
     // describing every module takes milliseconds: more than a frame
@@ -497,6 +517,55 @@ final class EditorModel {
       """
   }
 
+  /// pinch in, pan around and pinch out at 120 Hz from the main thread, as
+  /// a trackpad gesture does, and report how the main thread kept up and
+  /// how many renders of the new view arrived meanwhile
+  func benchmarkZoom(seconds: Double = 4) async -> String {
+    while !hasImage || gpu == nil { try? await Task.sleep(for: .milliseconds(50)) }
+    pinViewport(Self.benchViewport)
+    try? await Task.sleep(for: .seconds(1))
+    guard let view else { return "no view" }
+    let clock = ContinuousClock()
+    let ticks = Int(seconds * 120)
+    var worstTick = Duration.zero, lateTicks = 0
+    var gestureWork = Duration.zero, worstWork = Duration.zero
+    let shown = (view.framesShown, view.regionsShown)
+    let size = view.bounds.size, scale = view.window?.backingScaleFactor ?? 2
+    let point = CGPoint(x: size.width * scale * 0.3, y: size.height * scale * 0.6)
+    let zoomTicks = 0.25 * Double(ticks)
+    var last = clock.now
+    let start = clock.now
+    for i in 0..<ticks {
+      let t0 = clock.now
+      switch Double(i) / Double(ticks) {
+      // fit to about 100% and back, panning in circles between
+      case ..<0.25: view.zoom(by: pow(1 / 0.15, 1 / zoomTicks), about: point)
+      case ..<0.75:
+        let a = Double(i) / 30
+        view.pan(by: CGVector(dx: 40 * cos(a), dy: 40 * sin(a)))
+      default: view.zoom(by: pow(0.15, 1 / zoomTicks), about: point)
+      }
+      let work = clock.now - t0
+      gestureWork += work
+      worstWork = max(worstWork, work)
+      try? await Task.sleep(until: start + .microseconds(8333 * (i + 1)), clock: clock)
+      let now = clock.now
+      worstTick = max(worstTick, now - last)
+      if now - last > .microseconds(12500) { lateTicks += 1 }
+      last = now
+    }
+    let elapsed = Double((clock.now - start).components.attoseconds) / 1e18
+      + Double((clock.now - start).components.seconds)
+    return """
+      gesture \(ticks) events at 120 Hz (pinch in, pan, pinch out), took \(String(format: "%.2f", elapsed))s
+      frames from the engine meanwhile: \(view.framesShown - shown.0), zoomed regions among them \(view.regionsShown - shown.1)
+      per event on the main thread: mean \(ms(gestureWork / ticks)) worst \(ms(worstWork))
+      worst main-thread tick \(ms(worstTick)) (8.3 ms is on time), \(lateTicks) of \(ticks) ticks over 12.5 ms
+      viewport \(Int(view.bounds.width))x\(Int(view.bounds.height)) pt
+      worst nextDrawable wait \(ms(MetalImageView.worstDrawableWait))
+      """
+  }
+
   /// resizes the window so the canvas is `size`, without saving that as
   /// the window's frame: a benchmark should not leave the user's window
   /// small
@@ -577,10 +646,37 @@ struct ContentView: View {
           model.open(URL(filePath: path))
         }
         if let out = ProcessInfo.processInfo.environment["DARKROOM_BENCH"] {
-          let report = await model.benchmark()
+          let report = ProcessInfo.processInfo.environment["DARKROOM_BENCH_MODE"] == "zoom"
+            ? await model.benchmarkZoom() : await model.benchmark()
           try? report.write(toFile: out, atomically: true, encoding: .utf8)
         }
       }
+  }
+}
+
+/// View menu: zoom. ⌘0 fits and ⌘1 shows actual size, as in Photoshop
+/// and Pixelmator Pro; ⌘+ and ⌘- step through the zoom stops
+struct ZoomCommands: Commands {
+  let model: EditorModel
+
+  var body: some Commands {
+    // before the inspector's group, with a divider of its own: a Section
+    // after the empty toolbar group drew one above and two below
+    CommandGroup(before: .sidebar) {
+      Button("Zoom In") { model.zoomIn() }
+        .keyboardShortcut("+")
+        .disabled(!model.zoomState.canZoomIn)
+      Button("Zoom Out") { model.zoomOut() }
+        .keyboardShortcut("-")
+        .disabled(!model.zoomState.canZoomOut)
+      Button("Zoom to Fit") { model.zoomToFit() }
+        .keyboardShortcut("0")
+        .disabled(!model.zoomState.canZoomOut)
+      Button("Actual Size") { model.actualSize() }
+        .keyboardShortcut("1")
+        .disabled(!model.zoomState.hasImage || model.zoomState.isActualSize)
+      Divider()
+    }
   }
 }
 

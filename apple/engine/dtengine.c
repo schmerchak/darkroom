@@ -215,6 +215,8 @@ dte_session *dte_session_open(const char *path)
   s->width = 1024;
   s->height = 768;
   s->viewport_changed = TRUE;
+  // fit, as dte_session_set_zoom() names it
+  s->zoom_x = s->zoom_y = 0.5f;
   return s;
 }
 

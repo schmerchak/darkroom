@@ -1,5 +1,6 @@
 #!/bin/sh
-# run the app's exposure-sweep benchmark on an image and print the report.
+# run the app's exposure-sweep benchmark on an image and print the report
+# (DARKROOM_BENCH_MODE=zoom: a pinch and pan gesture sweep instead).
 # the app pins its canvas to EditorModel.benchViewport (900x600 pt) first,
 # and runs are comparable whatever size the window was left at
 # the app is launched through run.sh; if it dies before reporting, the
