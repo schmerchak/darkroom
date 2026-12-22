@@ -126,7 +126,11 @@ final class InspectorState {
     didSet { if filter != oldValue { selection = nil } }
   }
   var showAll = false {
-    didSet { if showAll != oldValue { pinned = [] } }
+    didSet {
+      guard showAll != oldValue else { return }
+      pinned = []
+      lingering.reset()
+    }
   }
   var expanded: Set<String> = ["exposure#0"]
   /// the search result picked with the arrow keys
@@ -142,11 +146,68 @@ final class InspectorState {
   /// defaults
   private(set) var hiddenOps = HiddenModules.load()
 
+  /// the favorite ops, in the user's order (Favorites)
+  private(set) var favorites = Favorites.load()
+  /// modules switched off in the Active view, still listed in place
+  private(set) var lingering = ModuleGroups.Lingering()
+  /// the Image Pipeline group's open state as the user left it, and their
+  /// choice for this image while it had opened itself (PipelineSection)
+  private(set) var pipelineStored = UserDefaults.standard.bool(forKey: PipelineSection.key)
+  private(set) var pipelineOverride: Bool?
+
   /// Hide Module and Show Module: every instance of the module's op. a
-  /// preference, not an edit, so no undo
+  /// preference, not an edit, so no undo. a hidden module is no favorite
   func setHidden(_ op: String, _ hidden: Bool) {
     if hidden { hiddenOps.insert(op) } else { hiddenOps.remove(op) }
     HiddenModules.save(hiddenOps)
+    if hidden, favorites.contains(op) { setFavorite(op, false) }
+  }
+
+  /// Add to Favorites and Remove from Favorites, by op. a hidden module
+  /// added is shown again: a favorite is listed always
+  func setFavorite(_ op: String, _ favorite: Bool) {
+    favorites = favorite ? Favorites.adding(op, to: favorites) : Favorites.removing(op, from: favorites)
+    Favorites.save(favorites)
+    if favorite, hiddenOps.contains(op) { setHidden(op, false) }
+  }
+
+  /// a drag among the favorites' rows, `rows` each row's op
+  func moveFavorites(rows: [String], from: IndexSet, to: Int) {
+    favorites = Favorites.moving(favorites, rows: rows, from: from, to: to)
+    Favorites.save(favorites)
+  }
+
+  /// a favorite moved to `index` in the favorites
+  func moveFavorite(_ op: String, to index: Int) {
+    favorites = Favorites.moving(op, to: index, in: favorites)
+    Favorites.save(favorites)
+  }
+
+  /// a module's switch flipped: switched off in the Active view, it stays
+  /// listed until the view is switched or another image opens
+  func switched(_ module: ModuleState, on: Bool) {
+    lingering.switched(module.id, on: on, showAll: showAll)
+  }
+
+  /// another image opened: what lingered goes, and the Image Pipeline group
+  /// follows its own rule again
+  func imageOpened() {
+    lingering.reset()
+    pipelineOverride = nil
+  }
+
+  /// whether the Image Pipeline group is open, given whether one of its
+  /// modules is modified
+  func pipelineOpen(modified: Bool) -> Bool {
+    PipelineSection.isOpen(stored: pipelineStored, modified: modified, override: pipelineOverride)
+  }
+
+  /// the user opens or closes the Image Pipeline group
+  func setPipelineOpen(_ open: Bool, modified: Bool) {
+    let t = PipelineSection.toggled(open: open, stored: pipelineStored, modified: modified)
+    pipelineStored = t.stored
+    pipelineOverride = t.override
+    UserDefaults.standard.set(pipelineStored, forKey: PipelineSection.key)
   }
 
   var searching: Bool { !filter.isEmpty }
@@ -159,7 +220,11 @@ final class InspectorState {
     // the search is done, by click or Return: keys go back to the
     // canvas's shortcuts
     model.window?.makeFirstResponder(nil)
-    if let m = model.modules.first(where: { $0.id == r.module }), !m.enabled { pinned.insert(r.module) }
+    if let m = model.modules.first(where: { $0.id == r.module }) {
+      if !m.enabled { pinned.insert(r.module) }
+      // a module in the closed Image Pipeline group: the group opens
+      if !m.info.canDisable, m.enabled, !favorites.contains(m.info.op) { pipelineOverride = true }
+    }
     expanded.insert(r.module)
     revealed = r
     highlighted = r.id
@@ -175,16 +240,45 @@ final class InspectorState {
     searching ? InspectorSearch.results(filter, in: searchEntries(model, showHidden: showHidden)) : []
   }
 
-  // the last applied module on top, as the image reads from the output back.
-  // `showHidden`: hidden settings (F12); `showHiddenModules`: modules the
-  // user hid
-  func visible(_ model: EditorModel, showHidden: Bool, showHiddenModules: Bool) -> [ModuleState] {
-    model.modules.reversed().filter { s in
-      guard !s.info.hidden, !s.info.deprecated else { return false }
-      return Self.hasSettings(s.info, model, showHidden: showHidden)
-        && HiddenModules.listed(hidden: hiddenOps.contains(s.info.op), enabled: s.enabled,
-                                pinned: pinned.contains(s.id), showAll: showAll, showHidden: showHiddenModules)
+  /// the list's three groups (ModuleGroups), each module the last applied
+  /// on top, as the image reads from the output back. `showHidden`: hidden
+  /// settings (F12); `showHiddenModules`: modules the user hid
+  func groups(_ model: EditorModel, showHidden: Bool, showHiddenModules: Bool) -> Listed {
+    let candidates = model.modules.reversed().filter { s in
+      !s.info.hidden && !s.info.deprecated && Self.hasSettings(s.info, model, showHidden: showHidden)
     }
+    let items = candidates.map { s in
+      // read for the switchless modules only: reading every module's
+      // values here would redraw the whole list on each edit
+      ModuleGroups.Item(id: s.id, op: s.info.op, enabled: s.enabled, canDisable: s.info.canDisable,
+                        modified: !s.info.canDisable && !s.atDefaults, hidden: hiddenOps.contains(s.info.op),
+                        pinned: pinned.contains(s.id), lingering: lingering.ids.contains(s.id))
+    }
+    let groups = ModuleGroups.partition(items, favorites: favorites, showAll: showAll,
+                                        showHiddenModules: showHiddenModules)
+    let modified = ModuleGroups.pipelineModified(items, favorites: favorites)
+    return Listed(groups: groups, byID: Dictionary(uniqueKeysWithValues: candidates.map { ($0.id, $0) }),
+                  pipelineModified: modified, pipelineOpen: pipelineOpen(modified: modified))
+  }
+
+  /// the list's groups, with their modules
+  struct Listed {
+    let groups: ModuleGroups.Groups
+    let byID: [String: ModuleState]
+    /// a module in the Image Pipeline group is modified: it opens itself
+    let pipelineModified: Bool
+    let pipelineOpen: Bool
+
+    var favorites: [ModuleState] { groups.favorites.compactMap { byID[$0] } }
+    var rest: [ModuleState] { groups.rest.compactMap { byID[$0] } }
+    var pipeline: [ModuleState] { groups.pipeline.compactMap { byID[$0] } }
+    /// top down, as listed: the Image Pipeline group's only while open
+    var modules: [ModuleState] { groups.ordered(pipelineOpen: pipelineOpen).compactMap { byID[$0] } }
+  }
+
+  /// the modules listed, top down
+  func visible(_ model: EditorModel, showHidden: Bool, showHiddenModules: Bool) -> [ModuleState] {
+    groups(model, showHidden: showHidden, showHiddenModules: showHiddenModules).modules
   }
 
   /// every module the search looks in, in the list's order, with the
@@ -325,27 +419,47 @@ struct ModuleInspector: View {
   }
 
   // a List, not a Form: it lays out only the rows on screen, where a Form
-  // re-laid out every module on each edit
+  // re-laid out every module on each edit. three groups (ModuleGroups):
+  // the favorites, the rest without a header of its own, and the modules
+  // that only set up the image in a group that opens and closes, as a
+  // sidebar's section does
   private var modules: some View {
     ScrollViewReader { proxy in
       List {
         let listing = listing
-        let afterOpen = Set(zip(listing.modules, listing.modules.dropFirst())
-          .filter { state.expanded.contains($0.0.id) }.map(\.1.id))
-        ForEach(listing.modules, id: \.id) { module in
-          ModuleSection(model: model, module: module, showHidden: showHidden,
-                        hiddenModule: state.hiddenOps.contains(module.info.op), grayed: showHiddenModules,
-                        afterOpen: afterOpen.contains(module.id),
-                        settingsLimit: module === listing.modules.last ? listing.partial : nil,
-                        revealed: state.revealed?.module == module.id ? state.revealed?.setting : nil,
-                        highlighted: state.highlighted?.hasPrefix(module.id + "/") == true ? state.highlighted : nil,
-                        isExpanded: state.expanded.contains(module.id),
-                        expand: { open, all in
-                          state.expanded = ModuleHeader.expanded(state.expanded, setting: module.id, open: open,
-                                                                 listed: visible.map(\.id), all: all)
-                        }) { renaming in
-            newName = renaming.label.named ? renaming.label.suffix ?? "" : ""
-            self.renaming = renaming
+        let listed = listing.listed
+        let favorites = listed.favorites.filter { listing.shown.contains($0.id) }
+        // the groups' headers stay while an image's rows go in: taking
+        // them out and back with the rows cost the open 10 ms more
+        if !listed.groups.favorites.isEmpty {
+          Section {
+            ForEach(favorites, id: \.id) { row($0, listing) }
+              // instances move together: Favorites.moving
+              .onMove { from, to in
+                state.moveFavorites(rows: favorites.map(\.info.op), from: from, to: to)
+              }
+          } header: {
+            // in the readable color: the sidebar's own came out at about 2:1
+            Text("Favorites").foregroundStyle(.readableSecondary)
+          }
+          .collapsible(false)
+        }
+        Section {
+          ForEach(listed.rest.filter { listing.shown.contains($0.id) }, id: \.id) { row($0, listing) }
+        }
+        if !listed.groups.pipeline.isEmpty {
+          Section(isExpanded: Binding(
+            get: { listed.pipelineOpen },
+            set: { open in withAnimation(.easeInOut(duration: 0.2)) {
+              state.setPipelineOpen(open, modified: listed.pipelineModified)
+            } })) {
+            ForEach(listed.pipeline.filter { listing.shown.contains($0.id) }, id: \.id) {
+              row($0, listing, switchless: true)
+            }
+          } header: {
+            Text("Image Pipeline")
+              .foregroundStyle(.readableSecondary)
+              .help("Modules that are always on and set up the image")
           }
         }
       }
@@ -368,14 +482,54 @@ struct ModuleInspector: View {
     }
   }
 
+  /// a module's rows: its header and, open, its settings. `switchless`:
+  /// in the Image Pipeline group, where no module has a switch
+  private func row(_ module: ModuleState, _ listing: Listing, switchless: Bool = false) -> some View {
+    ModuleSection(model: model, module: module, showHidden: showHidden,
+                  hiddenModule: state.hiddenOps.contains(module.info.op), grayed: showHiddenModules,
+                  favorite: state.favorites.contains(module.info.op), switchless: switchless,
+                  afterOpen: listing.afterOpen.contains(module.id),
+                  settingsLimit: module.id == listing.last ? listing.partial : nil,
+                  revealed: state.revealed?.module == module.id ? state.revealed?.setting : nil,
+                  highlighted: state.highlighted?.hasPrefix(module.id + "/") == true ? state.highlighted : nil,
+                  isExpanded: state.expanded.contains(module.id),
+                  expand: { open, all in
+                    state.expanded = ModuleHeader.expanded(state.expanded, setting: module.id, open: open,
+                                                           listed: visible.map(\.id), all: all)
+                  }) { renaming in
+      newName = renaming.label.named ? renaming.label.suffix ?? "" : ""
+      self.renaming = renaming
+    }
+  }
+
+  /// what the list shows while it fills
+  private struct Listing {
+    let listed: InspectorState.Listed
+    /// the modules in the list yet, and how many they are
+    let shown: Set<String>
+    let count: Int
+    /// the last of them, and how many of its settings rows show
+    let last: String?
+    let partial: Int?
+    /// modules after an open one in the same group: their header keeps
+    /// a gap from its settings
+    let afterOpen: Set<String>
+  }
+
   /// the visible modules in the list yet, and how many of the last
   /// one's settings rows. the frame an image arrives in lists none: it
   /// already updates the whole window, and rows in it too stalled the
   /// main thread 46-52 ms instead of 33-42. fill() adds them
-  private var listing: (modules: ArraySlice<ModuleState>, partial: Int?) {
-    let all = visible
+  private var listing: Listing {
+    let listed = groups
+    let all = listed.modules
     let shown = ListBatches.shown(rows: rows(all), allowed: listedFor == model.opened ? allowed : 0)
-    return (all.prefix(shown.items), shown.partial)
+    let prefix = all.prefix(shown.items)
+    let afterOpen = [listed.favorites, listed.rest, listed.pipeline].flatMap { group in
+      zip(group, group.dropFirst()).filter { state.expanded.contains($0.0.id) }.map(\.1.id)
+    }
+    return Listing(listed: listed, shown: Set(prefix.map(\.id)), count: prefix.count, last: prefix.last?.id,
+                   partial: shown.partial, afterOpen: Set(afterOpen))
   }
 
   /// rows the list sizes in one frame, about 7 ms each
@@ -406,9 +560,11 @@ struct ModuleInspector: View {
 
   private func open(_ r: InspectorSearch.Result) { state.open(r, in: model) }
 
-  private var visible: [ModuleState] {
-    state.visible(model, showHidden: showHidden, showHiddenModules: showHiddenModules)
+  private var groups: InspectorState.Listed {
+    state.groups(model, showHidden: showHidden, showHiddenModules: showHiddenModules)
   }
+
+  private var visible: [ModuleState] { groups.modules }
 
   private var negadoctorOpen: Bool {
     guard isPresented, let m = model.modules.first(where: { $0.info.op == "negadoctor" && $0.info.instance == 0 })
@@ -492,6 +648,10 @@ struct ModuleSection: View {
   var hiddenModule = false
   /// a hidden module's name is grayed out: Show Hidden Modules is on
   var grayed = false
+  /// the user pinned its op to the top (Favorites)
+  var favorite = false
+  /// in the Image Pipeline group: always on, shown without a switch
+  var switchless = false
   /// the module before is open: the header keeps a gap from its settings
   var afterOpen = false
   /// while the list fills: how many of its rows under the header show
@@ -584,14 +744,16 @@ struct ModuleSection: View {
     let name = module.name
     return HStack(spacing: 6) {
       // the label stays, hidden, so VoiceOver says which module it is
-      Toggle(name, isOn: Binding(
-        get: { module.enabled },
-        set: { model.setEnabled(module, $0) }))
-      .toggleStyle(.checkbox)
-      .labelsHidden()
-      .tint(.neutralControl)
-      .disabled(!module.info.canDisable)
-      .help(module.info.canDisable ? "Turn the module on or off" : "This module is always on")
+      if !switchless {
+        Toggle(name, isOn: Binding(
+          get: { module.enabled },
+          set: { model.setEnabled(module, $0) }))
+        .toggleStyle(.checkbox)
+        .labelsHidden()
+        .tint(.neutralControl)
+        .disabled(!module.info.canDisable)
+        .help(module.info.canDisable ? "Turn the module on or off" : "This module is always on")
+      }
       HStack(alignment: .firstTextBaseline, spacing: 4) {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
           // the size and weight a sidebar's section header has
@@ -655,6 +817,9 @@ struct ModuleSection: View {
     .accessibilityAction(named: "Duplicate") { model.newInstance(of: module, duplicate: true) }
     .accessibilityAction(named: "Rename") { rename(module) }
     .accessibilityAction(named: "Delete") { model.deleteInstance(module) }
+    .accessibilityAction(named: favorite ? "Remove from Favorites" : "Add to Favorites") {
+      model.inspector.setFavorite(module.info.op, !favorite)
+    }
     .accessibilityAction(named: hiddenModule ? "Show Module" : "Hide Module") {
       model.inspector.setHidden(module.info.op, !hiddenModule)
     }
@@ -677,7 +842,7 @@ struct ModuleSection: View {
       // style but its own, and shows no pressed state; the open menu is
       // its own
       MoreMenu { instanceActions }
-        .help("New instance, duplicate, rename, move, delete or hide")
+        .help("New instance, duplicate, rename, move, delete, favorite or hide")
     case .disclosure:
       // shown while the row is hovered or the chevron has the keyboard
       // focus, as a Mac sidebar's (ModuleHeader.disclosureShown)
@@ -712,7 +877,11 @@ struct ModuleSection: View {
     Button("Delete") { model.deleteInstance(module) }
       .disabled(busy || module.instances < 2)
     Divider()
-    // every instance of the module: the list is kept by op
+    // every instance of the module: both lists are kept by op. adding a
+    // hidden module shows it again; hiding a favorite removes it
+    Button(favorite ? "Remove from Favorites" : "Add to Favorites") {
+      model.inspector.setFavorite(module.info.op, !favorite)
+    }
     Button(hiddenModule ? "Show Module" : "Hide Module") {
       model.inspector.setHidden(module.info.op, !hiddenModule)
     }

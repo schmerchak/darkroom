@@ -180,10 +180,29 @@ case "listed":
   let answer = request(c)
   guard (answer["ok"] as? Bool) == true else { report(answer, what: "listed") }
   print("hidden: \((answer["hiddenOps"] as? [String] ?? []).joined(separator: " ")); show hidden modules: \(answer["showHiddenModules"] ?? ""); view: \(answer["view"] ?? "")")
+  print("favorites: \((answer["favorites"] as? [String] ?? []).joined(separator: " ")); image pipeline \((answer["pipelineOpen"] as? Bool) == true ? "open" : "closed"): \((answer["pipeline"] as? [String] ?? []).joined(separator: " "))")
+  var group = ""
   for m in answer["listed"] as? [[String: Any]] ?? [] {
-    let mark = (m["hidden"] as? Bool) == true ? ((m["grayed"] as? Bool) == true ? "  (hidden, grayed)" : "  (hidden)") : ""
+    if let g = m["group"] as? String, g != group { group = g; print("-- \(g)") }
+    var mark = (m["hidden"] as? Bool) == true ? ((m["grayed"] as? Bool) == true ? "  (hidden, grayed)" : "  (hidden)") : ""
+    if (m["lingering"] as? Bool) == true { mark += "  (lingering)" }
     print("\((m["enabled"] as? Bool) == true ? "[x]" : "[ ]") \(m["id"] ?? "")\(mark)")
   }
+
+case "favorites":
+  // favorites [move <module> <index>]
+  var c: [String: Any] = ["cmd": "favorites"]
+  if args.first == "move" {
+    guard args.count == 3, let index = Int(args[2]) else { die(2, "usage: appstate favorites [move <module> <index>]") }
+    c["action"] = "move"; c["module"] = args[1]; c["index"] = index
+  }
+  report(request(c), what: "favorites \(args.joined(separator: " "))")
+
+case "pipeline":
+  // pipeline [open|close]: the Image Pipeline group's disclosure
+  var c: [String: Any] = ["cmd": "pipeline"]
+  if let a = args.first { c["open"] = a == "open" }
+  report(request(c), what: "pipeline \(args.joined(separator: " "))")
 
 case "modules":
   let answer = request(["cmd": "modules"])
@@ -243,8 +262,8 @@ case "instance":
     report(request(["cmd": "instance", "action": "rename", "module": args[1],
                     "name": args.dropFirst(2).joined(separator: " ")]), what: "instance \(args.joined(separator: " "))")
   }
-  guard args.count == 2, ["new", "duplicate", "delete", "up", "down", "hide", "show"].contains(args[0]) else {
-    die(2, "usage: appstate instance new|duplicate|delete|up|down|hide|show <module> | rename <module> [name]")
+  guard args.count == 2, ["new", "duplicate", "delete", "up", "down", "hide", "show", "favorite", "unfavorite"].contains(args[0]) else {
+    die(2, "usage: appstate instance new|duplicate|delete|up|down|hide|show|favorite|unfavorite <module> | rename <module> [name]")
   }
   report(request(["cmd": "instance", "action": args[0], "module": args[1]]), what: "instance \(args.joined(separator: " "))")
 

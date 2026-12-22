@@ -376,6 +376,7 @@ final class EditorModel {
       (session.modules(), session.inputProfiles(), session.whiteBalance())
     }.value
     modules = infos.map(ModuleState.init)
+    inspector.imageOpened()
     opened += 1
     nameInstances()
     changingInstances = false
@@ -985,6 +986,7 @@ final class EditorModel {
   /// switch a module on or off, with what comes with that (switched())
   func setEnabled(_ module: ModuleState, _ enabled: Bool) {
     guard let session, module.enabled != enabled else { return }
+    inspector.switched(module, on: enabled)
     let fresh = module.untouched
     let changed = step("\(enabled ? "Turn On" : "Turn Off") \(module.title)") {
       guard session.setEnabled(op: module.info.op, instance: module.info.instance, enabled) else { return false }

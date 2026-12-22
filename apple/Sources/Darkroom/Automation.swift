@@ -58,7 +58,8 @@ final class Automation {
     ping | state | modules | get <module> [field] | set <module> <field> <value> |
     enable <module> on|off | toggle <module> | instance new|duplicate|delete|up|down <module> |
     open <path> [stall] | wait <what> [timeout] |
-    search <text> | results | listed [active|all] | select <id|index|title> | undo | redo | instance hide|show <module> |
+    search <text> | results | listed [active|all] | select <id|index|title> | undo | redo | instance hide|show|favorite|unfavorite <module> |
+    favorites [move <module> <index>] | pipeline open|close |
     rotate left|right|flipH|flipV | zoom in|out|fit|actual | menu <path...> |
     pinch to <scale> | by <factor> [events] | pan <dx> <dy> [events] |
     snapshot <path> | draft hold|release | window minimized|onscreen|behind | appearance light|dark|system |
@@ -86,6 +87,8 @@ final class Automation {
     case "search": return search(r)
     case "results": return .success(results())
     case "listed": return listing(r)
+    case "favorites": return favorites(r)
+    case "pipeline": return pipeline(r)
     case "select": return select(r)
     case "undo", "redo": return undo(r.command == "redo")
     case "rotate": return rotate(r)
@@ -373,7 +376,12 @@ final class Automation {
       // Hide Module / Show Module: a preference, by op
       model.inspector.setHidden(m.info.op, r.string("action") == "hide")
       return .success(["module": .string(m.id), "hiddenOps": .array(model.inspector.hiddenOps.sorted().map { .string($0) })])
-    default: return .failure("instance needs \"action\": new, duplicate, delete, up, down, rename, hide or show")
+    case "favorite", "unfavorite":
+      // Add to Favorites / Remove from Favorites: a preference, by op
+      model.inspector.setFavorite(m.info.op, r.string("action") == "favorite")
+      return .success(["module": .string(m.id), "favorites": .array(model.inspector.favorites.map { .string($0) }),
+                       "hiddenOps": .array(model.inspector.hiddenOps.sorted().map { .string($0) })])
+    default: return .failure("instance needs \"action\": new, duplicate, delete, up, down, rename, hide, show, favorite or unfavorite")
     }
     return .success(["module": .string(m.id), "action": .string(r.string("action") ?? "")])
   }
@@ -459,16 +467,42 @@ final class Automation {
     default: return .failure("listed takes \"view\": active or all")
     }
     let hidden = model.inspector.hiddenOps
+    let g = model.inspector.groups(model, showHidden: showHidden, showHiddenModules: showHiddenModules)
     return .success([
-      "listed": .array(listed().map { m in
-        var o: [String: JSONValue] = ["id": .string(m.id), "enabled": .bool(m.enabled)]
+      "listed": .array(g.modules.map { m in
+        var o: [String: JSONValue] = ["id": .string(m.id), "enabled": .bool(m.enabled),
+                                      "group": .string(g.groups.group(of: m.id)?.rawValue ?? "")]
         if hidden.contains(m.info.op) { o["hidden"] = true; o["grayed"] = .bool(showHiddenModules) }
+        if model.inspector.lingering.ids.contains(m.id) { o["lingering"] = true }
         return .object(o)
       }),
+      "favorites": .array(model.inspector.favorites.map { .string($0) }),
+      "pipeline": .array(g.groups.pipeline.map { .string($0) }),
+      "pipelineOpen": .bool(g.pipelineOpen),
       "hiddenOps": .array(hidden.sorted().map { .string($0) }),
       "showHiddenModules": .bool(showHiddenModules),
       "view": .string(model.inspector.showAll ? "all" : "active"),
     ])
+  }
+
+  /// the favorite ops in order; "move" puts one at an index, as a drag
+  /// among the favorites does
+  private func favorites(_ r: AutomationRequest) -> AutomationResponse {
+    if r.string("action") == "move" {
+      guard let m = module(r.string("module")) else { return noModule(r) }
+      guard model.inspector.favorites.contains(m.info.op) else { return .failure("\(m.info.op) is not a favorite") }
+      model.inspector.moveFavorite(m.info.op, to: Int(r.number("index") ?? 0))
+    }
+    return .success(["favorites": .array(model.inspector.favorites.map { .string($0) })])
+  }
+
+  /// the Image Pipeline group's disclosure, as clicking it does
+  private func pipeline(_ r: AutomationRequest) -> AutomationResponse {
+    let g = model.inspector.groups(model, showHidden: showHidden, showHiddenModules: showHiddenModules)
+    if let open = r.bool("open") { model.inspector.setPipelineOpen(open, modified: g.pipelineModified) }
+    let now = model.inspector.groups(model, showHidden: showHidden, showHiddenModules: showHiddenModules)
+    return .success(["open": .bool(now.pipelineOpen), "modified": .bool(now.pipelineModified),
+                     "stored": .bool(model.inspector.pipelineStored)])
   }
 
   private func currentResults() -> [InspectorSearch.Result] {

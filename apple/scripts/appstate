@@ -36,8 +36,14 @@
 #   appstate instance rename <module> [name]   the Rename… sheet's name
 #                                (empty: back to its number)
 #   appstate instance hide|show <module>   Hide Module / Show Module (by op)
-#   appstate listed [active|all]   the inspector's list, hidden modules
-#                                marked; active/all picks the segment first
+#   appstate instance favorite|unfavorite <module>   Add to / Remove from
+#                                Favorites (by op)
+#   appstate listed [active|all]   the inspector's list by group, hidden and
+#                                lingering modules marked; active/all picks
+#                                the segment first
+#   appstate favorites [move <module> <index>]   the favorite ops in order;
+#                                move: as a drag among them
+#   appstate pipeline [open|close]   the Image Pipeline group's disclosure
 #   appstate profile input|work|export [name]  a profile menu's choices
 #                                (✓ selected), or pick one by its name
 #   appstate search <text> | results | select <index|id|title>
