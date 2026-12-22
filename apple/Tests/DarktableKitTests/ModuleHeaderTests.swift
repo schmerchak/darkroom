@@ -47,5 +47,7 @@ struct ModuleHeaderDisclosureTests {
     #expect(ModuleHeader.disclosureShown(rowHovered: true, focused: false))
     #expect(ModuleHeader.disclosureShown(rowHovered: false, focused: true))
     #expect(ModuleHeader.disclosureShown(rowHovered: true, focused: true))
+    // pressed: the row's hover is not reported while a press is tracked
+    #expect(ModuleHeader.disclosureShown(rowHovered: false, focused: false, highlighted: true))
   }
 }

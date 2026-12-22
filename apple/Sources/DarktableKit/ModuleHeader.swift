@@ -14,9 +14,11 @@ public enum ModuleHeader {
 
   /// the disclosure shows while the pointer is over the header's row, as a
   /// Mac sidebar's section chevrons do, and while it has the keyboard
-  /// focus. hidden, it keeps its slot and VoiceOver still reaches it
-  public static func disclosureShown(rowHovered: Bool, focused: Bool) -> Bool {
-    rowHovered || focused
+  /// focus. hidden, it keeps its slot and VoiceOver still reaches it.
+  /// `highlighted`: the button itself is hovered or pressed; the row's
+  /// hover ends while a press is tracked
+  public static func disclosureShown(rowHovered: Bool, focused: Bool, highlighted: Bool = false) -> Bool {
+    rowHovered || focused || highlighted
   }
 
   /// the open modules once `id` is opened or closed by its disclosure.

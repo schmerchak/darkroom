@@ -589,9 +589,6 @@ struct ModuleSection: View {
             .frame(width: ModuleHeader.slotWidth)
         }
       }
-      // laid out 16 pt tall, as before they filled their square slots:
-      // 22 pt made an open module's next header 6 pt taller
-      .padding(.vertical, -(ModuleHeader.slotWidth - 16) / 2)
     }
     .lineLimit(1)
     // the chevron shows while the pointer is anywhere on the row
@@ -599,9 +596,11 @@ struct ModuleSection: View {
     .background(highlighted == "\(module.id)/" ? Self.highlight : .clear, in: .rect(cornerRadius: 5))
     // about a section's gap above. a row is at least 32 pt, 4 pt of it
     // the list's own inset each side: without the bottom 4 pt, the gap
-    // above came out of the room below
-    .padding(.top, afterOpen ? 14 : 0)
-    .padding(.bottom, afterOpen ? 4 : 0)
+    // above came out of the room below. 3 pt of each now lie in the
+    // slots, which are 22 pt to the header's 16: the button must not
+    // reach past its row's layout, or its edges take no clicks
+    .padding(.top, afterOpen ? 14 - Self.slotOverhang : 0)
+    .padding(.bottom, afterOpen ? 4 - Self.slotOverhang : 0)
     .contextMenu { instanceActions }
     // VoiceOver reaches each control in the row; the header's actions
     // are offered on each of them too
@@ -710,6 +709,10 @@ struct ModuleSection: View {
     }
   }
 
+  /// how far the square slots reach above and below the 16 pt the rest
+  /// of the header is tall
+  private static let slotOverhang = (ModuleHeader.slotWidth - 16) / 2
+
   /// what the search opened, for a moment
   private static let highlight = Color.accentColor.opacity(0.25)
 
@@ -748,11 +751,10 @@ struct DisclosureChevron: View {
         // a step smaller than the text's; the hit target stays the slot
         .imageScale(.small)
         .rotationEffect(.degrees(isExpanded ? 90 : 0))
-        // the glyph hidden, not the button: the slot stays, and VoiceOver
-        // still finds the button, which at opacity 0 left the tree
-        .opacity(ModuleHeader.disclosureShown(rowHovered: rowHovered, focused: focused) ? 1 : 0)
     }
-    .buttonStyle(SlotButtonStyle())
+    // the glyph hidden, not the button: the slot stays, and VoiceOver
+    // still finds the button, which at opacity 0 left the tree
+    .buttonStyle(SlotButtonStyle(reveal: rowHovered || focused))
     // named here too: a hidden glyph's label is not read
     .accessibilityLabel(isExpanded ? "Collapse \(title)" : "Expand \(title)")
     .focused($focused)
@@ -767,8 +769,11 @@ struct DisclosureChevron: View {
 /// an icon-only button filling its slot, square, with ButtonHighlight's
 /// hover and pressed fills inside it
 struct SlotButtonStyle: ButtonStyle {
+  /// false: the glyph shows only while the button is hovered or pressed
+  var reveal = true
+
   func makeBody(configuration: Configuration) -> some View {
-    SlotHighlight(pressed: configuration.isPressed) { configuration.label }
+    SlotHighlight(pressed: configuration.isPressed, reveal: reveal) { configuration.label }
   }
 }
 
@@ -777,6 +782,8 @@ struct SlotButtonStyle: ButtonStyle {
 /// arrow: the HIG keeps the pointing hand for links
 struct SlotHighlight<Content: View>: View {
   var pressed = false
+  /// see SlotButtonStyle.reveal
+  var reveal = true
   @ViewBuilder let content: Content
   @State private var hovered = false
   @Environment(\.isEnabled) private var isEnabled
@@ -785,6 +792,7 @@ struct SlotHighlight<Content: View>: View {
   var body: some View {
     let phase = ButtonHighlight.phase(hovered: hovered, pressed: pressed, enabled: isEnabled)
     content
+      .opacity(ModuleHeader.disclosureShown(rowHovered: reveal, focused: false, highlighted: phase != .rest) ? 1 : 0)
       .frame(width: ModuleHeader.slotWidth, height: ModuleHeader.slotWidth)
       .foregroundStyle(ButtonHighlight.iconIsPrimary(phase) ? AnyShapeStyle(.primary)
                                                             : AnyShapeStyle(.readableSecondary))
