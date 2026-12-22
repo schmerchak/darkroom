@@ -516,7 +516,7 @@ struct ModuleInspector: View {
             Image(systemName: "camera.aperture").foregroundStyle(.readableTertiary)
           }
         }
-      } else if searching ? results.isEmpty : visible.isEmpty {
+      } else if searching && results.isEmpty {
         ContentUnavailableView {
           Label { Text("No Results for “\(state.filter)”").foregroundStyle(.readableSecondary) } icon: {
             Image(systemName: "magnifyingglass").foregroundStyle(.readableTertiary)
