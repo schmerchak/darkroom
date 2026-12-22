@@ -44,6 +44,7 @@
 #   appstate favorites [move <module> <index>]   the favorite ops in order;
 #                                move: as a drag among them
 #   appstate pipeline [open|close]   the Image Pipeline group's disclosure
+#   appstate section favorites|modules [open|close]   that group's disclosure
 #   appstate profile input|work|export [name]  a profile menu's choices
 #                                (✓ selected), or pick one by its name
 #   appstate search <text> | results | select <index|id|title>

@@ -180,6 +180,7 @@ case "listed":
   let answer = request(c)
   guard (answer["ok"] as? Bool) == true else { report(answer, what: "listed") }
   print("hidden: \((answer["hiddenOps"] as? [String] ?? []).joined(separator: " ")); show hidden modules: \(answer["showHiddenModules"] ?? ""); view: \(answer["view"] ?? "")")
+  print("favorites \((answer["favoritesOpen"] as? Bool) == false ? "closed" : "open"), modules \((answer["modulesOpen"] as? Bool) == false ? "closed" : "open")")
   print("favorites: \((answer["favorites"] as? [String] ?? []).joined(separator: " ")); image pipeline \((answer["pipelineOpen"] as? Bool) == true ? "open" : "closed"): \((answer["pipeline"] as? [String] ?? []).joined(separator: " "))")
   var group = ""
   for m in answer["listed"] as? [[String: Any]] ?? [] {
@@ -203,6 +204,13 @@ case "pipeline":
   var c: [String: Any] = ["cmd": "pipeline"]
   if let a = args.first { c["open"] = a == "open" }
   report(request(c), what: "pipeline \(args.joined(separator: " "))")
+
+case "section":
+  // section favorites|modules [open|close]: the group's disclosure
+  guard let group = args.first else { die(2, "usage: appstate section favorites|modules [open|close]") }
+  var c: [String: Any] = ["cmd": "section", "group": group]
+  if args.count > 1 { c["open"] = args[1] == "open" }
+  report(request(c), what: "section \(args.joined(separator: " "))")
 
 case "modules":
   let answer = request(["cmd": "modules"])

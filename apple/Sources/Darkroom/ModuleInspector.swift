@@ -154,6 +154,12 @@ final class InspectorState {
   /// choice for this image while it had opened itself (PipelineSection)
   private(set) var pipelineStored = UserDefaults.standard.bool(forKey: PipelineSection.key)
   private(set) var pipelineOverride: Bool?
+  /// the Favorites and Modules groups' open state as the user left them,
+  /// and those a search result opened for this image (GroupSection)
+  private(set) var sectionStored: [ModuleGroups.Group: Bool] = [
+    .favorites: GroupSection.load(.favorites), .rest: GroupSection.load(.rest),
+  ]
+  private(set) var sectionOverride: [ModuleGroups.Group: Bool] = [:]
 
   /// Hide Module and Show Module: every instance of the module's op. a
   /// preference, not an edit, so no undo. a hidden module is no favorite
@@ -194,6 +200,19 @@ final class InspectorState {
   func imageOpened() {
     lingering.reset()
     pipelineOverride = nil
+    sectionOverride = [:]
+  }
+
+  /// whether the Favorites or Modules group is open
+  func sectionOpen(_ group: ModuleGroups.Group) -> Bool {
+    GroupSection.isOpen(stored: sectionStored[group] ?? true, override: sectionOverride[group])
+  }
+
+  /// the user opens or closes the Favorites or Modules group
+  func setSectionOpen(_ group: ModuleGroups.Group, _ open: Bool) {
+    sectionStored[group] = open
+    sectionOverride[group] = nil
+    GroupSection.save(group, open: open)
   }
 
   /// whether the Image Pipeline group is open, given whether one of its
@@ -222,8 +241,12 @@ final class InspectorState {
     model.window?.makeFirstResponder(nil)
     if let m = model.modules.first(where: { $0.id == r.module }) {
       if !m.enabled { pinned.insert(r.module) }
-      // a module in the closed Image Pipeline group: the group opens
-      if !m.info.canDisable, m.enabled, !favorites.contains(m.info.op) { pipelineOverride = true }
+      // a module in a closed group: the group opens
+      switch ModuleGroups.group(op: m.info.op, enabled: m.enabled, canDisable: m.info.canDisable,
+                                favorites: favorites) {
+      case .pipeline: pipelineOverride = true
+      case let group: if !sectionOpen(group) { sectionOverride[group] = true }
+      }
     }
     expanded.insert(r.module)
     revealed = r
@@ -258,6 +281,7 @@ final class InspectorState {
                                         showHiddenModules: showHiddenModules)
     let modified = ModuleGroups.pipelineModified(items, favorites: favorites)
     return Listed(groups: groups, byID: Dictionary(uniqueKeysWithValues: candidates.map { ($0.id, $0) }),
+                  favoritesOpen: sectionOpen(.favorites), restOpen: sectionOpen(.rest),
                   pipelineModified: modified, pipelineOpen: pipelineOpen(modified: modified))
   }
 
@@ -265,6 +289,8 @@ final class InspectorState {
   struct Listed {
     let groups: ModuleGroups.Groups
     let byID: [String: ModuleState]
+    let favoritesOpen: Bool
+    let restOpen: Bool
     /// a module in the Image Pipeline group is modified: it opens itself
     let pipelineModified: Bool
     let pipelineOpen: Bool
@@ -272,8 +298,11 @@ final class InspectorState {
     var favorites: [ModuleState] { groups.favorites.compactMap { byID[$0] } }
     var rest: [ModuleState] { groups.rest.compactMap { byID[$0] } }
     var pipeline: [ModuleState] { groups.pipeline.compactMap { byID[$0] } }
-    /// top down, as listed: the Image Pipeline group's only while open
-    var modules: [ModuleState] { groups.ordered(pipelineOpen: pipelineOpen).compactMap { byID[$0] } }
+    /// top down, as listed: each group's only while it is open
+    var modules: [ModuleState] {
+      groups.ordered(favoritesOpen: favoritesOpen, restOpen: restOpen, pipelineOpen: pipelineOpen)
+        .compactMap { byID[$0] }
+    }
   }
 
   /// the modules listed, top down
@@ -420,9 +449,9 @@ struct ModuleInspector: View {
 
   // a List, not a Form: it lays out only the rows on screen, where a Form
   // re-laid out every module on each edit. three groups (ModuleGroups):
-  // the favorites, the rest, and the modules that only set up the image in
-  // a group that opens and closes, as a sidebar's section does. a group
-  // with no modules has no header either
+  // the favorites, the rest, and the modules that only set up the image,
+  // each a group that opens and closes, as a sidebar's section does. a
+  // group with no modules has no header either
   private var modules: some View {
     ScrollViewReader { proxy in
       List {
@@ -432,7 +461,7 @@ struct ModuleInspector: View {
         // the groups' headers stay while an image's rows go in: taking
         // them out and back with the rows cost the open 10 ms more
         if !listed.groups.favorites.isEmpty {
-          Section {
+          Section(isExpanded: sectionBinding(.favorites, open: listed.favoritesOpen)) {
             ForEach(favorites, id: \.id) { row($0, listing) }
               // instances move together: Favorites.moving
               .onMove { from, to in
@@ -442,15 +471,13 @@ struct ModuleInspector: View {
             // in the readable color: the sidebar's own came out at about 2:1
             Text("Favorites").foregroundStyle(.readableSecondary)
           }
-          .collapsible(false)
         }
         if !listed.groups.rest.isEmpty {
-          Section {
+          Section(isExpanded: sectionBinding(.rest, open: listed.restOpen)) {
             ForEach(listed.rest.filter { listing.shown.contains($0.id) }, id: \.id) { row($0, listing) }
           } header: {
             Text("Modules").foregroundStyle(.readableSecondary)
           }
-          .collapsible(false)
         }
         if !listed.groups.pipeline.isEmpty {
           Section(isExpanded: Binding(
@@ -485,6 +512,14 @@ struct ModuleInspector: View {
         }
       }
     }
+  }
+
+  /// the Favorites or Modules group's disclosure, which animates as the
+  /// Image Pipeline group's does
+  private func sectionBinding(_ group: ModuleGroups.Group, open: Bool) -> Binding<Bool> {
+    Binding(get: { open }, set: { open in
+      withAnimation(.easeInOut(duration: 0.2)) { state.setSectionOpen(group, open) }
+    })
   }
 
   /// a module's rows: its header and, open, its settings. `switchless`:
@@ -814,7 +849,7 @@ struct ModuleSection: View {
     .lineLimit(1)
     // the chevron and reset show while the pointer is anywhere on the row
     .modifier(HeaderHover())
-    .background(highlighted == "\(module.id)/" ? Self.highlight : .clear, in: .rect(cornerRadius: 5))
+    .modifier(SettingHighlight(on: highlighted == "\(module.id)/", vertical: 0))
     // about a section's gap above. a row is at least 32 pt, 4 pt of it
     // the list's own inset each side: without the bottom 4 pt, the gap
     // above came out of the room below. 3 pt of each now lie in the
@@ -933,9 +968,6 @@ struct ModuleSection: View {
   /// how far the square slots reach above and below the 16 pt the rest
   /// of the header is tall
   private static let slotOverhang = (ModuleHeader.slotWidth - 16) / 2
-
-  /// what the search opened, for a moment
-  private static let highlight = SettingHighlight.color
 
   /// nil to leave the field out, "" to show it, otherwise why it is
   /// hidden: shown that way with Show Hidden Settings, or opened from the search
@@ -1104,23 +1136,27 @@ private struct HeaderHover: ViewModifier {
   }
 }
 
-/// a setting the search opened, hidden or not, for a moment, behind its
-/// row. on the row's content, not the list row's background, so
-/// that it starts at the setting's indent, as the setting does, and ends
-/// on the trailing margin. it reaches up and down over the list's row
-/// insets, as a whole row's background would
+/// a module or setting the search opened, hidden or not, for a moment,
+/// behind its row. on the row's content, not the list row's background,
+/// so that a setting's starts at its indent, as the setting does. it
+/// reaches 3 pt past the content on every side, as a module header's
+/// 22 pt slots stand above and below its 16 pt checkbox and name, so that
+/// it touches no text or control and the two highlights look alike
 struct SettingHighlight: ViewModifier {
   let on: Bool
+  /// how far it reaches above and below the content: a module header's
+  /// slots already reach that far
+  var vertical = inset
   static let color = Color.accentColor.opacity(0.25)
-  /// the list's inset above and below a row's content, in points
-  static let rowInset = 4.0
+  static let inset = (ModuleHeader.slotWidth - ModuleHeader.switchWidth) / 2
 
   func body(content: Content) -> some View {
     content.background {
       if on {
         RoundedRectangle(cornerRadius: 5)
           .fill(Self.color)
-          .padding(.vertical, -Self.rowInset)
+          .padding(.vertical, -vertical)
+          .padding(.horizontal, -Self.inset)
       }
     }
   }
@@ -1135,11 +1171,15 @@ struct SettingsDisclosure<Content: View>: View {
   var help = ""
   @Binding var isExpanded: Bool
   @ViewBuilder let content: Content
+  @Environment(\.isEnabled) private var isEnabled
 
   var body: some View {
     Group {
       HStack(spacing: 6) {
+        // in the setting names' colors (ReadableLabeledContentStyle): left
+        // to the list, it faded to 3:1 while the window was inactive
         Text(title)
+          .foregroundStyle(isEnabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.readableTertiary))
         Spacer(minLength: 0)
         DisclosureChevron(title: title, isExpanded: isExpanded, help: help) { open, _ in
           withAnimation(.easeInOut(duration: 0.2)) { isExpanded = open }

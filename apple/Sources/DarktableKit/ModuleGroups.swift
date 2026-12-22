@@ -53,9 +53,9 @@ public enum ModuleGroups {
       self.pipeline = pipeline
     }
 
-    /// top down as listed: the pipeline group's modules only while it is open
-    public func ordered(pipelineOpen: Bool) -> [String] {
-      favorites + rest + (pipelineOpen ? pipeline : [])
+    /// top down as listed: each group's modules only while it is open
+    public func ordered(favoritesOpen: Bool = true, restOpen: Bool = true, pipelineOpen: Bool) -> [String] {
+      (favoritesOpen ? favorites : []) + (restOpen ? rest : []) + (pipelineOpen ? pipeline : [])
     }
 
     public func group(of id: String) -> Group? {
@@ -89,6 +89,13 @@ public enum ModuleGroups {
       }
     }
     return groups
+  }
+
+  /// the group a module of `op` is listed in, if it is listed: as
+  /// partition places it
+  public static func group(op: String, enabled: Bool, canDisable: Bool, favorites: [String]) -> Group {
+    if favorites.contains(op) { return .favorites }
+    return Item(id: "", op: op, enabled: enabled, canDisable: canDisable).setsUpTheImage ? .pipeline : .rest
   }
 
   /// whether a module in the pipeline group is modified: the group then
@@ -167,6 +174,33 @@ public enum Favorites {
     var result = favorites.filter { $0 != op }
     result.insert(op, at: min(max(index, 0), result.count))
     return result
+  }
+}
+
+/// the Favorites and Modules groups' disclosures: open until the user
+/// closes one, each remembered on its own. a search result in a closed
+/// one opens it for this image, as PipelineSection's does
+public enum GroupSection {
+  public static func key(_ group: ModuleGroups.Group) -> String {
+    switch group {
+    case .favorites: "favoritesOpen"
+    case .rest: "modulesOpen"
+    case .pipeline: PipelineSection.key
+    }
+  }
+
+  public static func load(_ group: ModuleGroups.Group, from defaults: UserDefaults = .standard) -> Bool {
+    // the pipeline group starts closed (PipelineSection)
+    defaults.object(forKey: key(group)) as? Bool ?? (group != .pipeline)
+  }
+
+  public static func save(_ group: ModuleGroups.Group, open: Bool, to defaults: UserDefaults = .standard) {
+    defaults.set(open, forKey: key(group))
+  }
+
+  /// `override`: opened for this image by a search result
+  public static func isOpen(stored: Bool, override: Bool?) -> Bool {
+    override ?? stored
   }
 }
 

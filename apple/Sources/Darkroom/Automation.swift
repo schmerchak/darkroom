@@ -89,6 +89,7 @@ final class Automation {
     case "listed": return listing(r)
     case "favorites": return favorites(r)
     case "pipeline": return pipeline(r)
+    case "section": return section(r)
     case "select": return select(r)
     case "undo", "redo": return undo(r.command == "redo")
     case "rotate": return rotate(r)
@@ -484,6 +485,8 @@ final class Automation {
       "favorites": .array(model.inspector.favorites.map { .string($0) }),
       "pipeline": .array(g.groups.pipeline.map { .string($0) }),
       "pipelineOpen": .bool(g.pipelineOpen),
+      "favoritesOpen": .bool(g.favoritesOpen),
+      "modulesOpen": .bool(g.restOpen),
       "hiddenOps": .array(hidden.sorted().map { .string($0) }),
       "showHiddenModules": .bool(showHiddenModules),
       "view": .string(model.inspector.showAll ? "all" : "active"),
@@ -508,6 +511,19 @@ final class Automation {
     let now = model.inspector.groups(model, showHidden: showHidden, showHiddenModules: showHiddenModules)
     return .success(["open": .bool(now.pipelineOpen), "modified": .bool(now.pipelineModified),
                      "stored": .bool(model.inspector.pipelineStored)])
+  }
+
+  /// the Favorites or Modules group's disclosure, as clicking it does
+  private func section(_ r: AutomationRequest) -> AutomationResponse {
+    let group: ModuleGroups.Group
+    switch r.string("group") {
+    case "favorites": group = .favorites
+    case "modules": group = .rest
+    default: return .failure("section takes \"group\": favorites or modules")
+    }
+    if let open = r.bool("open") { model.inspector.setSectionOpen(group, open) }
+    return .success(["open": .bool(model.inspector.sectionOpen(group)),
+                     "stored": .bool(model.inspector.sectionStored[group] ?? true)])
   }
 
   private func currentResults() -> [InspectorSearch.Result] {

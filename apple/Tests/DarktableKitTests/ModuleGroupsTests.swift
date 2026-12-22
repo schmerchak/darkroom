@@ -80,6 +80,9 @@ struct ModuleGroupsTests {
     let g = ModuleGroups.Groups(favorites: ["a"], rest: ["b"], pipeline: ["c"])
     #expect(g.ordered(pipelineOpen: true) == ["a", "b", "c"])
     #expect(g.ordered(pipelineOpen: false) == ["a", "b"])
+    // a closed Favorites or Modules group lists none of its modules either
+    #expect(g.ordered(favoritesOpen: false, pipelineOpen: true) == ["b", "c"])
+    #expect(g.ordered(restOpen: false, pipelineOpen: false) == ["a"])
     #expect(g.group(of: "c") == .pipeline)
     #expect(g.group(of: "a") == .favorites)
     #expect(g.group(of: "z") == nil)
@@ -197,5 +200,39 @@ struct PipelineSectionTests {
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
     #expect(defaults.bool(forKey: PipelineSection.key) == false)
+  }
+}
+
+struct GroupSectionTests {
+  // Favorites and Modules are open until the user closes one, and stay
+  // as the user left them, each under its own key
+  @Test func openUntilClosed() throws {
+    let suite = "GroupSectionTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    #expect(GroupSection.load(.favorites, from: defaults) == true)
+    #expect(GroupSection.load(.rest, from: defaults) == true)
+    GroupSection.save(.rest, open: false, to: defaults)
+    #expect(GroupSection.load(.rest, from: defaults) == false)
+    #expect(GroupSection.load(.favorites, from: defaults) == true)
+    #expect(GroupSection.key(.favorites) != GroupSection.key(.rest))
+    #expect(GroupSection.key(.favorites) != PipelineSection.key && GroupSection.key(.rest) != PipelineSection.key)
+  }
+
+  // a search result in a closed group opens it for this image only
+  @Test func revealOpensForTheImage() {
+    #expect(!GroupSection.isOpen(stored: false, override: nil))
+    #expect(GroupSection.isOpen(stored: false, override: true))
+    #expect(GroupSection.isOpen(stored: true, override: nil))
+  }
+
+  // the group a search result's module is listed in: a favorite wins over
+  // the pipeline group, as ModuleGroups.partition decides
+  @Test func groupOfAModule() {
+    #expect(ModuleGroups.group(op: "exposure", enabled: true, canDisable: true, favorites: ["exposure"]) == .favorites)
+    #expect(ModuleGroups.group(op: "colorin", enabled: true, canDisable: false, favorites: ["colorin"]) == .favorites)
+    #expect(ModuleGroups.group(op: "colorin", enabled: true, canDisable: false, favorites: []) == .pipeline)
+    #expect(ModuleGroups.group(op: "rawdenoise", enabled: false, canDisable: false, favorites: []) == .rest)
+    #expect(ModuleGroups.group(op: "vignette", enabled: false, canDisable: true, favorites: []) == .rest)
   }
 }
