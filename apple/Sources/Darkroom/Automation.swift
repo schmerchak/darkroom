@@ -63,6 +63,7 @@ final class Automation {
     pinch to <scale> | by <factor> [events] | pan <dx> <dy> [events] |
     snapshot <path> | draft hold|release | window minimized|onscreen|behind | appearance light|dark|system |
     pick filmBase|autoAdjust [area x y w h | whole | cancel] | film missing|read |
+    profile input|work|export [name] | instance rename <module> <name> | click <x> <y> [count] | key <esc|return|tab|delete|text> [cmd] |
     bench [mode(zoom|curve|settle) film actual] | dismiss | quit
     """
 
@@ -96,6 +97,9 @@ final class Automation {
     case "appearance": return appearance(r)
     case "pick": return pick(r)
     case "film": return await film(r)
+    case "profile": return profile(r)
+    case "click": return click(r)
+    case "key": return key(r)
     case "bench": return await bench(r)
     case "dismiss": return dismiss()
     case "quit":
@@ -346,7 +350,10 @@ final class Automation {
       let up = r.string("action") == "up"
       guard up ? m.info.canMoveLater : m.info.canMoveEarlier else { return .failure("Move \(up ? "Up" : "Down") is disabled") }
       model.moveInstance(m, up: up)
-    default: return .failure("instance needs \"action\": new, duplicate, delete, up or down")
+    case "rename":
+      // the Rename… sheet's name, as its Rename button takes it
+      model.renameInstance(m, to: r.string("name") ?? "")
+    default: return .failure("instance needs \"action\": new, duplicate, delete, up, down or rename")
     }
     return .success(["module": .string(m.id), "action": .string(r.string("action") ?? "")])
   }
@@ -689,6 +696,78 @@ final class Automation {
     default: return .failure("film missing or read")
     }
     return .success(["film": .string(model.film.map { "\($0.state)" } ?? "unread")])
+  }
+
+  /// a profile menu (colorin's input and working, colorout's export):
+  /// without "name" the choices it offers, with the selected one marked;
+  /// with it, the choice of that name picked as the menu picks it
+  private func profile(_ r: AutomationRequest) -> AutomationResponse {
+    let slots: [String: ProfileSlot] = ["input": .input, "work": .work, "export": .export]
+    guard let slot = slots[r.string("slot") ?? ""] else { return .failure("profile input, work or export") }
+    guard let m = module(slot.op) else { return noModule(r) }
+    let profiles = model.profiles(for: slot)
+    let type = m.fields.first { $0.info.name == slot.typeField }.map { Int($0.value) }
+    let selected = type.flatMap { ColorProfile.selected(in: profiles, type: $0, filename: m.texts[slot.fileField] ?? "") }
+    let offered = ColorProfile.offered(profiles, selected: selected)
+    if let name = r.string("name"), !name.isEmpty {
+      guard let pick = offered.first(where: { DisplayText.sentence($0.name).caseInsensitiveCompare(name) == .orderedSame
+                                              || $0.name.caseInsensitiveCompare(name) == .orderedSame })
+      else { return .failure("the \(slot.label.lowercased()) menu offers no \"\(name)\"") }
+      model.setProfile(m, slot, pick)
+      return .success(["picked": .string(DisplayText.sentence(pick.name))])
+    }
+    return .success(["choices": .array(offered.map { .string(($0 == selected ? "✓ " : "  ") + DisplayText.sentence($0.name)) })])
+  }
+
+  /// a click at a point of the window's content (points, from its top
+  /// left), as AppKit would deliver one: posted to this app's own event
+  /// queue for the window, never to the system, so the pointer, the focus
+  /// and the frontmost app stay the user's. "count" 2 is a double-click
+  /// (a click, then one with clickCount 2). for what responds to a click:
+  /// first responders, the curve graph, the canvas
+  private func click(_ r: AutomationRequest) -> AutomationResponse {
+    guard let window = model.window, let content = window.contentView else { return .failure("no window yet") }
+    guard let x = r.number("x"), let y = r.number("y") else { return .failure("click needs \"x\" and \"y\"") }
+    guard x >= 0, y >= 0, x < content.bounds.width, y < content.bounds.height else {
+      return .failure("\(x), \(y) is outside the window's content (\(content.bounds.size))")
+    }
+    let at = NSPoint(x: x, y: content.bounds.height - y)
+    let count = max(1, Int(r.number("count") ?? 1))
+    for n in 1...count {
+      for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+        guard let e = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [],
+                                         timestamp: ProcessInfo.processInfo.systemUptime,
+                                         windowNumber: window.windowNumber, context: nil,
+                                         eventNumber: 0, clickCount: n, pressure: type == .leftMouseDown ? 1 : 0)
+        else { return .failure("could not make the event") }
+        NSApp.postEvent(e, atStart: false)
+      }
+    }
+    return .success(["clicked": .array([.number(x), .number(y)]), "count": .number(Double(count))])
+  }
+
+  /// a key typed, as AppKit would deliver it to the window's first
+  /// responder, through this app's own event queue: esc, return, tab,
+  /// delete, or text (one key per character). "command" adds ⌘
+  private func key(_ r: AutomationRequest) -> AutomationResponse {
+    guard let window = model.window else { return .failure("no window yet") }
+    guard let name = r.string("key"), !name.isEmpty else { return .failure("key needs \"key\"") }
+    let named: [String: (UInt16, String)] = [
+      "esc": (53, "\u{1b}"), "return": (36, "\r"), "tab": (48, "\t"), "delete": (51, "\u{7f}"),
+    ]
+    let keys: [(UInt16, String)] = named[name].map { [$0] } ?? name.map { (0, String($0)) }
+    let flags: NSEvent.ModifierFlags = r.bool("command") == true ? .command : []
+    for (code, chars) in keys {
+      for type in [NSEvent.EventType.keyDown, .keyUp] {
+        guard let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags,
+                                       timestamp: ProcessInfo.processInfo.systemUptime,
+                                       windowNumber: window.windowNumber, context: nil, characters: chars,
+                                       charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)
+        else { return .failure("could not make the event") }
+        NSApp.postEvent(e, atStart: false)
+      }
+    }
+    return .success(["typed": .string(name)])
   }
 
   /// the app's appearance, light or dark, for checking contrast in each

@@ -31,6 +31,10 @@
 #   appstate enable <module> on|off | toggle <module>     its switch
 #   appstate instance new|duplicate|delete|up|down <module>   its header's
 #                                instance menu; `modules` lists the result
+#   appstate instance rename <module> [name]   the Rename… sheet's name
+#                                (empty: back to its number)
+#   appstate profile input|work|export [name]  a profile menu's choices
+#                                (✓ selected), or pick one by its name
 #   appstate search <text> | results | select <index|id|title>
 #   appstate undo | redo | rotate left|right|flipH|flipV
 #   appstate zoom in|out|fit|actual            the View menu's items
@@ -55,6 +59,12 @@
 #   appstate pick filmBase|autoAdjust [whole | cancel | x y w h]
 #                                negadoctor's measures: armed, then an area
 #                                (fractions of the image) or the whole one
+#   appstate click <x> <y> [count]   a click (count 2: double-click) at a
+#                                point of the window's content, in points
+#                                from its top left, posted to our app's own
+#                                event queue: no pointer, no focus taken
+#   appstate key esc|return|tab|delete|<text> [cmd]   keys to our window's
+#                                first responder, the same way
 #   appstate film missing|read   spektrafilm's data pack: act as if none
 #                                were installed (the installed one is left
 #                                alone), or read it again as a download does

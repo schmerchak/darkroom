@@ -220,10 +220,25 @@ case "enable", "toggle":
   report(request(c), what: "\(cmd) \(args.joined(separator: " "))")
 
 case "instance":
+  if args.count >= 2, args[0] == "rename" {
+    // instance rename <module> [name...]: an empty name numbers it again
+    report(request(["cmd": "instance", "action": "rename", "module": args[1],
+                    "name": args.dropFirst(2).joined(separator: " ")]), what: "instance \(args.joined(separator: " "))")
+  }
   guard args.count == 2, ["new", "duplicate", "delete", "up", "down"].contains(args[0]) else {
-    die(2, "usage: appstate instance new|duplicate|delete|up|down <module>")
+    die(2, "usage: appstate instance new|duplicate|delete|up|down <module> | rename <module> [name]")
   }
   report(request(["cmd": "instance", "action": args[0], "module": args[1]]), what: "instance \(args.joined(separator: " "))")
+
+case "profile":
+  // profile input|work|export [name...]: list the menu, or pick
+  let answer = request(["cmd": "profile", "slot": args.first ?? "", "name": args.dropFirst().joined(separator: " ")])
+  if let choices = answer["choices"] as? [String] {
+    print("OK        profile \(args.first ?? "")")
+    for c in choices { print("  \(c)") }
+    exit(0)
+  }
+  report(answer, what: "profile \(args.joined(separator: " "))")
 
 case "search":
   let answer = request(["cmd": "search", "text": args.joined(separator: " ")])
@@ -306,6 +321,17 @@ case "draft":
 case "window":
   report(request(["cmd": "window", "place": args.first ?? ""]), what: "window \(args.first ?? "")")
 
+case "click":
+  // click x y [count]: window content points from the top left
+  var c: [String: Any] = ["cmd": "click"]
+  if args.count >= 2, let x = Double(args[0]), let y = Double(args[1]) { c["x"] = x; c["y"] = y }
+  if args.count >= 3, let n = Double(args[2]) { c["count"] = n }
+  report(request(c), what: "click \(args.joined(separator: " "))")
+case "key":
+  // key esc|return|tab|delete|<text> [cmd]
+  var c: [String: Any] = ["cmd": "key", "key": args.first ?? ""]
+  if args.dropFirst().contains("cmd") { c["command"] = true }
+  report(request(c), what: "key \(args.joined(separator: " "))")
 case "film":
   // film missing|read
   report(request(["cmd": "film", "pack": args.first ?? ""]), what: "film \(args.first ?? "")")
