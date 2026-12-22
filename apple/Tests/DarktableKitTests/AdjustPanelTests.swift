@@ -97,6 +97,17 @@ struct AdjustPanelTests {
     #expect(open.map(\.rows) == [3, 7, 3, 9])
   }
 
+  // while the list fills, a sub-group goes in a few controls at a time,
+  // its header first: Light's seven rows at once stalled an open (F79)
+  @Test func aSubGroupFillsAFewControlsAtATime() throws {
+    let light = try #require(A.listed(visible: { _ in true }, open: { _ in true }).first { $0.group == .light })
+    #expect(light.prefix(0).controls.isEmpty)
+    #expect(light.prefix(0).rows == 1)
+    #expect(light.prefix(2).controls == [.exposure, .contrast])
+    #expect(light.prefix(2).rows == 3)
+    #expect(light.prefix(20) == light)
+  }
+
   // the panel and each sub-group stay as the user left them, open at first
   @Test func openStateIsRememberedPerSubGroup() throws {
     let suite = "AdjustPanelTests.\(UUID().uuidString)"

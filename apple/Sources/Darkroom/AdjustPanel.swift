@@ -151,14 +151,16 @@ extension InspectorState {
 struct AdjustRows: View {
   let model: EditorModel
   let showHidden: Bool
-  /// while the list fills: how many sub-groups show yet. nil: all
+  /// while the list fills: how many sub-groups show yet, and how many
+  /// controls of the last of them. nil: all
   var limit: Int? = nil
+  var partial: Int? = nil
 
   private var state: InspectorState { model.inspector }
 
   var body: some View {
     let entries = model.adjustLayout.value
-    let listed = state.adjust(showHidden: showHidden) { entries[$0]?.visibility }.prefix(limit ?? .max)
+    let listed = filling(state.adjust(showHidden: showHidden) { entries[$0]?.visibility })
     // opened from the search: shown even while hidden, and highlighted
     // for a moment, as a module's setting is (ModuleSection)
     let revealed = state.revealedAdjust
@@ -190,6 +192,13 @@ struct AdjustRows: View {
     }
   }
 
+  /// the sub-groups in the list yet, the last maybe in part
+  private func filling(_ all: [Adjust.Listed]) -> [Adjust.Listed] {
+    var listed = Array(all.prefix(limit ?? .max))
+    if let partial, let last = listed.popLast() { listed.append(last.prefix(partial)) }
+    return listed
+  }
+
   /// the instance by id: ids are constants, so finding it watches no setting
   private func module(_ id: String?) -> ModuleState? {
     id.flatMap { id in model.modules.first { $0.id == id } }
@@ -204,8 +213,10 @@ struct AdjustRows: View {
     switch group.group {
     case .whiteBalance:
       // F5's controls as they are, the module's own: the menu, then
-      // temperature and tint
-      if let module = module(entries[.whiteBalancePreset]?.module) {
+      // temperature and tint. while the list fills, all three or none
+      if group.controls.isEmpty {
+        EmptyView()
+      } else if let module = module(entries[.whiteBalancePreset]?.module) {
         WhiteBalanceControls(model: model, module: module,
                              showHidden: group.controls.contains { $0 != .whiteBalancePreset && showing($0) },
                              essentials: true, highlighted: highlighted)

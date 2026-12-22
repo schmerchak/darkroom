@@ -575,7 +575,8 @@ struct ModuleInspector: View {
             withAnimation(.easeInOut(duration: 0.2)) { state.setAdjustOpen(nil, open) }
           })) {
             AdjustRows(model: model, showHidden: showHidden,
-                       limit: listing.adjustShown < listing.adjust.count ? listing.adjustShown : nil)
+                       limit: listing.adjustShown < listing.adjust.count ? listing.adjustShown : nil,
+                       partial: listing.adjustPartial)
           } header: {
             Text("Adjust").foregroundStyle(.readableSecondary)
           }
@@ -676,6 +677,8 @@ struct ModuleInspector: View {
     /// list yet
     let adjust: [Adjust.Listed]
     let adjustShown: Int
+    /// how many controls of the last of them show; nil when all do
+    let adjustPartial: Int?
     /// the modules in the list yet, and how many they are
     let shown: Set<String>
     let count: Int
@@ -697,13 +700,15 @@ struct ModuleInspector: View {
     let adjust = self.adjust
     let adjustRows = self.adjustRows(adjust)
     let shown = ListBatches.shown(rows: adjustRows + rows(all), allowed: listedFor == model.opened ? allowed : 0)
-    // the panel's sub-groups go in first, each whole
+    // the panel's sub-groups go in first, header first, as a module's
+    // rows do: Light's seven rows in one frame stalled an open 50-75 ms
     let adjustShown = min(shown.items, adjustRows.count)
     let prefix = all.prefix(shown.items - adjustShown)
     let afterOpen = [listed.favorites, listed.rest, listed.pipeline].flatMap { group in
       zip(group, group.dropFirst()).filter { state.expanded.contains($0.0.id) }.map(\.1.id)
     }
-    return Listing(listed: listed, adjust: adjust, adjustShown: adjustShown, shown: Set(prefix.map(\.id)),
+    return Listing(listed: listed, adjust: adjust, adjustShown: adjustShown,
+                   adjustPartial: shown.items <= adjustRows.count ? shown.partial : nil, shown: Set(prefix.map(\.id)),
                    count: prefix.count, last: prefix.last?.id,
                    partial: shown.items > adjustRows.count ? shown.partial : nil, afterOpen: Set(afterOpen))
   }

@@ -415,6 +415,12 @@ extension Adjust {
 
     /// the list's rows: the header, and one per control while open
     public var rows: Int { 1 + (open ? controls.count : 0) }
+
+    /// the sub-group with its first `count` controls only, as the list
+    /// has them while it fills
+    public func prefix(_ count: Int) -> Listed {
+      Listed(group: group, controls: Array(controls.prefix(count)), open: open)
+    }
   }
 
   /// the sub-groups listed, in order. `visible`: a control is shown, or
