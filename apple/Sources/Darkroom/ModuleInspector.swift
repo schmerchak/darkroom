@@ -109,24 +109,104 @@ final class FieldState: Identifiable {
   }
 }
 
+/// what the inspector shows: its search and which modules are open. the
+/// model's, not the view's, so that the automation channel works the
+/// search the way typing in it and picking a result do
+@MainActor @Observable
+final class InspectorState {
+  /// the search field's text
+  var filter = "" {
+    didSet { if filter != oldValue { selection = nil } }
+  }
+  var showAll = false {
+    didSet { if showAll != oldValue { pinned = [] } }
+  }
+  var expanded: Set<String> = ["exposure#0"]
+  /// the search result picked with the arrow keys
+  var selection: String?
+  /// modules opened from the search while off: listed under Active too,
+  /// until the list is switched
+  var pinned: Set<String> = []
+  /// the setting opened from the search last, by result id: shown even
+  /// while hidden, and highlighted for a moment
+  var revealed: InspectorSearch.Result?
+  var highlighted: String?
+
+  var searching: Bool { !filter.isEmpty }
+
+  /// leaves the search for a result: its module opens, scrolled to it,
+  /// and the setting is highlighted for a moment
+  func open(_ r: InspectorSearch.Result, in model: EditorModel) {
+    filter = ""
+    selection = nil
+    if let m = model.modules.first(where: { $0.id == r.module }), !m.enabled { pinned.insert(r.module) }
+    expanded.insert(r.module)
+    revealed = r
+    highlighted = r.id
+    Task {
+      try? await Task.sleep(for: .seconds(1.5))
+      if highlighted == r.id { withAnimation(.easeOut(duration: 0.5)) { highlighted = nil } }
+    }
+  }
+
+  /// the search's results for the text in the field now
+  func results(in model: EditorModel, showHidden: Bool) -> [InspectorSearch.Result] {
+    searching ? InspectorSearch.results(filter, in: searchEntries(model, showHidden: showHidden)) : []
+  }
+
+  // the last applied module on top, as the image reads from the output back
+  func visible(_ model: EditorModel, showHidden: Bool) -> [ModuleState] {
+    model.modules.reversed().filter { s in
+      guard !s.info.hidden, !s.info.deprecated else { return false }
+      return Self.hasSettings(s.info, model, showHidden: showHidden) && (showAll || s.enabled || pinned.contains(s.id))
+    }
+  }
+
+  /// every module the search looks in, in the list's order, with the
+  /// settings it shows and why those that do not apply are hidden
+  private func searchEntries(_ model: EditorModel, showHidden: Bool) -> [InspectorSearch.Entry] {
+    model.modules.reversed().compactMap { s in
+      let m = s.info
+      guard !m.hidden, !m.deprecated else { return nil }
+      // the live values: a hidden setting's reason follows the edits
+      let values = Dictionary(uniqueKeysWithValues: s.fields.map { ($0.info.name, $0.value) })
+      let settings = Self.controlled(m, model, values: values).map { field, visibility in
+        var why: String?
+        if case .hidden(let reason) = visibility { why = reason }
+        return InspectorSearch.Setting(name: field.name, label: ParamRules.label(of: field, op: m.op), hidden: why)
+      }
+      return InspectorSearch.Entry(id: s.id, name: s.name, searchable: s.label.searchable(m.name),
+                                   settings: settings, nameCounts: Self.hasSettings(m, model, showHidden: showHidden))
+    }
+  }
+
+  /// spektrafilm's film menus and data status, white balance's menu and
+  /// sliders, and orientation's buttons are controls of their own
+  private static func hasSettings(_ m: ModuleInfo, _ model: EditorModel, showHidden: Bool) -> Bool {
+    m.otherFields > 0 || !m.textFields.isEmpty || m.op == "spektrafilm" || m.op == "temperature"
+      || m.op == "flip"
+      || controlled(m, model).contains { showHidden || $0.visibility == .shown }
+  }
+
+  // the settings with a control, by default from the values the image
+  // opened with: reading the live ones here would redraw the whole list on
+  // every edit. no rule yet hides all of a module's settings by value,
+  // only by image or for good
+  private static func controlled(_ m: ModuleInfo, _ model: EditorModel, values: [String: Double]? = nil)
+    -> [(field: ParamField, visibility: ParamRules.Visibility)] {
+    let values = values ?? Dictionary(uniqueKeysWithValues: m.fields.map { ($0.name, $0.value) })
+    return ParamRules.fieldVisibility(of: m, values: values, image: model.image, pipe: model.pipe,
+                                      film: model.film)
+      .filter { $0.visibility != .never }
+  }
+}
+
 /// every module's settings, with controls generated from darktable's
 /// description of its parameters
 struct ModuleInspector: View {
   @Bindable var model: EditorModel
   /// the inspector is showing
   @Binding var isPresented: Bool
-  @State private var filter = ""
-  @State private var showAll = false
-  @State private var expanded: Set<String> = ["exposure#0"]
-  /// the search result picked with the arrow keys
-  @State private var selection: String?
-  /// modules opened from the search while off: listed under Active too,
-  /// until the list is switched
-  @State private var pinned: Set<String> = []
-  /// the setting opened from the search last, by result id: shown even
-  /// while hidden, and highlighted for a moment
-  @State private var revealed: InspectorSearch.Result?
-  @State private var highlighted: String?
   @AppStorage(HiddenSettings.key) private var showHidden = false
   /// the instance being renamed, and the name typed so far
   @State private var renaming: ModuleState?
@@ -136,18 +216,20 @@ struct ModuleInspector: View {
   @State private var listed = 0
   @State private var listedFor = 0
 
-  private var searching: Bool { !filter.isEmpty }
+  private var state: InspectorState { model.inspector }
+  private var searching: Bool { state.searching }
 
   var body: some View {
-    let results = searching ? InspectorSearch.results(filter, in: searchEntries) : []
+    @Bindable var state = state
+    let results = state.results(in: model, showHidden: showHidden)
     VStack(spacing: 0) {
       // in the panel it filters, as a sidebar's filter field is, not in the
       // window's toolbar. read here, so that a request redraws the field
-      SearchField(text: $filter, prompt: "Modules and settings", focusRequested: model.findRequested,
+      SearchField(text: $state.filter, prompt: "Modules and settings", focusRequested: model.findRequested,
                   focused: { model.findRequested = false },
-                  move: { selection = InspectorSearch.move(selection, by: $0, in: results.map(\.id)) },
+                  move: { state.selection = InspectorSearch.move(state.selection, by: $0, in: results.map(\.id)) },
                   submit: {
-                    guard let r = results.first(where: { $0.id == selection }) ?? results.first else { return false }
+                    guard let r = results.first(where: { $0.id == state.selection }) ?? results.first else { return false }
                     open(r)
                     return true
                   })
@@ -156,7 +238,7 @@ struct ModuleInspector: View {
       // it filters the modules, not the search's results: hidden while
       // they show
       if !searching {
-        Picker("Show", selection: $showAll) {
+        Picker("Show", selection: $state.showAll) {
           Text("Active").tag(false)
           Text("All").tag(true)
         }
@@ -175,20 +257,18 @@ struct ModuleInspector: View {
           // reloaded every row, 40-50 ms a keystroke
           .opacity(searching ? 0 : 1)
         if searching {
-          SearchResults(results: results, selection: $selection, open: open)
+          SearchResults(results: results, selection: $state.selection, open: open)
         }
       }
       .padding(.top, 8)
     }
-    .onChange(of: filter) { selection = nil }
-    .onChange(of: showAll) { pinned = [] }
     .task(id: model.opened) { await fill() }
     // negadoctor's picked areas show on the canvas while it is open
     .onChange(of: negadoctorOpen, initial: true) { model.showsPickedAreas = negadoctorOpen }
     // a new instance opens, to be set up
     .onChange(of: model.openedInstance) {
       guard let id = model.openedInstance else { return }
-      expanded.insert(id)
+      state.expanded.insert(id)
       model.openedInstance = nil
     }
     // a sheet, not an alert: an alert's text field did not take the focus
@@ -199,7 +279,7 @@ struct ModuleInspector: View {
       if model.modules.isEmpty {
         ContentUnavailableView("No Image", systemImage: "camera.aperture")
       } else if searching ? results.isEmpty : visible.isEmpty {
-        ContentUnavailableView.search(text: filter)
+        ContentUnavailableView.search(text: state.filter)
       }
     }
   }
@@ -211,11 +291,11 @@ struct ModuleInspector: View {
       List {
         ForEach(listing, id: \.id) { module in
           ModuleSection(model: model, module: module, showHidden: showHidden,
-                        revealed: revealed?.module == module.id ? revealed?.setting : nil,
-                        highlighted: highlighted?.hasPrefix(module.id + "/") == true ? highlighted : nil,
+                        revealed: state.revealed?.module == module.id ? state.revealed?.setting : nil,
+                        highlighted: state.highlighted?.hasPrefix(module.id + "/") == true ? state.highlighted : nil,
                         isExpanded: Binding(
-                          get: { expanded.contains(module.id) },
-                          set: { if $0 { expanded.insert(module.id) } else { expanded.remove(module.id) } })) { renaming in
+                          get: { state.expanded.contains(module.id) },
+                          set: { if $0 { state.expanded.insert(module.id) } else { state.expanded.remove(module.id) } })) { renaming in
             newName = renaming.label.named ? renaming.label.suffix ?? "" : ""
             self.renaming = renaming
           }
@@ -223,8 +303,8 @@ struct ModuleInspector: View {
       }
       .listStyle(.sidebar)
       .environment(\.sliderEditing) { [model] in model.dragging($0) }
-      .onChange(of: highlighted) {
-        guard let id = highlighted, let r = revealed, r.id == id else { return }
+      .onChange(of: state.highlighted) {
+        guard let id = state.highlighted, let r = state.revealed, r.id == id else { return }
         let target = r.setting == nil ? r.module : id
         let anchor: UnitPoint = r.setting == nil ? .top : .center
         // the list inserts the opened module's rows after this update, and
@@ -252,7 +332,7 @@ struct ModuleInspector: View {
 
   /// a module's rows: its header and, open, about one per setting
   private func rows(_ modules: [ModuleState]) -> [Int] {
-    modules.map { 1 + (expanded.contains($0.id) ? $0.fields.count : 0) }
+    modules.map { 1 + (state.expanded.contains($0.id) ? $0.fields.count : 0) }
   }
 
   /// adds the opened image's modules to the list, a batch a frame
@@ -269,71 +349,14 @@ struct ModuleInspector: View {
     listed = .max
   }
 
-  /// leaves the search for a result: its module opens, scrolled to it,
-  /// and the setting is highlighted for a moment
-  private func open(_ r: InspectorSearch.Result) {
-    filter = ""
-    selection = nil
-    if let m = model.modules.first(where: { $0.id == r.module }), !m.enabled { pinned.insert(r.module) }
-    expanded.insert(r.module)
-    revealed = r
-    highlighted = r.id
-    Task {
-      try? await Task.sleep(for: .seconds(1.5))
-      if highlighted == r.id { withAnimation(.easeOut(duration: 0.5)) { highlighted = nil } }
-    }
-  }
+  private func open(_ r: InspectorSearch.Result) { state.open(r, in: model) }
 
-  // the last applied module on top, as the image reads from the output back
-  private var visible: [ModuleState] {
-    model.modules.reversed().filter { s in
-      guard !s.info.hidden, !s.info.deprecated else { return false }
-      return hasSettings(s.info) && (showAll || s.enabled || pinned.contains(s.id))
-    }
-  }
-
-  /// every module the search looks in, in the list's order, with the
-  /// settings it shows and why those that do not apply are hidden
-  private var searchEntries: [InspectorSearch.Entry] {
-    model.modules.reversed().compactMap { s in
-      let m = s.info
-      guard !m.hidden, !m.deprecated else { return nil }
-      // the live values: a hidden setting's reason follows the edits
-      let values = Dictionary(uniqueKeysWithValues: s.fields.map { ($0.info.name, $0.value) })
-      let settings = controlled(m, values: values).map { field, visibility in
-        var why: String?
-        if case .hidden(let reason) = visibility { why = reason }
-        return InspectorSearch.Setting(name: field.name, label: ParamRules.label(of: field, op: m.op), hidden: why)
-      }
-      return InspectorSearch.Entry(id: s.id, name: s.name, searchable: s.label.searchable(m.name),
-                                   settings: settings, nameCounts: hasSettings(m))
-    }
-  }
-
-  /// spektrafilm's film menus and data status, white balance's menu and
-  /// sliders, and orientation's buttons are controls of their own
-  private func hasSettings(_ m: ModuleInfo) -> Bool {
-    m.otherFields > 0 || !m.textFields.isEmpty || m.op == "spektrafilm" || m.op == "temperature"
-      || m.op == "flip"
-      || controlled(m).contains { showHidden || $0.visibility == .shown }
-  }
-
-  // the settings with a control, by default from the values the image
-  // opened with: reading the live ones here would redraw the whole list on
-  // every edit. no rule yet hides all of a module's settings by value,
-  // only by image or for good
-  private func controlled(_ m: ModuleInfo, values: [String: Double]? = nil)
-    -> [(field: ParamField, visibility: ParamRules.Visibility)] {
-    let values = values ?? Dictionary(uniqueKeysWithValues: m.fields.map { ($0.name, $0.value) })
-    return ParamRules.fieldVisibility(of: m, values: values, image: model.image, pipe: model.pipe,
-                                      film: model.film)
-      .filter { $0.visibility != .never }
-  }
+  private var visible: [ModuleState] { state.visible(model, showHidden: showHidden) }
 
   private var negadoctorOpen: Bool {
     guard isPresented, let m = model.modules.first(where: { $0.info.op == "negadoctor" && $0.info.instance == 0 })
     else { return false }
-    return expanded.contains(m.id) && visible.contains { $0 === m }
+    return state.expanded.contains(m.id) && visible.contains { $0 === m }
   }
 }
 

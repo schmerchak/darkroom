@@ -1,0 +1,359 @@
+import AppKit
+import DarktableKit
+import SwiftUI
+
+/// the app's side of the automation channel (DarktableKit's
+/// AutomationChannel): test scripts send it the commands a user gives with
+/// the mouse and keyboard, and it carries them out through the same code
+/// the controls and menus call, so that a test needs neither the screen
+/// nor the keyboard focus. off unless DARKROOM_AUTOMATION names a socket.
+/// every command answers at once; `wait` is how a script waits
+@MainActor
+final class Automation {
+  let model: EditorModel
+  private var channel: AutomationChannel?
+
+  private init(model: EditorModel) { self.model = model }
+
+  static func start(model: EditorModel) -> Automation? {
+    guard let path = AutomationChannel.socketPath() else { return nil }
+    let automation = Automation(model: model)
+    do {
+      automation.channel = try AutomationChannel(path: path) { [automation] request in
+        await automation.handle(request)
+      }
+    } catch {
+      FileHandle.standardError.write(Data("automation channel off: \(error)\n".utf8))
+      return nil
+    }
+    NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil,
+                                           queue: .main) { [automation] _ in
+      MainActor.assumeIsolated { automation.channel?.stop() }
+    }
+    return automation
+  }
+
+  static let commands = """
+    ping | state | modules | get <module> [field] | set <module> <field> <value> |
+    enable <module> on|off | toggle <module> | open <path> | wait <what> [timeout] |
+    search <text> | results | select <id|index|title> | undo | redo |
+    rotate left|right|flipH|flipV | zoom in|out|fit|actual | menu <path...> |
+    dismiss | quit
+    """
+
+  func handle(_ r: AutomationRequest) async -> AutomationResponse {
+    defer { endEvent() }
+    switch r.command {
+    case "ping": return .success(["pid": .number(Double(getpid()))])
+    case "state": return .success(state())
+    case "modules": return .success(["modules": .array(model.modules.map(describe))])
+    case "get": return get(r)
+    case "set": return set(r)
+    case "enable", "toggle": return enable(r)
+    case "open": return open(r)
+    case "wait": return await wait(r)
+    case "search": return search(r)
+    case "results": return .success(results())
+    case "select": return select(r)
+    case "undo", "redo": return undo(r.command == "redo")
+    case "rotate": return rotate(r)
+    case "zoom": return zoom(r)
+    case "menu": return menu(r)
+    case "dismiss": return dismiss()
+    case "quit":
+      Task {
+        try? await Task.sleep(for: .milliseconds(50))
+        NSApp.terminate(nil)
+      }
+      return .success([:])
+    default: return .failure("unknown command \"\(r.command)\"; commands: \(Self.commands)")
+    }
+  }
+
+  /// each command is one user action, so one step of undo. the window's
+  /// undo manager groups what is registered during one event, and AppKit
+  /// closes the group once it has handled the event: commands come with
+  /// none, so the group stayed open and two edits sent a second apart
+  /// were undone together. an application-defined event, posted to this
+  /// app only, ends each command as a click's end would. (closing the
+  /// group by hand, endUndoGrouping, threw at the next registration)
+  private func endEvent() {
+    guard let event = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [],
+                                         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0,
+                                         context: nil, subtype: 0, data1: 0, data2: 0) else { return }
+    NSApp.postEvent(event, atStart: false)
+  }
+
+  // MARK: reading
+
+  /// what a person would see: the window and whether it shows, any alert,
+  /// the image and its frames, the inspector, undo
+  func state() -> [String: JSONValue] {
+    var s: [String: JSONValue] = [
+      "pid": .number(Double(getpid())),
+      "active": .bool(NSApp.isActive),
+      "frontmost": .string(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "-"),
+      "title": .string(model.title),
+      "starting": .bool(model.starting),
+      "imageOpen": .bool(model.imageOpen),
+      "framesArrived": .number(Double(model.framesArrived)),
+      "framesPresented": .number(Double(model.framesPresented)),
+      "rendered": .bool(model.framesArrived > 0 && model.busy == nil),
+      "settled": .bool(model.settled),
+      "frame": .string(model.shownFrame),
+      "gpu": model.gpu.map { .bool($0) } ?? .null,
+      "zoom": .object(["canZoomIn": .bool(model.zoomState.canZoomIn), "canZoomOut": .bool(model.zoomState.canZoomOut),
+                       "actualSize": .bool(model.zoomState.isActualSize)]),
+      "orientation": .string(String(describing: model.shownOrientation)),
+    ]
+    if let busy = model.busy { s["busy"] = .string(busy) }
+    if let t = model.renderTime { s["renderMs"] = .number(milliseconds(t)) }
+    if let l = model.latency { s["latencyMs"] = .number(milliseconds(l)) }
+    if let alert = alert() { s["alert"] = alert }
+    if let window = model.window {
+      s["window"] = .object([
+        "visible": .bool(window.occlusionState.contains(.visible)),
+        "onActiveSpace": .bool(window.isOnActiveSpace),
+        "key": .bool(window.isKeyWindow),
+        "frame": .string(NSStringFromRect(window.frame)),
+        "number": .number(Double(window.windowNumber)),
+        "minimized": .bool(window.isMiniaturized),
+        "focused": .string(window.firstResponder.map { String(describing: type(of: $0)) } ?? "-"),
+      ])
+    }
+    let inspector = model.inspector
+    var search: [String: JSONValue] = ["text": .string(inspector.filter)]
+    if inspector.searching {
+      search["results"] = .number(Double(currentResults().count))
+      if let selection = inspector.selection { search["selection"] = .string(selection) }
+    }
+    s["search"] = .object(search)
+    s["expanded"] = .array(inspector.expanded.sorted().map { .string($0) })
+    if let r = inspector.revealed { s["revealed"] = .string(r.id) }
+    if let u = model.undoManager {
+      s["undo"] = .object(["canUndo": .bool(u.canUndo), "undoName": .string(u.undoActionName),
+                           "canRedo": .bool(u.canRedo), "redoName": .string(u.redoActionName)])
+    }
+    return s
+  }
+
+  /// the app's error alert, or any sheet or modal window, with its text
+  private func alert() -> JSONValue? {
+    if model.showingError, let error = model.error {
+      return .object(["title": .string(error.title), "message": .string(error.message)])
+    }
+    if let sheet = model.window?.attachedSheet { return .object(["sheet": .string(sheet.title)]) }
+    if let modal = NSApp.modalWindow { return .object(["modal": .string(modal.title)]) }
+    return nil
+  }
+
+  private func describe(_ m: ModuleState) -> JSONValue {
+    .object(["id": .string(m.id), "op": .string(m.info.op), "title": .string(m.title), "enabled": .bool(m.enabled)])
+  }
+
+  /// by id ("exposure#0"), by op (its first instance), or by title
+  private func module(_ name: String?) -> ModuleState? {
+    guard let name else { return nil }
+    return model.modules.first { $0.id == name }
+      ?? model.modules.first { $0.info.op == name && $0.info.instance == 0 }
+      ?? model.modules.first { $0.title.localizedCaseInsensitiveCompare(name) == .orderedSame }
+  }
+
+  private func noModule(_ r: AutomationRequest) -> AutomationResponse {
+    model.imageOpen
+      ? .failure("no module \"\(r.string("module") ?? "")\"; `modules` lists them")
+      : .failure("no image is open")
+  }
+
+  private func get(_ r: AutomationRequest) -> AutomationResponse {
+    guard let m = module(r.string("module")) else { return noModule(r) }
+    var fields: [String: JSONValue] = [:]
+    for f in m.fields where r.string("field") == nil || f.info.name == r.string("field") {
+      fields[f.info.name] = .number(f.value)
+    }
+    if let name = r.string("field"), fields.isEmpty { return .failure("\(m.id) has no field \"\(name)\"") }
+    var answer = describe(m).object ?? [:]
+    answer["fields"] = .object(fields)
+    return .success(answer)
+  }
+
+  // MARK: acting, as the controls do
+
+  /// a slider or other control set to a value: EditorModel.set, as the
+  /// inspector's controls call it, so one step of undo
+  private func set(_ r: AutomationRequest) -> AutomationResponse {
+    guard let m = module(r.string("module")) else { return noModule(r) }
+    guard let name = r.string("field"), let field = m.field(named: name) else {
+      return .failure("\(m.id) has no field \"\(r.string("field") ?? "")\"")
+    }
+    guard let value = r.number("value") else { return .failure("set needs a number \"value\"") }
+    model.set(m, field, value: value)
+    return .success(["module": .string(m.id), "field": .string(name), "value": .number(field.value),
+                     "enabled": .bool(m.enabled)])
+  }
+
+  /// a module's switch in its header
+  private func enable(_ r: AutomationRequest) -> AutomationResponse {
+    guard let m = module(r.string("module")) else { return noModule(r) }
+    let on = r.command == "toggle" ? !m.enabled : (r.bool("on") ?? true)
+    model.setEnabled(m, on)
+    return .success(["module": .string(m.id), "enabled": .bool(m.enabled)])
+  }
+
+  /// what File > Open does with the file the panel returns
+  private func open(_ r: AutomationRequest) -> AutomationResponse {
+    guard let path = r.string("path") else { return .failure("open needs a \"path\"") }
+    guard FileManager.default.fileExists(atPath: path) else { return .failure("no file at \(path)") }
+    model.open(URL(filePath: path))
+    return .success(["opening": .string(path)])
+  }
+
+  /// typed into the inspector's search field
+  private func search(_ r: AutomationRequest) -> AutomationResponse {
+    model.inspector.filter = r.string("text") ?? ""
+    return .success(results())
+  }
+
+  private var showHidden: Bool { UserDefaults.standard.bool(forKey: HiddenSettings.key) }
+
+  private func currentResults() -> [InspectorSearch.Result] {
+    model.inspector.results(in: model, showHidden: showHidden)
+  }
+
+  private func results() -> [String: JSONValue] {
+    let selection = model.inspector.selection
+    return ["text": .string(model.inspector.filter), "results": .array(currentResults().map { r in
+      var o: [String: JSONValue] = ["id": .string(r.id), "title": .string(r.title)]
+      if let reason = r.reason { o["hidden"] = .string(reason) }
+      if r.id == selection { o["selected"] = true }
+      return .object(o)
+    })]
+  }
+
+  /// a result clicked, or picked with the arrows and Return
+  private func select(_ r: AutomationRequest) -> AutomationResponse {
+    let results = currentResults()
+    guard !results.isEmpty else { return .failure("no search results; `search` first") }
+    let pick: InspectorSearch.Result?
+    if let index = r.number("index") {
+      pick = results.indices.contains(Int(index)) ? results[Int(index)] : nil
+    } else if let id = r.string("id") {
+      pick = results.first { $0.id == id } ?? results.first { $0.title.localizedCaseInsensitiveCompare(id) == .orderedSame }
+    } else {
+      pick = results.first
+    }
+    guard let pick else { return .failure("no such result; `results` lists them") }
+    model.inspector.open(pick, in: model)
+    return .success(["opened": .string(pick.id), "expanded": .array(model.inspector.expanded.sorted().map { .string($0) })])
+  }
+
+  /// Edit > Undo and Redo act on the window's undo manager
+  private func undo(_ redo: Bool) -> AutomationResponse {
+    guard let u = model.undoManager else { return .failure("no undo manager: is the window up?") }
+    let name = redo ? u.redoActionName : u.undoActionName
+    guard redo ? u.canRedo : u.canUndo else { return .failure("nothing to \(redo ? "redo" : "undo")") }
+    if redo { u.redo() } else { u.undo() }
+    return .success([redo ? "redid" : "undid": .string(name)])
+  }
+
+  /// the Image menu's items
+  private func rotate(_ r: AutomationRequest) -> AutomationResponse {
+    let turns: [String: Orientation.Turn] = ["left": .rotateLeft, "right": .rotateRight,
+                                             "flipH": .flipHorizontal, "flipV": .flipVertical]
+    guard let turn = turns[r.string("turn") ?? ""] else { return .failure("rotate needs \"turn\": left, right, flipH or flipV") }
+    guard model.canTurn else { return .failure("the image cannot be turned now (the menu item is disabled)") }
+    model.turn(turn)
+    return .success(["orientation": .string(String(describing: model.shownOrientation))])
+  }
+
+  /// the View menu's zoom items, refused when the menu disables them
+  private func zoom(_ r: AutomationRequest) -> AutomationResponse {
+    let z = model.zoomState
+    switch r.string("to") {
+    case "in": guard z.canZoomIn else { return .failure("Zoom In is disabled") }; model.zoomIn()
+    case "out": guard z.canZoomOut else { return .failure("Zoom Out is disabled") }; model.zoomOut()
+    case "fit": guard z.canZoomOut else { return .failure("Zoom to Fit is disabled") }; model.zoomToFit()
+    case "actual":
+      guard z.hasImage, !z.isActualSize else { return .failure("Actual Size is disabled") }
+      model.actualSize()
+    default: return .failure("zoom needs \"to\": in, out, fit or actual")
+    }
+    return .success(["zoom": state()["zoom"] ?? .null])
+  }
+
+  /// a menu bar item by its titles, e.g. ["View", "Show Clipping"],
+  /// performed as a click on it would be; a menu's title alone lists it
+  private func menu(_ r: AutomationRequest) -> AutomationResponse {
+    let path = r.arguments["path"]?.array?.compactMap(\.string) ?? []
+    guard let main = NSApp.mainMenu, let top = path.first else { return .failure("menu needs a \"path\" of titles") }
+    func plain(_ s: String) -> String { s.replacingOccurrences(of: "…", with: "").replacingOccurrences(of: "...", with: "") }
+    guard let menu = main.items.first(where: { $0.title == top })?.submenu else {
+      return .failure("no menu \"\(top)\"; menus: \(main.items.map(\.title).joined(separator: ", "))")
+    }
+    // SwiftUI sets its items' enabled state as the menu opens: without
+    // this they kept the state from the last time it was shown
+    menu.delegate?.menuNeedsUpdate?(menu)
+    menu.update()
+    guard path.count > 1 else {
+      return .success(["items": .array(menu.items.filter { !$0.isSeparatorItem }.map {
+        .object(["title": .string($0.title), "enabled": .bool($0.isEnabled), "checked": .bool($0.state == .on)])
+      })])
+    }
+    guard let index = menu.items.firstIndex(where: { plain($0.title) == plain(path[1]) }) else {
+      return .failure("no item \"\(path[1])\" in \(top)")
+    }
+    let item = menu.items[index]
+    guard item.isEnabled else { return .failure("\(top) > \(item.title) is disabled") }
+    menu.performActionForItem(at: index)
+    return .success(["performed": .string("\(top) > \(item.title)")])
+  }
+
+  /// the alert, answered after the script has read it: its only button is OK
+  private func dismiss() -> AutomationResponse {
+    guard model.showingError, let error = model.error else { return .failure("no alert is open") }
+    model.showingError = false
+    return .success(["dismissed": .string(error.title)])
+  }
+
+  // MARK: waiting
+
+  /// wait until something holds, without holding the main thread:
+  /// - started: darktable is up
+  /// - open: an image is open (named `name`, if given) with a frame of it
+  /// - rendered: a frame of the open image has arrived
+  /// - settled: every edit has rendered, at full resolution
+  /// every wait but `alert` stops at an alert and returns its text
+  private func wait(_ r: AutomationRequest) async -> AutomationResponse {
+    let what = r.string("for") ?? "settled"
+    let timeout = r.number("timeout") ?? 10
+    let name = r.string("name")
+    let clock = ContinuousClock()
+    let start = clock.now
+    while clock.now - start < .seconds(timeout) {
+      if what != "alert", let alert = alert() {
+        return .failure("an alert is open", ["alert": alert, "state": .object(state())])
+      }
+      let done: Bool
+      switch what {
+      case "started": done = !model.starting
+      case "open":
+        done = model.imageOpen && model.busy == nil && model.framesArrived > 0 && (name == nil || model.title == name)
+      case "rendered": done = model.framesArrived > 0 && model.busy == nil
+      case "settled": done = model.busy == nil && model.settled
+      case "alert": done = alert() != nil
+      default: return .failure("wait for started, open, rendered, settled or alert")
+      }
+      if done {
+        var answer = state()
+        answer["waitedMs"] = .number(milliseconds(clock.now - start))
+        return .success(answer)
+      }
+      try? await Task.sleep(for: .milliseconds(10))
+    }
+    return .failure("timed out after \(timeout) s waiting for \(what)", ["state": .object(state())])
+  }
+}
+
+private func milliseconds(_ d: Duration) -> Double {
+  ((Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15) * 10).rounded() / 10
+}

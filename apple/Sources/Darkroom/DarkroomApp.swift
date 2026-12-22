@@ -44,7 +44,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   // SwiftUI put up the window
   func applicationWillFinishLaunching(_ notification: Notification) {
     model.start()
+    automation = Automation.start(model: model)
   }
+
+  /// the test-only channel, when DARKROOM_AUTOMATION asks for it
+  private var automation: Automation?
 
   // exiting while darktable starts would run its libraries' exit handlers
   // under it: put the window away, and quit once it has started
@@ -178,6 +182,8 @@ final class EditorModel {
   /// Edit > Find asked for the inspector's search field; it takes the
   /// keyboard focus and clears this
   var findRequested = false
+  /// the inspector's search and open modules
+  let inspector = InspectorState()
   /// darktable is starting on a worker. the window is up meanwhile, and
   /// an image asked for opens once it has started
   private(set) var starting = true
@@ -235,6 +241,11 @@ final class EditorModel {
   }
 
   private(set) var framesPresented = 0
+  /// frames the engine rendered of the open image and the canvas took,
+  /// whether or not the display showed them: a window that is covered or
+  /// on another Space presents nothing
+  @ObservationIgnored private(set) var framesArrived = 0
+  @ObservationIgnored private var lastFrameGeneration: UInt64 = 0
   private(set) var latencies: [Duration] = []
   // per pass: render in the engine, texture upload, wait for the main thread
   private(set) var passTimes: [(render: Duration, upload: Duration, hop: Duration)] = []
@@ -330,6 +341,8 @@ final class EditorModel {
     negativeBase = nil
     edits = []
     latency = nil
+    framesArrived = 0
+    lastFrameGeneration = 0
     // describing every module takes milliseconds: more than a frame
     let (infos, inputs, wb) = await Task.detached {
       (session.modules(), session.inputProfiles(), session.whiteBalance())
@@ -371,6 +384,8 @@ final class EditorModel {
       let uploaded_at = clock.now
       Task { @MainActor in
         self?.view?.show(uploaded)
+        self?.framesArrived += 1
+        self?.lastFrameGeneration = uploaded.generation
         self?.mapRawClipping()
         self?.renderTime = took
         self?.passTimes.append((took, uploaded_at - start, clock.now - uploaded_at))
@@ -977,6 +992,19 @@ final class EditorModel {
   }
 
   var hasImage: Bool { view?.hasTexture ?? false }
+
+  /// every edit has rendered, and the canvas holds the full-resolution
+  /// frame, not a draft
+  var settled: Bool {
+    guard let session, let view else { return false }
+    return framesArrived > 0 && lastFrameGeneration >= session.generation && view.showsFullResolution
+  }
+
+  /// the canvas: the frame on top, its size and scale
+  var shownFrame: String { view?.shownFrame ?? "-" }
+
+  /// the window holding the canvas
+  var window: NSWindow? { view?.window }
 
   /// the canvas size every benchmark runs at. render time follows the
   /// pixel count, and the window's size is whatever the user left it at:
