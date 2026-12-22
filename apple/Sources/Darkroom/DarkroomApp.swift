@@ -1003,6 +1003,9 @@ final class EditorModel {
   /// the canvas: the frame on top, its size and scale
   var shownFrame: String { view?.shownFrame ?? "-" }
 
+  /// the canvas drawn into an image instead of the screen
+  func canvasSnapshot() async -> CGImage? { await view?.snapshot() }
+
   /// the window holding the canvas
   var window: NSWindow? { view?.window }
 

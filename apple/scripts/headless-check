@@ -4,8 +4,8 @@
 # It works on a copy of the image (darktable writes an .xmp beside it) and
 # fails if any step fails or our app ever becomes the frontmost app.
 #   open, set exposure, toggle spektrafilm, search and select a result,
-#   undo, rotate, zoom to 100%
-# The frontmost log goes to $OUT (default a new temp directory).
+#   undo, rotate, zoom to 100%, snapshot of the canvas
+# Snapshots and the frontmost log go to $OUT (default a new temp directory).
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 appstate="$here/appstate"
@@ -29,6 +29,7 @@ step() {
 step launch "$copy"
 step set exposure exposure 1.0
 step wait settled
+step snapshot "$out/1-exposure.png"
 step toggle spektrafilm
 step wait settled --timeout 30
 step search exposure
@@ -39,6 +40,7 @@ step rotate left
 step wait settled --timeout 30
 step zoom actual
 step wait settled --timeout 30
+step snapshot "$out/2-rotated-100.png"
 "$appstate" quit >/dev/null
 sleep 1
 kill $watcher 2>/dev/null || true
@@ -48,4 +50,4 @@ if grep -q "OUR APP" "$out/frontmost.log"; then
   echo "FAILED: our app became the frontmost app"
   exit 1
 fi
-echo "PASSED: every step through the channel; our app never became frontmost. log in $out"
+echo "PASSED: every step through the channel; our app never became frontmost. snapshots in $out"

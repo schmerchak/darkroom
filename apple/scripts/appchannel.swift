@@ -231,6 +231,11 @@ case "menu":
   }
   report(answer, what: "menu \(args.joined(separator: " > "))")
 
+case "snapshot":
+  // the canvas, drawn offscreen by the app: exact pixels, no screen needed
+  guard let out = args.first else { die(2, "usage: appstate snapshot <file.png>") }
+  report(request(["cmd": "snapshot", "path": URL(filePath: out).standardizedFileURL.path]), what: "snapshot")
+
 case "shot":
   // the whole window as the window server has it, even behind other
   // windows: screencapture -l takes one window and needs no focus

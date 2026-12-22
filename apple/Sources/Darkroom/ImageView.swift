@@ -527,8 +527,56 @@ final class MetalImageView: NSView {
     Self.worstDrawableWait = max(Self.worstDrawableWait, .now - t0)
     guard let drawable = d,
           let cmd = queue.makeCommandBuffer() else { return }
+    encode(cmd, into: drawable.texture)
+    let generation = textureGeneration
+    cmd.addScheduledHandler { [weak self] _ in
+      DispatchQueue.main.async { self?.onPresented?(generation) }
+    }
+    drawablesOut += 1
+    drawable.addPresentedHandler { [weak self] _ in
+      DispatchQueue.main.async { self?.drawablesOut -= 1 }
+    }
+    cmd.present(drawable)
+    cmd.commit()
+  }
+
+  /// the canvas as it would be drawn now, into an image instead of the
+  /// screen: it needs neither the display nor a visible window. 8-bit
+  /// sRGB, so values past white clip
+  func snapshot() async -> CGImage? {
+    let w = Int(canvas.width), h = Int(canvas.height)
+    guard w > 0, h > 0 else { return nil }
+    let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: w, height: h, mipmapped: false)
+    d.usage = .renderTarget
+    d.storageMode = .shared
+    guard let texture = device.makeTexture(descriptor: d), let cmd = queue.makeCommandBuffer() else { return nil }
+    encode(cmd, into: texture)
+    // waits for the GPU off the main thread
+    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+      cmd.addCompletedHandler { _ in done.resume() }
+      cmd.commit()
+    }
+    var half = [UInt16](repeating: 0, count: w * h * 4)
+    texture.getBytes(&half, bytesPerRow: w * 8, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+    let linear = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
+    let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue
+                            | CGBitmapInfo.floatComponents.rawValue | CGBitmapInfo.byteOrder16Little.rawValue)
+    guard let provider = CGDataProvider(data: Data(bytes: half, count: half.count * 2) as CFData),
+          let image = CGImage(width: w, height: h, bitsPerComponent: 16, bitsPerPixel: 64, bytesPerRow: w * 8,
+                              space: linear, bitmapInfo: info, provider: provider, decode: nil,
+                              shouldInterpolate: false, intent: .defaultIntent),
+          let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                              space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    else { return nil }
+    ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+    return ctx.makeImage()
+  }
+
+  /// what the canvas shows, drawn into `target`
+  private func encode(_ cmd: MTLCommandBuffer, into target: MTLTexture) {
     let pass = MTLRenderPassDescriptor()
-    pass.colorAttachments[0].texture = drawable.texture
+    pass.colorAttachments[0].texture = target
     pass.colorAttachments[0].loadAction = .clear
     pass.colorAttachments[0].clearColor = MTLClearColor(red: canvasBackdrop, green: canvasBackdrop, blue: canvasBackdrop, alpha: 1)
     pass.colorAttachments[0].storeAction = .store
@@ -561,16 +609,6 @@ final class MetalImageView: NSView {
       drawPickAreas(enc, zoom)
     }
     enc.endEncoding()
-    let generation = textureGeneration
-    cmd.addScheduledHandler { [weak self] _ in
-      DispatchQueue.main.async { self?.onPresented?(generation) }
-    }
-    drawablesOut += 1
-    drawable.addPresentedHandler { [weak self] _ in
-      DispatchQueue.main.async { self?.drawablesOut -= 1 }
-    }
-    cmd.present(drawable)
-    cmd.commit()
   }
 }
 

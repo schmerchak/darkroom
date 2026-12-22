@@ -1,6 +1,7 @@
 import AppKit
 import DarktableKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// the app's side of the automation channel (DarktableKit's
 /// AutomationChannel): test scripts send it the commands a user gives with
@@ -58,7 +59,7 @@ final class Automation {
     enable <module> on|off | toggle <module> | open <path> | wait <what> [timeout] |
     search <text> | results | select <id|index|title> | undo | redo |
     rotate left|right|flipH|flipV | zoom in|out|fit|actual | menu <path...> |
-    window minimized|onscreen | bench [mode film actual] | dismiss | quit
+    snapshot <path> | window minimized|onscreen | bench [mode film actual] | dismiss | quit
     """
 
   func handle(_ r: AutomationRequest) async -> AutomationResponse {
@@ -79,6 +80,7 @@ final class Automation {
     case "rotate": return rotate(r)
     case "zoom": return zoom(r)
     case "menu": return menu(r)
+    case "snapshot": return await snapshot(r)
     case "window": return window(r)
     case "bench": return await bench(r)
     case "dismiss": return dismiss()
@@ -376,6 +378,21 @@ final class Automation {
   }
 
   // MARK: pictures and numbers
+
+  /// a PNG of the canvas, drawn offscreen as it would be on screen
+  private func snapshot(_ r: AutomationRequest) async -> AutomationResponse {
+    guard let path = r.string("path"), path.hasPrefix("/") else { return .failure("snapshot needs an absolute \"path\"") }
+    // only the canvas: AppKit's offscreen drawing of the window's other
+    // views (cacheDisplay, CALayer.render) came out with wrong colors and
+    // rows missing. scripts capture the window itself with screencapture -l
+    // and its number from `state`, which needs no focus
+    guard let image = await model.canvasSnapshot() else { return .failure("nothing to snapshot: no canvas yet") }
+    guard let out = CGImageDestinationCreateWithURL(URL(filePath: path) as CFURL, UTType.png.identifier as CFString, 1, nil)
+    else { return .failure("cannot write \(path)") }
+    CGImageDestinationAddImage(out, image, nil)
+    guard CGImageDestinationFinalize(out) else { return .failure("cannot write \(path)") }
+    return .success(["path": .string(path), "width": .number(Double(image.width)), "height": .number(Double(image.height))])
+  }
 
   /// the window, for runs that should not show it at all: "minimized"
   /// takes it off the screen (the engine keeps rendering, and `snapshot`

@@ -25,6 +25,7 @@
 #   appstate zoom in|out|fit|actual            the View menu's items
 #   appstate menu <Menu> [Item]  list a menu (- disabled, ✓ checked), or
 #                                perform an item as a click on it would
+#   appstate snapshot <png>      the canvas drawn offscreen (exact pixels)
 #   appstate shot <png>          the whole window via screencapture -l: works
 #                                behind other windows, needs no focus
 #   appstate window minimized|onscreen    hide the window entirely; the
