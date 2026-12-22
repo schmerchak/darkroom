@@ -67,7 +67,7 @@ final class Automation {
     snapshot <path> | draft hold|release | window minimized|onscreen|behind | appearance light|dark|system |
     pick filmBase|autoAdjust [area x y w h | whole | cancel] | film missing|read |
     profile input|work|export [name] | tint [text <signed> | reset] | choices <module> <field> | instance rename <module> <name> | click <x> <y> [count] | key <esc|return|tab|delete|text> [cmd] |
-    bench [mode(zoom|curve|settle) film actual] | dismiss | quit
+    bench [mode(zoom|curve|settle) film actual drag(<op>.<field>)] | dismiss | quit
     """
 
   func handle(_ r: AutomationRequest) async -> AutomationResponse {
@@ -1276,6 +1276,7 @@ final class Automation {
     options.mode = r.string("mode") ?? ""
     options.film = r.bool("film") ?? false
     options.actualSize = r.bool("actual") ?? false
+    options.drag = r.string("drag") ?? ""
     let report = switch options.mode {
     case "zoom": await model.benchmarkZoom(options)
     case "settle": await model.benchmarkSettle(options)

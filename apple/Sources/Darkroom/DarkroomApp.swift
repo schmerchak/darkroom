@@ -1310,11 +1310,15 @@ final class EditorModel {
     var film = false
     /// at 100%, about the center
     var actualSize = false
+    /// "<op>.<field>": that setting dragged across its slider's span
+    /// instead of exposure, on the op's last instance
+    var drag = ""
 
     static var environment: BenchOptions {
       let env = ProcessInfo.processInfo.environment
       return BenchOptions(mode: env["DARKROOM_BENCH_MODE"] ?? "", fullScreen: env["DARKROOM_BENCH_WINDOW"] == "full",
-                          film: env["DARKROOM_BENCH_FILM"] == "1", actualSize: env["DARKROOM_BENCH_ZOOM"] == "actual")
+                          film: env["DARKROOM_BENCH_FILM"] == "1", actualSize: env["DARKROOM_BENCH_ZOOM"] == "actual",
+                          drag: env["DARKROOM_BENCH_DRAG"] ?? "")
     }
   }
 
@@ -1339,6 +1343,15 @@ final class EditorModel {
     let tone = options.mode == "curve"
       ? modules.first { $0.info.id == "tonecurve#0" } : nil
     let layout = CurveLayout.tonecurve
+    // DARKROOM_BENCH_DRAG=<op>.<field>: that setting swept over the middle
+    // of its slider's span, about its center
+    let dragged: (module: ModuleState, field: FieldState, center: Double, amplitude: Double)? = {
+      let parts = options.drag.split(separator: ".", maxSplits: 1).map(String.init)
+      guard parts.count == 2, let module = modules.last(where: { $0.info.op == parts[0] }),
+            let field = module.field(named: parts[1]),
+            let range = SliderRange.of(field.info, op: module.info.op, display: nil)?.everyday else { return nil }
+      return (module, field, (range.lowerBound + range.upperBound) / 2, (range.upperBound - range.lowerBound) * 0.4)
+    }()
     let start = clock.now
     // as a slider drag is: one step of undo
     dragging(true)
@@ -1356,6 +1369,8 @@ final class EditorModel {
         }
         let values = layout.changes(0, to: curve, value)
         if !values.isEmpty { set(tone, values, action: tone.title) }
+      } else if let dragged {
+        set(dragged.module, dragged.field, value: dragged.center + dragged.amplitude * sin(phase))
       } else if let exposure, let ev { set(exposure, ev, value: 0.7 + 1.5 * sin(phase)) }
       try? await Task.sleep(until: start + .microseconds(8333 * (i + 1)), clock: clock)
       let now = clock.now
@@ -1378,7 +1393,7 @@ final class EditorModel {
     func mean(_ d: [Duration]) -> String { d.isEmpty ? "-" : ms(d.reduce(.zero, +) / d.count) }
     func pct(_ p: Double) -> String { sorted.isEmpty ? "-" : ms(sorted[min(sorted.count - 1, Int(Double(sorted.count) * p))]) }
     return """
-      sweep \(ticks) \(tone != nil ? "tone curve" : "exposure") edits at 120 Hz, planned \(seconds)s, took \(String(format: "%.2f", elapsed))s
+      sweep \(ticks) \(tone != nil ? "tone curve" : dragged != nil ? options.drag : "exposure") edits at 120 Hz, planned \(seconds)s, took \(String(format: "%.2f", elapsed))s
       image updates on screen: \(framesPresented) (\(String(format: "%.1f", Double(framesPresented) / elapsed)) per second)
       frames from the engine: \(arrived) (\(String(format: "%.1f", Double(arrived) / elapsed)) per second)
       edit->screen latency p50 \(pct(0.5)) p90 \(pct(0.9)) max \(pct(0.999))

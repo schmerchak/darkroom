@@ -5,7 +5,9 @@
 # DARKROOM_BENCH_MODE=settle: time to the full-resolution frame after a
 # pinch to 100%, a pan there and edits after each).
 # DARKROOM_BENCH_WINDOW=full runs it full screen, DARKROOM_BENCH_FILM=1
-# with spektrafilm on, DARKROOM_BENCH_ZOOM=actual at 100%
+# with spektrafilm on, DARKROOM_BENCH_ZOOM=actual at 100%,
+# DARKROOM_BENCH_DRAG=<op>.<field> that setting dragged instead of exposure
+# (contrastntexture.gain_shadows)
 # the app pins its canvas to EditorModel.benchViewport (900x600 pt) first,
 # and runs are comparable whatever size the window was left at
 # the app is launched through run.sh; if it dies before reporting, the
@@ -70,6 +72,7 @@ if [ -z "$interactive" ]; then
   case "$DARKROOM_BENCH_MODE" in zoom|curve|settle) args="$DARKROOM_BENCH_MODE" ;; esac
   if [ "$DARKROOM_BENCH_FILM" = 1 ]; then args="$args film"; fi
   if [ "$DARKROOM_BENCH_ZOOM" = actual ]; then args="$args actual"; fi
+  if [ -n "$DARKROOM_BENCH_DRAG" ]; then args="$args $DARKROOM_BENCH_DRAG"; fi
   status=0
   $appstate bench $args || status=$?
   if [ $status -ne 0 ]; then crashed || true; fi

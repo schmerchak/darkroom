@@ -434,7 +434,8 @@ case "bench":
     case "zoom", "curve", "settle": c["mode"] = a
     case "film": c["film"] = true
     case "actual": c["actual"] = true
-    default: die(2, "usage: appstate bench [zoom|curve|settle] [film] [actual]")
+    case let a where a.contains("."): c["drag"] = a
+    default: die(2, "usage: appstate bench [zoom|curve|settle] [film] [actual] [<op>.<field>]")
     }
   }
   let answer = request(c)
