@@ -1,0 +1,98 @@
+import Foundation
+import Testing
+@testable import DarktableKit
+
+/// settings shown in darktable's units: EV, percentages, degrees. the
+/// stored value stays what was set: a typed number comes back as typed, and
+/// what is shown and left alone writes nothing (ValueFormat.edited)
+@Suite(.serialized) @MainActor
+struct FieldUnitsTests {
+  @MainActor static let modules: [ModuleInfo] = {
+    let session = Fixture.engine.open(path: Fixture.raw)!
+    return session.modules()
+  }()
+
+  private func field(_ op: String, _ name: String) throws -> (ModuleInfo, ParamField) {
+    let m = try #require(Self.modules.first { $0.op == op })
+    return (m, try #require(m.fields.first { $0.name == name }))
+  }
+
+  @Test func showsSettingsAsDarktableDoes() throws {
+    let (_, exposure) = try field("exposure", "exposure")
+    let ev = try #require(ParamRules.display(of: exposure, op: "exposure", values: [:]))
+    #expect(ev.unit == " EV" && ev.fractionLength == 3 && ev.shown(0.7) == 0.7)
+    #expect(ev.label == "Exposure")
+
+    // a fraction up to 1 is a percentage: times 100, no decimals
+    let (_, opacity) = try field("watermark", "opacity")
+    #expect(opacity.max! > 10)
+    let (_, hue) = try field("sigmoid", "hue_preservation")
+    let percent = try #require(ParamRules.display(of: hue, op: "sigmoid", values: [:]))
+    #expect(percent.unit == "%")
+
+    // radians as degrees
+    let (_, rotation) = try field("primaries", "red_hue")
+    let degrees = try #require(ParamRules.display(of: rotation, op: "primaries", values: [:]))
+    #expect(degrees.unit == "°" && abs(degrees.shown(Double.pi / 2) - 90) < 1e-9 && degrees.fractionLength == 1)
+
+    // shown the other way around: the right margin of crop
+    let (_, cw) = try field("crop", "cw")
+    let margin = try #require(ParamRules.display(of: cw, op: "crop", values: [:]))
+    #expect(margin.shown(1) == 0 && margin.shown(0.9) == 10 && margin.scale < 0)
+  }
+
+  @Test func bauhausRulesForPercentages() {
+    // a range up to 10 is a fraction; above, already in percent
+    let fraction = FieldUnits.emulate([.format("%")], min: 0, max: 1, integer: false)
+    #expect(fraction.factor == 100 && fraction.digits == 0)
+    let percent = FieldUnits.emulate([.format("%")], min: 0, max: 100, integer: false)
+    #expect(percent.factor == 1 && percent.digits == 2)
+    // a factor set first stays
+    let set = FieldUnits.emulate([.factor(50), .format("%")], min: 0, max: 1, integer: false)
+    #expect(set.factor == 50)
+    // digits set after the format win
+    let digits = FieldUnits.emulate([.format("%"), .digits(1)], min: 0, max: 1, integer: false)
+    #expect(digits.digits == 1)
+    #expect(FieldUnits.emulate([.format(" px")], min: 0, max: 1000, integer: true).digits == 0)
+  }
+
+  @Test func everyEntryNamesASettingTheEngineHas() {
+    let ops = Set(Self.modules.map(\.op))
+    for key in FieldUnits.table.keys {
+      let parts = key.split(separator: ".", maxSplits: 1).map(String.init)
+      // modules this build leaves out are not listed
+      guard ops.contains(parts[0]) else { continue }
+      let m = Self.modules.first { $0.op == parts[0] }!
+      #expect(m.fields.contains { $0.name == parts[1] }, "\(key) is not a setting")
+    }
+  }
+
+  /// every value a user can type, at the precision shown, is stored so that
+  /// it shows again as typed, through the float the param is
+  @Test func typedValuesComeBackAsTyped() throws {
+    var checked = 0
+    for m in Self.modules {
+      for f in m.fields {
+        guard let display = ParamRules.display(of: f, op: m.op, values: [:]), m.op != LocalContrast.op else { continue }
+        let format = ValueFormat(fractionLength: display.fractionLength, locale: Locale(identifier: "en_US"))
+        let lo = display.shown(display.range.lowerBound), hi = display.shown(display.range.upperBound)
+        let step = pow(10, -Double(display.fractionLength))
+        let count = Int(((max(lo, hi) - min(lo, hi)) / step).rounded(.down))
+        // the ends, and up to 400 values between
+        let stride = max(1, count / 400)
+        for k in Swift.stride(from: 0, through: count, by: stride) {
+          let typed = (min(lo, hi) + Double(k) * step)
+          let text = format.format(typed)
+          let parsed = try #require(try? format.parseStrategy.parse(text))
+          let stored = Double(Float(display.stored(parsed)))
+          #expect(format.format(display.shown(stored)) == text, "\(m.op).\(f.name): \(text) shows as \(format.format(display.shown(stored)))")
+          checked += 1
+        }
+        // the default, shown and left alone, writes nothing
+        let shown = format.format(display.shown(f.defaultValue))
+        #expect(format.edited(shown, from: display.shown(f.defaultValue)) == nil)
+      }
+    }
+    #expect(checked > 1000)
+  }
+}

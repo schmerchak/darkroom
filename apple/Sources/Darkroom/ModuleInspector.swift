@@ -732,6 +732,12 @@ struct FieldControl: View {
             } else if info.kind == .int {
               Slider(value: Binding(get: { field.value }, set: { set(SliderStops.snap($0, in: range)) }),
                      in: range) { Text(label) } onEditingChanged: { editing($0) }
+            } else if let display, display.scale < 0 {
+              // shown the other way around: the slider moves with the
+              // number, as darktable reverses it (bauhaus.c:3868)
+              let lo = display.shown(range.upperBound), hi = display.shown(range.lowerBound)
+              Slider(value: Binding(get: { display.shown(field.value) }, set: { set(display.stored($0)) }),
+                     in: lo...hi) { Text(label) } onEditingChanged: { editing($0) }
             } else {
               Slider(value: binding, in: range) { Text(label) } onEditingChanged: { editing($0) }
             }
