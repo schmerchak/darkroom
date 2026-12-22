@@ -1060,13 +1060,23 @@ struct ValueField: View {
   let label: String
   let value: Double
   let format: ValueFormat
-  let commit: (Double) -> Void
+  /// false: the value was refused, and the field shows the old one
+  let commit: (Double) -> Bool
   @State private var text = ""
   @FocusState private var focused: Bool
   /// the value is changing because this field committed it
   @State private var committing = false
   /// Return was pressed: the focus the list takes next goes back
   @State private var returned = false
+
+  init(label: String, value: Double, format: ValueFormat, commit: @escaping (Double) -> Void) {
+    self.init(label: label, value: value, format: format, accept: { commit($0); return true })
+  }
+
+  /// `accept` answers false for a value it refuses
+  init(label: String, value: Double, format: ValueFormat, accept: @escaping (Double) -> Bool) {
+    (self.label, self.value, self.format, self.commit) = (label, value, format, accept)
+  }
 
   var body: some View {
     TextField(label, text: $text)
@@ -1127,7 +1137,7 @@ struct ValueField: View {
     } catch {
       // not a number: refused whole, as AppKit's formatters refuse one,
       // with the beep and the value shown again
-      NSSound.beep()
+      Refusal.beep()
       text = format.format(value)
       return
     }
@@ -1135,7 +1145,23 @@ struct ValueField: View {
     // onChange
     text = format.format(typed)
     committing = true
-    commit(typed)
+    if !commit(typed) {
+      // a number the setting cannot take: the same beep
+      Refusal.beep()
+      text = format.format(value)
+      committing = false
+    }
+  }
+}
+
+/// the beep for a typed value that is refused, counted for the automation
+/// channel's state, since a test cannot hear it
+@MainActor enum Refusal {
+  private(set) static var beeps = 0
+
+  static func beep() {
+    beeps += 1
+    NSSound.beep()
   }
 }
 

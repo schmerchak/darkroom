@@ -129,16 +129,18 @@ struct WhiteBalanceControls: View {
 
   private func fineTune(_ wb: WhiteBalance, _ camera: WhiteBalance.CameraPreset, tuning: Int) -> some View {
     let range = camera.tuningRange
-    let set = { (value: Double) in
+    let set = { (value: Double) -> Bool in
       let tuning = min(max(Int(value.rounded()), range.lowerBound), range.upperBound)
-      if let values = wb.values(for: .camera(position: camera.position, tuning: tuning), custom: []) {
-        model.set(module, values, action: "Fine-Tune")
+      guard let values = wb.values(for: .camera(position: camera.position, tuning: tuning), custom: []) else {
+        return false
       }
+      model.set(module, values, action: "Fine-Tune")
+      return true
     }
     return labeledSlider("Fine-tune", value: Double(tuning), format: ValueFormat(fractionLength: 0),
                          range: Double(range.lowerBound)...Double(range.upperBound),
                          step: SliderStops.step(for: Double(range.lowerBound)...Double(range.upperBound)),
-                         slider: Binding(get: { Double(tuning) }, set: set), commit: set)
+                         slider: Binding(get: { Double(tuning) }, set: { _ = set($0) }), commit: set)
       .help("The camera's fine-tuning of this preset, as set on the camera.")
   }
 
@@ -146,14 +148,14 @@ struct WhiteBalanceControls: View {
   // the color about as much anywhere on it, where kelvin crowds the warm
   // end into a sliver (darktable steps its slider by mireds too)
   private func temperatureSlider(_ wb: WhiteBalance, temperature: Double, tint: Double) -> some View {
-    let set = { (kelvin: Double) in
+    let set = { (kelvin: Double) -> Bool in
       let kelvin = min(max(kelvin, WhiteBalance.temperatures.lowerBound), WhiteBalance.temperatures.upperBound)
-      setTemperature(wb, kelvin, tint, action: "Temperature")
+      return setTemperature(wb, kelvin, tint, action: "Temperature")
     }
     let mireds = -1e6 / WhiteBalance.temperatures.lowerBound ... -1e6 / WhiteBalance.temperatures.upperBound
     return VStack(alignment: .leading, spacing: 0) {
       labeledSlider("Temperature", value: temperature, format: ValueFormat(fractionLength: 0, unit: "K"), unit: "K",
-                    range: mireds, slider: Binding(get: { -1e6 / temperature }, set: { set(-1e6 / $0) }),
+                    range: mireds, slider: Binding(get: { -1e6 / temperature }, set: { _ = set(-1e6 / $0) }),
                     commit: set)
       ends("Cool", "Warm")
     }
@@ -165,7 +167,7 @@ struct WhiteBalanceControls: View {
   // 1, magenta positive (WhiteBalance.signedTint). the stored value stays
   // darktable's multiplier
   private func tintSlider(_ wb: WhiteBalance, temperature: Double, tint: Double) -> some View {
-    let set = { (signed: Double) -> Void in
+    let set = { (signed: Double) -> Bool in
       model.setTint(module, wb, temperature: temperature, signed: signed)
     }
     let shown = WhiteBalance.signedTint(tint)
@@ -174,19 +176,19 @@ struct WhiteBalanceControls: View {
     let span = min(slider.lowerBound, shown)...max(slider.upperBound, shown)
     return VStack(alignment: .leading, spacing: 0) {
       labeledSlider("Tint", value: shown, format: WhiteBalance.signedTintFormat(), range: span,
-                    slider: Binding(get: { shown }, set: set), commit: set)
+                    slider: Binding(get: { shown }, set: { _ = set($0) }), commit: set)
       ends("Green", "Magenta")
     }
     .contextMenu {
       // hidden, not dimmed, when there is nothing to reset
       if tint != WhiteBalance.neutralTint {
-        Button("Reset to Default") { set(0) }
+        Button("Reset to Default") { _ = set(0) }
       }
     }
     .help("Corrects a green or magenta cast: 0 is neutral, negative adds green, positive adds magenta.")
   }
 
-  private func setTemperature(_ wb: WhiteBalance, _ temperature: Double, _ tint: Double, action: String) {
+  private func setTemperature(_ wb: WhiteBalance, _ temperature: Double, _ tint: Double, action: String) -> Bool {
     model.setWhiteBalance(module, wb, temperature: temperature, tint: tint, action: action)
   }
 
@@ -221,11 +223,12 @@ struct WhiteBalanceControls: View {
 
   private func labeledSlider(_ label: String, value: Double, format: ValueFormat, unit: String? = nil,
                              range: ClosedRange<Double>, step: Double? = nil, slider: Binding<Double>,
-                             commit: @escaping (Double) -> Void) -> some View {
+                             commit: @escaping (Double) -> Bool) -> some View {
     VStack(alignment: .leading, spacing: 2) {
       LabeledContent(label) {
         HStack(spacing: 2) {
-          ValueField(label: label, value: value, format: format, commit: commit)
+          // a value the camera cannot represent is refused with a beep
+          ValueField(label: label, value: value, format: format, accept: commit)
             .frame(width: 64)
           if let unit { Text(unit).foregroundStyle(.readableSecondary) }
         }

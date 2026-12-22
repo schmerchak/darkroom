@@ -150,6 +150,7 @@ final class Automation {
       "zoom": .object(["canZoomIn": .bool(model.zoomState.canZoomIn), "canZoomOut": .bool(model.zoomState.canZoomOut),
                        "actualSize": .bool(model.zoomState.isActualSize)]),
       "orientation": .string(String(describing: model.shownOrientation)),
+      "beeps": .number(Double(Refusal.beeps)),
     ]
     if let busy = model.busy { s["busy"] = .string(busy) }
     if let t = model.renderTime { s["renderMs"] = .number(milliseconds(t)) }
