@@ -12,6 +12,13 @@ public enum ModuleHeader {
   /// between the slots, in points
   public static let spacing = 2.0
 
+  /// the disclosure shows while the pointer is over the header's row, as a
+  /// Mac sidebar's section chevrons do, and while it has the keyboard
+  /// focus. hidden, it keeps its slot and VoiceOver still reaches it
+  public static func disclosureShown(rowHovered: Bool, focused: Bool) -> Bool {
+    rowHovered || focused
+  }
+
   /// the open modules once `id` is opened or closed by its disclosure.
   /// with `all` (Option-click, Option-arrow) every listed module goes the
   /// same way; modules not listed now keep their state

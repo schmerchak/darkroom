@@ -594,6 +594,8 @@ struct ModuleSection: View {
       .padding(.vertical, -(ModuleHeader.slotWidth - 16) / 2)
     }
     .lineLimit(1)
+    // the chevron shows while the pointer is anywhere on the row
+    .modifier(HeaderHover())
     .background(highlighted == "\(module.id)/" ? Self.highlight : .clear, in: .rect(cornerRadius: 5))
     // about a section's gap above. a row is at least 32 pt, 4 pt of it
     // the list's own inset each side: without the bottom 4 pt, the gap
@@ -645,8 +647,8 @@ struct ModuleSection: View {
       }
       .help("New instance, duplicate, rename, move or delete")
     case .disclosure:
-      // always shown, not on hover as a sidebar's: which modules are open
-      // reads down the list, and the keyboard and VoiceOver reach it
+      // shown while the row is hovered or the chevron has the keyboard
+      // focus, as a Mac sidebar's (ModuleHeader.disclosureShown)
       DisclosureChevron(title: name, isExpanded: isExpanded,
                         help: isExpanded ? "Hide the settings (Option-click: every module)"
                                          : "Show the settings (Option-click: every module)",
@@ -732,6 +734,8 @@ struct DisclosureChevron: View {
   let help: String
   /// open (true) or close; the second is true with Option
   let disclose: (Bool, Bool) -> Void
+  @Environment(\.headerHovered) private var rowHovered
+  @FocusState private var focused: Bool
 
   var body: some View {
     Button {
@@ -741,9 +745,17 @@ struct DisclosureChevron: View {
       Label(isExpanded ? "Collapse \(title)" : "Expand \(title)", systemImage: "chevron.right")
         .labelStyle(.iconOnly)
         .fontWeight(.semibold)
+        // a step smaller than the text's; the hit target stays the slot
+        .imageScale(.small)
         .rotationEffect(.degrees(isExpanded ? 90 : 0))
+        // the glyph hidden, not the button: the slot stays, and VoiceOver
+        // still finds the button, which at opacity 0 left the tree
+        .opacity(ModuleHeader.disclosureShown(rowHovered: rowHovered, focused: focused) ? 1 : 0)
     }
     .buttonStyle(SlotButtonStyle())
+    // named here too: a hidden glyph's label is not read
+    .accessibilityLabel(isExpanded ? "Collapse \(title)" : "Expand \(title)")
+    .focused($focused)
     .onKeyPress(keys: [.leftArrow, .rightArrow]) { press in
       disclose(press.key == .rightArrow, press.modifiers.contains(.option))
       return .handled
@@ -781,6 +793,20 @@ struct SlotHighlight<Content: View>: View {
           .fill((colorScheme == .dark ? Color.white : .black).opacity(ButtonHighlight.fillAlpha(phase))))
       .contentShape(.rect)
       .onHover { hovered = $0 }
+  }
+}
+
+/// whether the pointer is over a module header's row, for its chevron.
+/// kept here, not in the module's view, so that a change redraws the
+/// chevron alone and not the module's settings
+private struct HeaderHover: ViewModifier {
+  @State private var hovered = false
+
+  func body(content: Content) -> some View {
+    content
+      .contentShape(.rect)
+      .onHover { hovered = $0 }
+      .environment(\.headerHovered, hovered)
   }
 }
 
@@ -1248,6 +1274,9 @@ extension EnvironmentValues {
   /// a slider's drag starts (true) or ends: what it changes in between is
   /// one step of undo
   @Entry var sliderEditing: (Bool) -> Void = { _ in }
+  /// the pointer is over the module header's row that a view is in; true
+  /// elsewhere, where a disclosure always shows
+  @Entry var headerHovered = true
 }
 
 /// AppKit's search field: SwiftUI's own goes only in a toolbar or a

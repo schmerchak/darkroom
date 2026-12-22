@@ -38,3 +38,14 @@ struct ModuleHeaderTests {
     #expect(ModuleHeader.slotWidth >= 20)
   }
 }
+
+struct ModuleHeaderDisclosureTests {
+  // shown while the row is hovered or the chevron has the keyboard focus,
+  // as a Mac sidebar's section chevrons
+  @Test func disclosureShowsOnHoverOrFocus() {
+    #expect(!ModuleHeader.disclosureShown(rowHovered: false, focused: false))
+    #expect(ModuleHeader.disclosureShown(rowHovered: true, focused: false))
+    #expect(ModuleHeader.disclosureShown(rowHovered: false, focused: true))
+    #expect(ModuleHeader.disclosureShown(rowHovered: true, focused: true))
+  }
+}
