@@ -25,6 +25,8 @@ final class ModuleState: Identifiable {
   var instances = 1
   /// local contrast: each mode's settings as they were when it was left
   @ObservationIgnored var localContrast = LocalContrast.Memory()
+  /// made the first time its section is drawn
+  @ObservationIgnored private var sectionLayout: Derived<SectionLayout>?
 
   /// the scalars and arrays' elements by name: a curve's control reads
   /// more than a hundred of them on each drag
@@ -54,6 +56,19 @@ final class ModuleState: Identifiable {
   /// a scalar or an array's element, by name
   func field(named name: String) -> FieldState? {
     byName[name]
+  }
+
+  /// what its section shows besides the values. the view that reads it
+  /// first also watches what it was worked out from, that once: from its
+  /// next update on, only the layout
+  func layout(in model: EditorModel) -> SectionLayout {
+    if let sectionLayout { return sectionLayout.value }
+    let layout = Derived { [weak self, weak model] in
+      guard let self, let model else { return SectionLayout() }
+      return model.sectionLayout(of: self)
+    }
+    sectionLayout = layout
+    return layout.value
   }
 
   /// the settings with a control: the scalars, and the arrays a hand-made
@@ -113,6 +128,53 @@ final class FieldState: Identifiable {
   init(_ info: ParamField) {
     self.info = info
     value = info.value
+  }
+}
+
+/// what a module's section shows apart from its settings' values: which
+/// settings show and how, and whether the module is at its defaults. the
+/// section reads this instead of the values, which only each control
+/// reads: a section reading them was redrawn on each tick of a drag, and
+/// with it the whole list (F73)
+struct SectionLayout: Equatable {
+  struct Row: Equatable {
+    let name: String
+    let visibility: ParamRules.Visibility
+    /// a menu's choices, without and with hidden settings shown
+    let choices: [ParamRules.MenuChoice]
+    let allChoices: [ParamRules.MenuChoice]
+    let label: String
+    let display: FieldDisplay?
+    let range: SliderRange?
+  }
+
+  /// every scalar, in the module's order
+  var rows: [Row] = []
+  var note: String?
+  var atDefaults = true
+}
+
+extension EditorModel {
+  func sectionLayout(of module: ModuleState) -> SectionLayout {
+    let info = module.info, op = info.op
+    let values = module.values
+    let others = others(consultedBy: op)
+    let rows = ParamRules.fieldVisibility(
+      of: info, values: values, image: image, pipe: pipe, others: others,
+      film: op == "spektrafilm" ? film : nil
+    ).map { field, visibility in
+      let choices = { (hidden: Bool) in
+        ParamRules.choices(of: field, in: info, values: values, image: self.image, pipe: self.pipe,
+                           others: others, showHidden: hidden)
+      }
+      return SectionLayout.Row(
+        name: field.name, visibility: visibility, choices: choices(false), allChoices: choices(true),
+        label: ParamRules.label(of: field, op: op, values: values),
+        display: ParamRules.display(of: field, op: op, values: values),
+        range: ParamRules.sliderRange(of: field, op: op, values: values))
+    }
+    return SectionLayout(rows: rows, note: ParamRules.note(of: info, image: image, others: others),
+                         atDefaults: module.atDefaults)
   }
 }
 
@@ -793,36 +855,32 @@ struct ModuleSection: View {
     if (settingsLimit ?? 1) > 0 { handMade }
     // settings that do not apply, given the others and the image, are
     // left out, as darktable's own modules hide them
-    let values = Dictionary(uniqueKeysWithValues: module.fields.map { ($0.info.name, $0.value) })
-    let others = model.others(consultedBy: module.info.op)
-    let visibility = Dictionary(uniqueKeysWithValues: ParamRules.fieldVisibility(
-      of: module.info, values: values, image: model.image, pipe: model.pipe, others: others,
-      film: module.info.op == "spektrafilm" ? model.film : nil
-    ).map { ($0.field.name, $0.visibility) })
+    let layout = module.layout(in: model)
     // the hidden settings say this themselves when shown
-    if settingsLimit == nil, !showHidden, let note = ParamRules.note(of: module.info, image: model.image, others: others) {
+    if settingsLimit == nil, !showHidden, let note = layout.note {
       Text(note)
         .font(.caption)
         .foregroundStyle(.readableSecondary)
     }
-    let shown = module.fields.filter { reason(visibility[$0.info.name], $0.info) != nil }
+    let byName = Dictionary(layout.rows.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
+    let shown = module.fields.filter { reason(byName[$0.info.name]?.visibility, $0.info) != nil }
     // keyed as the search's results are, "module id/param name": the list
     // scrolls to a row by its ForEach id, not by an .id() on the row
     let rows = ParamRules.ordered(shown, op: module.info.op, name: \.info.name)
       .prefix(settingsLimit.map { max(0, $0 - ownRows) } ?? .max)
       .map { (id: "\(module.id)/\($0.info.name)", field: $0) }
     ForEach(rows, id: \.id) { id, field in
+      let row = byName[field.info.name]
       let control = FieldControl(
         field: field,
-        choices: ParamRules.choices(of: field.info, in: module.info, values: values, image: model.image,
-                                    pipe: model.pipe, others: others, showHidden: showHidden),
-        label: ParamRules.label(of: field.info, op: module.info.op, values: values),
-        display: ParamRules.display(of: field.info, op: module.info.op, values: values),
+        choices: (showHidden ? row?.allChoices : row?.choices) ?? [],
+        label: row?.label,
+        display: row?.display,
         special: ParamRules.control(of: field.info, op: module.info.op),
-        range: ParamRules.sliderRange(of: field.info, op: module.info.op, values: values)
+        range: row?.range
       ) { model.set(module, field, value: $0) }
       Group {
-        if let why = reason(visibility[field.info.name], field.info), !why.isEmpty {
+        if let why = reason(row?.visibility, field.info), !why.isEmpty {
           // shown in place, grayed out and saying why. disabled, which
           // VoiceOver reads as dimmed
           VStack(alignment: .leading, spacing: 2) {
@@ -868,7 +926,7 @@ struct ModuleSection: View {
             .font(.subheadline.bold())
             .foregroundStyle(hiddenModule && grayed ? AnyShapeStyle(.readableTertiary)
                              : module.enabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.readableSecondary))
-            .accessibilityLabel(ModuleHeader.spokenName(name, modified: !module.atDefaults))
+            .accessibilityLabel(ModuleHeader.spokenName(name, modified: !atDefaults))
           // a name given by hand stands for the module's: which one it is
           // follows, quieter
           if module.label.named {
@@ -879,7 +937,7 @@ struct ModuleSection: View {
         }
         // set apart from the defaults. outside the names, which truncate
         // before it does
-        if !module.atDefaults { ModifiedDot() }
+        if !atDefaults { ModifiedDot() }
       }
       // listed while hidden: on in the image, opened from the search, or
       // shown with View > Show Hidden Modules
@@ -935,12 +993,12 @@ struct ModuleSection: View {
   @ViewBuilder private func trailing(_ slot: ModuleHeader.Slot, name: String) -> some View {
     switch slot {
     case .reset:
-      ResetButton(name: name, modified: !module.atDefaults) { model.reset(module) }
-        .disabled(module.atDefaults)
+      ResetButton(name: name, modified: !atDefaults) { model.reset(module) }
+        .disabled(atDefaults)
         // hidden, not dimmed, with nothing to reset (UI principles); its
         // slot stays
-        .opacity(module.atDefaults ? 0 : 1)
-        .accessibilityHidden(module.atDefaults)
+        .opacity(atDefaults ? 0 : 1)
+        .accessibilityHidden(atDefaults)
         .help(module.info.otherFields > 0
               ? "Reset the settings shown here to their defaults"
               : "Reset the module's settings to their defaults")
@@ -993,6 +1051,10 @@ struct ModuleSection: View {
       model.inspector.setHidden(module.info.op, !hiddenModule)
     }
   }
+
+  /// as the header shows it: read from the layout, not from every setting
+  /// (SectionLayout)
+  private var atDefaults: Bool { module.layout(in: model).atDefaults }
 
   /// whether handMade has controls for the module
   static func hasHandMade(_ op: String) -> Bool {
