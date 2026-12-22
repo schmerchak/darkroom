@@ -3,13 +3,17 @@ import Testing
 @testable import DarktableKit
 
 struct ClippingTests {
-  @Test func anyChannelAtWhiteIsAClippedHighlight() {
+  @Test func anyChannelNearWhiteIsAClippedHighlight() {
     #expect(DisplayClipping.mark(1, 0.2, 0.2) == .highlight)
     #expect(DisplayClipping.mark(0.2, 0.996, 0.2) == .highlight)
     #expect(DisplayClipping.mark(0.2, 0.2, 3) == .highlight)
-    // 254 of 255 in sRGB
-    #expect(DisplayClipping.mark(0.995, 0.995, 0.995) == .none)
-    #expect(abs(DisplayClipping.highlight - 0.99555) < 1e-4)
+    // 254 of 255 in sRGB: nearly white, so marked though it does not clip
+    #expect(DisplayClipping.mark(0.995, 0.995, 0.995) == .highlight)
+    // 250 of 255 is the first code marked, 249 is not
+    #expect(DisplayClipping.mark(0.2, 0.956, 0.2) == .highlight)
+    #expect(DisplayClipping.mark(0.955, 0.955, 0.955) == .none)
+    #expect(DisplayClipping.mark(0.9473, 0.9473, 0.9473) == .none)
+    #expect(abs(DisplayClipping.highlight - 0.955973) < 1e-5)
   }
 
   @Test func onlyEveryChannelAtBlackIsACrushedShadow() {
@@ -34,7 +38,7 @@ struct ClippingTests {
   @Test func theShaderMarksAsMarkDoes() throws {
     let samples: [SIMD4<Float>] = [
       [1, 0.2, 0.2, 1], [0.5, 0.5, 0.5, 1], [0, 0, 0, 1], [0.3, 0, 0, 1],
-      [0.995, 0.995, 0.995, 1], [0.996, 0.5, 0.5, 1], [1.5e-4, 1.5e-4, 1.5e-4, 1], [-0.01, 0, 0, 1], [0.2, 0.2, 1.5, 1],
+      [0.995, 0.995, 0.995, 1], [0.996, 0.5, 0.5, 1], [0.955, 0.955, 0.955, 1], [0.2, 0.957, 0.2, 1], [1.5e-4, 1.5e-4, 1.5e-4, 1], [-0.01, 0, 0, 1], [0.2, 0.2, 1.5, 1],
     ]
     let on = try render(samples, clipping: true)
     let off = try render(samples, clipping: false)

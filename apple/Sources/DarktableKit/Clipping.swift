@@ -4,10 +4,11 @@ import Foundation
 /// Clipping marks on the canvas, in red for highlights and blue for
 /// shadows, as Lightroom does. it is judged on the frame the canvas shows,
 /// linear Rec.709 with 1.0 at reference white, so it needs no render of
-/// its own. a channel is clipped where an 8-bit sRGB export of the frame
-/// would hold the end code, 255 or 0:
-/// - a highlight is clipped where any channel would be 255, at or above
-///   99.56% of white
+/// its own. it is judged on the codes of an 8-bit sRGB export of the frame:
+/// - a highlight is marked where any channel would be 250 or more, at or
+///   above 95.597% of white. that is nearly white rather than clipped, as
+///   in Lightroom: a tone mapper such as sigmoid approaches white without
+///   reaching it, so at 255 a sky that looks blown would hardly be marked
 /// - a shadow is crushed where every channel would be 0, at or below
 ///   1.5e-4 (half a step over the sRGB curve's linear toe), which is
 ///   darktable's own default for its indicator, -12.69 EV
@@ -15,12 +16,9 @@ import Foundation
 /// any channel for highlights and every channel for shadows is the rule
 /// of darktable's indicator in its default mode (overexposed.c:165-177): a
 /// saturated color has channels near zero without having lost its shadows.
-/// darktable's upper default, 99.99%, is stricter than the 8-bit code;
-/// either way, a tone mapper such as sigmoid approaches white without
-/// reaching it, so a bright sky that looks white is not marked unless its
-/// export would really clip
+/// darktable's upper default, 99.99%, is far stricter than the 250 code
 public enum DisplayClipping {
-  public static let highlight: Float = srgbDecode(254.5 / 255)
+  public static let highlight: Float = srgbDecode(250 / 255)
   public static let shadow: Float = srgbDecode(0.5 / 255)
 
   /// the sRGB transfer function, encoded to linear
