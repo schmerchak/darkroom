@@ -79,6 +79,10 @@ struct dte_session
 
 static gboolean _initialized = FALSE;
 
+// what the draft pipe's cache may hold: a draft's line at full screen is
+// about 4 MB
+#define _DRAFT_CACHE_MB 64
+
 static GList *_take_pending(dte_session *s);
 static void _apply_pending(dte_session *s, GList *pending);
 
@@ -235,6 +239,11 @@ dte_session *dte_session_open(const char *path)
   s->draft_port.pipe = malloc(sizeof(dt_dev_pixelpipe_t));
   dt_dev_pixelpipe_init(s->draft_port.pipe);
   s->draft_port.pipe->window = DT_COLORSPACE_DISPLAY;
+  // the cache trims its pipe to a fraction of the memory available
+  // (dt_dev_pixelpipe_cache_checkmem): an eighth, 1.5 GB here, which a
+  // drag fills with dozens of draft outputs no later pass reads. a few
+  // lines are all drafts use, the edited module's input among them
+  s->draft_port.pipe->cache.mem_fraction = MAX(1, dt_get_available_mem() / (_DRAFT_CACHE_MB * DT_MEGA));
   s->draft_port.pipe->loading = TRUE;
   s->draft_port.pipe->changed |= DT_DEV_PIPE_SYNCH;
 
