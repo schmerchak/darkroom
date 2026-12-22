@@ -475,6 +475,9 @@ struct ModuleInspector: View {
   /// hidden) slides the inspector in, and its rows are sized cold, about
   /// twice as slow as later: they go in one a frame
   @State private var sized = false
+  /// Adjust's rows are all in the list: they stay through the next open
+  /// (listing)
+  @State private var adjustIn = false
 
   private var state: InspectorState { model.inspector }
   private var searching: Bool { state.searching }
@@ -693,12 +696,14 @@ struct ModuleInspector: View {
   /// the visible modules in the list yet, and how many of the last
   /// one's settings rows. the frame an image arrives in lists none: it
   /// already updates the whole window, and rows in it too stalled the
-  /// main thread 46-52 ms instead of 33-42. fill() adds them
+  /// main thread 46-52 ms instead of 33-42. fill() adds them. Adjust's
+  /// rows, the same for every image, stay once they are all in: taken out
+  /// and let back in, they cost each open about 8 ms more
   private var listing: Listing {
     let listed = groups
     let all = listed.modules
     let adjust = self.adjust
-    let adjustRows = self.adjustRows(adjust)
+    let adjustRows = adjustIn ? [] : self.adjustRows(adjust)
     let shown = ListBatches.shown(rows: adjustRows + rows(all), allowed: listedFor == model.opened ? allowed : 0)
     // the panel's sub-groups go in first, header first, as a module's
     // rows do: Light's seven rows in one frame stalled an open 50-75 ms
@@ -707,7 +712,7 @@ struct ModuleInspector: View {
     let afterOpen = [listed.favorites, listed.rest, listed.pipeline].flatMap { group in
       zip(group, group.dropFirst()).filter { state.expanded.contains($0.0.id) }.map(\.1.id)
     }
-    return Listing(listed: listed, adjust: adjust, adjustShown: adjustShown,
+    return Listing(listed: listed, adjust: adjust, adjustShown: adjustIn ? adjust.count : adjustShown,
                    adjustPartial: shown.items <= adjustRows.count ? shown.partial : nil, shown: Set(prefix.map(\.id)),
                    count: prefix.count, last: prefix.last?.id,
                    partial: shown.items > adjustRows.count ? shown.partial : nil, afterOpen: Set(afterOpen))
@@ -748,13 +753,16 @@ struct ModuleInspector: View {
       guard !Task.isCancelled else { return }
       sized = true
     }
-    while allowed < (adjustRows(adjust) + rows(visible)).reduce(0, +) {
+    while allowed < ((adjustIn ? [] : adjustRows(adjust)) + rows(visible)).reduce(0, +) {
       try? await Task.sleep(for: .milliseconds(16))
       guard !Task.isCancelled, model.opened == image else { return }
       allowed += first ? 1 : Self.rowsPerFrame
     }
     // modules made, shown or opened later go in at once
     allowed = .max
+    // not before an image is open: with none there was nothing to fill,
+    // and the first image's rows would all go in at once
+    adjustIn = !adjust.isEmpty
   }
 
   private func open(_ r: InspectorSearch.Result) { state.open(r, in: model) }
