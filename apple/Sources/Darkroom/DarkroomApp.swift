@@ -124,6 +124,8 @@ final class EditorModel {
   var showingError = false
   /// an image is open in the engine
   private(set) var imageOpen = false
+  /// counts the images opened: the inspector fills its list anew for each
+  private(set) var opened = 0
   /// what an export can be converted to, from darktable's list
   private(set) var outputProfiles: [ColorProfile] = []
   /// colorin's working profiles, from darktable's list
@@ -333,6 +335,7 @@ final class EditorModel {
       (session.modules(), session.inputProfiles(), session.whiteBalance())
     }.value
     modules = infos.map(ModuleState.init)
+    opened += 1
     nameInstances()
     changingInstances = false
     inputProfiles = inputs

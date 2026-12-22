@@ -131,6 +131,10 @@ struct ModuleInspector: View {
   /// the instance being renamed, and the name typed so far
   @State private var renaming: ModuleState?
   @State private var newName = ""
+  /// the modules in the list so far, for the image opened `listedFor`:
+  /// an opened image's go in a few rows a frame
+  @State private var listed = 0
+  @State private var listedFor = 0
 
   private var searching: Bool { !filter.isEmpty }
 
@@ -178,6 +182,7 @@ struct ModuleInspector: View {
     }
     .onChange(of: filter) { selection = nil }
     .onChange(of: showAll) { pinned = [] }
+    .task(id: model.opened) { await fill() }
     // negadoctor's picked areas show on the canvas while it is open
     .onChange(of: negadoctorOpen, initial: true) { model.showsPickedAreas = negadoctorOpen }
     // a new instance opens, to be set up
@@ -204,7 +209,7 @@ struct ModuleInspector: View {
   private var modules: some View {
     ScrollViewReader { proxy in
       List {
-        ForEach(visible, id: \.id) { module in
+        ForEach(listing, id: \.id) { module in
           ModuleSection(model: model, module: module, showHidden: showHidden,
                         revealed: revealed?.module == module.id ? revealed?.setting : nil,
                         highlighted: highlighted?.hasPrefix(module.id + "/") == true ? highlighted : nil,
@@ -233,6 +238,35 @@ struct ModuleInspector: View {
         }
       }
     }
+  }
+
+  /// the visible modules in the list yet: the first frame of an opened
+  /// image gets the first batch, and fill() adds the rest
+  private var listing: ArraySlice<ModuleState> {
+    let all = visible
+    return all.prefix(listedFor == model.opened ? listed : ListBatches.next(after: 0, rows: rows(all), budget: Self.rowsPerFrame))
+  }
+
+  /// rows the list sizes in one frame, about 7 ms each
+  private static let rowsPerFrame = 4
+
+  /// a module's rows: its header and, open, about one per setting
+  private func rows(_ modules: [ModuleState]) -> [Int] {
+    modules.map { 1 + (expanded.contains($0.id) ? $0.fields.count : 0) }
+  }
+
+  /// adds the opened image's modules to the list, a batch a frame
+  private func fill() async {
+    let image = model.opened
+    listed = ListBatches.next(after: 0, rows: rows(visible), budget: Self.rowsPerFrame)
+    listedFor = image
+    while listed < visible.count {
+      try? await Task.sleep(for: .milliseconds(16))
+      guard !Task.isCancelled, model.opened == image else { return }
+      listed = ListBatches.next(after: listed, rows: rows(visible), budget: Self.rowsPerFrame)
+    }
+    // modules made or shown later go in at once
+    listed = .max
   }
 
   /// leaves the search for a result: its module opens, scrolled to it,
