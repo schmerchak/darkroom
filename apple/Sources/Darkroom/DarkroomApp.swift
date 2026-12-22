@@ -1263,15 +1263,24 @@ struct ContentView: View {
           ProgressView(busy)
             .padding(20)
             .background(OverlayBackground(), in: .rect(cornerRadius: 12))
+            .environment(\.colorScheme, .dark)
         } else if !model.imageOpen {
+          // its text in the readable color: the view's own secondary
+          // style left the description at 4.4:1
           ContentUnavailableView {
-            Label("No Image", systemImage: "photo")
+            Label {
+              Text("No Image").foregroundStyle(.readableSecondary)
+            } icon: {
+              Image(systemName: "photo").foregroundStyle(.readableTertiary)
+            }
           } description: {
             Text("Open a raw file, or drag one here.")
+              .foregroundStyle(.readableSecondary)
             // the window is up before darktable: an image opened now waits
             // for it
             if model.starting {
               Text("Starting…").font(.caption)
+                .foregroundStyle(.readableSecondary)
             }
           } actions: {
             Button("Open…") { model.importing = true }
@@ -1280,6 +1289,7 @@ struct ContentView: View {
           .fixedSize()
           .padding(24)
           .background(OverlayBackground(), in: .rect(cornerRadius: 12))
+          .environment(\.colorScheme, .dark)
         }
       }
       .inspector(isPresented: $showInspector) {
@@ -1346,6 +1356,7 @@ struct PickPrompt: View {
     .padding(.horizontal, 14)
     .padding(.vertical, 10)
     .background(OverlayBackground(), in: .rect(cornerRadius: 12))
+    .environment(\.colorScheme, .dark)
     .padding(.bottom, 16)
   }
 }
@@ -1412,6 +1423,7 @@ struct StatsView: View {
     .font(.caption.monospacedDigit())
     .padding(8)
     .background(OverlayBackground(), in: .rect(cornerRadius: 8))
+    .environment(\.colorScheme, .dark)
     .padding()
   }
 
@@ -1430,7 +1442,10 @@ extension Color {
 }
 
 /// an opaque neutral gray for panels over the image: a material would blur
-/// the photo's colors into them, right where they are being judged
+/// the photo's colors into them, right where they are being judged. dark
+/// in either appearance, as the canvas around the image is, so what is on
+/// it is drawn in the dark appearance: in light, black text on it was
+/// 1.9:1
 struct OverlayBackground: ShapeStyle {
   func resolve(in environment: EnvironmentValues) -> Color {
     Color(.sRGBLinear, white: 0.05)
