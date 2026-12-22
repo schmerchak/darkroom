@@ -7,23 +7,33 @@ import Testing
 struct AdjustPanelTests {
   typealias A = Adjust
 
-  // the first version: White Balance, then Light with Exposure and Contrast
-  @Test func theFirstVersionHasWhiteBalanceAndLight() {
-    #expect(A.inPanel == [.whiteBalancePreset, .temperature, .tint, .exposure, .contrast])
+  // White Balance, then Light with Exposure and Contrast, and since A3
+  // Highlights and Shadows after Contrast
+  @Test func thePanelHasWhiteBalanceAndLight() {
+    #expect(A.inPanel == [.whiteBalancePreset, .temperature, .tint, .exposure, .contrast, .highlights, .shadows])
     let listed = A.listed(visible: { _ in true }, open: { _ in true })
     #expect(listed.map(\.group) == [.whiteBalance, .light])
-    #expect(listed.map(\.controls) == [[.whiteBalancePreset, .temperature, .tint], [.exposure, .contrast]])
+    #expect(listed.map(\.controls) == [[.whiteBalancePreset, .temperature, .tint],
+                                       [.exposure, .contrast, .highlights, .shadows]])
+  }
+
+  // A3 measured contrastntexture's cost on the ARW at 900x600 (about 9 ms
+  // added to a draft pass) under the user's 10 ms rule: it backs them
+  @Test func highlightsAndShadowsAreContrastAndTexture() {
+    #expect(A.highlightsShadows == .contrastntexture)
+    #expect(A.backing(of: .shadows, toneMapper: .sigmoid)?.op == "contrastntexture")
+    #expect(A.Control.highlights.undoName == "Highlights")
   }
 
   // a closed sub-group lists its header alone; one with nothing to show
   // is left out, header and all
   @Test func closedAndEmptySubGroups() {
-    let listed = A.listed(visible: { $0 != .exposure && $0 != .contrast }, open: { $0 != .whiteBalance })
+    let listed = A.listed(visible: { $0.group != .light }, open: { $0 != .whiteBalance })
     #expect(listed.map(\.group) == [.whiteBalance])
     #expect(listed.first?.open == false)
     #expect(listed.map(\.rows) == [1])
     let open = A.listed(visible: { $0 != .tint }, open: { _ in true })
-    #expect(open.map(\.rows) == [3, 3])
+    #expect(open.map(\.rows) == [3, 5])
   }
 
   // the panel and each sub-group stay as the user left them, open at first
@@ -56,10 +66,10 @@ struct AdjustPanelTests {
 /// same units, so that the two read alike side by side
 @Suite(.serialized) @MainActor
 struct AdjustPanelEngineTests {
-  @Test func exposureAndContrastReadAsTheirModuleRows() throws {
+  @Test func numbersReadAsTheirModuleRows() throws {
     let session = try #require(Fixture.engine.open(path: Fixture.raw))
     let modules = session.modules()
-    for control in [Adjust.Control.exposure, .contrast] {
+    for control in [Adjust.Control.exposure, .contrast, .highlights, .shadows] {
       let backing = try #require(Adjust.backing(of: control, toneMapper: nil))
       guard case .number(let name, let t, let unit) = backing.binding else {
         Issue.record("\(control) is no number"); continue

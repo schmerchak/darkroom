@@ -88,8 +88,11 @@ public enum Adjust {
   }
 
   /// what Highlights and Shadows move. contrastntexture is local and
-  /// edge-aware, brilliance global and cheaper; A3 measures the cost and
-  /// picks (design-adjust.md, decision 1)
+  /// edge-aware, brilliance global and cheaper (design-adjust.md,
+  /// decision 1: contrastntexture if it adds under about 10 ms a pass).
+  /// A3 measured on the ARW at 900x600 pt, exposure dragged: a draft pass
+  /// 9.9 ms without it, 19.2 ms with it (+9.3; brilliance +1.5), and the
+  /// full-resolution frame after the drag 209 ms, 282 ms with it
   public enum HighlightsShadows: CaseIterable, Sendable {
     case contrastntexture, brilliance
   }
@@ -359,9 +362,10 @@ public enum Adjust {
 // MARK: the panel
 
 extension Adjust {
-  /// the controls the panel has so far (design-adjust.md 5, A2). the
-  /// others are modeled above and come with A3-A7
-  public static let inPanel: [Control] = [.whiteBalancePreset, .temperature, .tint, .exposure, .contrast]
+  /// the controls the panel has so far (design-adjust.md 5, A2-A3). the
+  /// others are modeled above and come with A4-A7
+  public static let inPanel: [Control] = [.whiteBalancePreset, .temperature, .tint, .exposure, .contrast,
+                                          .highlights, .shadows]
 
   /// a sub-group as the panel lists it: its header, and while open the
   /// controls it shows
