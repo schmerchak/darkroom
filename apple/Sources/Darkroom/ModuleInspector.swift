@@ -99,6 +99,8 @@ struct ModuleInspector: View {
   @State private var searching = false
   @State private var showAll = false
   @State private var expanded: Set<String> = ["exposure#0"]
+  /// modules opened or closed by hand during a search, and for which search
+  @State private var searchToggled: (filter: String, ids: Set<String>) = ("", [])
   @AppStorage(HiddenSettings.key) private var showHidden = false
 
   var body: some View {
@@ -116,9 +118,9 @@ struct ModuleInspector: View {
       // a List, not a Form: it lays out only the rows on screen, where a
       // Form re-laid out every module on each edit
       List {
-        ForEach(visible) { module in
-          ModuleSection(model: model, module: module, showHidden: showHidden, filter: filter,
-                        isExpanded: expandedBinding(module.id))
+        ForEach(visible, id: \.module.id) { module, match in
+          ModuleSection(model: model, module: module, showHidden: showHidden, match: match,
+                        isExpanded: expandedBinding(module.id, match: match))
         }
       }
       .listStyle(.sidebar)
@@ -141,11 +143,11 @@ struct ModuleInspector: View {
   }
 
   // the last applied module on top, as the image reads from the output back
-  private var visible: [ModuleState] {
-    model.modules.reversed().filter { s in
+  private var visible: [(module: ModuleState, match: InspectorSearch.Match?)] {
+    model.modules.reversed().compactMap { s in
       let m = s.info
       // the engine edits a module's first instance only, so far
-      guard m.instance == 0, !m.hidden, !m.deprecated else { return false }
+      guard m.instance == 0, !m.hidden, !m.deprecated else { return nil }
       let fields = controlled(m)
       // spektrafilm's film menus and data status, white balance's menu
       // and sliders, and orientation's buttons are controls of their own
@@ -155,10 +157,12 @@ struct ModuleInspector: View {
       if !filter.isEmpty {
         // a setting found by name shows even while hidden, so a search
         // never misses one
-        return (hasSettings && m.name.localizedCaseInsensitiveContains(filter))
-          || fields.contains { HiddenSettings.matches($0.field, op: m.op, filter) }
+        let match = InspectorSearch.match(filter, module: m.name, settings: fields.map {
+          ($0.field.name, ParamRules.label(of: $0.field, op: m.op))
+        }, nameCounts: hasSettings)
+        return match.map { (s, $0) }
       }
-      return hasSettings && (showAll || s.enabled)
+      return hasSettings && (showAll || s.enabled) ? (s, nil) : nil
     }
   }
 
@@ -176,13 +180,26 @@ struct ModuleInspector: View {
   private var negadoctorOpen: Bool {
     guard isPresented, let m = model.modules.first(where: { $0.info.op == "negadoctor" && $0.info.instance == 0 })
     else { return false }
-    return (expanded.contains(m.id) || !filter.isEmpty) && (showAll || m.enabled)
+    guard let entry = visible.first(where: { $0.module === m }) else { return false }
+    return expandedBinding(m.id, match: entry.match).wrappedValue
   }
 
-  private func expandedBinding(_ id: String) -> Binding<Bool> {
-    Binding(
-      get: { expanded.contains(id) || !filter.isEmpty },
-      set: { if $0 { expanded.insert(id) } else { expanded.remove(id) } })
+  /// outside a search, as left by hand. in one, open where a setting was
+  /// found, unless opened or closed by hand since the search changed
+  private func expandedBinding(_ id: String, match: InspectorSearch.Match?) -> Binding<Bool> {
+    guard let match else {
+      return Binding(
+        get: { expanded.contains(id) },
+        set: { if $0 { expanded.insert(id) } else { expanded.remove(id) } })
+    }
+    let filter = filter
+    return Binding(
+      get: { match.expands != (searchToggled.filter == filter && searchToggled.ids.contains(id)) },
+      set: { open in
+        var ids = searchToggled.filter == filter ? searchToggled.ids : []
+        if open == match.expands { ids.remove(id) } else { ids.insert(id) }
+        searchToggled = (filter, ids)
+      })
   }
 }
 
@@ -191,29 +208,18 @@ struct ModuleSection: View {
   let module: ModuleState
   /// View > Show Hidden Settings is on
   let showHidden: Bool
-  /// the search text
-  let filter: String
+  /// how a search found it; nil outside a search
+  let match: InspectorSearch.Match?
   @Binding var isExpanded: Bool
+
+  /// a search found settings, not the module: only they are shown
+  private var onlyFound: Bool { match.map { !$0.showsEverything } ?? false }
 
   var body: some View {
     Section(isExpanded: $isExpanded) {
+      if !onlyFound { handMade }
       // settings that do not apply, given the others and the image, are
       // left out, as darktable's own modules hide them
-      if module.info.op == "colorin" {
-        ProfilePicker(model: model, module: module, slot: .input)
-        ProfilePicker(model: model, module: module, slot: .work)
-      }
-      if module.info.op == "colorout" { ProfilePicker(model: model, module: module, slot: .export) }
-      if module.info.op == "spektrafilm" {
-        SpektrafilmControls(model: model, module: module, showHidden: showHidden)
-      }
-      if module.info.op == "temperature" {
-        WhiteBalanceControls(model: model, module: module, showHidden: showHidden)
-      }
-      if module.info.op == "negadoctor" {
-        NegadoctorControls(model: model, module: module, showHidden: showHidden)
-      }
-      if module.info.op == "flip" { OrientationControls(model: model) }
       let values = Dictionary(uniqueKeysWithValues: module.fields.map { ($0.info.name, $0.value) })
       let others = model.others(consultedBy: module.info.op)
       let visibility = Dictionary(uniqueKeysWithValues: ParamRules.fieldVisibility(
@@ -221,12 +227,14 @@ struct ModuleSection: View {
         film: module.info.op == "spektrafilm" ? model.film : nil
       ).map { ($0.field.name, $0.visibility) })
       // the hidden settings say this themselves when shown
-      if !showHidden, let note = ParamRules.note(of: module.info, image: model.image, others: others) {
+      if !showHidden, !onlyFound, let note = ParamRules.note(of: module.info, image: model.image, others: others) {
         Text(note)
           .font(.caption)
           .foregroundStyle(.secondary)
       }
-      let shown = module.fields.filter { reason(visibility[$0.info.name], $0.info) != nil }
+      let shown = module.fields.filter {
+        (match?.shows($0.info.name) ?? true) && reason(visibility[$0.info.name], $0.info) != nil
+      }
       ForEach(ParamRules.ordered(shown, op: module.info.op, name: \.info.name)) { field in
         let control = FieldControl(
           field: field,
@@ -247,7 +255,7 @@ struct ModuleSection: View {
           control
         }
       }
-      if module.withoutControls > 0 {
+      if module.withoutControls > 0, !onlyFound {
         Text("\(module.withoutControls) more settings without controls yet")
           .font(.caption)
           .foregroundStyle(.secondary)
@@ -283,12 +291,31 @@ struct ModuleSection: View {
     }
   }
 
+  /// the modules' own controls, in place of darktable's for some settings
+  @ViewBuilder private var handMade: some View {
+    if module.info.op == "colorin" {
+      ProfilePicker(model: model, module: module, slot: .input)
+      ProfilePicker(model: model, module: module, slot: .work)
+    }
+    if module.info.op == "colorout" { ProfilePicker(model: model, module: module, slot: .export) }
+    if module.info.op == "spektrafilm" {
+      SpektrafilmControls(model: model, module: module, showHidden: showHidden)
+    }
+    if module.info.op == "temperature" {
+      WhiteBalanceControls(model: model, module: module, showHidden: showHidden)
+    }
+    if module.info.op == "negadoctor" {
+      NegadoctorControls(model: model, module: module, showHidden: showHidden)
+    }
+    if module.info.op == "flip" { OrientationControls(model: model) }
+  }
+
   /// nil to leave the field out, "" to show it, otherwise why it is
   /// hidden: shown that way with Show Hidden Settings, or found by a search
   private func reason(_ visibility: ParamRules.Visibility?, _ field: ParamField) -> String? {
     switch visibility ?? .shown {
     case .shown: ""
-    case .hidden(let why): showHidden || HiddenSettings.matches(field, op: module.info.op, filter) ? why : nil
+    case .hidden(let why): showHidden || match?.settings.contains(field.name) == true ? why : nil
     case .never: nil
     }
   }
@@ -483,11 +510,6 @@ extension ProfileSlot {
 /// out with the reason. a preference, kept across launches
 enum HiddenSettings {
   static let key = "showHiddenSettings"
-
-  /// a search for this setting's name
-  static func matches(_ field: ParamField, op: String, _ filter: String) -> Bool {
-    !filter.isEmpty && ParamRules.label(of: field, op: op).localizedCaseInsensitiveContains(filter)
-  }
 }
 
 /// the orientation module's buttons, in place of its menu of the eight
