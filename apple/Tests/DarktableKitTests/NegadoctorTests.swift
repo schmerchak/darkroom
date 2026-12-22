@@ -94,6 +94,63 @@ struct ModuleInputTests {
     #expect(mean(brighter)[1] > mean(after)[1] * 1.5)
   }
 
+  private func meanOf(_ b: PixelBuffer, columns: Range<Int>) -> [Double] {
+    var sum = [0.0, 0.0, 0.0]
+    for y in 0..<b.height {
+      for x in columns {
+        for c in 0..<3 { sum[c] += Double(b.pixels[(y * b.width + x) * 4 + c]) }
+      }
+    }
+    return sum.map { $0 / Double(b.height * columns.count) }
+  }
+
+  @Test func anAreaIsThatPartOfTheInput() throws {
+    let session = try #require(Fixture.engine.open(path: Fixture.raw))
+    let whole = try #require(session.moduleInput(op: "negadoctor", maxSize: 256))
+    let all = try #require(session.moduleInput(op: "negadoctor", area: CGRect(x: 0, y: 0, width: 1, height: 1),
+                                               maxSize: 256))
+    #expect(all.width == whole.width && all.height == whole.height)
+    #expect(zip(mean(all), mean(whole)).allSatisfy { abs($0 / $1 - 1) < 0.01 })
+    // the left half, at twice the resolution: the same pixels as the
+    // whole image's left half
+    let left = try #require(session.moduleInput(op: "negadoctor", area: CGRect(x: 0, y: 0, width: 0.5, height: 1),
+                                                maxSize: 256))
+    #expect(abs(left.height - 256) <= 1 || abs(left.width - 256) <= 1)
+    #expect(abs(Double(left.width) / Double(left.height) - Double(whole.width) / 2 / Double(whole.height)) < 0.02)
+    let half = meanOf(whole, columns: 0..<(whole.width / 2))
+    #expect(zip(mean(left), half).allSatisfy { abs($0 / $1 - 1) < 0.02 }, "\(mean(left)) \(half)")
+    let right = meanOf(whole, columns: (whole.width / 2)..<whole.width)
+    #expect(zip(half, right).contains { abs($0 / $1 - 1) > 0.05 }, "the halves should differ")
+  }
+
+  @Test func anAreaIsTakenBackThroughTheModulesAfter() throws {
+    // a frame around the picture, added after negadoctor: the output's
+    // corner is all frame, and its middle a larger share of the input
+    let session = try #require(Fixture.engine.open(path: Fixture.raw))
+    let whole = try #require(session.moduleInput(op: "negadoctor", maxSize: 256))
+    session.setViewport(width: 400, height: 300)
+    session.setEnabled(op: "borders", true)
+    #expect(session.set(op: "borders", field: "size", value: 0.3))
+    _ = try #require(session.render())
+    #expect(session.moduleInput(op: "negadoctor", area: CGRect(x: 0, y: 0, width: 0.05, height: 0.05),
+                                maxSize: 256) == nil)
+    let all = try #require(session.moduleInput(op: "negadoctor", area: CGRect(x: 0, y: 0, width: 1, height: 1),
+                                               maxSize: 256))
+    #expect(all.width == whole.width && all.height == whole.height)
+    // at full resolution both: an area is never enlarged
+    let full = try #require(session.moduleInput(op: "negadoctor", maxSize: 100_000))
+    let middle = try #require(session.moduleInput(op: "negadoctor",
+                                                  area: CGRect(x: 0.4, y: 0.4, width: 0.2, height: 0.2),
+                                                  maxSize: 100_000))
+    #expect(Double(middle.width) > 0.25 * Double(full.width), "\(middle.width) of \(full.width)")
+  }
+
+  @Test func anAreaOffTheImageHasNoInput() throws {
+    let session = try #require(Fixture.engine.open(path: Fixture.raw))
+    #expect(session.moduleInput(op: "negadoctor", area: CGRect(x: 1.2, y: 0, width: 0.3, height: 1),
+                                maxSize: 256) == nil)
+  }
+
   @Test func anUnknownModuleHasNoInput() throws {
     let session = try #require(Fixture.engine.open(path: Fixture.raw))
     #expect(session.moduleInput(op: "nosuchmodule", maxSize: 128) == nil)
@@ -132,19 +189,6 @@ struct NegadoctorTests {
   private let warm = [1.0, 0.9, 0.74]
   private var film: [Double] { densities.map { pow(10, -$0) } }
 
-  @Test func theFilmBaseIsTheClearestFilmNotTheLight() throws {
-    // 5% rebate at the base's density, 2% holes
-    let t = film + Array(repeating: pow(10, -0.3), count: 100)
-    let base = try #require(Negadoctor.filmBase(in: scan(t, light: warm, holes: 45)))
-    for c in 0..<3 { #expect(abs(base[c] - pow(10, -0.3) * warm[c]) < 0.01, "\(base)") }
-  }
-
-  @Test func withoutARebateTheBaseIsTheThinnestShadows() throws {
-    let base = try #require(Negadoctor.filmBase(in: scan(film, light: warm)))
-    // the clearest 2% of the picture, just denser than the base
-    #expect(base[0] < pow(10, -0.3) && base[0] > pow(10, -0.35), "\(base)")
-  }
-
   @Test func anEmptyImageHasNoBase() {
     #expect(Negadoctor.filmBase(in: PixelBuffer(width: 2, height: 1, pixels: [0, 0, 0, 1, 0, 0, 0, 1])) == nil)
   }
@@ -159,7 +203,7 @@ struct NegadoctorTests {
     let image = scan(film + Array(repeating: pow(10, -0.3), count: 100), light: warm)
     var values: [String: Double] = ["film_stock": 1, "exposure": 1, "black": 0, "D_max": 2, "offset": 0]
     for c in 0..<3 { values["Dmin[\(c)]"] = base[c] }
-    let auto = Negadoctor.autoPrint(in: image, values)
+    let auto = Negadoctor.autoPrint(in: image, base: base, values)
     // the densest is 1.2 over the base, at 0.1% from the end
     #expect(abs(auto["D_max"]! - 1.2) < 0.01, "\(auto)")
     #expect(abs(auto["offset"]!) < 0.01, "\(auto)")
@@ -177,11 +221,12 @@ struct NegadoctorTests {
 
   @Test func blackAndWhiteFilmComesOutNeutralUnderAColoredLight() throws {
     let image = scan(film + Array(repeating: pow(10, -0.3), count: 100), light: warm, holes: 45)
-    let base = try #require(Negadoctor.filmBase(in: image))
+    // the base as the scan shows it, the light's color included
+    let base = warm.map { $0 * pow(10, -0.3) }
     var values: [String: Double] = ["film_stock": 0, "exposure": 1, "black": 0.0755, "D_max": 2.2,
                                     "offset": -0.05, "gamma": 5]
     values.merge(Negadoctor.sampledFilmBase(base)) { $1 }
-    let auto = Negadoctor.autoPrint(in: image, values)
+    let auto = Negadoctor.autoPrint(in: image, base: base, values)
     for c in 0..<3 {
       let low = try #require(auto["wb_low[\(c)]"])
       #expect(low >= 0.25 && low <= 2)

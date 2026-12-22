@@ -125,6 +125,8 @@ struct ModuleInspector: View {
     // starting a search shows it. on focus, not on typing: showing it from
     // onChange(of: filter) hung the main thread laying out list rows
     .onChange(of: searching) { if searching { isPresented = true } }
+    // negadoctor's picked areas show on the canvas while it is open
+    .onChange(of: negadoctorOpen, initial: true) { model.showsPickedAreas = negadoctorOpen }
     .overlay {
       if model.modules.isEmpty {
         ContentUnavailableView("No Image", systemImage: "camera.aperture")
@@ -163,6 +165,12 @@ struct ModuleInspector: View {
     return ParamRules.fieldVisibility(of: m, values: values, image: model.image, pipe: model.pipe,
                                       film: model.film)
       .filter { $0.visibility != .never }
+  }
+
+  private var negadoctorOpen: Bool {
+    guard isPresented, let m = model.modules.first(where: { $0.info.op == "negadoctor" && $0.info.instance == 0 })
+    else { return false }
+    return (expanded.contains(m.id) || !filter.isEmpty) && (showAll || m.enabled)
   }
 
   private func expandedBinding(_ id: String) -> Binding<Bool> {

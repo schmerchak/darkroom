@@ -110,6 +110,11 @@ public enum CanvasShader {
       return half4(c);
     }
 
+    // one color, blended over the canvas: PickOutline's bars
+    fragment half4 fsolid(VOut in [[stage_in]], constant float4 &color [[buffer(0)]]) {
+      return half4(color);
+    }
+
     // a raw clipping mask over the whole image, one byte per image pixel,
     // with mipmaps: where the canvas shows the image smaller than its
     // pixels, a canvas pixel is marked if any pixel under it is

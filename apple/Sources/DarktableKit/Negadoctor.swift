@@ -23,17 +23,80 @@ public enum Negadoctor {
   /// the darkest level negadoctor reads, -32 EV (negadoctor.c:56)
   static let threshold = 2.3283064365386963e-10
 
-  /// the film base: its color in the scan, where the film is clearest.
-  /// on a negative that is the brightest part of the scan: the rebate
-  /// between frames, or else the thinnest shadows, which are close to it.
-  /// what is brighter still is light that missed the film (sprocket holes,
-  /// the light past its edge), at least half a stop brighter than the
-  /// base: even a clear black-and-white base has a density of about 0.2.
-  /// such a jump in the brightest 10% is cut off with what is above it;
-  /// of the rest, the brightest 0.5% is left out (blurred hole edges,
-  /// scratches) and the next 1.5% averaged. nil for an image with no
-  /// usable pixels
-  public static func filmBase(in image: PixelBuffer) -> [Double]? {
+  /// a film base measured in a scan, and how it was found
+  public struct FilmBase: Equatable, Sendable {
+    public enum Source: Sendable {
+      /// the unexposed film along an edge of the scan
+      case rebate
+      /// no rebate was found: an estimate from the picture's thinnest
+      /// shadows, which can be off by a tenth of a density or more
+      case shadows
+      /// an area the user picked
+      case area
+    }
+
+    /// the base's color in the scan
+    public var color: [Double]
+    public var source: Source
+
+    public init(color: [Double], source: Source) {
+      self.color = color
+      self.source = source
+    }
+  }
+
+  /// how much clearer than the thinnest shadows the base is taken to be
+  /// when no rebate is in the scan: 0.1, the density over base + fog at
+  /// which film speed is measured (ISO 6), roughly where a normally
+  /// exposed negative's deepest shadows with detail lie. reading the
+  /// shadows as the base would print them black
+  static let shadowsOverBase = 0.1
+
+  /// the film base, from the whole scan: its color where the film is
+  /// clearest. that is the rebate, the unexposed film between frames and
+  /// along the edges, if the scan shows some: a band along a side that is
+  /// as clear as anything in the scan and flat but for grain. without
+  /// one, the clearest film is the picture's thinnest shadows, a little
+  /// denser than the base: the base is then estimated from them, and
+  /// says so. light that missed the film (sprocket holes, past its edge)
+  /// is left out. nil for an image with no usable pixels
+  public static func filmBase(in image: PixelBuffer) -> FilmBase? {
+    guard let clearest = clearestFilm(in: image) else { return nil }
+    if let rebate = rebate(in: image, clearest: clearest.level, light: clearest.light) {
+      return FilmBase(color: rebate, source: .rebate)
+    }
+    let margin = pow(10, shadowsOverBase)
+    return FilmBase(color: clearest.color.map { $0 * margin }, source: .shadows)
+  }
+
+  /// the film base from an area the user picked as clear film: the color
+  /// of most of it, its median level within a fifth of a stop, so that
+  /// a sprocket hole, a scratch or a corner of the picture in the area is
+  /// left out. nil for an area too small to tell
+  public static func filmBase(inArea image: PixelBuffer) -> FilmBase? {
+    let px = image.pixels
+    var levels: [(level: Float, index: Int)] = []
+    for i in stride(from: 0, to: px.count, by: 4) {
+      let r = px[i], g = px[i + 1], b = px[i + 2]
+      guard r.isFinite, g.isFinite, b.isFinite else { continue }
+      let level = (r + g + b) / 3
+      if level > 0 { levels.append((level, i)) }
+    }
+    guard levels.count >= 16 else { return nil }
+    let median = levels.map(\.level).sorted()[levels.count / 2]
+    guard let color = meanColor(px, levels.filter { abs(log2($0.level / median)) <= 0.2 }.map(\.index))
+    else { return nil }
+    return FilmBase(color: color, source: .area)
+  }
+
+  /// the clearest film in the scan: the brightest pixels once the light
+  /// that missed the film is cut off, which is at least half a stop
+  /// brighter than the base (even a clear black-and-white base has a
+  /// density of about 0.2). such a jump in the brightest 10% is cut off
+  /// with what is above it; of the rest, the brightest 0.5% is left out
+  /// (blurred hole edges, scratches) and the next 1.5% averaged. `light`
+  /// is the level above which a pixel is light
+  private static func clearestFilm(in image: PixelBuffer) -> (color: [Double], level: Float, light: Float)? {
     let px = image.pixels
     var levels: [(level: Float, index: Int)] = []
     levels.reserveCapacity(px.count / 4)
@@ -48,14 +111,68 @@ public enum Negadoctor {
     let film = levels.count - lightPixels(levels.map(\.level))
     let top = film - 1 - film / 200
     let bottom = film - film / 50
-    guard bottom <= top else { return nil }
+    guard bottom <= top,
+          let color = meanColor(px, levels[bottom...top].map(\.index)),
+          color.allSatisfy({ $0 > threshold }) else { return nil }
+    return (color, Float(color.reduce(0, +) / 3), levels[film - 1].level)
+  }
+
+  /// the rebate's color, if a side of the scan has one: lines along the
+  /// side, within its outer fifth, that are mostly film (holes and the
+  /// light past the film left out), whose median is within a quarter
+  /// stop of the clearest film and whose middle 80% spans 0.3 stop at
+  /// most. a picture's shadows along an edge have texture; a black
+  /// backdrop or night sky flat enough to pass sits close to the base
+  /// anyway. it takes the side with the most such lines, at least two
+  private static func rebate(in image: PixelBuffer, clearest: Float, light: Float) -> [Double]? {
+    let px = image.pixels, w = image.width, h = image.height
+    func level(_ i: Int) -> Float? {
+      let r = px[i], g = px[i + 1], b = px[i + 2]
+      guard r.isFinite, g.isFinite, b.isFinite else { return nil }
+      let l = (r + g + b) / 3
+      return l > 0 && l <= light ? l : nil
+    }
+    var best: [(level: Float, index: Int)] = [], bestLines = 0
+    // top, bottom, left, right: lines of `length` pixels, `count` of them
+    for side in 0..<4 {
+      let rows = side < 2
+      let count = rows ? h : w, length = rows ? w : h
+      guard length >= 8 else { continue }
+      var found: [(level: Float, index: Int)] = [], lines = 0
+      for k in 0..<max(1, count / 5) {
+        let line = side == 0 || side == 2 ? k : count - 1 - k
+        var film: [(level: Float, index: Int)] = []
+        film.reserveCapacity(length)
+        for j in 0..<length {
+          let i = (rows ? line * w + j : j * w + line) * 4
+          if let l = level(i) { film.append((l, i)) }
+        }
+        guard film.count >= length * 3 / 10 else { continue }
+        let sorted = film.map(\.level).sorted()
+        let n = sorted.count
+        guard sorted[n / 2] >= clearest * pow(2, -0.25),
+              log2(sorted[n * 9 / 10] / sorted[n / 10]) <= 0.3 else { continue }
+        found += film
+        lines += 1
+      }
+      if lines >= max(2, count / 200), lines > bestLines {
+        best = found
+        bestLines = lines
+      }
+    }
+    guard !best.isEmpty else { return nil }
+    let median = best.map(\.level).sorted()[best.count / 2]
+    return meanColor(px, best.filter { abs(log2($0.level / median)) <= 0.15 }.map(\.index))
+  }
+
+  /// the mean color of the pixels at these offsets
+  private static func meanColor(_ px: [Float], _ indices: [Int]) -> [Double]? {
+    guard !indices.isEmpty else { return nil }
     var sum = [0.0, 0.0, 0.0]
-    for k in bottom...top {
-      let i = levels[k].index
+    for i in indices {
       for c in 0..<3 { sum[c] += Double(px[i + c]) }
     }
-    let base = sum.map { $0 / Double(top - bottom + 1) }
-    return base.allSatisfy({ $0 > threshold }) ? base : nil
+    return sum.map { $0 / Double(indices.count) }
   }
 
   /// how many of the brightest pixels are light that missed the film: those
@@ -117,9 +234,11 @@ public enum Negadoctor {
   /// range, the scan's exposure bias, the paper black and the print
   /// exposure (apply_auto_Dmax(), apply_auto_offset(), apply_auto_black(),
   /// apply_auto_exposure(): negadoctor.c:731-888). darktable picks the
-  /// extremes from an area; here they are the whole picture's, the light
-  /// that missed the film left out. values are the module's current ones,
-  /// the film base included.
+  /// extremes from an area; here they are those of the image given, the
+  /// whole picture or an area of it, the light that missed the film left
+  /// out. `base` is the film base's color in the scan (FilmBase), which
+  /// tells that light apart. values are the module's current ones, the
+  /// film base included.
   ///
   /// black-and-white film reads one film base for all channels, so a scan
   /// with a color cast (the light's, the base's own tint) stays tinted
@@ -129,10 +248,10 @@ public enum Negadoctor {
   /// set for it, measured on the base, with the bias moved as far as the
   /// offsets' range needs; the paper black and print exposure then fit
   /// the print to the moved bias
-  public static func autoPrint(in image: PixelBuffer, _ values: [String: Double]) -> [String: Double] {
+  public static func autoPrint(in image: PixelBuffer, base: [Double], _ values: [String: Double]) -> [String: Double] {
     let stock = Stock(rawValue: Int(values["film_stock"] ?? 1)) ?? .color
     let dmin = filmBase(values)
-    guard let base = filmBase(in: image), let range = range(in: image, base: base) else { return [:] }
+    guard let range = range(in: image, base: base) else { return [:] }
     let wbHigh = (0..<3).map { values["wb_high[\($0)]"] ?? 1 }
     var wbLow = (0..<3).map { values["wb_low[\($0)]"] ?? 1 }
     // the cast, in density: 0 where each channel has its own base

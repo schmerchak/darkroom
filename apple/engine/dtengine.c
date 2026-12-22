@@ -901,8 +901,27 @@ char *dte_session_modules_json(dte_session *s)
   return json;
 }
 
-float *dte_session_module_input(dte_session *s, const char *op, const int max_size,
-                                int *width, int *height)
+// sort the four corners' coordinates and take the mean of the two lowest
+// and of the two highest, as color_picker.c's _sort_coordinates() and
+// dt_color_picker_box() do: a turned area becomes the box between its
+// outer and inner bounds
+static void _picker_box(const float *pts, float *box)
+{
+  float x[4] = { pts[0], pts[2], pts[4], pts[6] }, y[4] = { pts[1], pts[3], pts[5], pts[7] };
+  for(int i = 0; i < 4; i++)
+    for(int j = i + 1; j < 4; j++)
+    {
+      if(x[j] < x[i]) { const float t = x[i]; x[i] = x[j]; x[j] = t; }
+      if(y[j] < y[i]) { const float t = y[i]; y[i] = y[j]; y[j] = t; }
+    }
+  box[0] = 0.5f * (x[0] + x[1]);
+  box[1] = 0.5f * (y[0] + y[1]);
+  box[2] = 0.5f * (x[2] + x[3]);
+  box[3] = 0.5f * (y[2] + y[3]);
+}
+
+static float *_module_input(dte_session *s, const char *op, const float *area, const int max_size,
+                            int *width, int *height)
 {
   if(!s || !op || max_size < 1 || !width || !height) return NULL;
   dt_develop_t *dev = &s->dev;
@@ -933,6 +952,22 @@ float *dte_session_module_input(dte_session *s, const char *op, const int max_si
   dt_dev_pixelpipe_synch_all(&pipe, dev);
   dt_pthread_mutex_unlock(&dev->history_mutex);
 
+  // the area's corners in the module's input: taken back from the pipe's
+  // output through the module and every module after it, all still on
+  float pts[8];
+  if(area)
+  {
+    int ow = 0, oh = 0;
+    dt_dev_pixelpipe_get_dimensions(&pipe, dev, pipe.iwidth, pipe.iheight, &ow, &oh);
+    for(int i = 0; i < 4; i++)
+    {
+      pts[2 * i] = ow * area[(i & 1) ? 2 : 0];
+      pts[2 * i + 1] = oh * area[(i & 2) ? 3 : 1];
+    }
+    dt_dev_distort_backtransform_plus(dev, &pipe, module->iop_order, DT_DEV_TRANSFORM_DIR_FORW_INCL,
+                                      pts, 4);
+  }
+
   // the module and everything after it are left out: the pipe's output
   // is then the module's input
   dt_dev_pixelpipe_iop_t *found = NULL;
@@ -948,10 +983,21 @@ float *dte_session_module_input(dte_session *s, const char *op, const int max_si
   {
     dt_dev_pixelpipe_get_dimensions(&pipe, dev, pipe.iwidth, pipe.iheight,
                                     &pipe.processed_width, &pipe.processed_height);
-    const float scale = fminf(1.0f, (float)max_size / MAX(pipe.processed_width, pipe.processed_height));
-    const int w = MAX(1, (int)(scale * pipe.processed_width));
-    const int h = MAX(1, (int)(scale * pipe.processed_height));
-    if(!dt_dev_pixelpipe_process(&pipe, dev, 0, 0, w, h, scale, DT_DEVICE_NONE)
+    // the whole input, or the area's box in it, clipped
+    float box[4] = { 0.0f, 0.0f, pipe.processed_width, pipe.processed_height };
+    if(area)
+    {
+      float b[4];
+      _picker_box(pts, b);
+      for(int c = 0; c < 4; c++) box[c] = CLAMP(b[c], 0.0f, c & 1 ? pipe.processed_height : pipe.processed_width);
+    }
+    const float bw = box[2] - box[0], bh = box[3] - box[1];
+    const float scale = bw >= 1.0f && bh >= 1.0f ? fminf(1.0f, (float)max_size / fmaxf(bw, bh)) : 0.0f;
+    const int x = (int)(scale * box[0]), y = (int)(scale * box[1]);
+    const int w = MAX(1, (int)(scale * bw));
+    const int h = MAX(1, (int)(scale * bh));
+    if(scale > 0.0f
+       && !dt_dev_pixelpipe_process(&pipe, dev, x, y, w, h, scale, DT_DEVICE_NONE)
        && pipe.backbuf && pipe.backbuf_width == w && pipe.backbuf_height == h)
     {
       out = g_try_malloc(sizeof(float) * 4 * w * h);
@@ -982,6 +1028,19 @@ float *dte_session_module_input(dte_session *s, const char *op, const int max_si
   dt_dev_pixelpipe_cleanup(&pipe);
   dt_mipmap_cache_release(&buf);
   return out;
+}
+
+float *dte_session_module_input(dte_session *s, const char *op, const int max_size,
+                                int *width, int *height)
+{
+  return _module_input(s, op, NULL, max_size, width, height);
+}
+
+float *dte_session_module_input_area(dte_session *s, const char *op, const float area[4],
+                                     const int max_size, int *width, int *height)
+{
+  if(!area) return NULL;
+  return _module_input(s, op, area, max_size, width, height);
 }
 
 // rawprepare.c _gain_map_covers_image() and _check_gain_maps(), which

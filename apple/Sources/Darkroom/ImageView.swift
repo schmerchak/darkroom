@@ -103,6 +103,20 @@ final class MetalImageView: NSView {
     d.colorAttachments[0].pixelFormat = .rgba16Float
     return try! device.makeRenderPipelineState(descriptor: d)
   }()
+  private lazy var solidPipeline: MTLRenderPipelineState = {
+    let lib = try! device.makeLibrary(source: CanvasShader.source, options: nil)
+    let d = MTLRenderPipelineDescriptor()
+    d.vertexFunction = lib.makeFunction(name: "vmain")
+    d.fragmentFunction = lib.makeFunction(name: "fsolid")
+    let color = d.colorAttachments[0]!
+    color.pixelFormat = .rgba16Float
+    color.isBlendingEnabled = true
+    color.sourceRGBBlendFactor = .sourceAlpha
+    color.destinationRGBBlendFactor = .oneMinusSourceAlpha
+    color.sourceAlphaBlendFactor = .one
+    color.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+    return try! device.makeRenderPipelineState(descriptor: d)
+  }()
   /// the last frame of the whole image, and a zoomed region over it
   private var whole: UploadedFrame?
   private var detail: UploadedFrame?
@@ -123,6 +137,53 @@ final class MetalImageView: NSView {
   }
   /// the geometry of the frame on top, which the raw mask must match
   var shownGeometry: UInt64? { (detail ?? whole)?.geometry }
+
+  /// a drag draws an area for a module to measure, instead of panning,
+  /// and a double-click does not punch in. pinch and two-finger scroll
+  /// still zoom and pan
+  var picking = false {
+    didSet {
+      guard picking != oldValue else { return }
+      if dragFrom != nil, zoom?.fitting == false { NSCursor.pop() }
+      dragFrom = nil
+      pickFrom = nil
+      pickTo = nil
+      window?.invalidateCursorRects(for: self)
+      // the keyboard comes here: a search field that kept it took Esc
+      // to clear itself
+      if picking { window?.makeFirstResponder(self) }
+      setNeedsRedraw()
+    }
+  }
+  /// Esc while picking
+  var onCancelPick: (() -> Void)?
+  /// Return while picking: the whole image instead of an area
+  var onPickWhole: (() -> Void)?
+
+  override var acceptsFirstResponder: Bool { picking }
+
+  override func cancelOperation(_ sender: Any?) {
+    if picking { onCancelPick?() } else { super.cancelOperation(sender) }
+  }
+
+  override func keyDown(with event: NSEvent) {
+    if picking, event.keyCode == 36 || event.keyCode == 76 {
+      onPickWhole?()
+    } else if picking, event.keyCode == 53 {
+      onCancelPick?()
+    } else {
+      super.keyDown(with: event)
+    }
+  }
+  /// an area was drawn, in fractions of the image's width and height
+  var onPick: ((CGRect) -> Void)?
+  /// areas picked before, in fractions of the image, shown faintly
+  var pickedAreas: [CGRect] = [] {
+    didSet { if pickedAreas != oldValue { setNeedsRedraw() } }
+  }
+  /// the area being drawn: where the drag started and where it is, in
+  /// image pixels, so that a scroll during the drag keeps it on the image
+  private var pickFrom: CGPoint?, pickTo: CGPoint?
 
   /// the size in pixels the image should be rendered at
   var onPixelSize: ((CGSize) -> Void)?
@@ -221,6 +282,8 @@ final class MetalImageView: NSView {
     zoom = nil
     detail = nil
     rawMask = nil
+    picking = false
+    pickedAreas = []
     onZoomState?(ZoomState())
   }
 
@@ -289,8 +352,14 @@ final class MetalImageView: NSView {
 
   private var dragFrom: CGPoint?
 
-  // a double-click punches in and out; a drag pans a zoomed image
+  // a double-click punches in and out; a drag pans a zoomed image, or
+  // draws an area while picking
   override func mouseDown(with event: NSEvent) {
+    if picking, let zoom {
+      pickFrom = zoom.imagePoint(canvasPoint(event))
+      pickTo = pickFrom
+      return
+    }
     if event.clickCount == 2 {
       let p = canvasPoint(event)
       change { $0.punch(at: p) }
@@ -302,6 +371,12 @@ final class MetalImageView: NSView {
   }
 
   override func mouseDragged(with event: NSEvent) {
+    if picking {
+      guard pickFrom != nil, let zoom else { return }
+      pickTo = zoom.imagePoint(canvasPoint(event))
+      setNeedsRedraw()
+      return
+    }
     guard let from = dragFrom else { return }
     let p = canvasPoint(event)
     dragFrom = p
@@ -309,12 +384,31 @@ final class MetalImageView: NSView {
   }
 
   override func mouseUp(with event: NSEvent) {
+    if picking {
+      defer {
+        pickFrom = nil
+        pickTo = nil
+        setNeedsRedraw()
+      }
+      guard let from = pickFrom, let zoom else { return }
+      let to = zoom.imagePoint(canvasPoint(event))
+      let r = zoom.imageRect(from: zoom.canvasPoint(from), to: zoom.canvasPoint(to))
+      // a click, or a sliver: at least 3 canvas pixels each way
+      guard r.width * zoom.scale >= 3, r.height * zoom.scale >= 3 else { return }
+      onPick?(CGRect(x: r.minX / zoom.image.width, y: r.minY / zoom.image.height,
+                     width: r.width / zoom.image.width, height: r.height / zoom.image.height))
+      return
+    }
     if dragFrom != nil, zoom?.fitting == false { NSCursor.pop() }
     dragFrom = nil
   }
 
   override func resetCursorRects() {
-    if let zoom, !zoom.fitting { addCursorRect(bounds, cursor: .openHand) }
+    if picking {
+      addCursorRect(bounds, cursor: .crosshair)
+    } else if let zoom, !zoom.fitting {
+      addCursorRect(bounds, cursor: .openHand)
+    }
   }
 
   // MARK: drawing
@@ -350,7 +444,40 @@ final class MetalImageView: NSView {
 
   /// where a rectangle of the image lies on the canvas, in clip space
   private func clipRect(_ imageRect: CGRect, _ z: CanvasZoom) -> SIMD4<Float> {
-    let r = z.canvasRect(imageRect)
+    canvasClipRect(z.canvasRect(imageRect))
+  }
+
+  /// the areas picked before, faintly, and the one being drawn. a point
+  /// wide each way, light inside dark
+  private func drawPickAreas(_ enc: MTLRenderCommandEncoder, _ z: CanvasZoom) {
+    let imageSize = z.image
+    var areas = pickedAreas.map {
+      (CGRect(x: $0.minX * imageSize.width, y: $0.minY * imageSize.height,
+              width: $0.width * imageSize.width, height: $0.height * imageSize.height), true)
+    }
+    if let from = pickFrom, let to = pickTo {
+      areas.append((z.imageRect(from: z.canvasPoint(from), to: z.canvasPoint(to)), false))
+    }
+    guard !areas.isEmpty else { return }
+    let line = metalLayer.contentsScale
+    enc.setRenderPipelineState(solidPipeline)
+    for (area, faint) in areas where !area.isEmpty {
+      let r = z.canvasRect(area).integral
+      for (rect, color) in [(r.insetBy(dx: -line, dy: -line), faint ? PickOutline.faintDark : PickOutline.dark),
+                            (r, faint ? PickOutline.faintLight : PickOutline.light)] {
+        var color = color
+        enc.setFragmentBytes(&color, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
+        for bar in PickOutline.bars(rect, width: line) {
+          var clip = canvasClipRect(bar)
+          enc.setVertexBytes(&clip, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
+          enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        }
+      }
+    }
+  }
+
+  /// a rectangle of the canvas, in device pixels, in clip space
+  private func canvasClipRect(_ r: CGRect) -> SIMD4<Float> {
     let w = canvas.width, h = canvas.height
     return SIMD4(Float(r.minX / w * 2 - 1), Float(1 - r.minY / h * 2),
                  Float(r.maxX / w * 2 - 1), Float(1 - r.maxY / h * 2))
@@ -397,6 +524,7 @@ final class MetalImageView: NSView {
         enc.setFragmentTexture(mask.texture, index: 0)
         enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
       }
+      drawPickAreas(enc, zoom)
     }
     enc.endEncoding()
     let generation = textureGeneration

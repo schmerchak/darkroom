@@ -56,6 +56,14 @@ enum Paths {
   }()
 }
 
+/// what negadoctor measures on an area drawn on the canvas
+enum NegativePick: Hashable {
+  /// Sample Film Base: the film base
+  case filmBase
+  /// Auto Adjust: the film base, then the print settings
+  case autoAdjust
+}
+
 @MainActor @Observable
 final class EditorModel {
   /// the pipe's modules, with the values the controls show. edits update
@@ -172,6 +180,9 @@ final class EditorModel {
       self?.session?.setZoom(request)
       self?.loop?.kick()
     }
+    view.onPick = { [weak self] area in self?.picked(area) }
+    view.onCancelPick = { [weak self] in self?.cancelPick() }
+    view.onPickWhole = { [weak self] in self?.pickWholeImage() }
     view.onZoomState = { [weak self] state in
       if self?.zoomState != state { self?.zoomState = state }
     }
@@ -206,6 +217,10 @@ final class EditorModel {
     loop?.stop()
     self.session = session
     view?.reset()
+    picking = nil
+    pickingModule = nil
+    pickedAreas = [:]
+    negativeBase = nil
     edits = []
     latency = nil
     // describing every module takes milliseconds: more than a frame
@@ -360,32 +375,100 @@ final class EditorModel {
 
   /// negadoctor's film base is being measured
   private(set) var measuringNegative = false
+  /// what negadoctor's last measure of the film base found it from: a
+  /// rebate, the user's area, or an estimate from the shadows, which the
+  /// inspector says is one. nil until one is measured on this image
+  private(set) var negativeBase: Negadoctor.FilmBase.Source?
+  /// a negadoctor measure waiting for an area to be drawn on the canvas
+  private(set) var picking: NegativePick?
+  @ObservationIgnored private var pickingModule: ModuleState?
+  /// the last area each measure was drawn on, in fractions of the image;
+  /// none measures the whole image. kept while the image is open
+  @ObservationIgnored private var pickedAreas: [NegativePick: CGRect] = [:]
+  /// negadoctor is open in the inspector: its areas show on the canvas
+  @ObservationIgnored var showsPickedAreas = false {
+    didSet { if showsPickedAreas != oldValue { showPickedAreas() } }
+  }
+
+  /// wait for an area to be drawn on the canvas for a negadoctor measure
+  func arm(_ pick: NegativePick, _ module: ModuleState) {
+    guard session != nil, !measuringNegative else { return }
+    picking = pick
+    pickingModule = module
+    view?.picking = true
+    showPickedAreas()
+  }
+
+  /// stop waiting for an area
+  func cancelPick() {
+    picking = nil
+    pickingModule = nil
+    view?.picking = false
+    showPickedAreas()
+  }
+
+  /// measure the whole image instead of an area
+  func pickWholeImage() {
+    guard let pick = picking, let module = pickingModule else { return }
+    pickedAreas[pick] = nil
+    cancelPick()
+    measureNegative(module, pick)
+  }
+
+  /// an area was drawn on the canvas
+  private func picked(_ area: CGRect) {
+    guard let pick = picking, let module = pickingModule else { return }
+    pickedAreas[pick] = area
+    cancelPick()
+    measureNegative(module, pick)
+  }
+
+  private func showPickedAreas() {
+    view?.pickedAreas = showsPickedAreas || picking != nil ? Array(pickedAreas.values) : []
+  }
 
   /// measure negadoctor's film base on the image as it enters the module,
-  /// as darktable's picker does on an area of it, and with fitPrint the
-  /// print settings too (Negadoctor). rendering that input takes about a
+  /// as darktable's picker does on an area of it, and for Auto Adjust the
+  /// print settings too (Negadoctor). the base is measured on its own
+  /// area if one was picked, else on the whole image; the print on Auto
+  /// Adjust's area or the whole image. rendering the input takes about a
   /// first render's time, on a worker
-  func measureNegative(_ module: ModuleState, fitPrint: Bool) {
+  func measureNegative(_ module: ModuleState, _ pick: NegativePick) {
     guard let session, !measuringNegative else { return }
     measuringNegative = true
     let op = module.info.op
     let values = Dictionary(uniqueKeysWithValues: module.editable.map { ($0.info.name, $0.value) })
+    let baseArea = pickedAreas[.filmBase], printArea = pick == .autoAdjust ? pickedAreas[.autoAdjust] : nil
     Task {
-      let measured = await Task.detached(priority: .userInitiated) { () -> [String: Double]? in
-        guard let input = session.moduleInput(op: op, maxSize: 1024),
-              let base = Negadoctor.filmBase(in: input) else { return nil }
-        var result = Negadoctor.sampledFilmBase(base)
-        if fitPrint {
-          result.merge(Negadoctor.autoPrint(in: input, values.merging(result) { $1 })) { $1 }
+      let measured = await Task.detached(priority: .userInitiated) {
+        () -> (values: [String: Double], base: Negadoctor.FilmBase.Source)? in
+        let size = 1024
+        var whole: PixelBuffer?
+        func input(_ area: CGRect?) -> PixelBuffer? {
+          if let area { return session.moduleInput(op: op, area: area, maxSize: size) }
+          if whole == nil { whole = session.moduleInput(op: op, maxSize: size) }
+          return whole
         }
-        return result
+        guard let baseInput = input(baseArea),
+              let base = baseArea == nil ? Negadoctor.filmBase(in: baseInput) : Negadoctor.filmBase(inArea: baseInput)
+        else { return nil }
+        var result = Negadoctor.sampledFilmBase(base.color)
+        if pick == .autoAdjust {
+          guard let printInput = input(printArea) else { return nil }
+          result.merge(Negadoctor.autoPrint(in: printInput, base: base.color, values.merging(result) { $1 })) { $1 }
+        }
+        return (result, base.source)
       }.value
       measuringNegative = false
       guard let measured else {
-        fail("The film base could not be measured.", "darktable could not render the image for negadoctor.")
+        fail("The film base could not be measured.",
+             baseArea != nil || printArea != nil
+               ? "The area picked holds too little of the image. Pick a larger one."
+               : "darktable could not render the image for negadoctor.")
         return
       }
-      set(module, measured)
+      negativeBase = measured.base
+      set(module, measured.values)
     }
   }
 
@@ -703,6 +786,9 @@ struct ContentView: View {
   var body: some View {
     ImageView(model: model, showClipping: showClipping, showRawClipping: showRawClipping)
       .overlay(alignment: .topLeading) { StatsView(model: model) }
+      .overlay(alignment: .bottom) {
+        if let pick = model.picking { PickPrompt(model: model, pick: pick) }
+      }
       .overlay {
         if let busy = model.busy {
           ProgressView(busy)
@@ -759,6 +845,30 @@ struct ContentView: View {
           try? report.write(toFile: out, atomically: true, encoding: .utf8)
         }
       }
+  }
+}
+
+/// what the canvas shows while it waits for an area to be drawn: what to
+/// drag over, and the ways out. Return measures the whole image instead,
+/// Esc stops waiting
+struct PickPrompt: View {
+  let model: EditorModel
+  let pick: NegativePick
+
+  var body: some View {
+    HStack(spacing: 12) {
+      Text(pick == .filmBase
+           ? "Drag over clear film, such as the rebate between frames."
+           : "Drag over the picture, leaving out the rebate and sprocket holes.")
+      Button("Whole Image") { model.pickWholeImage() }
+        .keyboardShortcut(.defaultAction)
+      Button("Cancel") { model.cancelPick() }
+        .keyboardShortcut(.cancelAction)
+    }
+    .padding(.horizontal, 14)
+    .padding(.vertical, 10)
+    .background(OverlayBackground(), in: .rect(cornerRadius: 12))
+    .padding(.bottom, 16)
   }
 }
 

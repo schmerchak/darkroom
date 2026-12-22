@@ -153,6 +153,23 @@ public final class EditSession: @unchecked Sendable {
                        pixels: Array(UnsafeBufferPointer(start: pixels, count: count)))
   }
 
+  /// an area of the module's input, as moduleInput(op:maxSize:) renders
+  /// it whole: `area` is in fractions of the image the window shows (the
+  /// pipe's output), taken back through the modules from this one on.
+  /// a small area is rendered at up to full resolution. nil if the area
+  /// misses the image
+  public func moduleInput(op: String, area: CGRect, maxSize: Int) -> PixelBuffer? {
+    var width: Int32 = 0, height: Int32 = 0
+    let box: [Float] = [Float(area.minX), Float(area.minY), Float(area.maxX), Float(area.maxY)]
+    guard let pixels = dte_session_module_input_area(handle, op, box, Int32(maxSize), &width, &height) else {
+      return nil
+    }
+    defer { dte_free(pixels) }
+    let count = Int(width) * Int(height) * 4
+    return PixelBuffer(width: Int(width), height: Int(height),
+                       pixels: Array(UnsafeBufferPointer(start: pixels, count: count)))
+  }
+
   /// what kind of image this is: modules offer settings by it
   public var image: ImageTraits { ImageTraits(rawValue: dte_session_image_traits(handle)) }
 

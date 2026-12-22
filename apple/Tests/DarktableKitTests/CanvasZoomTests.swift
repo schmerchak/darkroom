@@ -264,4 +264,34 @@ struct CanvasZoomTests {
     let fit = FrameRegion(x: 0, y: 0, width: 1800, height: 1200, scale: 0.3, imageWidth: 6000, imageHeight: 4000)
     #expect(fit.isWhole)
   }
+
+  @Test func aDraggedRectangleIsInImagePixelsWhicheverWayItIsDrawn() {
+    var z = CanvasZoom(canvas: canvas, image: image)
+    // fitted at 0.3: canvas (300, 150) is image (1000, 500)
+    #expect(z.imageRect(from: CGPoint(x: 300, y: 150), to: CGPoint(x: 600, y: 450))
+      == CGRect(x: 1000, y: 500, width: 1000, height: 1000))
+    #expect(z.imageRect(from: CGPoint(x: 600, y: 450), to: CGPoint(x: 300, y: 150))
+      == CGRect(x: 1000, y: 500, width: 1000, height: 1000))
+    // zoomed and panned so the top-left corner is at the canvas's center:
+    // a drag across the corner keeps only the image's part
+    z.actualSize()
+    z.pan(by: CGVector(dx: 1e6, dy: 1e6))
+    #expect(z.canvasPoint(.zero) == CGPoint(x: 900, y: 600))
+    #expect(z.imageRect(from: CGPoint(x: 800, y: 500), to: CGPoint(x: 1000, y: 650))
+      == CGRect(x: 0, y: 0, width: 100, height: 50))
+    // all in the margin: nothing
+    #expect(z.imageRect(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 500, y: 400)).isEmpty)
+  }
+
+  @Test func anOutlineIsFourBarsInsideItsRectangleWithoutOverlap() {
+    let bars = PickOutline.bars(CGRect(x: 10, y: 20, width: 100, height: 50), width: 2)
+    #expect(bars.count == 4)
+    #expect(bars.allSatisfy { CGRect(x: 10, y: 20, width: 100, height: 50).contains($0) })
+    let area: CGFloat = bars.map { $0.width * $0.height }.reduce(0, +)
+    #expect(area == CGFloat(100 * 50 - 96 * 46))
+    // a rectangle thinner than the outline is filled, not overdrawn
+    let thin = PickOutline.bars(CGRect(x: 0, y: 0, width: 3, height: 1), width: 2)
+    let thinArea: CGFloat = thin.map { max($0.width, 0) * max($0.height, 0) }.reduce(0, +)
+    #expect(thinArea <= 3)
+  }
 }

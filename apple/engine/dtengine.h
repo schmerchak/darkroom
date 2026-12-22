@@ -133,6 +133,15 @@ enum
 float *dte_session_module_input(dte_session *session, const char *op, int max_size,
                                 int *width, int *height);
 
+/* an area of the module's input, as dte_session_module_input(): the area
+   is left, top, right, bottom as fractions of the image the pipe outputs
+   (what the window shows), taken back through the modules from this one
+   on, as darktable's color pickers take theirs (color_picker.c,
+   dt_color_picker_box), and clipped to the input. scaled to fit max_size
+   pixels, never enlarged. NULL if the area holds no pixel of the input */
+float *dte_session_module_input_area(dte_session *session, const char *op, const float area[4],
+                                     int max_size, int *width, int *height);
+
 /* what kind of image the session holds: modules offer settings by it */
 enum
 {

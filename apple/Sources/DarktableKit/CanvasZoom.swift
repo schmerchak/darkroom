@@ -261,6 +261,16 @@ public struct CanvasZoom: Equatable, Sendable {
     return CGRect(x: o.x, y: o.y, width: r.width * scale, height: r.height * scale)
   }
 
+  /// the part of the image between two canvas points, as a rectangle
+  /// dragged from one to the other: clipped to the image, as the canvas
+  /// shows a margin past its edges. empty where it misses the image
+  public func imageRect(from a: CGPoint, to b: CGPoint) -> CGRect {
+    let p = imagePoint(a), q = imagePoint(b)
+    let r = CGRect(x: min(p.x, q.x), y: min(p.y, q.y), width: abs(p.x - q.x), height: abs(p.y - q.y))
+    let clipped = r.intersection(CGRect(origin: .zero, size: image))
+    return clipped.isNull ? .zero : clipped
+  }
+
   /// the part of the image on the canvas, in image pixels
   public var visibleImageRect: CGRect {
     let a = imagePoint(.zero), b = imagePoint(CGPoint(x: canvas.width, y: canvas.height))

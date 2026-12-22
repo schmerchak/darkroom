@@ -5,8 +5,9 @@ import SwiftUI
 /// nor its color corrections, which are per-channel arrays. the order is
 /// darktable's (negadoctor.c gui_init): the film, its base and density
 /// range, the scan's exposure bias, then the virtual paper. darktable's
-/// pickers, which measure an area of the image, are two buttons that
-/// measure the whole picture (Negadoctor)
+/// pickers, which measure an area of the image, are two buttons: each
+/// waits for an area to be drawn on the canvas, or for Whole Image
+/// (PickPrompt), then measures it (Negadoctor)
 struct NegadoctorControls: View {
   let model: EditorModel
   let module: ModuleState
@@ -31,17 +32,28 @@ struct NegadoctorControls: View {
     filmBase(stock)
 
     HStack {
-      Button("Sample Film Base") { model.measureNegative(module, fitPrint: false) }
-        .help("Measure the film base from the clearest film in the scan: the rebate between frames, or else the thinnest shadows. Light past the film is left out.")
-      Button("Auto Adjust") { model.measureNegative(module, fitPrint: true) }
-        .help(stock == .blackAndWhite
-              ? "Measure the film base, then set the density range, scan exposure bias, paper black and print exposure from the picture, and take out the scan's color cast."
-              : "Measure the film base, then set the density range, scan exposure bias, paper black and print exposure from the picture.")
+      pickButton("Sample Film Base", .filmBase,
+                 help: "Measure the film base: drag over clear film on the image, such as the rebate between frames, or measure the whole image.")
+      pickButton("Auto Adjust", .autoAdjust,
+                 help: stock == .blackAndWhite
+                   ? "Measure the film base, then set the density range, scan exposure bias, paper black and print exposure from the area you drag over on the image, or the whole image, and take out the scan's color cast."
+                   : "Measure the film base, then set the density range, scan exposure bias, paper black and print exposure from the area you drag over on the image, or the whole image.")
       if model.measuringNegative {
         ProgressView().controlSize(.small)
       }
     }
     .disabled(model.measuringNegative)
+    if model.negativeBase == .shadows {
+      // not a Label: in the inspector's list it kept to one line
+      HStack(alignment: .firstTextBaseline, spacing: 4) {
+        Image(systemName: "exclamationmark.triangle")
+        Text("No film rebate was found, so the film base is an estimate from the thinnest shadows. For an exact base, use Sample Film Base and drag over clear film.")
+          .lineLimit(nil)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      .font(.caption)
+      .foregroundStyle(.secondary)
+    }
 
     control("D_max", "Density range",
             help: "The film's density from the base to the densest part, which prints white.")
@@ -86,6 +98,16 @@ struct NegadoctorControls: View {
         }
       }
     }
+  }
+
+  /// on while the canvas waits for an area for this measure: clicking it
+  /// again, or Esc, stops waiting
+  private func pickButton(_ title: String, _ pick: NegativePick, help: String) -> some View {
+    Toggle(title, isOn: Binding(
+      get: { model.picking == pick },
+      set: { $0 ? model.arm(pick, module) : model.cancelPick() }))
+      .toggleStyle(.button)
+      .help(help)
   }
 
   @ViewBuilder
