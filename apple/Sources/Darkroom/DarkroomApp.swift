@@ -476,6 +476,7 @@ final class EditorModel {
   /// and report latency, image updates and main thread stalls
   func benchmark(seconds: Double = 4) async -> String {
     let setup = await prepareBenchmark()
+    let memoryBefore = memoryReport()
     latencies = []
     passTimes = []
     framesPresented = 0
@@ -518,7 +519,29 @@ final class EditorModel {
       per pass mean: render \(mean(passTimes.map(\.render))) upload \(mean(passTimes.map(\.upload))) main-thread hop \(mean(passTimes.map(\.hop)))
       viewport \(view.map { "\(Int($0.bounds.width))x\(Int($0.bounds.height)) pt" } ?? "-")\(setup)
       full resolution on screen \(settled.map(ms) ?? "never") after the last edit: \(view?.shownFrame ?? "-")
+      memory before the sweep: \(memoryBefore)
+      memory after: \(memoryReport())
       """
+  }
+
+  /// the process's resident size and footprint, and what the session's
+  /// pipe caches hold, in MB
+  private func memoryReport() -> String {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+    let result = withUnsafeMutablePointer(to: &info) {
+      $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+        task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+      }
+    }
+    func mb(_ bytes: UInt64) -> String { "\(bytes / 1_000_000) MB" }
+    let process = result == KERN_SUCCESS
+      ? "RSS \(mb(info.resident_size)), footprint \(mb(info.phys_footprint))" : "RSS -"
+    let cache = session.map { s in
+      let bytes = s.cacheBytes
+      return ", pipe cache full \(mb(bytes.full)) draft \(mb(bytes.draft))"
+    } ?? ""
+    return process + cache
   }
 
   /// wait for steady state (an image on screen, OpenCL started), then set

@@ -64,6 +64,14 @@ public final class EditSession: @unchecked Sendable {
     dte_session_set_draft(handle, Float(fraction))
   }
 
+  /// the bytes the full-resolution and draft pipes' caches hold, for
+  /// diagnostics; draft is 0 when drafts share the full pipe
+  public var cacheBytes: (full: UInt64, draft: UInt64) {
+    var full: UInt64 = 0, draft: UInt64 = 0
+    dte_session_cache_bytes(handle, &full, &draft)
+    return (full, draft)
+  }
+
   /// queue a value for a scalar params field (float, int, bool as 0/1,
   /// enum as its value); it is applied at the start of the next render
   @discardableResult

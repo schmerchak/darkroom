@@ -1044,6 +1044,15 @@ void dte_session_reprocess(dte_session *s)
   g_mutex_unlock(&s->lock);
 }
 
+void dte_session_cache_bytes(dte_session *s, uint64_t *full, uint64_t *draft)
+{
+  *full = *draft = 0;
+  if(!s) return;
+  // the render thread updates it during a pass; a relaxed read is enough
+  // for a figure in a report
+  *full = __atomic_load_n(&s->dev.full.pipe->cache.allmem, __ATOMIC_RELAXED);
+}
+
 uint64_t dte_session_generation(const dte_session *s)
 {
   if(!s) return 0;

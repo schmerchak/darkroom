@@ -197,6 +197,12 @@ int dte_spektrafilm_download_status(char *message, int size, double *progress);
 /* render the next pass from scratch, as after new data was installed */
 void dte_session_reprocess(dte_session *session);
 
+/* the bytes held by the session's pixelpipe caches, for diagnostics: the
+   full-resolution pipe's and the draft pipe's (0 when drafts share the
+   full pipe). read without waiting for a pass, so possibly a pass old.
+   any thread */
+void dte_session_cache_bytes(dte_session *session, uint64_t *full, uint64_t *draft);
+
 /* apply what was queued and render one pass, blocking. one render at a
    time per session; call it from a worker thread. NULL on failure */
 dte_frame *dte_session_render(dte_session *session);
