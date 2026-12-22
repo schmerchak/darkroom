@@ -49,20 +49,17 @@ struct ArwTests {
     let offered = ParamRules.options(of: method, in: demosaic, values: values, image: s.image).map(\.value)
     #expect(offered.contains(1) && !offered.contains(1025))  // AMaZE, not Markesteijn
 
-    // color calibration takes its illuminant from white balance, so the
-    // coefficients stay the control to edit
+    // color calibration takes its illuminant from white balance, so
+    // temperature and tint stay the controls to edit
     let others = Dictionary(grouping: modules, by: \.op).mapValues {
       $0.map { m in
         ParamRules.OtherModule(enabled: m.enabled,
                                values: Dictionary(uniqueKeysWithValues: m.fields.map { ($0.name, $0.value) }))
       }
     }
+    #expect(!ParamRules.colorCalibrationAdapts(image: s.image, others: others))
     let temperature = try #require(modules.first { $0.op == "temperature" })
-    let shown = ParamRules.visibleFields(
-      of: temperature, values: Dictionary(uniqueKeysWithValues: temperature.fields.map { ($0.name, $0.value) }),
-      image: s.image, others: others).map(\.name)
-    #expect(shown.contains("red") && shown.contains("blue"))
-    #expect(!shown.contains("various"))
+    #expect(ParamRules.note(of: temperature, image: s.image, others: others) == nil)
   }
 
   @Test func editsAreSavedAndReopened() throws {

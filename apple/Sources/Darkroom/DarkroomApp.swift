@@ -111,6 +111,35 @@ final class EditorModel {
     case .export: outputProfiles
     }
   }
+  /// white balance's data for the open image: its camera's multipliers,
+  /// presets and matrix
+  private(set) var whiteBalance: WhiteBalance?
+  /// the multipliers last set by hand, which white balance's Custom
+  /// brings back (temperature.c mod_coeff). the image's at first
+  @ObservationIgnored var customWhiteBalance: [Double] = []
+  /// the temperature and tint last set, and the multipliers they gave.
+  /// shown while the multipliers are still those: around 4000 K two
+  /// temperatures give the same multipliers, and the one dragged to stays
+  @ObservationIgnored private var lastTemperature: (temperature: Double, tint: Double, coefficients: [Double])?
+
+  /// a temperature and tint set by hand, and the multipliers they gave
+  func setTemperature(_ temperature: Double, tint: Double, coefficients: [Double]) {
+    lastTemperature = (temperature, tint, coefficients)
+    customWhiteBalance = coefficients
+  }
+
+  /// the temperature and tint multipliers stand for: the ones last set,
+  /// if they gave these, or else darktable's conversion. it takes tens of
+  /// microseconds
+  func temperatureAndTint(of coefficients: [Double], in wb: WhiteBalance) -> (Double, Double) {
+    if let last = lastTemperature,
+       zip(last.coefficients.prefix(3), coefficients.prefix(3)).allSatisfy({ $0 == $1 }) {
+      return (last.temperature, last.tint)
+    }
+    let converted = wb.temperature(of: coefficients)
+    return (converted.temperature, converted.tint)
+  }
+
   /// spektrafilm's data pack for the open edit, nil until it is read
   private(set) var film: SpektrafilmPack?
   /// a download of it
@@ -261,9 +290,17 @@ final class EditorModel {
     edits = []
     latency = nil
     // describing every module takes milliseconds: more than a frame
-    let (infos, inputs) = await Task.detached { (session.modules(), session.inputProfiles()) }.value
+    let (infos, inputs, wb) = await Task.detached {
+      (session.modules(), session.inputProfiles(), session.whiteBalance())
+    }.value
     modules = infos.map(ModuleState.init)
     inputProfiles = inputs
+    whiteBalance = wb
+    lastTemperature = nil
+    if let wb, let temperature = modules.first(where: { $0.info.id == "temperature#0" }) {
+      let stored = WhiteBalance.channels.map { temperature.field(named: $0)?.value ?? 1 }
+      customWhiteBalance = wb.applied(preset: Int(temperature.field(named: "preset")?.value ?? 0), stored: stored)
+    }
     imagePath = url.path
     let spektrafilm = modules.first { $0.info.id == "spektrafilm#0" }
     filmInUseAtOpen = spektrafilm?.enabled ?? false

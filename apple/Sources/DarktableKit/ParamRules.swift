@@ -117,7 +117,7 @@ public enum ParamRules {
     }
   }
 
-  static let colorCalibrationSetsWhiteBalance = "Color calibration sets the white balance."
+  public static let colorCalibrationSetsWhiteBalance = "Color calibration sets the white balance."
 
   /// a line saying where settings another module took over are set, so
   /// hiding them does not lose them
@@ -135,13 +135,25 @@ public enum ParamRules {
   // and _cat_proxy_source()). white balance's coefficients are then a
   // fixed camera reference, and temperature.c _update_controls_lock()
   // grays them out
-  static func colorCalibrationAdapts(image: ImageTraits, others: [String: [OtherModule]]) -> Bool {
+  public static func colorCalibrationAdapts(image: ImageTraits, others: [String: [OtherModule]]) -> Bool {
     guard !image.contains(.monochrome) else { return false }
     return (others["channelmixerrgb"] ?? []).contains { m in
       let illuminant = Int(m.values["illuminant"] ?? 0)
       let forced = illuminant == 10 || illuminant == 11
       let applies = m.enabled && !(illuminant == 0 || (Int(m.values["adaptation"] ?? 0) == 4 && !forced))
       return applies && illuminant != 11
+    }
+  }
+
+  // develop.c dt_dev_cat_is_active(): an enabled color calibration adapts
+  // at all, to its own illuminant or white balance's
+  // (channelmixerrgb.c _applies_cat())
+  public static func colorCalibrationIsActive(image: ImageTraits, others: [String: [OtherModule]]) -> Bool {
+    guard !image.contains(.monochrome) else { return false }
+    return (others["channelmixerrgb"] ?? []).contains { m in
+      let illuminant = Int(m.values["illuminant"] ?? 0)
+      let forced = illuminant == 10 || illuminant == 11
+      return m.enabled && !(illuminant == 0 || (Int(m.values["adaptation"] ?? 0) == 4 && !forced))
     }
   }
 
@@ -323,15 +335,15 @@ public enum ParamRules {
         return value == 7
       }),
 
-    // temperature.c: the preset is a menu of its own, the fourth channel
-    // shows for four-color sensors only
+    // temperature.c: the mode and the multipliers have controls of their
+    // own (WhiteBalanceControls), which hide what color calibration takes
+    // over. gui_update shows the color calibration checkbox in the modes
+    // that apply the multipliers, not in camera reference
     "temperature": Rule(visible: { field, c in
-      let adapted = when(!colorCalibrationAdapts(image: c.image, others: c.others),
-                         colorCalibrationSetsWhiteBalance)
       switch field {
-      case "preset": return false
-      case "red", "green", "blue": return adapted
-      case "various": return when(c.image.contains(.bayer4), "Needs a four-color sensor.") && adapted
+      case "preset", "red", "green", "blue", "various": return false
+      case "late_correction":
+        return when(Int(c["preset"]) != WhiteBalance.Stored.daylight, "Doesn't apply to daylight (D65).")
       default: return true
       }
     }),

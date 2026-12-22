@@ -72,12 +72,14 @@ struct HiddenReasonTests {
 
   @Test func whiteBalanceSaysColorCalibrationSetsIt() throws {
     let wb = try #require(modules["temperature"])
-    let values = Dictionary(uniqueKeysWithValues: wb.fields.map { ($0.name, $0.value) })
     let adapting = ParamRules.OtherModule(enabled: true, values: ["illuminant": 10, "adaptation": 1])
-    let list = ParamRules.fieldVisibility(of: wb, values: values, image: [.raw, .bayer],
-                                          others: ["channelmixerrgb": [adapting]])
-    #expect(list.first { $0.field.name == "red" }?.visibility
-            == .hidden(because: "Color calibration sets the white balance."))
+    #expect(ParamRules.note(of: wb, image: [.raw, .bayer], others: ["channelmixerrgb": [adapting]])
+            == "Color calibration sets the white balance.")
+    // the color calibration checkbox, in camera reference
+    let values = Dictionary(uniqueKeysWithValues: wb.fields.map { ($0.name, $0.value) })
+      .merging(["preset": 3]) { $1 }
+    #expect(ParamRules.fieldVisibility(of: wb, values: values, image: [.raw, .bayer])
+      .first { $0.field.name == "late_correction" }?.visibility == .hidden(because: "Doesn't apply to daylight (D65)."))
   }
 
   /// every reason, over each module's settings switched through their

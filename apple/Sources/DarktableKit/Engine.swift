@@ -140,6 +140,14 @@ public final class EditSession: @unchecked Sendable {
   /// belongs off the main thread
   public func inputProfiles() -> [ColorProfile] { ColorProfile.decode(dte_session_input_profiles_json(handle)) }
 
+  /// the image's white balance data, read at load. cheap, but it walks
+  /// darktable's preset list: read it with the modules
+  public func whiteBalance() -> WhiteBalance? {
+    guard let json = dte_session_white_balance_json(handle) else { return nil }
+    defer { dte_free(json) }
+    return try? JSONDecoder().decode(WhiteBalance.self, from: Data(bytes: json, count: strlen(json)))
+  }
+
   /// queue a profile for a slot, its type and file name as one edit
   @discardableResult
   public func setProfile(_ slot: ProfileSlot, _ profile: ColorProfile) -> Bool {

@@ -147,8 +147,9 @@ struct ModuleInspector: View {
       // the engine edits a module's first instance only, so far
       guard m.instance == 0, !m.hidden, !m.deprecated else { return false }
       let fields = controlled(m)
-      // spektrafilm's film menus and data status are its own controls
-      let hasSettings = m.otherFields > 0 || !m.textFields.isEmpty || m.op == "spektrafilm"
+      // spektrafilm's film menus and data status, and white balance's
+      // menu and sliders, are controls of their own
+      let hasSettings = m.otherFields > 0 || !m.textFields.isEmpty || m.op == "spektrafilm" || m.op == "temperature"
         || fields.contains { showHidden || $0.visibility == .shown }
       if !filter.isEmpty {
         // a setting found by name shows even while hidden, so a search
@@ -204,6 +205,9 @@ struct ModuleSection: View {
       if module.info.op == "colorout" { ProfilePicker(model: model, module: module, slot: .export) }
       if module.info.op == "spektrafilm" {
         SpektrafilmControls(model: model, module: module, showHidden: showHidden)
+      }
+      if module.info.op == "temperature" {
+        WhiteBalanceControls(model: model, module: module, showHidden: showHidden)
       }
       if module.info.op == "negadoctor" {
         NegadoctorControls(model: model, module: module, showHidden: showHidden)

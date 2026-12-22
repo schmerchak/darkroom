@@ -1,0 +1,237 @@
+import DarktableKit
+import SwiftUI
+
+/// white balance, as photographers set it: a menu of what to balance for,
+/// then temperature and tint. its params are per-channel multipliers and a
+/// mode (temperature.c); the multipliers stay reachable under a disclosure.
+/// while color calibration adapts to an illuminant of its own, the
+/// multipliers are a fixed reference: only the menu's own modes apply, and
+/// the rest is hidden, as darktable locks it (_update_controls_lock)
+struct WhiteBalanceControls: View {
+  let model: EditorModel
+  let module: ModuleState
+  /// View > Show Hidden Settings is on
+  let showHidden: Bool
+  @State private var showsMultipliers: Bool?
+  @Environment(\.sliderEditing) private var editing
+
+  /// the menu's choices: a camera preset at any fine-tuning is one entry
+  enum Choice: Hashable {
+    case asShot, daylight, custom
+    case camera(Int)
+  }
+
+  private func field(_ name: String) -> FieldState? { module.field(named: name) }
+
+  private var preset: Int { Int(field("preset")?.value ?? 0) }
+  private var stored: [Double] { WhiteBalance.channels.map { field($0)?.value ?? 1 } }
+
+  var body: some View {
+    if let wb = model.whiteBalance {
+      let others = model.others(consultedBy: module.info.op)
+      let adapted = ParamRules.colorCalibrationAdapts(image: model.image, others: others)
+      let applied = wb.applied(preset: preset, stored: stored)
+      let mode = wb.mode(preset: preset, stored: stored)
+
+      menu(wb, mode: mode, adapted: adapted, others: others)
+
+      // what the hidden settings say when Show Hidden Settings shows them
+      let lock = adapted ? ParamRules.colorCalibrationSetsWhiteBalance : nil
+      if lock == nil || showHidden {
+        Group {
+          if case .camera(let position, let tuning) = mode,
+             let camera = wb.presets.first(where: { $0.position == position }), camera.tunable {
+            fineTune(wb, camera, tuning: tuning)
+          }
+          if wb.convertible {
+            let (temperature, tint) = model.temperatureAndTint(of: applied, in: wb)
+            temperatureSlider(wb, temperature: temperature, tint: tint)
+            tintSlider(wb, temperature: temperature, tint: tint)
+          }
+          multipliers(wb, applied: applied)
+        }
+        .disabled(lock != nil)
+        if let lock {
+          Text(lock)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+      }
+    }
+  }
+
+  // MARK: the menu
+
+  private func menu(_ wb: WhiteBalance, mode: WhiteBalance.Mode, adapted: Bool,
+                    others: [String: [ParamRules.OtherModule]]) -> some View {
+    let selected: Choice = switch mode {
+    case .asShot: .asShot
+    case .daylight: .daylight
+    case .custom: .custom
+    case .camera(let position, _): .camera(position)
+    }
+    return Picker("Preset", selection: Binding(
+      get: { selected },
+      set: { choice in
+        if adapted, case .camera = choice { return }
+        pick(choice, in: wb, from: mode, others: others)
+      })) {
+      Text("As Shot").tag(Choice.asShot)
+      Text("Daylight (D65)").tag(Choice.daylight)
+      Text("Custom").tag(Choice.custom)
+      if !wb.presets.isEmpty {
+        // grayed out, not hidden, while color calibration adapts: a menu
+        // keeps its items in place (temperature.c _update_controls_lock)
+        Section("Camera Presets") {
+          ForEach(wb.presets) { camera in
+            Text(DisplayText.title(camera.name)).tag(Choice.camera(camera.position))
+              .selectionDisabled(adapted)
+          }
+        }
+      }
+    }
+    .help("What to balance the colors for: the camera's setting, D65 daylight, which color calibration adapts from, your own temperature and tint, or one of the camera's presets.")
+  }
+
+  private func pick(_ choice: Choice, in wb: WhiteBalance, from current: WhiteBalance.Mode,
+                    others: [String: [ParamRules.OtherModule]]) {
+    let mode: WhiteBalance.Mode = switch choice {
+    case .asShot: .asShot
+    case .daylight: .daylight
+    case .custom: .custom
+    case .camera(let position):
+      .camera(position: position, tuning: wb.presets.first { $0.position == position }?.neutralTuning ?? 0)
+    }
+    guard mode != current, var values = wb.values(for: mode, custom: model.customWhiteBalance) else { return }
+    // temperature.c _update_preset(): leaving the camera reference for the
+    // camera's own white balance prepares it for color calibration if that
+    // adapts
+    let fromCamera = switch mode {
+    case .asShot, .camera: true
+    case .daylight, .custom: false
+    }
+    if current == .daylight, fromCamera {
+      values["late_correction"] = ParamRules.colorCalibrationIsActive(image: model.image, others: others) ? 1 : 0
+    }
+    model.set(module, values, action: "White Balance")
+  }
+
+  // MARK: sliders
+
+  private func fineTune(_ wb: WhiteBalance, _ camera: WhiteBalance.CameraPreset, tuning: Int) -> some View {
+    let range = camera.tuningRange
+    let set = { (value: Double) in
+      let tuning = min(max(Int(value.rounded()), range.lowerBound), range.upperBound)
+      if let values = wb.values(for: .camera(position: camera.position, tuning: tuning), custom: []) {
+        model.set(module, values, action: "Fine-Tune")
+      }
+    }
+    return labeledSlider("Fine-tune", value: Double(tuning), format: ValueFormat(fractionLength: 0),
+                         range: Double(range.lowerBound)...Double(range.upperBound), step: 1,
+                         slider: Binding(get: { Double(tuning) }, set: set), commit: set)
+      .help("The camera's fine-tuning of this preset, as set on the camera.")
+  }
+
+  // the slider moves in mireds, the reciprocal of kelvin: a step changes
+  // the color about as much anywhere on it, where kelvin crowds the warm
+  // end into a sliver (darktable steps its slider by mireds too)
+  private func temperatureSlider(_ wb: WhiteBalance, temperature: Double, tint: Double) -> some View {
+    let set = { (kelvin: Double) in
+      let kelvin = min(max(kelvin, WhiteBalance.temperatures.lowerBound), WhiteBalance.temperatures.upperBound)
+      setTemperature(wb, kelvin, tint, action: "Temperature")
+    }
+    let mireds = -1e6 / WhiteBalance.temperatures.lowerBound ... -1e6 / WhiteBalance.temperatures.upperBound
+    return VStack(alignment: .leading, spacing: 0) {
+      labeledSlider("Temperature", value: temperature, format: ValueFormat(fractionLength: 0), unit: "K",
+                    range: mireds, slider: Binding(get: { -1e6 / temperature }, set: { set(-1e6 / $0) }),
+                    commit: set)
+      ends("Cool", "Warm")
+    }
+    .help("The color temperature of the light, in kelvin: higher balances for bluer light and warms the image.")
+  }
+
+  private func tintSlider(_ wb: WhiteBalance, temperature: Double, tint: Double) -> some View {
+    let set = { (value: Double) in
+      let value = min(max(value, WhiteBalance.tints.lowerBound), WhiteBalance.tints.upperBound)
+      setTemperature(wb, temperature, value, action: "Tint")
+    }
+    return VStack(alignment: .leading, spacing: 0) {
+      labeledSlider("Tint", value: tint, format: ValueFormat(fractionLength: 3), range: WhiteBalance.tints,
+                    slider: Binding(get: { tint }, set: set), commit: set)
+      ends("Magenta", "Green")
+    }
+    .help("Corrects a green or magenta cast: 1 is neutral, lower is more magenta, higher more green.")
+  }
+
+  private func setTemperature(_ wb: WhiteBalance, _ temperature: Double, _ tint: Double, action: String) {
+    // light the camera's matrix cannot represent gives a negative or huge
+    // multiplier: the slider stops short of it
+    let values = wb.values(temperature: temperature, tint: tint)
+    let coefficients = WhiteBalance.channels.map { values[$0] ?? .nan }
+    guard WhiteBalance.storable(coefficients) else { return }
+    model.setTemperature(temperature, tint: tint, coefficients: coefficients)
+    model.set(module, values, action: action)
+  }
+
+  /// the multipliers themselves, under a disclosure: open while hidden
+  /// settings are shown, or where there is no temperature to show
+  @ViewBuilder
+  private func multipliers(_ wb: WhiteBalance, applied: [Double]) -> some View {
+    let names = model.image.contains(.bayer4)
+      ? ["Red", "Green", "Blue", "Fourth channel"] : ["Red", "Green", "Blue"]
+    let sliders = ForEach(Array(names.enumerated()), id: \.offset) { c, name in
+      if let f = field(WhiteBalance.channels[c]) {
+        FieldControl(field: f, options: [], label: name) { value in
+          // the others as processing applies them, and the mode set by
+          // hand (temperature.c gui_changed)
+          var values = WhiteBalance.values(preset: WhiteBalance.Stored.user, applied)
+          values[WhiteBalance.channels[c]] = value
+          model.customWhiteBalance = WhiteBalance.channels.map { values[$0] ?? .nan }
+          model.set(module, values, action: "White Balance")
+        }
+      }
+    }
+    if wb.convertible {
+      DisclosureGroup("Channel multipliers", isExpanded: Binding(
+        get: { showsMultipliers ?? showHidden }, set: { showsMultipliers = $0 })) { sliders }
+        .help("The gain on each of the sensor's color channels, which temperature and tint set.")
+    } else {
+      sliders
+    }
+  }
+
+  private func labeledSlider(_ label: String, value: Double, format: ValueFormat, unit: String? = nil,
+                             range: ClosedRange<Double>, step: Double? = nil, slider: Binding<Double>,
+                             commit: @escaping (Double) -> Void) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      LabeledContent(label) {
+        HStack(spacing: 2) {
+          ValueField(label: label, value: value, format: format, commit: commit)
+            .frame(width: 64)
+          if let unit { Text(unit).foregroundStyle(.secondary) }
+        }
+      }
+      Group {
+        if let step {
+          Slider(value: slider, in: range, step: step) { Text(label) } onEditingChanged: { editing($0) }
+        } else {
+          Slider(value: slider, in: range) { Text(label) } onEditingChanged: { editing($0) }
+        }
+      }
+      .labelsHidden()
+      .tint(.neutralControl)
+    }
+  }
+
+  /// what each end of a slider does to the image
+  private func ends(_ low: String, _ high: String) -> some View {
+    HStack {
+      Text(low)
+      Spacer()
+      Text(high)
+    }
+    .font(.caption2)
+    .foregroundStyle(.secondary)
+    .accessibilityHidden(true)
+  }
+}

@@ -149,6 +149,29 @@ char *dte_work_profiles_json(void);
    filename params take a pair as is. NULL without a session. release with
    dte_free() */
 char *dte_session_input_profiles_json(dte_session *session);
+/* white balance (temperature.c) for the open image, read at load: a JSON
+   object
+     { as_shot: [4], daylight: [4], matrix, xyz_to_cam: [12], cam_to_xyz: [12],
+       presets: [{ position, name, tunings: [{ tuning, coeffs: [4] }] }] }
+   as_shot is the camera's multipliers, daylight darktable's camera reference
+   (D65), both green-normalized. xyz_to_cam (4x3) and cam_to_xyz (3x4),
+   row-major, are what the conversions below take; matrix is false where
+   there is none (a monochrome image, or a camera darktable has no matrix
+   for), and the conversions then mean nothing. presets are the camera's,
+   by name, with each name's tunings in order; position is what temperature's
+   preset param stores for it. release with dte_free() */
+char *dte_session_white_balance_json(dte_session *session);
+/* the multipliers, green 1, that balance light of a color temperature
+   (kelvin) and tint (darktable's: 1 neutral, below 1 magenta, above 1 green),
+   as darktable's temperature and tint sliders set them. pure; any thread */
+void dte_wb_coefficients(const double xyz_to_cam[12], double temperature, double tint,
+                         double coeffs[4]);
+/* the inverse: the temperature and tint of multipliers. 0 if the result
+   converts back to them; 1 if it was clamped to darktable's range
+   (1901-25000 K, tint 0.135-2.326) or no temperature matches */
+int dte_wb_temperature(const double cam_to_xyz[12], const double coeffs[4],
+                       double *temperature, double *tint);
+
 /* the profile types the frontend names; dtengine.c checks them against
    darktable's */
 enum

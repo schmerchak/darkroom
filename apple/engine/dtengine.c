@@ -14,6 +14,7 @@
 #include "common/iop_profile.h"
 #include "common/mipmap_cache.h"
 #include "common/opencl.h"
+#include "common/wb_presets.h"
 #include "control/control.h"
 #include "develop/develop.h"
 #include "develop/frame.h"
@@ -1372,6 +1373,102 @@ char *dte_session_input_profiles_json(dte_session *s)
   // then the built-in ones and the ICC files, for every image
   _add_profiles(b, DT_PROFILE_DIRECTION_IN);
   json_builder_end_array(b);
+  return _finish_json(b);
+}
+
+static void _add_doubles(JsonBuilder *b, const char *name, const double *v, const int n)
+{
+  json_builder_set_member_name(b, name);
+  json_builder_begin_array(b);
+  // a three-color sensor's fourth camera reference multiplier is infinite
+  for(int k = 0; k < n; k++)
+    if(isfinite(v[k])) json_builder_add_double_value(b, v[k]);
+    else json_builder_add_null_value(b);
+  json_builder_end_array(b);
+}
+
+char *dte_session_white_balance_json(dte_session *s)
+{
+  if(!s) return NULL;
+  const dt_image_t *img = &s->dev.image_storage;
+  const dt_dev_chroma_t *chr = &s->dev.chroma;
+  JsonBuilder *b = json_builder_new();
+  json_builder_begin_object(b);
+
+  // temperature.c reload_defaults() keeps these in dev->chroma, at load
+  _add_doubles(b, "as_shot", chr->as_shot, 4);
+  _add_doubles(b, "daylight", chr->wb.D65coeffs, 4);
+
+  // temperature.c _prepare_matrices(): the camera's matrix for a raw, sRGB
+  // for anything else. a monochrome image has none, and nothing to balance
+  double XYZ_to_CAM[4][3] = { { 0 } }, CAM_to_XYZ[3][4] = { { 0 } };
+  gboolean matrix = !(dt_image_monochrome_flags(img) & DT_IMAGE_MONOCHROME);
+  if(matrix && !dt_image_is_raw(img))
+  {
+    const double rgb_to_xyz[3][4] = { { 0.4124564, 0.3575761, 0.1804375, 0 },
+                                      { 0.2126729, 0.7151522, 0.0721750, 0 },
+                                      { 0.0193339, 0.1191920, 0.9503041, 0 } };
+    const double xyz_to_rgb[4][3] = { { 3.2404542, -1.5371385, -0.4985314 },
+                                      { -0.9692660, 1.8760108, 0.0415560 },
+                                      { 0.0556434, -0.2040259, 1.0572252 },
+                                      { 0, 0, 0 } };
+    memcpy(XYZ_to_CAM, xyz_to_rgb, sizeof(XYZ_to_CAM));
+    memcpy(CAM_to_XYZ, rgb_to_xyz, sizeof(CAM_to_XYZ));
+  }
+  else if(matrix)
+  {
+    float d65_color_matrix[9];
+    memcpy(d65_color_matrix, img->d65_color_matrix, sizeof(d65_color_matrix));
+    matrix = dt_colorspaces_conversion_matrices_xyz(img->adobe_XYZ_to_CAM, d65_color_matrix,
+                                                    XYZ_to_CAM, CAM_to_XYZ);
+  }
+  json_builder_set_member_name(b, "matrix");
+  json_builder_add_boolean_value(b, matrix);
+  _add_doubles(b, "xyz_to_cam", &XYZ_to_CAM[0][0], 12);
+  _add_doubles(b, "cam_to_xyz", &CAM_to_XYZ[0][0], 12);
+
+  // temperature.c _generate_preset_combo(): the camera's presets, one entry
+  // per name, at the positions its menu gives them, which params->preset
+  // stores. the menu's four modes come first, then the camera's name as a
+  // section heading
+  json_builder_set_member_name(b, "presets");
+  json_builder_begin_array(b);
+  if(!dt_image_is_ldr(img))
+  {
+    const char *name = NULL;
+    int position = 5, found = 0;
+    for(int i = 0; i < dt_wb_presets_count() && found < 50; i++)
+    {
+      const dt_wb_data *p = dt_wb_preset(i);
+      if(strcmp(p->make, img->camera_maker) || strcmp(p->model, img->camera_model)) continue;
+      if(name && !strcmp(name, p->name)) continue;
+      name = p->name;
+      json_builder_begin_object(b);
+      json_builder_set_member_name(b, "position");
+      json_builder_add_int_value(b, position++);
+      json_builder_set_member_name(b, "name");
+      json_builder_add_string_value(b, p->name);
+      // the tunings follow, in order
+      json_builder_set_member_name(b, "tunings");
+      json_builder_begin_array(b);
+      for(int j = i; j < dt_wb_presets_count(); j++)
+      {
+        const dt_wb_data *t = dt_wb_preset(j);
+        if(strcmp(t->make, p->make) || strcmp(t->model, p->model) || strcmp(t->name, p->name)) break;
+        json_builder_begin_object(b);
+        json_builder_set_member_name(b, "tuning");
+        json_builder_add_int_value(b, t->tuning);
+        _add_doubles(b, "coeffs", t->channels, 4);
+        json_builder_end_object(b);
+      }
+      json_builder_end_array(b);
+      json_builder_end_object(b);
+      found++;
+    }
+  }
+  json_builder_end_array(b);
+
+  json_builder_end_object(b);
   return _finish_json(b);
 }
 

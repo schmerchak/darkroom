@@ -531,18 +531,20 @@ struct VisibilityTests {
     #expect(try self.shown("lut3d").contains("colorspace"))
   }
 
+  // the multipliers and the mode have controls of their own
+  // (WhiteBalanceControls), which hide what color calibration takes over
   @Test func whiteBalanceHidesTheCoefficientsWhileColorCalibrationAdapts() throws {
     let wb = try #require(modules["temperature"])
     let values = Dictionary(uniqueKeysWithValues: wb.fields.map { ($0.name, $0.value) })
     #expect(ParamRules.consulted(by: "temperature") == ["channelmixerrgb"])
-    func shown(_ calibration: [ParamRules.OtherModule], image: ImageTraits = [.raw, .bayer]) -> [String] {
-      ParamRules.visibleFields(of: wb, values: values, image: image,
-                               others: ["channelmixerrgb": calibration]).map(\.name)
+    let shown = ParamRules.visibleFields(of: wb, values: values, image: [.raw, .bayer]).map(\.name)
+    #expect(shown == ["late_correction"])
+    func adapts(_ calibration: [ParamRules.OtherModule], image: ImageTraits = [.raw, .bayer]) -> Bool {
+      ParamRules.colorCalibrationAdapts(image: image, others: ["channelmixerrgb": calibration])
     }
-    let coefficients = ["red", "green", "blue"]
     // darktable's default: CAT16 from the camera's illuminant
     let adapting = ParamRules.OtherModule(enabled: true, values: ["illuminant": 10, "adaptation": 1])
-    #expect(shown([adapting]).allSatisfy { !coefficients.contains($0) })
+    #expect(adapts([adapting]))
     #expect(ParamRules.note(of: wb, image: [.raw, .bayer], others: ["channelmixerrgb": [adapting]]) != nil)
     // adaptation taken from this module, bypassed, off, or none at all
     for calibration in [
@@ -551,13 +553,31 @@ struct VisibilityTests {
       ParamRules.OtherModule(enabled: true, values: ["illuminant": 0, "adaptation": 1]),
       ParamRules.OtherModule(enabled: false, values: ["illuminant": 10, "adaptation": 1]),
     ] {
-      #expect(coefficients.allSatisfy(shown([calibration]).contains))
+      #expect(!adapts([calibration]))
     }
-    #expect(coefficients.allSatisfy(shown([]).contains))
+    #expect(!adapts([]))
     #expect(ParamRules.note(of: wb, image: [.raw, .bayer], others: [:]) == nil)
     // the camera's illuminant forces CAT16 even with adaptation bypassed
-    #expect(!shown([ParamRules.OtherModule(enabled: true, values: ["illuminant": 10, "adaptation": 4])]).contains("red"))
+    #expect(adapts([ParamRules.OtherModule(enabled: true, values: ["illuminant": 10, "adaptation": 4])]))
     // monochromes are never adapted
-    #expect(shown([adapting], image: [.raw, .monochrome]).contains("red"))
+    #expect(!adapts([adapting], image: [.raw, .monochrome]))
+  }
+
+  // develop.c dt_dev_cat_is_active(): adapting at all, from white balance's
+  // illuminant too, which decides the color calibration checkbox on
+  // leaving camera reference
+  @Test func colorCalibrationIsActiveFromAnyIlluminant() {
+    func active(_ values: [String: Double], enabled: Bool = true, image: ImageTraits = [.raw, .bayer]) -> Bool {
+      ParamRules.colorCalibrationIsActive(
+        image: image, others: ["channelmixerrgb": [.init(enabled: enabled, values: values)]])
+    }
+    #expect(active(["illuminant": 11, "adaptation": 1]))
+    #expect(active(["illuminant": 10, "adaptation": 1]))
+    #expect(!active(["illuminant": 0, "adaptation": 1]))
+    #expect(!active(["illuminant": 2, "adaptation": 4]))
+    #expect(active(["illuminant": 11, "adaptation": 4]))
+    #expect(!active(["illuminant": 10, "adaptation": 1], enabled: false))
+    #expect(!active(["illuminant": 10, "adaptation": 1], image: [.raw, .monochrome]))
+    #expect(!ParamRules.colorCalibrationIsActive(image: [.raw], others: [:]))
   }
 }
