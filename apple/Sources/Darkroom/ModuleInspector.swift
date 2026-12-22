@@ -366,6 +366,11 @@ struct ModuleInspector: View {
   /// `listedFor`: an opened image's go in a few rows a frame
   @State private var allowed = 0
   @State private var listedFor = 0
+  /// the list has been shown: until then it lists nothing, not even the
+  /// groups' headers. a first show (after a launch with the inspector
+  /// hidden) slides the inspector in, and its rows are sized cold, about
+  /// twice as slow as later: they go in one a frame
+  @State private var sized = false
 
   private var state: InspectorState { model.inspector }
   private var searching: Bool { state.searching }
@@ -387,8 +392,9 @@ struct ModuleInspector: View {
         .padding(.horizontal)
         .padding(.top, 8)
       // it filters the modules, not the search's results: hidden while
-      // they show
-      if !searching {
+      // they show. a first show adds it with the list's headers, a frame
+      // after the inspector starts sliding in
+      if sized, !searching {
         Picker("Show", selection: $state.showAll) {
           Text("Active").tag(false)
           Text("All").tag(true)
@@ -413,7 +419,7 @@ struct ModuleInspector: View {
       }
       .padding(.top, 8)
     }
-    .task(id: model.opened) { await fill() }
+    .task(id: [model.opened, isPresented ? 1 : 0]) { await fill() }
     // negadoctor's picked areas show on the canvas while it is open
     .onChange(of: negadoctorOpen, initial: true) { model.showsPickedAreas = negadoctorOpen }
     // a new instance opens, to be set up
@@ -460,7 +466,7 @@ struct ModuleInspector: View {
         let favorites = listed.favorites.filter { listing.shown.contains($0.id) }
         // the groups' headers stay while an image's rows go in: taking
         // them out and back with the rows cost the open 10 ms more
-        if !listed.groups.favorites.isEmpty {
+        if sized, !listed.groups.favorites.isEmpty {
           Section(isExpanded: sectionBinding(.favorites, open: listed.favoritesOpen)) {
             ForEach(favorites, id: \.id) { row($0, listing) }
               // instances move together: Favorites.moving
@@ -472,14 +478,14 @@ struct ModuleInspector: View {
             Text("Favorites").foregroundStyle(.readableSecondary)
           }
         }
-        if !listed.groups.rest.isEmpty {
+        if sized, !listed.groups.rest.isEmpty {
           Section(isExpanded: sectionBinding(.rest, open: listed.restOpen)) {
             ForEach(listed.rest.filter { listing.shown.contains($0.id) }, id: \.id) { row($0, listing) }
           } header: {
             Text("Modules").foregroundStyle(.readableSecondary)
           }
         }
-        if !listed.groups.pipeline.isEmpty {
+        if sized, !listed.groups.pipeline.isEmpty {
           Section(isExpanded: Binding(
             get: { listed.pipelineOpen },
             set: { open in withAnimation(.easeInOut(duration: 0.2)) {
@@ -584,15 +590,25 @@ struct ModuleInspector: View {
   }
 
   /// lets the opened image's modules into the list a few rows a frame: an
-  /// open module's header first, then its settings
+  /// open module's header first, then its settings. only while the
+  /// inspector shows: SwiftUI builds a hidden inspector's list too, and the
+  /// rows let in then were all sized in the frame it was first shown, a
+  /// 115-125 ms stall after a launch with it hidden
   private func fill() async {
     let image = model.opened
-    allowed = 0
+    allowed = ListBatches.start(allowed: allowed, listedFor: listedFor, image: image)
     listedFor = image
+    guard isPresented else { return }
+    let first = !sized
+    if first {
+      try? await Task.sleep(for: .milliseconds(16))
+      guard !Task.isCancelled else { return }
+      sized = true
+    }
     while allowed < rows(visible).reduce(0, +) {
       try? await Task.sleep(for: .milliseconds(16))
       guard !Task.isCancelled, model.opened == image else { return }
-      allowed += Self.rowsPerFrame
+      allowed += first ? 1 : Self.rowsPerFrame
     }
     // modules made, shown or opened later go in at once
     allowed = .max

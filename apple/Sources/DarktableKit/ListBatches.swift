@@ -27,4 +27,11 @@ public enum ListBatches {
     }
     return Shown(items: rows.count, partial: nil)
   }
+
+  /// the rows already allowed when a fill starts for `image`: where an
+  /// earlier one for the same image stopped (the list was hidden before
+  /// it was full), none for another image
+  public static func start(allowed: Int, listedFor: Int, image: Int) -> Int {
+    listedFor == image ? allowed : 0
+  }
 }
