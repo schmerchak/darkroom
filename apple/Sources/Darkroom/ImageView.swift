@@ -8,28 +8,6 @@ import SwiftUI
 /// shifts how the photo's colors are judged
 let canvasBackdrop = 0.11
 
-private let shaderSource = """
-#include <metal_stdlib>
-using namespace metal;
-
-struct VOut { float4 pos [[position]]; float2 uv; };
-
-// a quad over rect (left, top, right, bottom in clip space), the texture
-// stretched across it
-vertex VOut vmain(uint vid [[vertex_id]], constant float4 &rect [[buffer(0)]]) {
-  float2 t = float2(vid & 1, vid >> 1);
-  VOut o;
-  o.pos = float4(mix(rect.xy, rect.zw, t), 0, 1);
-  o.uv = t;
-  return o;
-}
-
-fragment half4 fmain(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]]) {
-  constexpr sampler s(filter::linear, address::clamp_to_edge);
-  return half4(tex.sample(s, in.uv));
-}
-"""
-
 /// makes textures from frames on the render thread
 final class FrameUploader: @unchecked Sendable {
   let device: MTLDevice
@@ -73,7 +51,7 @@ final class MetalImageView: NSView {
   lazy var uploader = FrameUploader(device: device)
   private lazy var queue = device.makeCommandQueue()!
   private lazy var pipeline: MTLRenderPipelineState = {
-    let lib = try! device.makeLibrary(source: shaderSource, options: nil)
+    let lib = try! device.makeLibrary(source: CanvasShader.source, options: nil)
     let d = MTLRenderPipelineDescriptor()
     d.vertexFunction = lib.makeFunction(name: "vmain")
     d.fragmentFunction = lib.makeFunction(name: "fmain")
@@ -84,6 +62,11 @@ final class MetalImageView: NSView {
   private var whole: UploadedFrame?
   private var detail: UploadedFrame?
   private let metalLayer = CAMetalLayer()
+  /// mark clipped highlights and crushed shadows (DisplayClipping). the
+  /// frames on screen are drawn again, not rendered again
+  var showClipping = false {
+    didSet { if showClipping != oldValue { setNeedsRedraw() } }
+  }
 
   /// the size in pixels the image should be rendered at
   var onPixelSize: ((CGSize) -> Void)?
@@ -337,6 +320,8 @@ final class MetalImageView: NSView {
     let enc = cmd.makeRenderCommandEncoder(descriptor: pass)!
     if let zoom {
       enc.setRenderPipelineState(pipeline)
+      var overlay = CanvasOverlay(clipping: showClipping)
+      enc.setFragmentBytes(&overlay, length: MemoryLayout<CanvasOverlay>.size, index: 0)
       for frame in [whole, detail].compactMap({ $0 }) {
         var rect = clipRect(frame, zoom)
         enc.setVertexBytes(&rect, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
@@ -360,6 +345,7 @@ final class MetalImageView: NSView {
 
 struct ImageView: NSViewRepresentable {
   let model: EditorModel
+  var showClipping = false
 
   func makeNSView(context: Context) -> MetalImageView {
     let view = MetalImageView(frame: .zero)
@@ -367,5 +353,7 @@ struct ImageView: NSViewRepresentable {
     return view
   }
 
-  func updateNSView(_ nsView: MetalImageView, context: Context) {}
+  func updateNSView(_ nsView: MetalImageView, context: Context) {
+    nsView.showClipping = showClipping
+  }
 }

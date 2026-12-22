@@ -652,9 +652,10 @@ final class EditorModel {
 struct ContentView: View {
   @Bindable var model: EditorModel
   @State private var showInspector = true
+  @AppStorage(ZoomCommands.clippingKey) private var showClipping = false
 
   var body: some View {
-    ImageView(model: model)
+    ImageView(model: model, showClipping: showClipping)
       .overlay(alignment: .topLeading) { StatsView(model: model) }
       .overlay {
         if let busy = model.busy {
@@ -716,9 +717,15 @@ struct ContentView: View {
 }
 
 /// View menu: zoom. ⌘0 fits and ⌘1 shows actual size, as in Photoshop
-/// and Pixelmator Pro; ⌘+ and ⌘- step through the zoom stops
+/// and Pixelmator Pro; ⌘+ and ⌘- step through the zoom stops. then what is
+/// marked on the canvas: clipping, toggled with J as in Lightroom, with a
+/// checkmark as Show Hidden Settings has. a plain letter as a key
+/// equivalent does not reach the menu while a text field is being typed
+/// in: the field editor takes it first
 struct ZoomCommands: Commands {
+  static let clippingKey = "showClipping"
   let model: EditorModel
+  @AppStorage(clippingKey) private var showClipping = false
 
   var body: some Commands {
     // before the inspector's group, with a divider of its own: a Section
@@ -736,6 +743,9 @@ struct ZoomCommands: Commands {
       Button("Actual Size") { model.actualSize() }
         .keyboardShortcut("1")
         .disabled(!model.zoomState.hasImage || model.zoomState.isActualSize)
+      Divider()
+      Toggle("Show Clipping", isOn: $showClipping)
+        .keyboardShortcut("j", modifiers: [])
       Divider()
     }
   }

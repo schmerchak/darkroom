@@ -1,0 +1,103 @@
+import Foundation
+
+/// where the shown image has lost detail at either end: what View > Show
+/// Clipping marks on the canvas, in red for highlights and blue for
+/// shadows, as Lightroom does. it is judged on the frame the canvas shows,
+/// linear Rec.709 with 1.0 at reference white, so it needs no render of
+/// its own. a channel is clipped where an 8-bit sRGB export of the frame
+/// would hold the end code, 255 or 0:
+/// - a highlight is clipped where any channel would be 255, at or above
+///   99.56% of white
+/// - a shadow is crushed where every channel would be 0, at or below
+///   1.5e-4 (half a step over the sRGB curve's linear toe), which is
+///   darktable's own default for its indicator, -12.69 EV
+///   (darktableconfig.xml.in, darkroom/ui/overexposed/lower)
+/// any channel for highlights and every channel for shadows is the rule
+/// of darktable's indicator in its default mode (overexposed.c:165-177): a
+/// saturated color has channels near zero without having lost its shadows.
+/// darktable's upper default, 99.99%, is stricter than the 8-bit code;
+/// either way, a tone mapper such as sigmoid approaches white without
+/// reaching it, so a bright sky that looks white is not marked unless its
+/// export would really clip
+public enum DisplayClipping {
+  public static let highlight: Float = srgbDecode(254.5 / 255)
+  public static let shadow: Float = srgbDecode(0.5 / 255)
+
+  /// the sRGB transfer function, encoded to linear
+  static func srgbDecode(_ v: Float) -> Float {
+    v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+  }
+
+  public enum Mark: Equatable, Sendable { case none, highlight, shadow }
+
+  /// a highlight wins over a shadow, as in darktable, which only matters
+  /// for a pixel with one channel blown and the others black
+  public static func mark(_ r: Float, _ g: Float, _ b: Float) -> Mark {
+    if r >= highlight || g >= highlight || b >= highlight { return .highlight }
+    if r <= shadow && g <= shadow && b <= shadow { return .shadow }
+    return .none
+  }
+
+  /// the overlay colors, opaque, in linear sRGB. the blue is lifted toward
+  /// cyan: pure blue is too dark to see against crushed shadows
+  public static let highlightColor: SIMD4<Float> = [1, 0, 0, 1]
+  public static let shadowColor: SIMD4<Float> = [0, 0.25, 1, 1]
+}
+
+/// what the canvas's fragment shader is told besides the frame: the
+/// layout of `Overlay` in CanvasShader.source
+public struct CanvasOverlay: Sendable {
+  public var highlightColor = DisplayClipping.highlightColor
+  public var shadowColor = DisplayClipping.shadowColor
+  public var highlight = DisplayClipping.highlight
+  public var shadow = DisplayClipping.shadow
+  /// 1 marks clipping, 0 shows the frame as it is
+  public var clipping: UInt32 = 0
+  private var pad: UInt32 = 0
+
+  public init(clipping: Bool) { self.clipping = clipping ? 1 : 0 }
+}
+
+/// the canvas's Metal shaders, here rather than in the app so that tests
+/// can run them
+public enum CanvasShader {
+  public static let source = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct VOut { float4 pos [[position]]; float2 uv; };
+
+    // CanvasOverlay
+    struct Overlay {
+      float4 highlightColor;
+      float4 shadowColor;
+      float highlight;
+      float shadow;
+      uint clipping;
+    };
+
+    // a quad over rect (left, top, right, bottom in clip space), the texture
+    // stretched across it
+    vertex VOut vmain(uint vid [[vertex_id]], constant float4 &rect [[buffer(0)]]) {
+      float2 t = float2(vid & 1, vid >> 1);
+      VOut o;
+      o.pos = float4(mix(rect.xy, rect.zw, t), 0, 1);
+      o.uv = t;
+      return o;
+    }
+
+    // DisplayClipping.mark(). the frame is sampled filtered, so at fit a
+    // displayed pixel is marked by the blend of the frame pixels under it,
+    // which is what it shows
+    fragment half4 fmain(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]],
+                         constant Overlay &o [[buffer(0)]]) {
+      constexpr sampler s(filter::linear, address::clamp_to_edge);
+      float4 c = tex.sample(s, in.uv);
+      if (o.clipping != 0) {
+        if (any(c.rgb >= o.highlight)) return half4(o.highlightColor);
+        if (all(c.rgb <= o.shadow)) return half4(o.shadowColor);
+      }
+      return half4(c);
+    }
+    """
+}
