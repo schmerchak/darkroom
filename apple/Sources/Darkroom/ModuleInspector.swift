@@ -46,6 +46,11 @@ final class ModuleState: Identifiable {
   /// as its header shows it, in sentence case
   var name: String { label.sentence(info.name) }
 
+  /// every setting's value, by name
+  var values: [String: Double] {
+    Dictionary(uniqueKeysWithValues: fields.map { ($0.info.name, $0.value) })
+  }
+
   /// a scalar or an array's element, by name
   func field(named name: String) -> FieldState? {
     byName[name]
@@ -497,7 +502,8 @@ struct ModuleSection: View {
                                       pipe: model.pipe, others: others),
           label: ParamRules.label(of: field.info, op: module.info.op, values: values),
           display: ParamRules.display(of: field.info, op: module.info.op, values: values),
-          special: ParamRules.control(of: field.info, op: module.info.op)
+          special: ParamRules.control(of: field.info, op: module.info.op),
+          range: ParamRules.sliderRange(of: field.info, op: module.info.op, values: values)
         ) { model.set(module, field, value: $0) }
         Group {
           if let why = reason(visibility[field.info.name], field.info), !why.isEmpty {
@@ -678,6 +684,9 @@ struct FieldControl: View {
   var display: FieldDisplay? = nil
   /// a control of its own in place of the kind's
   var special: ParamRules.Control? = nil
+  /// what a number's slider spans and what can be typed; nil for the
+  /// parameter's limits
+  var range: SliderRange? = nil
   let set: (Double) -> Void
 
   private var info: ParamField { field.info }
@@ -685,6 +694,10 @@ struct FieldControl: View {
   private var defaultValue: Double { display?.defaultValue ?? info.defaultValue }
   @Environment(\.isEnabled) private var isEnabled
   @Environment(\.sliderEditing) private var editing
+  /// the slider's span while it is dragged: it would otherwise shrink under
+  /// the pointer when a value beyond the everyday stretch is dragged back
+  /// into it
+  @State private var dragSpan: ClosedRange<Double>?
 
   var body: some View {
     control
@@ -726,15 +739,17 @@ struct FieldControl: View {
       .readableLabel()
     case (_, .float), (_, .int):
       if let range = sliderRange {
+        let span = dragSpan ?? range.span(showing: field.value)
         let label = title
         VStack(alignment: .leading, spacing: 2) {
           LabeledContent(label) {
             if isEnabled {
-              // an exact value is typed here; the slider is for feel. typed
-              // values are clamped: the slider's range is the parameter's
+              // an exact value is typed here; the slider is for feel. a
+              // typed value may go past the slider, which stretches to
+              // show it, up to the parameter's limits
               HStack(spacing: 2) {
                 ValueField(label: label, value: shown(field.value), format: format) {
-                  set(min(max(stored($0), range.lowerBound), range.upperBound))
+                  set(range.typed(stored($0)))
                 }
                 .frame(width: 64)
                 unit
@@ -746,19 +761,19 @@ struct FieldControl: View {
           .readableLabel()
           // labeled for VoiceOver; the label shows above
           Group {
-            if info.kind == .int, let step = SliderStops.step(for: range) {
-              Slider(value: binding, in: range, step: step) { Text(label) } onEditingChanged: { editing($0) }
+            if info.kind == .int, let step = SliderStops.step(for: span) {
+              Slider(value: binding, in: span, step: step) { Text(label) } onEditingChanged: { drag($0, span) }
             } else if info.kind == .int {
-              Slider(value: Binding(get: { field.value }, set: { set(SliderStops.snap($0, in: range)) }),
-                     in: range) { Text(label) } onEditingChanged: { editing($0) }
+              Slider(value: Binding(get: { field.value }, set: { set(SliderStops.snap($0, in: span)) }),
+                     in: span) { Text(label) } onEditingChanged: { drag($0, span) }
             } else if let display, display.scale < 0 {
               // shown the other way around: the slider moves with the
               // number, as darktable reverses it (bauhaus.c:3868)
-              let lo = display.shown(range.upperBound), hi = display.shown(range.lowerBound)
+              let lo = display.shown(span.upperBound), hi = display.shown(span.lowerBound)
               Slider(value: Binding(get: { display.shown(field.value) }, set: { set(display.stored($0)) }),
-                     in: lo...hi) { Text(label) } onEditingChanged: { editing($0) }
+                     in: lo...hi) { Text(label) } onEditingChanged: { drag($0, span) }
             } else {
-              Slider(value: binding, in: range) { Text(label) } onEditingChanged: { editing($0) }
+              Slider(value: binding, in: span) { Text(label) } onEditingChanged: { drag($0, span) }
             }
           }
           .labelsHidden()
@@ -787,8 +802,11 @@ struct FieldControl: View {
     }
   }
 
-  private var format: ValueFormat {
-    ValueFormat(fractionLength: display?.fractionLength ?? (info.kind == .int ? 0 : 2))
+  private var format: ValueFormat { .of(info, display: display) }
+
+  private func drag(_ started: Bool, _ span: ClosedRange<Double>) {
+    dragSpan = started ? span : nil
+    editing(started)
   }
   private func shown(_ value: Double) -> Double { display?.shown(value) ?? value }
   private func stored(_ value: Double) -> Double { display?.stored(value) ?? value }
@@ -808,13 +826,7 @@ struct FieldControl: View {
       .foregroundStyle(.readableTertiary)
   }
 
-  // fields without a declared range get their type's full range, which no
-  // slider can use
-  private var sliderRange: ClosedRange<Double>? {
-    if let range = display?.range { return range }
-    guard let lo = info.min, let hi = info.max, lo < hi, hi - lo <= 1e6 else { return nil }
-    return lo...hi
-  }
+  private var sliderRange: SliderRange? { range ?? SliderRange.of(info, op: "", display: display) }
 }
 
 /// a help tag where there is something to say: an empty one on every

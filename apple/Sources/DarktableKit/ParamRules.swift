@@ -64,6 +64,12 @@ public enum ParamRules {
     }
   }
 
+  /// what a number's slider spans and what can be typed into it, given
+  /// the module's values
+  public static func sliderRange(of field: ParamField, op: String, values: [String: Double]) -> SliderRange? {
+    SliderRange.of(field, op: op, display: display(of: field, op: op, values: values))
+  }
+
   /// a setting with a control of its own, instead of the one its kind
   /// calls for
   public enum Control: Sendable, Equatable {

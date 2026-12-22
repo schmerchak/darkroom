@@ -74,6 +74,8 @@ final class Automation {
     case "modules": return .success(["modules": .array(model.modules.map(describe))])
     case "get": return get(r)
     case "set": return set(r)
+    case "type": return typeIn(r)
+    case "reset": return reset(r)
     case "enable", "toggle": return enable(r)
     case "instance": return instance(r)
     case "open": return r.bool("stall") == true ? await openMeasuringStall(r) : open(r)
@@ -207,6 +209,64 @@ final class Automation {
     if let name = r.string("field"), fields.isEmpty { return .failure("\(m.id) has no field \"\(name)\"") }
     var answer = describe(m).object ?? [:]
     answer["fields"] = .object(fields)
+    if let name = r.string("field"), let field = m.field(named: name) {
+      answer.merge(presentation(m, field)) { $1 }
+    }
+    return .success(answer)
+  }
+
+  /// a number as its row shows it: the text in its field and the span of
+  /// its slider, in the parameter's units, as FieldControl lays them out
+  private func presentation(_ m: ModuleState, _ field: FieldState) -> [String: JSONValue] {
+    let values = m.values
+    let display = ParamRules.display(of: field.info, op: m.info.op, values: values)
+    var out: [String: JSONValue] = [
+      "shown": .string(ValueFormat.of(field.info, display: display).format(display?.shown(field.value) ?? field.value)
+                       + (display?.unit ?? "")),
+    ]
+    if let range = ParamRules.sliderRange(of: field.info, op: m.info.op, values: values) {
+      let span = range.span(showing: field.value)
+      out["slider"] = .array([.number(span.lowerBound), .number(span.upperBound)])
+      out["limits"] = .array([.number(range.limits.lowerBound), .number(range.limits.upperBound)])
+    }
+    return out
+  }
+
+  /// text typed into a setting's number field and committed: read in the
+  /// units it shows, kept exactly, held to the parameter's limits
+  private func typeIn(_ r: AutomationRequest) -> AutomationResponse {
+    guard let m = module(r.string("module")) else { return noModule(r) }
+    guard let name = r.string("field"), let field = m.field(named: name) else {
+      return .failure("\(m.id) has no field \"\(r.string("field") ?? "")\"")
+    }
+    let values = m.values
+    let display = ParamRules.display(of: field.info, op: m.info.op, values: values)
+    guard let range = ParamRules.sliderRange(of: field.info, op: m.info.op, values: values) else {
+      return .failure("\(m.id) \(name) has no number field with a slider")
+    }
+    guard let text = r.string("text"),
+          let value = range.typed(text, display: display, format: ValueFormat.of(field.info, display: display)) else {
+      return .failure("type needs \"text\" that is a number")
+    }
+    model.set(m, field, value: value)
+    var answer: [String: JSONValue] = ["module": .string(m.id), "field": .string(name), "value": .number(field.value)]
+    answer.merge(presentation(m, field)) { $1 }
+    return .success(answer)
+  }
+
+  /// a setting's Reset to Default (its context menu), or with no field
+  /// the module's reset button
+  private func reset(_ r: AutomationRequest) -> AutomationResponse {
+    guard let m = module(r.string("module")) else { return noModule(r) }
+    guard let name = r.string("field") else {
+      model.reset(m)
+      return .success(["module": .string(m.id)])
+    }
+    guard let field = m.field(named: name) else { return .failure("\(m.id) has no field \"\(name)\"") }
+    let display = ParamRules.display(of: field.info, op: m.info.op, values: m.values)
+    model.set(m, field, value: display?.defaultValue ?? field.info.defaultValue)
+    var answer: [String: JSONValue] = ["module": .string(m.id), "field": .string(name), "value": .number(field.value)]
+    answer.merge(presentation(m, field)) { $1 }
     return .success(answer)
   }
 

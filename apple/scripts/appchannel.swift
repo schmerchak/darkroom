@@ -187,10 +187,26 @@ case "get":
   guard (answer["ok"] as? Bool) == true else { report(answer, what: "get") }
   print("\(answer["id"] ?? "") \((answer["enabled"] as? Bool) == true ? "on" : "off")")
   for (k, v) in (answer["fields"] as? [String: Any] ?? [:]).sorted(by: { $0.key < $1.key }) { print("  \(k) = \(v)") }
+  // one field: as its row shows it
+  if let shown = answer["shown"] { print("  shown \(shown)") }
+  if let slider = answer["slider"] as? [Double], let limits = answer["limits"] as? [Double] {
+    print("  slider \(slider[0])...\(slider[1]), typed up to \(limits[0])...\(limits[1])")
+  }
 
 case "set":
   guard args.count == 3, let value = Double(args[2]) else { die(2, "usage: appstate set <module> <field> <number>") }
   report(request(["cmd": "set", "module": args[0], "field": args[1], "value": value]), what: "set \(args.joined(separator: " "))")
+
+case "type":
+  // text typed into a setting's number field, in the units it shows
+  guard args.count == 3 else { die(2, "usage: appstate type <module> <field> <text>") }
+  report(request(["cmd": "type", "module": args[0], "field": args[1], "text": args[2]]), what: "type \(args.joined(separator: " "))")
+
+case "reset":
+  guard let module = args.first else { die(2, "usage: appstate reset <module> [field]") }
+  var c: [String: Any] = ["cmd": "reset", "module": module]
+  if args.count > 1 { c["field"] = args[1] }
+  report(request(c), what: "reset \(args.joined(separator: " "))")
 
 case "enable", "toggle":
   guard let module = args.first else { die(2, "usage: appstate enable <module> on|off | toggle <module>") }
