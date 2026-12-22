@@ -39,10 +39,19 @@ public struct PipeNode: Decodable, Equatable, Sendable {
   public let hash: String
 }
 
+/// an item of an edit's history: a module, whether it is on, and a hash
+/// of its params and blending
+public struct HistoryItem: Decodable, Equatable, Sendable {
+  public let op: String
+  public let instance: Int
+  public let enabled: Bool
+  public let hash: String
+}
+
 /// one image open for editing. setters may be called from any thread;
 /// render() blocks and belongs on a worker
 public final class EditSession: @unchecked Sendable {
-  private let handle: OpaquePointer
+  fileprivate let handle: OpaquePointer
 
   init(_ handle: OpaquePointer) { self.handle = handle }
   deinit { dte_session_close(handle) }
@@ -130,6 +139,41 @@ public final class EditSession: @unchecked Sendable {
     dte_session_hold(handle, 1)
     defer { dte_session_hold(handle, 0) }
     return try body()
+  }
+
+  /// the edit as it stands once what is queued so far is applied, for
+  /// undo: restore(_:) brings its history back. queued in line with the
+  /// changes, so it never waits for a render. released when no undo or
+  /// redo holds it any more
+  public final class Checkpoint: @unchecked Sendable {
+    let id: UInt64
+    // it outlives neither its session nor the session's checkpoints
+    let session: EditSession
+
+    init(_ session: EditSession) {
+      self.session = session
+      id = dte_session_checkpoint(session.handle)
+    }
+
+    deinit { dte_session_forget(session.handle, id) }
+  }
+
+  public func checkpoint() -> Checkpoint { Checkpoint(self) }
+
+  /// queue going back to a checkpoint's edit, history and all: a save
+  /// then writes the history the edit had there. what get(op:field:)
+  /// reads follows once a pass, or a save, has applied it
+  public func restore(_ checkpoint: Checkpoint) {
+    guard checkpoint.session === self else { return }
+    dte_session_restore(handle, checkpoint.id)
+  }
+
+  /// the history as applied, oldest first, up to its end: for tests
+  public var history: [HistoryItem] {
+    guard let json = dte_session_history_json(handle) else { return [] }
+    defer { dte_free(json) }
+    let data = Data(bytes: json, count: strlen(json))
+    return (try? JSONDecoder().decode([HistoryItem].self, from: data)) ?? []
   }
 
   public func isEnabled(op: String) -> Bool? {

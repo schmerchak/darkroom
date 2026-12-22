@@ -36,4 +36,30 @@ public enum DisplayText {
     flush()
     return out
   }
+
+  // short words a title leaves in lowercase, except as its first word
+  private static let minor: Set<String> = ["a", "an", "and", "as", "at", "by", "for", "in", "of", "on", "or", "the", "to"]
+
+  /// title case, as menu items are written: "Undo Color Balance RGB".
+  /// acronyms and darktable's own capitals stay as in sentence(_:)
+  public static func title(_ text: String) -> String {
+    var out = ""
+    var word = ""
+    func flush() {
+      if let acronym = acronyms[word] {
+        out += acronym
+      } else if let first = word.first, !word.contains(where: \.isUppercase),
+                out.allSatisfy({ !$0.isLetter }) || !minor.contains(word) {
+        out += first.uppercased() + word.dropFirst()
+      } else {
+        out += word
+      }
+      word = ""
+    }
+    for c in text {
+      if c.isLetter { word.append(c) } else { flush(); out.append(c) }
+    }
+    flush()
+    return out
+  }
 }

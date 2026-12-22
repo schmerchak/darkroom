@@ -4,6 +4,7 @@
 #include "common/dng_opcode.h"
 #include "common/darktable.h"
 #include "common/film.h"
+#include "common/history.h"
 #include "common/image.h"
 #include "common/introspection.h"
 #include "common/iop_profile.h"
@@ -33,14 +34,29 @@ struct dte_frame
 };
 
 // a queued change: a params field's value, or with field NULL whether the
-// module is enabled. a text field's value is in text, NULL for a number
+// module is enabled. a text field's value is in text, NULL for a number.
+// with op NULL, a mark for undo instead: checkpoint names the checkpoint
+// to take there (dte_session_checkpoint()), or with restore set, the one
+// to go back to
 typedef struct _pending_t
 {
   gchar *op;
   gchar *field;
   double value;
   gchar *text;
+  uint64_t checkpoint;
+  gboolean restore;
 } _pending_t;
+
+// the history as it stood at a checkpoint: the whole list, as darktable's
+// undo keeps it (dt_undo_history_t), and its end. taken when the render
+// thread reaches the checkpoint in the queue
+typedef struct _checkpoint_t
+{
+  GList *history;
+  int history_end;
+  gboolean taken;
+} _checkpoint_t;
 
 struct dte_session
 {
@@ -74,6 +90,9 @@ struct dte_session
   int held;
   // the generation of the changes the last pass applied
   uint64_t applied;
+  // _checkpoint_t by id, and the next id
+  GHashTable *checkpoints;
+  uint64_t next_checkpoint;
 
   // serializes dte_session_render() itself
   GMutex render_lock;
@@ -87,6 +106,7 @@ static gboolean _initialized = FALSE;
 
 static GList *_take_pending(dte_session *s);
 static void _apply_pending(dte_session *s, GList *pending);
+static void _checkpoint_free(gpointer data);
 
 int dte_init(const char *root, const char *configdir, const char *library)
 {
@@ -255,6 +275,8 @@ dte_session *dte_session_open(const char *path)
   // fit, as dte_session_set_zoom() names it
   s->zoom_x = s->zoom_y = 0.5f;
   s->draft = 1.0f;
+  s->checkpoints = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, _checkpoint_free);
+  s->next_checkpoint = 1;
   return s;
 }
 
@@ -303,6 +325,7 @@ void dte_session_close(dte_session *s)
   dt_dev_cleanup(&s->dev);
   g_mutex_unlock(&s->render_lock);
   g_list_free_full(s->pending, _pending_free);
+  g_hash_table_destroy(s->checkpoints);
   g_mutex_clear(&s->lock);
   g_mutex_clear(&s->render_lock);
   free(s);
@@ -572,22 +595,27 @@ static void _queue(dte_session *s, const char *op, const char *field,
                    const double value, const char *text)
 {
   g_mutex_lock(&s->lock);
-  // a newer value replaces a queued one for the same field
-  GList *l = s->pending;
-  for(; l; l = g_list_next(l))
+  // a newer value replaces a queued one for the same field, unless an undo
+  // mark lies between them: the change before it belongs to the step it
+  // ends
+  _pending_t *same = NULL;
+  for(GList *l = s->pending; l; l = g_list_next(l))
   {
     _pending_t *p = l->data;
-    if(!strcmp(p->op, op) && !g_strcmp0(p->field, field))
-    {
-      p->value = value;
-      g_free(p->text);
-      p->text = g_strdup(text);
-      break;
-    }
+    if(!p->op)
+      same = NULL;
+    else if(!strcmp(p->op, op) && !g_strcmp0(p->field, field))
+      same = p;
   }
-  if(!l)
+  if(same)
   {
-    _pending_t *p = g_new(_pending_t, 1);
+    same->value = value;
+    g_free(same->text);
+    same->text = g_strdup(text);
+  }
+  else
+  {
+    _pending_t *p = g_new0(_pending_t, 1);
     p->op = g_strdup(op);
     p->field = g_strdup(field);
     p->value = value;
@@ -598,6 +626,8 @@ static void _queue(dte_session *s, const char *op, const char *field,
   g_mutex_unlock(&s->lock);
 }
 
+// the latest value queued for a field. a queued restore is not seen: the
+// value it brings back is read once it is applied
 static gboolean _queued(dte_session *s, const char *op, const char *field, double *value)
 {
   gboolean found = FALSE;
@@ -605,11 +635,10 @@ static gboolean _queued(dte_session *s, const char *op, const char *field, doubl
   for(GList *l = s->pending; l; l = g_list_next(l))
   {
     const _pending_t *p = l->data;
-    if(!strcmp(p->op, op) && !g_strcmp0(p->field, field))
+    if(p->op && !strcmp(p->op, op) && !g_strcmp0(p->field, field))
     {
       *value = p->value;
       found = TRUE;
-      break;
     }
   }
   g_mutex_unlock(&s->lock);
@@ -624,10 +653,10 @@ static gchar *_queued_text(dte_session *s, const char *op, const char *field)
   for(GList *l = s->pending; l; l = g_list_next(l))
   {
     const _pending_t *p = l->data;
-    if(p->text && !strcmp(p->op, op) && !g_strcmp0(p->field, field))
+    if(p->text && p->op && !strcmp(p->op, op) && !g_strcmp0(p->field, field))
     {
+      g_free(text);
       text = g_strdup(p->text);
-      break;
     }
   }
   g_mutex_unlock(&s->lock);
@@ -676,6 +705,107 @@ void dte_session_hold(dte_session *s, const int hold)
   g_mutex_lock(&s->lock);
   s->held = MAX(0, s->held + (hold ? 1 : -1));
   g_mutex_unlock(&s->lock);
+}
+
+static void _checkpoint_free(gpointer data)
+{
+  _checkpoint_t *c = data;
+  g_list_free_full(c->history, dt_dev_free_history_item);
+  g_free(c);
+}
+
+static void _queue_mark(dte_session *s, const uint64_t checkpoint, const gboolean restore)
+{
+  _pending_t *p = g_new0(_pending_t, 1);
+  p->checkpoint = checkpoint;
+  p->restore = restore;
+  s->pending = g_list_append(s->pending, p);
+}
+
+uint64_t dte_session_checkpoint(dte_session *s)
+{
+  if(!s) return 0;
+  g_mutex_lock(&s->lock);
+  const uint64_t id = s->next_checkpoint++;
+  uint64_t *key = g_new(uint64_t, 1);
+  *key = id;
+  g_hash_table_insert(s->checkpoints, key, g_new0(_checkpoint_t, 1));
+  _queue_mark(s, id, FALSE);
+  g_mutex_unlock(&s->lock);
+  return id;
+}
+
+int dte_session_restore(dte_session *s, const uint64_t checkpoint)
+{
+  if(!s) return 1;
+  g_mutex_lock(&s->lock);
+  const gboolean known = g_hash_table_contains(s->checkpoints, &checkpoint);
+  if(known)
+  {
+    _queue_mark(s, checkpoint, TRUE);
+    s->generation++;
+  }
+  g_mutex_unlock(&s->lock);
+  return known ? 0 : 1;
+}
+
+void dte_session_forget(dte_session *s, const uint64_t checkpoint)
+{
+  if(!s) return;
+  g_mutex_lock(&s->lock);
+  g_hash_table_remove(s->checkpoints, &checkpoint);
+  g_mutex_unlock(&s->lock);
+}
+
+// take a checkpoint queued earlier: the history as it is now. call with
+// the history mutex held
+static void _take_checkpoint(dte_session *s, const uint64_t id)
+{
+  dt_develop_t *dev = &s->dev;
+  g_mutex_lock(&s->lock);
+  _checkpoint_t *c = g_hash_table_lookup(s->checkpoints, &id);
+  // forgotten before it was reached
+  if(c && !c->taken)
+  {
+    c->history = dt_history_duplicate(dev->history);
+    c->history_end = dev->history_end;
+    c->taken = TRUE;
+  }
+  g_mutex_unlock(&s->lock);
+}
+
+// bring back the history a checkpoint took, as darktable's undo swaps
+// histories (src/libs/history.c, _pop_undo): the modules' params replayed
+// from it, and both pipes synchronized with it. the modules are the same
+// ones throughout a session, and nothing here reorders them, so the
+// history items' module pointers and the iop order still hold. call with
+// the history mutex held
+static void _restore(dte_session *s, const uint64_t id)
+{
+  dt_develop_t *dev = &s->dev;
+  GList *history = NULL;
+  int end = 0;
+  gboolean found = FALSE;
+  g_mutex_lock(&s->lock);
+  const _checkpoint_t *c = g_hash_table_lookup(s->checkpoints, &id);
+  if(c && c->taken)
+  {
+    // a copy: the checkpoint can be restored again, by undo after redo
+    history = dt_history_duplicate(c->history);
+    end = c->history_end;
+    found = TRUE;
+  }
+  g_mutex_unlock(&s->lock);
+  if(!found) return;
+
+  g_list_free_full(dev->history, dt_dev_free_history_item);
+  dev->history = history;
+  dev->history_end = end;
+  dev->history_sealed = FALSE;
+  dt_dev_pop_history_items_ext(dev, end);
+  dev->full.pipe->changed |= DT_DEV_PIPE_SYNCH;
+  // no one module was edited
+  s->edited = NULL;
 }
 
 int dte_session_get_enabled(dte_session *s, const char *op, int *enabled)
@@ -1200,6 +1330,41 @@ char *dte_session_pipe_json(dte_session *s, const int draft)
   return json;
 }
 
+char *dte_session_history_json(dte_session *s)
+{
+  if(!s) return NULL;
+  dt_develop_t *dev = &s->dev;
+  JsonBuilder *b = json_builder_new();
+  json_builder_begin_array(b);
+  dt_pthread_mutex_lock(&dev->history_mutex);
+  int i = 0;
+  for(GList *h = dev->history; h && i < dev->history_end; h = g_list_next(h), i++)
+  {
+    const dt_dev_history_item_t *item = h->data;
+    json_builder_begin_object(b);
+    json_builder_set_member_name(b, "op");
+    json_builder_add_string_value(b, item->op_name);
+    json_builder_set_member_name(b, "instance");
+    json_builder_add_int_value(b, item->multi_priority);
+    json_builder_set_member_name(b, "enabled");
+    json_builder_add_boolean_value(b, item->enabled);
+    dt_hash_t hash = dt_hash(DT_INITHASH, item->params, item->module->params_size);
+    hash = dt_hash(hash, item->blend_params, sizeof(dt_develop_blend_params_t));
+    gchar *text = g_strdup_printf("%016" PRIx64, (uint64_t)hash);
+    json_builder_set_member_name(b, "hash");
+    json_builder_add_string_value(b, text);
+    g_free(text);
+    json_builder_end_object(b);
+  }
+  dt_pthread_mutex_unlock(&dev->history_mutex);
+  json_builder_end_array(b);
+  JsonNode *root = json_builder_get_root(b);
+  char *json = json_to_string(root, FALSE);
+  json_node_unref(root);
+  g_object_unref(b);
+  return json;
+}
+
 uint64_t dte_session_generation(const dte_session *s)
 {
   if(!s) return 0;
@@ -1234,27 +1399,41 @@ static void _apply_pending(dte_session *s, GList *pending)
   for(GList *l = pending; l; l = g_list_next(l))
   {
     const _pending_t *p = l->data;
+    if(!p->op)
+    {
+      if(p->restore)
+        _restore(s, p->checkpoint);
+      else
+        _take_checkpoint(s, p->checkpoint);
+      continue;
+    }
     dt_iop_module_t *m = _module(s, p->op);
     if(!m) continue;
-    s->edited = m;
-    if(p->text)
+    if(p->field)
     {
-      dt_introspection_field_t *f = _text_field(m, p->field);
+      dt_introspection_field_t *f = p->text ? _text_field(m, p->field) : _field(m, p->field);
       if(!f) continue;
-      g_strlcpy(m->so->get_p(m->params, p->field), p->text, f->Array.count);
-      dt_dev_add_history_item_ext(dev, m, TRUE, FALSE);
-    }
-    else if(p->field)
-    {
-      dt_introspection_field_t *f = _field(m, p->field);
-      if(!f) continue;
-      _write(f, _field_ptr(m, m->params, p->field), p->value);
+      void *before = g_malloc(m->params_size);
+      memcpy(before, m->params, m->params_size);
+      if(p->text)
+        g_strlcpy(m->so->get_p(m->params, p->field), p->text, f->Array.count);
+      else
+        _write(f, _field_ptr(m, m->params, p->field), p->value);
+      // a value the setting already has, picked again from a menu, would
+      // add a history item that changes nothing
+      const gboolean same = m->enabled && !memcmp(before, m->params, m->params_size);
+      g_free(before);
+      if(same) continue;
+      s->edited = m;
       // as in darktable, changing a module's setting switches it on
       dt_dev_add_history_item_ext(dev, m, TRUE, FALSE);
     }
     else
     {
-      m->enabled = p->value != 0.0;
+      const gboolean enabled = p->value != 0.0;
+      if(m->enabled == enabled) continue;
+      s->edited = m;
+      m->enabled = enabled;
       // enable FALSE leaves m->enabled as set here
       dt_dev_add_history_item_ext(dev, m, m->enabled, FALSE);
     }

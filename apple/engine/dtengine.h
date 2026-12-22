@@ -95,6 +95,26 @@ int dte_session_set_enabled(dte_session *session, const char *op, int enabled);
 void dte_session_hold(dte_session *session, int hold);
 int dte_session_get_enabled(dte_session *session, const char *op, int *enabled);
 
+/* undo. a checkpoint marks the edit as it stands once what is queued so
+   far is applied: queued in line with changes, it is taken when a pass,
+   or a save, reaches it, so it never waits for a render. it keeps the
+   whole history then, as darktable's own undo does, and restoring it
+   brings that history back: saved after an undo, the history is the one
+   the edit had, not one with the undone change reverted on top. returns
+   the checkpoint's id. any thread */
+uint64_t dte_session_checkpoint(dte_session *session);
+/* queue going back to a checkpoint's history. it is applied in line with
+   other changes, and a later checkpoint can be restored after it (redo).
+   values read back (get_value, modules_json) show a queued restore once
+   it is applied. 0 on success, non-zero for an unknown checkpoint */
+int dte_session_restore(dte_session *session, uint64_t checkpoint);
+/* release a checkpoint that will not be restored */
+void dte_session_forget(dte_session *session, uint64_t checkpoint);
+/* the history as applied, up to its end, oldest first: a JSON array of
+   { op, instance, enabled, hash }, hash being of the item's params and
+   blending, in hex. release with dte_free(). for tests */
+char *dte_session_history_json(dte_session *session);
+
 /* every module in pipeline order, as a JSON array of
      { op, instance, name, enabled, can_disable, hidden, deprecated,
        fields: [{ name, label, kind: float|int|toggle|choice, min?, max?,

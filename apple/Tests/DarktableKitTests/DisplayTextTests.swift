@@ -33,4 +33,16 @@ struct DisplayTextTests {
     #expect(DisplayText.sentence("split-toning") == "Split-toning")
     #expect(DisplayText.sentence("") == "")
   }
+
+  /// menu items, such as Edit > Undo's action names, are in title case
+  @Test func titleCaseForMenus() {
+    #expect(DisplayText.title("exposure") == "Exposure")
+    #expect(DisplayText.title("color calibration") == "Color Calibration")
+    #expect(DisplayText.title("color balance rgb") == "Color Balance RGB")
+    #expect(DisplayText.title("rotate and perspective") == "Rotate and Perspective")
+    #expect(DisplayText.title("AgX") == "AgX")
+    #expect(DisplayText.title("negadoctor") == "Negadoctor")
+    #expect(DisplayText.title("split-toning") == "Split-Toning")
+    #expect(DisplayText.title("") == "")
+  }
 }

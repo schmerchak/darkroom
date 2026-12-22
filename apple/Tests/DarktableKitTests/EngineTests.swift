@@ -342,8 +342,11 @@ struct AsyncEngineTests {
     // a batch, as switching spektrafilm on is: the film, and the view
     // transform it replaces switched off
     let doubleX = Double(Engine.spektrafilmStockHash(SpektrafilmPack.defaultFilmStock))
+    // where undo goes back to, queued with the edit, as the app's undo does
+    var beforeFilm: EditSession.Checkpoint?
     try draft {
       session.batch {
+        beforeFilm = session.checkpoint()
         session.setEnabled(op: "spektrafilm", true)
         session.set(op: "spektrafilm", field: "film_hash", value: doubleX)
         session.setEnabled(op: "sigmoid", false)
@@ -375,6 +378,24 @@ struct AsyncEngineTests {
     // and they look alike
     let last = try #require(session.render())
     #expect(abs(meanLevel(last) - meanLevel(settled)) < 0.03 * meanLevel(settled))
+
+    // undo back to before the film, drafting, then the settled frame;
+    // then redo. each pipe follows a restored history as it follows edits
+    let end = session.checkpoint()
+    let back = try #require(beforeFilm)
+    try draft { session.restore(back) }
+    _ = try full()
+    let undone = session.pipeState(draft: false)
+    try draft {}
+    #expect(session.pipeState(draft: true) == undone)
+    #expect(undone.contains { $0.op == "spektrafilm" && !$0.enabled })
+    #expect(undone.contains { $0.op == "sigmoid" && $0.enabled })
+    try draft { session.restore(end) }
+    let redone = try full()
+    #expect(session.pipeState(draft: false) == fullState)
+    try draft {}
+    #expect(session.pipeState(draft: true) == fullState)
+    #expect(abs(meanLevel(redone) - meanLevel(settled)) < 0.03 * meanLevel(settled))
   }
 
   /// the full-resolution frame after a drag starts where the image is

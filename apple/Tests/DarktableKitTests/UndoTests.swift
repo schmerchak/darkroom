@@ -1,0 +1,235 @@
+import Foundation
+import Testing
+@testable import DarktableKit
+
+/// undo in the engine: a checkpoint keeps the history as it stands once
+/// what was queued before it is applied, and restoring it brings that
+/// history back, as darktable's own undo swaps whole histories
+/// (src/libs/history.c, _pop_undo)
+@Suite(.serialized) @MainActor
+struct EngineUndoTests {
+  @Test func restoringACheckpointBringsBackTheEditAndItsHistory() throws {
+    let session = try #require(Fixture.engine.open(path: Fixture.raw))
+    session.setViewport(width: 400, height: 300)
+    let base = try #require(session.render())
+    let history = session.history
+    let pipe = session.pipeState(draft: false)
+    let ev = try #require(session.get(op: "exposure", field: "exposure"))
+
+    let before = session.checkpoint()
+    session.batch {
+      session.set(op: "exposure", field: "exposure", value: ev + 1)
+      session.setEnabled(op: "colorbalancergb", true)
+      session.set(op: "colorbalancergb", field: "chroma_global", value: 0.3)
+    }
+    let edited = try #require(session.render())
+    #expect(meanLevel(edited) > meanLevel(base) * 1.1)
+    #expect(session.history.count > history.count)
+
+    // undo: the state now kept for a redo, then the one before restored
+    let after = session.checkpoint()
+    session.restore(before)
+    let undone = try #require(session.render())
+    #expect(undone.generation == session.generation)
+    #expect(abs(meanLevel(undone) - meanLevel(base)) < 1e-4)
+    #expect(session.history == history)
+    #expect(session.pipeState(draft: false) == pipe)
+    #expect(session.get(op: "exposure", field: "exposure") == ev)
+    #expect(session.isEnabled(op: "colorbalancergb") == false)
+
+    // redo
+    session.restore(after)
+    let redone = try #require(session.render())
+    #expect(abs(meanLevel(redone) - meanLevel(edited)) < 1e-4)
+    #expect(session.get(op: "exposure", field: "exposure").map { abs($0 - (ev + 1)) < 1e-6 } == true)
+    #expect(session.get(op: "colorbalancergb", field: "chroma_global").map { abs($0 - 0.3) < 1e-6 } == true)
+  }
+
+  /// a change queued after a checkpoint, before any pass applied either,
+  /// is not folded into one queued before it: the checkpoint lies between
+  @Test func aCheckpointSeparatesQueuedChangesToOneSetting() throws {
+    let session = try #require(Fixture.engine.open(path: Fixture.raw))
+    session.setViewport(width: 400, height: 300)
+    _ = try #require(session.render())
+    session.set(op: "exposure", field: "exposure", value: 1)
+    let between = session.checkpoint()
+    session.set(op: "exposure", field: "exposure", value: 2)
+    _ = try #require(session.render())
+    #expect(session.get(op: "exposure", field: "exposure") == 2)
+    session.restore(between)
+    _ = try #require(session.render())
+    #expect(session.get(op: "exposure", field: "exposure") == 1)
+  }
+
+  /// picking a menu's current value, or switching on a module that is on,
+  /// changes nothing and leaves the history alone
+  @Test func aChangeToTheSameValueWritesNoHistory() throws {
+    let session = try #require(Fixture.engine.open(path: Fixture.raw))
+    session.setViewport(width: 400, height: 300)
+    _ = try #require(session.render())
+    let history = session.history
+    let method = try #require(session.get(op: "demosaic", field: "demosaicing_method"))
+    session.set(op: "demosaic", field: "demosaicing_method", value: method)
+    session.setEnabled(op: "exposure", true)
+    _ = try #require(session.render())
+    #expect(session.history == history)
+    // a real change still does
+    session.set(op: "exposure", field: "exposure", value: 1.5)
+    _ = try #require(session.render())
+    #expect(session.history.count == history.count + 1)
+  }
+
+  /// undo after a save, then a save again, writes the history the edit
+  /// had before: the undone change is gone from the sidecar, not reverted
+  /// by another entry
+  @Test func savingAfterUndoWritesTheEarlierHistory() throws {
+    let path = Fixture.raw
+    let session = try #require(Fixture.engine.open(path: path))
+    _ = session.render()
+    #expect(session.save())
+    let saved = try SaveTests().historyEnd(path)
+    let before = session.checkpoint()
+    session.set(op: "exposure", field: "exposure", value: 1.5)
+    #expect(session.save())
+    #expect(try SaveTests().historyEnd(path) == saved + 1)
+    session.restore(before)
+    #expect(session.save())
+    #expect(try SaveTests().historyEnd(path) == saved)
+    let reopened = try #require(Fixture.engine.open(path: path))
+    #expect(reopened.get(op: "exposure", field: "exposure") != 1.5)
+  }
+}
+
+/// what the app keeps of an edit for undo, in tests: a module's values
+@MainActor
+final class FakeEditor {
+  let session: EditSession
+  var values: [String: Double] = [:]
+  lazy var undo = EditUndo(session: session, capture: { self.values }, apply: { self.values = $0 })
+
+  init(_ session: EditSession) { self.session = session }
+
+  /// as EditorModel.set: no step for a value the setting has
+  func set(_ field: String, _ value: Double, name: String = "Exposure") {
+    undo.edit(name) {
+      guard values[field] != value, session.set(op: "exposure", field: field, value: value) else { return false }
+      values[field] = value
+      return true
+    }
+  }
+}
+
+@Suite(.serialized) @MainActor
+struct EditUndoTests {
+  /// grouping by event needs the main run loop, which a test does not run
+  func manager() -> UndoManager {
+    let m = UndoManager()
+    m.groupsByEvent = false
+    return m
+  }
+
+  /// one user action
+  func event(_ m: UndoManager, _ body: () -> Void) { body() }
+
+  func editor() throws -> (FakeEditor, UndoManager) {
+    let session = try #require(Fixture.engine.open(path: Fixture.raw))
+    session.setViewport(width: 400, height: 300)
+    _ = try #require(session.render())
+    let e = FakeEditor(session)
+    e.values["exposure"] = session.get(op: "exposure", field: "exposure")
+    let m = manager()
+    e.undo.undoManager = m
+    return (e, m)
+  }
+
+  @Test func eachEditIsOneStepNamedForIt() throws {
+    let (e, m) = try editor()
+    let start = e.values
+    event(m) { e.set("exposure", 1.0) }
+    event(m) { e.set("black", 0.01, name: "Black Level") }
+    #expect(m.canUndo)
+    #expect(m.undoActionName == "Black Level")
+    m.undo()
+    #expect(m.undoActionName == "Exposure")
+    #expect(m.redoActionName == "Black Level")
+    #expect(e.values["black"] == nil || e.values["black"] != 0.01)
+    #expect(e.values["exposure"] == 1.0)
+    m.undo()
+    #expect(e.values == start)
+    #expect(!m.canUndo)
+  }
+
+  @Test func aDragIsOneStep() throws {
+    let (e, m) = try editor()
+    let start = e.values
+    e.undo.beginGesture()
+    for ev in stride(from: 0.1, through: 2.0, by: 0.1) {
+      event(m) { e.set("exposure", ev) }
+    }
+    event(m) { e.undo.endGesture() }
+    #expect(m.canUndo)
+    m.undo()
+    #expect(e.values == start)
+    #expect(!m.canUndo)
+    m.redo()
+    #expect(abs((e.values["exposure"] ?? 0) - 2.0) < 1e-9)
+  }
+
+  @Test func aGestureThatChangesNothingIsNoStep() throws {
+    let (e, m) = try editor()
+    e.undo.beginGesture()
+    e.undo.endGesture()
+    #expect(!m.canUndo)
+  }
+
+  @Test func anEditThatChangesNothingIsNoStep() throws {
+    let (e, m) = try editor()
+    let ev = try #require(e.values["exposure"])
+    event(m) { e.set("exposure", ev) }
+    #expect(!m.canUndo)
+  }
+
+  /// undo puts the engine back too, not only the values shown: the frame
+  /// after undo is the frame before the edit
+  @Test func undoAndRedoRestoreTheEngine() throws {
+    let (e, m) = try editor()
+    let base = try #require(e.session.render())
+    event(m) { e.set("exposure", 2.0) }
+    let edited = try #require(e.session.render())
+    #expect(meanLevel(edited) > meanLevel(base) * 1.1)
+    m.undo()
+    let undone = try #require(e.session.render())
+    #expect(abs(meanLevel(undone) - meanLevel(base)) < 1e-4)
+    m.redo()
+    let redone = try #require(e.session.render())
+    #expect(abs(meanLevel(redone) - meanLevel(edited)) < 1e-4)
+    #expect(e.values["exposure"] == 2.0)
+  }
+
+  /// undo and redo never wait for a render: they only queue
+  @Test func undoAndRedoQueueWithoutRendering() throws {
+    let (e, m) = try editor()
+    let generation = e.session.generation
+    event(m) { e.set("exposure", 2.0) }
+    event(m) { e.set("exposure", 1.0) }
+    m.undo()
+    m.undo()
+    m.redo()
+    #expect(e.session.generation > generation)
+    let frame = try #require(e.session.render())
+    #expect(frame.generation == e.session.generation)
+    #expect(e.session.get(op: "exposure", field: "exposure") == 2.0)
+  }
+
+  @Test func anEditAfterUndoDropsTheRedo() throws {
+    let (e, m) = try editor()
+    event(m) { e.set("exposure", 2.0) }
+    m.undo()
+    #expect(m.canRedo)
+    event(m) { e.set("exposure", 1.0) }
+    #expect(!m.canRedo)
+    m.undo()
+    _ = try #require(e.session.render())
+    #expect(e.session.get(op: "exposure", field: "exposure") != 1.0)
+  }
+}
