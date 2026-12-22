@@ -27,7 +27,8 @@ if [ ! -f "$app/Contents/Resources/Assets.car" ] || \
     --output-partial-info-plist "$PWD/.build/icon-partial.plist" >/dev/null
 fi
 # version as Apple shows it in About: "2026.12.22 (001)"
-read -r version build < <(scripts/build-number .build/build-number "$app/Contents/MacOS/Darkroom")
+vb=$(scripts/build-number .build/build-number "$app/Contents/MacOS/Darkroom")
+version=${vb% *} build=${vb#* }
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
