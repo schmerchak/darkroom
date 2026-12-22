@@ -231,11 +231,56 @@ final class EditorModel {
       let uploaded_at = clock.now
       Task { @MainActor in
         self?.view?.show(uploaded)
+        self?.mapRawClipping()
         self?.renderTime = took
         self?.passTimes.append((took, uploaded_at - start, clock.now - uploaded_at))
       }
     }
     loop?.kick()
+  }
+
+  /// View > Show Raw Clipping can mark this image: the engine reads a
+  /// 16-bit integer raw's photosites
+  var canShowRawClipping: Bool { imageOpen && image.contains(.integerRaw) }
+  @ObservationIgnored private var rawClippingOn = false
+  /// a mask being made, off the main actor
+  @ObservationIgnored private var mappingRawClipping = false
+
+  /// View > Show Raw Clipping changed, or was read at launch
+  func showRawClipping(_ on: Bool) {
+    guard on != rawClippingOn else { return }
+    rawClippingOn = on
+    mapRawClipping()
+  }
+
+  /// make the raw clipping mask for the geometry on screen, if it is
+  /// wanted and there is none. the mask comes from the full-resolution
+  /// pipe's geometry: drafts of a new crop show none until the sharp frame
+  /// that follows them has rendered and the mask is made for it. it takes
+  /// tens of ms on a worker; nothing waits for it
+  func mapRawClipping() {
+    guard rawClippingOn, canShowRawClipping, !mappingRawClipping, let session,
+          let view, let shown = view.shownGeometry, shown != view.rawMask?.geometry else { return }
+    mappingRawClipping = true
+    let uploader = view.uploader
+    let have = view.rawMask?.geometry
+    Task {
+      let mask = await Task.detached(priority: .userInitiated) { () -> RawClippingTexture? in
+        // the full pipe's geometry: what a mask would be mapped through.
+        // still the mask's while drafts show a new one
+        let geometry = session.geometry
+        guard geometry != 0, geometry != have else { return nil }
+        return session.rawClipping().flatMap { uploader.texture(for: $0) }
+      }.value
+      mappingRawClipping = false
+      // the image may have changed meanwhile
+      guard session === self.session else { return }
+      if let mask {
+        view.rawMask = mask
+        // the geometry may have moved on while it was made
+        mapRawClipping()
+      }
+    }
   }
 
   private func fail(_ title: String, _ message: String) {
@@ -653,9 +698,10 @@ struct ContentView: View {
   @Bindable var model: EditorModel
   @State private var showInspector = true
   @AppStorage(ZoomCommands.clippingKey) private var showClipping = false
+  @AppStorage(ZoomCommands.rawClippingKey) private var showRawClipping = false
 
   var body: some View {
-    ImageView(model: model, showClipping: showClipping)
+    ImageView(model: model, showClipping: showClipping, showRawClipping: showRawClipping)
       .overlay(alignment: .topLeading) { StatsView(model: model) }
       .overlay {
         if let busy = model.busy {
@@ -718,14 +764,17 @@ struct ContentView: View {
 
 /// View menu: zoom. ⌘0 fits and ⌘1 shows actual size, as in Photoshop
 /// and Pixelmator Pro; ⌘+ and ⌘- step through the zoom stops. then what is
-/// marked on the canvas: clipping, toggled with J as in Lightroom, with a
-/// checkmark as Show Hidden Settings has. a plain letter as a key
-/// equivalent does not reach the menu while a text field is being typed
-/// in: the field editor takes it first
+/// marked on the canvas: clipping, toggled with J as in Lightroom, and
+/// with ⇧J where the sensor clipped, each with a checkmark as Show Hidden
+/// Settings has. a plain letter as a key equivalent does not reach the
+/// menu while a text field is being typed in: the field editor takes it
+/// first
 struct ZoomCommands: Commands {
   static let clippingKey = "showClipping"
+  static let rawClippingKey = "showRawClipping"
   let model: EditorModel
   @AppStorage(clippingKey) private var showClipping = false
+  @AppStorage(rawClippingKey) private var showRawClipping = false
 
   var body: some Commands {
     // before the inspector's group, with a divider of its own: a Section
@@ -746,6 +795,10 @@ struct ZoomCommands: Commands {
       Divider()
       Toggle("Show Clipping", isOn: $showClipping)
         .keyboardShortcut("j", modifiers: [])
+      // a JPEG or a camera-demosaiced raw has no photosites to read
+      Toggle("Show Raw Clipping", isOn: $showRawClipping)
+        .keyboardShortcut("j", modifiers: .shift)
+        .disabled(!model.canShowRawClipping)
       Divider()
     }
   }

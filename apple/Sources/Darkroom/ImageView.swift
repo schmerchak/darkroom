@@ -8,10 +8,37 @@ import SwiftUI
 /// shifts how the photo's colors are judged
 let canvasBackdrop = 0.11
 
-/// makes textures from frames on the render thread
+/// makes textures from frames on the render thread, and from raw clipping
+/// masks on a worker
 final class FrameUploader: @unchecked Sendable {
   let device: MTLDevice
+  private lazy var queue = device.makeCommandQueue()
   init(device: MTLDevice) { self.device = device }
+
+  /// the mask with its mipmaps, which the canvas reads drawing the image
+  /// smaller than its pixels. it waits for the GPU to make them
+  func texture(for mask: RawClippingMask) -> RawClippingTexture? {
+    let d = MTLTextureDescriptor.texture2DDescriptor(
+      pixelFormat: .r8Unorm, width: mask.width, height: mask.height, mipmapped: true)
+    d.usage = .shaderRead
+    d.storageMode = .private
+    let staging = MTLTextureDescriptor.texture2DDescriptor(
+      pixelFormat: .r8Unorm, width: mask.width, height: mask.height, mipmapped: false)
+    staging.storageMode = .shared
+    guard let tex = device.makeTexture(descriptor: d), let base = mask.pixels.baseAddress,
+          let upload = device.makeTexture(descriptor: staging),
+          let cmd = queue?.makeCommandBuffer(), let blit = cmd.makeBlitCommandEncoder()
+    else { return nil }
+    upload.replace(region: MTLRegionMake2D(0, 0, mask.width, mask.height), mipmapLevel: 0,
+                   withBytes: base, bytesPerRow: mask.width)
+    blit.copy(from: upload, to: tex)
+    blit.generateMipmaps(for: tex)
+    blit.endEncoding()
+    cmd.commit()
+    cmd.waitUntilCompleted()
+    return RawClippingTexture(texture: tex, geometry: mask.geometry,
+                              size: CGSize(width: mask.width, height: mask.height))
+  }
 
   func texture(for frame: Frame) -> UploadedFrame? {
     let d = MTLTextureDescriptor.texture2DDescriptor(
@@ -21,7 +48,8 @@ final class FrameUploader: @unchecked Sendable {
     guard let tex = device.makeTexture(descriptor: d), let base = frame.pixels.baseAddress else { return nil }
     tex.replace(region: MTLRegionMake2D(0, 0, frame.width, frame.height), mipmapLevel: 0,
                 withBytes: base, bytesPerRow: frame.width * 16)
-    return UploadedFrame(texture: tex, generation: frame.generation, region: frame.region)
+    return UploadedFrame(texture: tex, generation: frame.generation, region: frame.region,
+                         geometry: frame.geometry)
   }
 }
 
@@ -30,6 +58,15 @@ struct UploadedFrame: @unchecked Sendable {
   let texture: MTLTexture
   let generation: UInt64
   let region: FrameRegion
+  let geometry: UInt64
+}
+
+/// where the sensor clipped, over the whole image, for frames of one
+/// geometry
+struct RawClippingTexture: @unchecked Sendable {
+  let texture: MTLTexture
+  let geometry: UInt64
+  let size: CGSize
 }
 
 /// what the zoom commands can do now, for the menu bar
@@ -58,6 +95,14 @@ final class MetalImageView: NSView {
     d.colorAttachments[0].pixelFormat = .rgba16Float
     return try! device.makeRenderPipelineState(descriptor: d)
   }()
+  private lazy var rawPipeline: MTLRenderPipelineState = {
+    let lib = try! device.makeLibrary(source: CanvasShader.source, options: nil)
+    let d = MTLRenderPipelineDescriptor()
+    d.vertexFunction = lib.makeFunction(name: "vmain")
+    d.fragmentFunction = lib.makeFunction(name: "fraw")
+    d.colorAttachments[0].pixelFormat = .rgba16Float
+    return try! device.makeRenderPipelineState(descriptor: d)
+  }()
   /// the last frame of the whole image, and a zoomed region over it
   private var whole: UploadedFrame?
   private var detail: UploadedFrame?
@@ -67,6 +112,17 @@ final class MetalImageView: NSView {
   var showClipping = false {
     didSet { if showClipping != oldValue { setNeedsRedraw() } }
   }
+  /// mark where the sensor clipped, from rawMask
+  var showRawClipping = false {
+    didSet { if showRawClipping != oldValue { setNeedsRedraw() } }
+  }
+  /// drawn over frames of its geometry only: a crop or rotation not yet
+  /// mapped would put it in the wrong place
+  var rawMask: RawClippingTexture? {
+    didSet { if showRawClipping { setNeedsRedraw() } }
+  }
+  /// the geometry of the frame on top, which the raw mask must match
+  var shownGeometry: UInt64? { (detail ?? whole)?.geometry }
 
   /// the size in pixels the image should be rendered at
   var onPixelSize: ((CGSize) -> Void)?
@@ -164,6 +220,7 @@ final class MetalImageView: NSView {
   func reset() {
     zoom = nil
     detail = nil
+    rawMask = nil
     onZoomState?(ZoomState())
   }
 
@@ -288,7 +345,12 @@ final class MetalImageView: NSView {
 
   /// where a frame lies on the canvas, in clip space
   private func clipRect(_ frame: UploadedFrame, _ z: CanvasZoom) -> SIMD4<Float> {
-    let r = z.canvasRect(frame.region.imageRect)
+    clipRect(frame.region.imageRect, z)
+  }
+
+  /// where a rectangle of the image lies on the canvas, in clip space
+  private func clipRect(_ imageRect: CGRect, _ z: CanvasZoom) -> SIMD4<Float> {
+    let r = z.canvasRect(imageRect)
     let w = canvas.width, h = canvas.height
     return SIMD4(Float(r.minX / w * 2 - 1), Float(1 - r.minY / h * 2),
                  Float(r.maxX / w * 2 - 1), Float(1 - r.maxY / h * 2))
@@ -328,6 +390,13 @@ final class MetalImageView: NSView {
         enc.setFragmentTexture(frame.texture, index: 0)
         enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
       }
+      if showRawClipping, let mask = rawMask, mask.geometry == shownGeometry, mask.size == zoom.image {
+        enc.setRenderPipelineState(rawPipeline)
+        var rect = clipRect(CGRect(origin: .zero, size: mask.size), zoom)
+        enc.setVertexBytes(&rect, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
+        enc.setFragmentTexture(mask.texture, index: 0)
+        enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+      }
     }
     enc.endEncoding()
     let generation = textureGeneration
@@ -346,6 +415,7 @@ final class MetalImageView: NSView {
 struct ImageView: NSViewRepresentable {
   let model: EditorModel
   var showClipping = false
+  var showRawClipping = false
 
   func makeNSView(context: Context) -> MetalImageView {
     let view = MetalImageView(frame: .zero)
@@ -355,5 +425,7 @@ struct ImageView: NSViewRepresentable {
 
   func updateNSView(_ nsView: MetalImageView, context: Context) {
     nsView.showClipping = showClipping
+    nsView.showRawClipping = showRawClipping
+    model.showRawClipping(showRawClipping)
   }
 }

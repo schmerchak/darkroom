@@ -44,11 +44,20 @@ public enum DisplayClipping {
   public static let shadowColor: SIMD4<Float> = [0, 0.25, 1, 1]
 }
 
+/// where the sensor itself clipped, from the raw (EditSession.rawClipping()):
+/// what View > Show Raw Clipping marks, in magenta, apart from the red and
+/// blue of DisplayClipping. it is drawn over them: a photosite at its
+/// white point has no detail left for any later module to bring back
+public enum RawClipping {
+  public static let color: SIMD4<Float> = [1, 0, 1, 1]
+}
+
 /// what the canvas's fragment shader is told besides the frame: the
 /// layout of `Overlay` in CanvasShader.source
 public struct CanvasOverlay: Sendable {
   public var highlightColor = DisplayClipping.highlightColor
   public var shadowColor = DisplayClipping.shadowColor
+  public var rawColor = RawClipping.color
   public var highlight = DisplayClipping.highlight
   public var shadow = DisplayClipping.shadow
   /// 1 marks clipping, 0 shows the frame as it is
@@ -71,6 +80,7 @@ public enum CanvasShader {
     struct Overlay {
       float4 highlightColor;
       float4 shadowColor;
+      float4 rawColor;
       float highlight;
       float shadow;
       uint clipping;
@@ -98,6 +108,16 @@ public enum CanvasShader {
         if (all(c.rgb <= o.shadow)) return half4(o.shadowColor);
       }
       return half4(c);
+    }
+
+    // a raw clipping mask over the whole image, one byte per image pixel,
+    // with mipmaps: where the canvas shows the image smaller than its
+    // pixels, a canvas pixel is marked if any pixel under it is
+    fragment half4 fraw(VOut in [[stage_in]], texture2d<float> mask [[texture(0)]],
+                        constant Overlay &o [[buffer(0)]]) {
+      constexpr sampler s(filter::linear, mip_filter::linear, address::clamp_to_edge);
+      if (mask.sample(s, in.uv).r <= 0) discard_fragment();
+      return half4(o.rawColor);
     }
     """
 }

@@ -212,6 +212,24 @@ void dte_session_cache_bytes(dte_session *session, uint64_t *full, uint64_t *dra
    tests. release with dte_free() */
 char *dte_session_pipe_json(dte_session *session, int draft);
 
+/* the geometry, as dte_frame_geometry() names it, of the full-resolution
+   pipe's last pass: what dte_session_raw_clipping() maps through. 0
+   before its first pass. any thread */
+uint64_t dte_session_geometry(dte_session *session);
+/* where the sensor clipped: one byte per pixel of the image as the pipe
+   outputs it (cropped, at full resolution, the size frames give as
+   image_width x image_height), 255 where the raw photosite it comes from
+   is at or above rawprepare's white point and 0 elsewhere, as darktable's
+   raw overexposed indicator marks (rawoverexposed.c). each pixel is
+   taken back through the full pipe's geometry as its last pass had it;
+   geometry tells which that was. it reads the raw, not the pipe's
+   output, and renders nothing; a pass may run meanwhile. it takes tens
+   of ms: call it from a worker. NULL for an image that is not a 16-bit
+   integer raw, before the full pipe's first pass, or if the geometry
+   changed while it ran. release with dte_free() */
+unsigned char *dte_session_raw_clipping(dte_session *session, int *width, int *height,
+                                        uint64_t *geometry);
+
 /* apply what was queued and render one pass, blocking. one render at a
    time per session; call it from a worker thread. NULL on failure */
 dte_frame *dte_session_render(dte_session *session);
@@ -231,6 +249,11 @@ void dte_frame_region(const dte_frame *frame, int *x, int *y, float *scale,
                       int *image_width, int *image_height);
 /* the generation the frame was rendered at */
 uint64_t dte_frame_generation(const dte_frame *frame);
+/* the geometry the frame was rendered with: darktable's hash of the
+   settings of every module that moves pixels (crop, rotation, lens
+   correction...). frames, and a raw clipping mask, with the same
+   geometry map image points alike */
+uint64_t dte_frame_geometry(const dte_frame *frame);
 void dte_frame_release(dte_frame *frame);
 
 #ifdef __cplusplus

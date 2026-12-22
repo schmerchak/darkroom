@@ -174,6 +174,46 @@ public final class EditSession: @unchecked Sendable {
   public func render() -> Frame? {
     dte_session_render(handle).map(Frame.init)
   }
+
+  /// the geometry of the full-resolution pipe's last pass, as
+  /// Frame.geometry names it; 0 before its first. cheap, any thread
+  public var geometry: UInt64 { dte_session_geometry(handle) }
+
+  /// where the sensor clipped, mapped onto the image as the full-resolution
+  /// pipe last rendered it. it reads the raw and renders nothing, in tens
+  /// of ms: call it from a worker. nil for an image that is not a 16-bit
+  /// integer raw, before the first pass, or when the geometry changed
+  /// meanwhile
+  public func rawClipping() -> RawClippingMask? {
+    var width: Int32 = 0, height: Int32 = 0
+    var geometry: UInt64 = 0
+    return dte_session_raw_clipping(handle, &width, &height, &geometry).map {
+      RawClippingMask($0, width: Int(width), height: Int(height), geometry: geometry)
+    }
+  }
+}
+
+/// one byte per pixel of the image as the pipe outputs it, 255 where the
+/// sensor clipped (EditSession.rawClipping()). immutable
+public final class RawClippingMask: @unchecked Sendable {
+  private let handle: UnsafeMutablePointer<UInt8>
+  public let width: Int
+  public let height: Int
+  /// the frames it lines up with have this geometry
+  public let geometry: UInt64
+  public let pixels: UnsafeBufferPointer<UInt8>
+
+  init(_ handle: UnsafeMutablePointer<UInt8>, width: Int, height: Int, geometry: UInt64) {
+    self.handle = handle
+    self.width = width
+    self.height = height
+    self.geometry = geometry
+    pixels = UnsafeBufferPointer(start: handle, count: width * height)
+  }
+
+  deinit { dte_free(handle) }
+
+  public subscript(x: Int, y: Int) -> Bool { pixels[y * width + x] != 0 }
 }
 
 /// float RGBA pixels, row by row
@@ -199,12 +239,17 @@ public final class Frame: @unchecked Sendable {
   public let pixels: UnsafeBufferPointer<Float>
   /// where it lies in the image
   public let region: FrameRegion
+  /// darktable's hash of the settings of the modules that move pixels:
+  /// frames, and a RawClippingMask, with the same one map image points
+  /// alike
+  public let geometry: UInt64
 
   init(_ handle: OpaquePointer) {
     self.handle = handle
     width = Int(dte_frame_width(handle))
     height = Int(dte_frame_height(handle))
     generation = dte_frame_generation(handle)
+    geometry = dte_frame_geometry(handle)
     var x: Int32 = 0, y: Int32 = 0, w: Int32 = 0, h: Int32 = 0
     var scale: Float = 0
     dte_frame_region(handle, &x, &y, &scale, &w, &h)

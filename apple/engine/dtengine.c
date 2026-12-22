@@ -28,6 +28,8 @@ struct dte_frame
   int x, y;
   float scale;
   int image_width, image_height;
+  // dte_frame_geometry()
+  uint64_t geometry;
 };
 
 // a queued change: a params field's value, or with field NULL whether the
@@ -1314,6 +1316,7 @@ dte_frame *dte_session_render(dte_session *s)
   {
     out = g_new0(dte_frame, 1);
     _rendered_region(port, out, frame);
+    out->geometry = dt_dev_hash_distort_plus(dev, pipe, 0, DT_DEV_TRANSFORM_DIR_ALL);
   }
   g_mutex_unlock(&s->render_lock);
 
@@ -1358,6 +1361,123 @@ void dte_frame_region(const dte_frame *f, int *x, int *y, float *scale,
 uint64_t dte_frame_generation(const dte_frame *f)
 {
   return f ? f->generation : 0;
+}
+
+uint64_t dte_frame_geometry(const dte_frame *f)
+{
+  return f ? f->geometry : 0;
+}
+
+uint64_t dte_session_geometry(dte_session *s)
+{
+  if(!s) return 0;
+  dt_dev_pixelpipe_t *pipe = s->dev.full.pipe;
+  dt_pthread_mutex_lock(&s->dev.history_mutex);
+  const gboolean built = pipe->nodes != NULL;
+  dt_pthread_mutex_unlock(&s->dev.history_mutex);
+  return built ? dt_dev_hash_distort_plus(&s->dev, pipe, 0, DT_DEV_TRANSFORM_DIR_ALL) : 0;
+}
+
+// the raw clipping mask takes every GRID-th pixel back through the
+// geometry and interpolates the raw positions between them: distortions
+// are smooth at that scale (lens, rotation, perspective), and it sends 64
+// times fewer points through the modules' backtransforms, which hold the
+// history mutex the render thread also takes
+#define _CLIP_GRID 8
+// grid rows per backtransform call, so that the mutex is let go between
+#define _CLIP_GRID_ROWS 16
+
+unsigned char *dte_session_raw_clipping(dte_session *s, int *width, int *height,
+                                        uint64_t *geometry)
+{
+  *width = *height = 0;
+  *geometry = 0;
+  if(!s || !(dte_session_image_traits(s) & DTE_IMAGE_INTEGER_RAW)) return NULL;
+  dt_develop_t *dev = &s->dev;
+  dt_dev_pixelpipe_t *pipe = dev->full.pipe;
+
+  const dt_hash_t before = dt_dev_hash_distort_plus(dev, pipe, 0, DT_DEV_TRANSFORM_DIR_ALL);
+  // the white point as rawprepare last applied it, which an edit can
+  // move; the threshold rawoverexposed.c computes is that, at its default
+  // of 1.0
+  dt_pthread_mutex_lock(&dev->history_mutex);
+  const gboolean built = pipe->nodes != NULL;
+  const int w = pipe->processed_width, h = pipe->processed_height;
+  uint32_t white = dev->image_storage.raw_white_point;
+  for(GList *n = pipe->nodes; n; n = g_list_next(n))
+  {
+    const dt_dev_pixelpipe_iop_t *piece = n->data;
+    if(piece->enabled && !strcmp(piece->module->op, "rawprepare")
+       && piece->dsc_out.rawprepare.raw_white_point)
+      white = piece->dsc_out.rawprepare.raw_white_point;
+  }
+  dt_pthread_mutex_unlock(&dev->history_mutex);
+  if(!built || before == DT_INVALID_HASH || w <= 0 || h <= 0) return NULL;
+
+  // pixel centers, every _CLIP_GRID pixels, one node past the last pixel
+  const int gw = (w - 1) / _CLIP_GRID + 2, gh = (h - 1) / _CLIP_GRID + 2;
+  float *grid = dt_alloc_align_float((size_t)gw * gh * 2);
+  if(!grid) return NULL;
+  for(int j = 0; j < gh; j++)
+    for(int i = 0; i < gw; i++)
+    {
+      grid[2 * ((size_t)j * gw + i)] = i * _CLIP_GRID + 0.5f;
+      grid[2 * ((size_t)j * gw + i) + 1] = j * _CLIP_GRID + 0.5f;
+    }
+  for(int j = 0; j < gh; j += _CLIP_GRID_ROWS)
+    dt_dev_distort_backtransform_plus(dev, pipe, 0, DT_DEV_TRANSFORM_DIR_ALL,
+                                      grid + 2 * (size_t)j * gw,
+                                      (size_t)MIN(_CLIP_GRID_ROWS, gh - j) * gw);
+
+  dt_mipmap_buffer_t buf;
+  dt_mipmap_cache_get(&buf, s->imgid, DT_MIPMAP_FULL, DT_MIPMAP_BLOCKING, 'r');
+  unsigned char *mask = buf.buf ? g_try_malloc0((size_t)w * h) : NULL;
+  if(mask)
+  {
+    const uint16_t *const raw = (const uint16_t *)buf.buf;
+    const int rw = buf.width, rh = buf.height;
+    DT_OMP_FOR()
+    for(int y = 0; y < h; y++)
+    {
+      const int gy = y / _CLIP_GRID;
+      const float fy = (float)(y - gy * _CLIP_GRID) / _CLIP_GRID;
+      const float *row0 = grid + 2 * (size_t)gy * gw, *row1 = row0 + 2 * (size_t)gw;
+      unsigned char *out = mask + (size_t)y * w;
+      for(int x = 0; x < w; x++)
+      {
+        const int gx = x / _CLIP_GRID;
+        const float fx = (float)(x - gx * _CLIP_GRID) / _CLIP_GRID;
+        const float *a = row0 + 2 * gx, *b = row1 + 2 * gx;
+        float p[2];
+        for(int c = 0; c < 2; c++)
+        {
+          const float top = a[c] + fx * (a[c + 2] - a[c]);
+          const float bottom = b[c] + fx * (b[c + 2] - b[c]);
+          p[c] = top + fy * (bottom - top);
+        }
+        const int rx = (int)floorf(p[0]), ry = (int)floorf(p[1]);
+        if(rx < 0 || ry < 0 || rx >= rw || ry >= rh) continue;
+        out[x] = raw[(size_t)ry * rw + rx] >= white ? 255 : 0;
+      }
+    }
+  }
+  if(buf.buf) dt_mipmap_cache_release(&buf);
+  dt_free_align(grid);
+
+  // a pass that changed the geometry meanwhile leaves a mask of the old
+  // one, or of a mix of both
+  if(mask
+     && (dt_dev_hash_distort_plus(dev, pipe, 0, DT_DEV_TRANSFORM_DIR_ALL) != before
+         || pipe->processed_width != w || pipe->processed_height != h))
+  {
+    g_free(mask);
+    mask = NULL;
+  }
+  if(!mask) return NULL;
+  *width = w;
+  *height = h;
+  *geometry = before;
+  return mask;
 }
 
 void dte_frame_release(dte_frame *f)
