@@ -358,6 +358,8 @@ final class EditorModel {
     pickedAreas = [:]
     negativeBase = nil
     edits = []
+    // the last image's render time is no measure of this one
+    renderTime = nil
     latency = nil
     framesArrived = 0
     lastFrameGeneration = 0
