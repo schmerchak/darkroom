@@ -163,6 +163,8 @@ struct Inspector {
   var show = ""
   var rows: [String] = []
   var moduleCount = 0
+  /// the search's results list, while it shows: nil otherwise
+  var resultCount: Int?
   var expanded: [String] = []
   var placeholder = ""
 }
@@ -192,6 +194,24 @@ func readInspector(_ pane: AXUIElement, maxRows: Int) -> Inspector {
   if let g = first(pane, { role($0) == "AXRadioGroup" }) {
     let sel = children(g).first { valueText($0) == "1" }
     ins.show = "\(label(g)): \(sel.map(label) ?? "?")"
+  }
+  // while searching, a flat list of results stands in for the modules
+  if let list = first(pane, { ident($0) == "search-results" }) {
+    var count = 0
+    walk(list) { c, _ in
+      guard role(c) == "AXButton" else { return true }
+      count += 1
+      let reason = valueText(c).map { $0.isEmpty ? "" : "  (hidden: \($0))" } ?? ""
+      let selected = (attr(c, kAXSelectedAttribute) as? Bool) == true ? " *selected*" : ""
+      ins.rows.append("result \(short(label(c), 70))\(reason)\(selected)")
+      return false
+    }
+    ins.resultCount = count
+    if ins.rows.count > maxRows {
+      let n = ins.rows.count - maxRows
+      ins.rows = Array(ins.rows.prefix(maxRows)) + ["      … \(n) more rows (--rows N)"]
+    }
+    return ins
   }
   guard let outline = first(pane, { role($0) == "AXOutline" || role($0) == "AXList" || role($0) == "AXTable" }) else {
     // nothing listed: say what stands in its place
@@ -339,7 +359,11 @@ func printState(_ st: State, verbose: Bool) {
   if !other.isEmpty { print("          shows: \(other.joined(separator: " / "))") }
   if st.hasInspector {
     let i = st.ins
-    print("inspector search \"\(i.searchText)\"\(i.show.isEmpty ? "" : ", \(i.show)"), \(i.moduleCount) module rows visible, expanded: \(i.expanded.isEmpty ? "none" : i.expanded.joined(separator: ", "))")
+    if let n = i.resultCount {
+      print("inspector search \"\(i.searchText)\"\(i.show.isEmpty ? "" : ", \(i.show)"), \(n) results listed (the modules are hidden)")
+    } else {
+      print("inspector search \"\(i.searchText)\"\(i.show.isEmpty ? "" : ", \(i.show)"), \(i.moduleCount) module rows visible, expanded: \(i.expanded.isEmpty ? "none" : i.expanded.joined(separator: ", "))")
+    }
     if !i.placeholder.isEmpty { print("          shows: \(i.placeholder)") }
     if verbose { for r in i.rows { print("          \(r)") } }
   } else {

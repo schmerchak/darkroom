@@ -6,7 +6,9 @@
 #                                alert or sheet (full text + buttons), the
 #                                focused element, canvas HUD (frame rendered?),
 #                                inspector search/expanded modules
-#   appstate rows [--rows N]     the same, plus every visible inspector row
+#   appstate rows [--rows N]     the same, plus every visible inspector row;
+#                                while searching, each result (selection and
+#                                a hidden setting's reason marked)
 #   appstate tree [filter]       raw AX dump of our window (--alert: the alert)
 #   appstate menu <Menu> [Item]  list a menu's items (enabled, ✓, shortcut),
 #                                or AXPress one
