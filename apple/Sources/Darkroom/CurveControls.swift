@@ -40,6 +40,10 @@ struct CurveControls: View {
     }
     CurveGraph(
       curve: layout.curve(shown, value),
+      // darktable draws it only while the module is on (rgbcurve.c:891,
+      // tonecurve.c:1509); the engine has none then
+      histogram: module.enabled ? model.curveHistograms[module.id] : nil,
+      shape: layout.histogram(channel: shown, independent: channels.count > 1),
       others: channels.filter { $0 != shown }.map { layout.curve($0, value) },
       label: "\(DisplayText.sentence(module.info.name))\(channels.count > 1 ? ", \(layout.channels[shown])" : "")",
       begin: { model.dragging(true) },
@@ -88,6 +92,9 @@ struct CurveControls: View {
 /// a point or on empty space alike
 struct CurveGraph: NSViewRepresentable {
   let curve: Curve
+  /// the module's input histogram, behind the curve
+  let histogram: CurveHistogram?
+  let shape: CurveHistogramShape
   /// the module's other curves, drawn faintly
   let others: [Curve]
   /// what VoiceOver calls it
@@ -108,6 +115,7 @@ struct CurveGraph: NSViewRepresentable {
     view.end = end
     view.cancel = cancel
     view.others = others
+    view.histogram = histogram.map { ($0, shape) }
     view.setAccessibilityLabel(label)
     view.curve = curve
   }
@@ -126,6 +134,18 @@ final class CurveGraphView: NSView {
   var others: [Curve] = [] {
     didSet { if others != oldValue { needsDisplay = true } }
   }
+  /// the module's input histogram and what of it to show. it is the
+  /// curve's input, so a drag leaves it as it is; it changes after the
+  /// full-resolution passes that bring a new one
+  var histogram: (CurveHistogram, CurveHistogramShape)? {
+    didSet {
+      if histogram?.0 != oldValue?.0 || histogram?.1 != oldValue?.1 {
+        heights = histogram.map { $0.heights(of: $1.channels) }
+        needsDisplay = true
+      }
+    }
+  }
+  private var heights: [Double]?
   var begin: () -> Void = {}
   var change: (Curve) -> Void = { _ in }
   var end: () -> Void = {}
@@ -292,6 +312,7 @@ final class CurveGraphView: NSView {
     let g = graph
     NSColor.quaternaryLabelColor.withAlphaComponent(0.08).setFill()
     NSBezierPath(roundedRect: g, xRadius: 3, yRadius: 3).fill()
+    if let heights, let tint = histogram?.1.tint { fill(heights, tint) }
 
     // quarters, and the straight curve. the hairlines on the middle of a
     // device pixel: across two, each was drawn at half strength (1.65:1
@@ -352,6 +373,28 @@ final class CurveGraphView: NSView {
     }
   }
 
+  /// the histogram as a filled shape, as darktable's graphs draw it
+  /// (gui/draw.h dt_draw_histogram_8_linxlogy): bin k at k / 255 of the
+  /// width, on the curve's own x axis, its height scaled to the graph's
+  /// less darktable's 5 px headroom (rgbcurve.c:908, tonecurve.c:1527)
+  private func fill(_ heights: [Double], _ tint: CurveHistogramShape.Tint) {
+    let g = graph
+    let top = max(0, g.height - 5)
+    let path = NSBezierPath()
+    path.move(to: CGPoint(x: g.minX, y: g.minY))
+    for (k, h) in heights.enumerated() {
+      path.line(to: CGPoint(x: g.minX + CGFloat(k) / CGFloat(heights.count - 1) * g.width,
+                            y: g.minY + CGFloat(h) * top))
+    }
+    path.line(to: CGPoint(x: g.maxX, y: g.minY))
+    path.close()
+    NSGraphicsContext.saveGraphicsState()
+    NSBezierPath(roundedRect: g, xRadius: 3, yRadius: 3).addClip()
+    NSColor.curveHistogram(tint).setFill()
+    path.fill()
+    NSGraphicsContext.restoreGraphicsState()
+  }
+
   private func line(_ c: Curve, _ resolution: Int, _ color: NSColor, _ width: CGFloat) {
     let s = c.samples(resolution)
     guard !s.isEmpty else { return }
@@ -364,5 +407,33 @@ final class CurveGraphView: NSView {
     path.lineJoinStyle = .round
     color.setStroke()
     path.stroke()
+  }
+}
+
+extension NSColor {
+  /// the histogram behind a curve, per appearance: the tint's color at
+  /// the opacity that stands it off the panel by CurveHistogramShape.Tint
+  /// .contrast. the panel is the one ReadableColors measures against
+  static func curveHistogram(_ tint: CurveHistogramShape.Tint) -> NSColor {
+    switch tint {
+    case .neutral: histogramNeutral
+    case .red: histogramRed
+    case .green: histogramGreen
+    case .blue: histogramBlue
+    }
+  }
+
+  private static let histogramNeutral = histogramFill(.neutral)
+  private static let histogramRed = histogramFill(.red)
+  private static let histogramGreen = histogramFill(.green)
+  private static let histogramBlue = histogramFill(.blue)
+
+  private static func histogramFill(_ tint: CurveHistogramShape.Tint) -> NSColor {
+    NSColor(name: nil) { appearance in
+      let dark = [.darkAqua, .vibrantDark].contains(appearance.bestMatch(from: [.aqua, .darkAqua, .vibrantLight, .vibrantDark]))
+      let panel = dark ? contrastBackgrounds.dark : contrastBackgrounds.light
+      let c = tint.color(dark: dark)
+      return NSColor(srgbRed: c.r, green: c.g, blue: c.b, alpha: tint.alpha(over: panel, dark: dark))
+    }
   }
 }

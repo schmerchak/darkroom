@@ -264,6 +264,12 @@ final class EditorModel {
   /// on another Space presents nothing
   @ObservationIgnored private(set) var framesArrived = 0
   @ObservationIgnored private var lastFrameGeneration: UInt64 = 0
+  /// the curve modules' input histograms by module id, drawn behind their
+  /// curves: read after the full-resolution passes that change them
+  private(set) var curveHistograms: [String: CurveHistogram] = [:]
+  /// the engine's histogram serial they were read at
+  @ObservationIgnored private var histogramSerial: UInt64 = 0
+  @ObservationIgnored private var readingHistograms = false
   private(set) var latencies: [Duration] = []
   // per pass: render in the engine, texture upload, wait for the main thread
   private(set) var passTimes: [(render: Duration, upload: Duration, hop: Duration)] = []
@@ -363,6 +369,8 @@ final class EditorModel {
     latency = nil
     framesArrived = 0
     lastFrameGeneration = 0
+    curveHistograms = [:]
+    histogramSerial = 0
     // describing every module takes milliseconds: more than a frame
     let (infos, inputs, wb) = await Task.detached {
       (session.modules(), session.inputProfiles(), session.whiteBalance())
@@ -405,7 +413,10 @@ final class EditorModel {
       let start = clock.now
       guard let uploaded = uploader.texture(for: frame) else { return }
       let uploaded_at = clock.now
+      // a counter read without a lock: drafts leave it where it was
+      let histograms = session.histogramSerial
       Task { @MainActor in
+        self?.readHistograms(at: histograms)
         self?.view?.show(uploaded)
         self?.framesArrived += 1
         self?.arrivedFrames?.append((uploaded.region, took))
@@ -417,6 +428,28 @@ final class EditorModel {
       }
     }
     loop?.kick()
+  }
+
+  /// the curve modules' histograms, once the engine has new ones. it
+  /// reads them on a worker; the serial is read first, so a change made
+  /// while they are read is read again with the next frame
+  func readHistograms(at serial: UInt64) {
+    guard serial != histogramSerial, !readingHistograms, let session else { return }
+    let curves = modules.filter { CurveLayout.of($0.info.op) != nil }.map { ($0.id, $0.info.op, $0.info.instance) }
+    readingHistograms = true
+    Task {
+      let (read, histograms) = await Task.detached(priority: .userInitiated) {
+        let read = session.histogramSerial
+        var histograms: [String: CurveHistogram] = [:]
+        for (id, op, instance) in curves { histograms[id] = session.histogram(op: op, instance: instance) }
+        return (read, histograms)
+      }.value
+      readingHistograms = false
+      // the image may have changed meanwhile
+      guard session === self.session else { return }
+      histogramSerial = read
+      if histograms != curveHistograms { curveHistograms = histograms }
+    }
   }
 
   /// View > Show Raw Clipping can mark this image: the engine reads a
