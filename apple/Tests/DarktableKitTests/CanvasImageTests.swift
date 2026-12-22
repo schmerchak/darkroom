@@ -133,14 +133,85 @@ struct CanvasImageTests {
     let draw = try CanvasDraw()
     let w = 12, h = 7
     let pixels = (0..<(w * h)).map { i in SIMD4<Float>(Float(i % 5) / 4, Float(i % 3) / 2, Float(i) / 84, 1) }
-    let tex = try draw.texture(pixels, width: w, height: h)
+    let tex = try draw.texture(pixels, width: w, height: h, mipmaps: true)
     let size = CGSize(width: w, height: h)
     let z = CanvasZoom(canvas: size, image: size)
     let region = FrameRegion(x: 0, y: 0, width: w, height: h, scale: 1, imageWidth: w, imageHeight: h)
-    let out = try draw.draw(z, whole: CanvasFrame(texture: tex, region: region, orientation: .none))
+    let out = try draw.draw(z, whole: CanvasFrame(texture: tex, region: region, orientation: .none,
+                                                  levels: tex.mipmapLevelCount))
     for i in 0..<(w * h) {
       // the target is half floats
       #expect(simd_reduce_max(abs(out[i] - pixels[i])) < 1e-3, "pixel \(i): \(out[i]) vs \(pixels[i])")
     }
+  }
+
+  /// a frame of `pixels`, w x h, as the whole image at scale 1 starting
+  /// `left` image pixels right of the image's edge
+  private func shifted(_ draw: CanvasDraw, _ pixels: [SIMD4<Float>], _ w: Int, _ h: Int, left: Double) throws
+    -> CanvasFrame
+  {
+    let region = FrameRegion(x: 0, y: 0, width: w, height: h, scale: 1, imageWidth: w, imageHeight: h,
+                             left: left, top: 0)
+    return CanvasFrame(texture: try draw.texture(pixels, width: w, height: h), region: region, orientation: .none)
+  }
+
+  /// a frame off the pixel grid, as frames at rest are, is resampled with
+  /// Catmull-Rom: a lit column spreads over the pixels by its weights,
+  /// where bilinear would halve its peak at half a pixel
+  @Test func aFrameOffThePixelGridIsResampledWithCatmullRom() throws {
+    let draw = try CanvasDraw()
+    let w = 16, h = 4
+    let pixels = (0..<(w * h)).map { $0 % w == 8 ? SIMD4<Float>(1, 1, 1, 1) : SIMD4<Float>(0, 0, 0, 1) }
+    let size = CGSize(width: w, height: h)
+    let out = try draw.draw(CanvasZoom(canvas: size, image: size), whole: shifted(draw, pixels, w, h, left: 0.25))
+    // pixel p shows texel point p - 0.25 from the centers
+    let expected: [Int: Float] = [6: 0, 7: -0.0703125, 8: 0.8671875, 9: 0.2265625, 10: -0.0234375, 11: 0]
+    for (p, v) in expected {
+      #expect(abs(out[w + p].x - v) < 2e-3, "pixel \(p): \(out[w + p].x), expected \(v)")
+    }
+  }
+
+  /// drawn smaller, a pattern finer than the canvas's pixels blends to its
+  /// mean, through the mipmaps, instead of aliasing into stripes
+  @Test func aFinePatternDrawnSmallerDoesNotAlias() throws {
+    let draw = try CanvasDraw()
+    let w = 192, h = 96
+    let pixels = (0..<(w * h)).map { i -> SIMD4<Float> in
+      let v: Float = (i % w + i / w) % 2 == 0 ? 1 : 0
+      return SIMD4(v, v, v, 1)
+    }
+    let tex = try draw.texture(pixels, width: w, height: h, mipmaps: true)
+    let image = CGSize(width: w, height: h)
+    for k in [1.5, 2.6, 3.3] {
+      // the image drawn smaller than its pixels on a canvas it fits
+      let canvas = CGSize(width: (Double(w) / k).rounded(.down), height: (Double(h) / k).rounded(.down))
+      let z = CanvasZoom(canvas: canvas, image: image)
+      let region = FrameRegion(x: 0, y: 0, width: w, height: h, scale: 1, imageWidth: w, imageHeight: h)
+      let out = try draw.draw(z, whole: CanvasFrame(texture: tex, region: region, orientation: .none,
+                                                    levels: tex.mipmapLevelCount))
+      let o = CanvasLayout.outline(z).insetBy(dx: 3, dy: 3)
+      var worst: Float = 0
+      for y in Int(o.minY.rounded(.up))..<Int(o.maxY) {
+        for x in Int(o.minX.rounded(.up))..<Int(o.maxX) {
+          worst = max(worst, abs(out[y * Int(canvas.width) + x].x - 0.5))
+        }
+      }
+      #expect(worst < 0.08, "at \(k) texels a pixel: off the mean by \(worst)")
+    }
+  }
+
+  /// clipping is judged on the frame's values: a sharp filter's overshoot
+  /// beside a bright edge marks nothing
+  @Test func ringingIsNotMarkedAsClipped() throws {
+    let draw = try CanvasDraw()
+    let w = 16, h = 4
+    let pixels = (0..<(w * h)).map { $0 % w < 8 ? SIMD4<Float>(0.2, 0.2, 0.2, 1) : SIMD4<Float>(0.94, 0.94, 0.94, 1) }
+    let size = CGSize(width: w, height: h)
+    let frame = try shifted(draw, pixels, w, h, left: 0.5)
+    let plain = try draw.draw(CanvasZoom(canvas: size, image: size), whole: frame)
+    let marked = try draw.draw(CanvasZoom(canvas: size, image: size), whole: frame, clipping: true)
+    // the filter does overshoot past the threshold there
+    #expect((0..<w).contains { plain[w + $0].x >= DisplayClipping.highlight })
+    for x in 0..<w { #expect(abs(marked[w + x].x - plain[w + x].x) < 1e-3, "pixel \(x) marked") }
   }
 }

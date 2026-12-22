@@ -7,11 +7,14 @@ public struct CanvasFrame {
   public var texture: MTLTexture
   public var region: FrameRegion
   public var orientation: Orientation
+  /// mipmap levels the canvas may read: 1 until they have been made
+  public var levels: Int
 
-  public init(texture: MTLTexture, region: FrameRegion, orientation: Orientation) {
+  public init(texture: MTLTexture, region: FrameRegion, orientation: Orientation, levels: Int = 1) {
     self.texture = texture
     self.region = region
     self.orientation = orientation
+    self.levels = levels
   }
 }
 
@@ -53,7 +56,9 @@ public enum CanvasLayout {
     let o = unit(.zero), ex = unit(CGPoint(x: 1, y: 0)), ey = unit(CGPoint(x: 0, y: 1))
     let rowX = SIMD4<Float>(Float(ex.x - o.x), Float(ey.x - o.x), Float(o.x), Float(size.width))
     let rowY = SIMD4<Float>(Float(ex.y - o.y), Float(ey.y - o.y), Float(o.y), Float(size.height))
-    return CanvasFrameMap(rowX: rowX, rowY: rowY)
+    // texels per canvas pixel: the scale is the same both ways
+    let k = (Double(abs(rowX.x) + abs(rowX.y)) * Double(abs(rowY.x) + abs(rowY.y))).squareRoot()
+    return CanvasFrameMap(rowX: rowX, rowY: rowY, texelsPerPixel: Float(k))
   }
 }
 
@@ -63,14 +68,19 @@ public struct CanvasFrameMap: Sendable {
   public var rowX = SIMD4<Float>.zero
   /// likewise for texel y; w the height
   public var rowY = SIMD4<Float>.zero
+  /// texels across a canvas pixel: over 1, the frame is drawn smaller
+  public var texelsPerPixel: Float = 1
   public var present: UInt32 = 0
-  private var pad: (UInt32, UInt32, UInt32) = (0, 0, 0)
+  /// mipmap levels made, which the shader may read
+  public var levels: UInt32 = 1
+  private var pad: UInt32 = 0
 
   public init() {}
 
-  public init(rowX: SIMD4<Float>, rowY: SIMD4<Float>) {
+  public init(rowX: SIMD4<Float>, rowY: SIMD4<Float>, texelsPerPixel: Float) {
     self.rowX = rowX
     self.rowY = rowY
+    self.texelsPerPixel = texelsPerPixel
     present = 1
   }
 }
@@ -110,7 +120,10 @@ public final class CanvasImageRenderer {
     u.backdrop = backdrop
     func map(_ f: CanvasFrame) -> CanvasFrameMap {
       let (rect, turn) = CanvasLayout.placement(f.region, rendered: f.orientation, shown: orientation, z)
-      return CanvasLayout.map(rect: rect, turn: turn, size: CGSize(width: f.texture.width, height: f.texture.height))
+      var m = CanvasLayout.map(rect: rect, turn: turn,
+                               size: CGSize(width: f.texture.width, height: f.texture.height))
+      m.levels = UInt32(max(1, min(f.levels, f.texture.mipmapLevelCount)))
+      return m
     }
     if let whole { u.whole = map(whole) }
     if let detail { u.detail = map(detail) }

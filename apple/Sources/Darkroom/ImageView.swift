@@ -12,8 +12,15 @@ let canvasBackdrop = 0.11
 /// masks on a worker
 final class FrameUploader: @unchecked Sendable {
   let device: MTLDevice
-  private lazy var queue = device.makeCommandQueue()
-  init(device: MTLDevice) { self.device = device }
+  private let queue: MTLCommandQueue?
+  /// a frame's mipmaps are ready: called on the GPU's completion thread
+  private let onMipmaps: @Sendable () -> Void
+
+  init(device: MTLDevice, onMipmaps: @escaping @Sendable () -> Void = {}) {
+    self.device = device
+    queue = device.makeCommandQueue()
+    self.onMipmaps = onMipmaps
+  }
 
   /// the mask with its mipmaps, which the canvas reads drawing the image
   /// smaller than its pixels. it waits for the GPU to make them
@@ -40,17 +47,36 @@ final class FrameUploader: @unchecked Sendable {
                               size: CGSize(width: mask.width, height: mask.height))
   }
 
+  /// the frame's pixels, at once, and its mipmaps for drawing it smaller,
+  /// made on the GPU afterwards: nothing waits for them, and the canvas
+  /// reads only the full-size level until they are done
   func texture(for frame: Frame) -> UploadedFrame? {
     let d = MTLTextureDescriptor.texture2DDescriptor(
-      pixelFormat: .rgba32Float, width: frame.width, height: frame.height, mipmapped: false)
+      pixelFormat: .rgba32Float, width: frame.width, height: frame.height, mipmapped: true)
     d.usage = .shaderRead
     d.storageMode = .shared
     guard let tex = device.makeTexture(descriptor: d), let base = frame.pixels.baseAddress else { return nil }
     tex.replace(region: MTLRegionMake2D(0, 0, frame.width, frame.height), mipmapLevel: 0,
                 withBytes: base, bytesPerRow: frame.width * 16)
+    let mipmaps = Mipmaps()
+    if tex.mipmapLevelCount > 1, let cmd = queue?.makeCommandBuffer(), let blit = cmd.makeBlitCommandEncoder() {
+      blit.generateMipmaps(for: tex)
+      blit.endEncoding()
+      let ready = onMipmaps
+      cmd.addCompletedHandler { _ in
+        mipmaps.done.set()
+        ready()
+      }
+      cmd.commit()
+    }
     return UploadedFrame(texture: tex, generation: frame.generation, region: frame.region,
-                         geometry: frame.geometry, orientation: frame.orientation)
+                         geometry: frame.geometry, orientation: frame.orientation, mipmaps: mipmaps)
   }
+}
+
+/// whether a frame's mipmaps have been made
+final class Mipmaps: Sendable {
+  let done = ManagedAtomicFlag()
 }
 
 /// a texture is not used again after it is handed to the main thread
@@ -60,8 +86,12 @@ struct UploadedFrame: @unchecked Sendable {
   let region: FrameRegion
   let geometry: UInt64
   let orientation: Orientation
+  let mipmaps: Mipmaps
 
-  var canvasFrame: CanvasFrame { CanvasFrame(texture: texture, region: region, orientation: orientation) }
+  var canvasFrame: CanvasFrame {
+    CanvasFrame(texture: texture, region: region, orientation: orientation,
+                levels: mipmaps.done.isSet ? texture.mipmapLevelCount : 1)
+  }
 }
 
 /// where the sensor clipped, over the whole image, for frames of one
@@ -88,7 +118,9 @@ struct ZoomState: Equatable {
 /// stays underneath, so panning past a region shows the image, not gray
 final class MetalImageView: NSView {
   private let device = MTLCreateSystemDefaultDevice()!
-  lazy var uploader = FrameUploader(device: device)
+  lazy var uploader = FrameUploader(device: device) { [weak self] in
+    DispatchQueue.main.async { self?.mipmapsMade() }
+  }
   private lazy var queue = device.makeCommandQueue()!
   private lazy var imageRenderer = try! CanvasImageRenderer(device: device, pixelFormat: .rgba16Float)
   private lazy var rawPipeline: MTLRenderPipelineState = {
@@ -287,6 +319,13 @@ final class MetalImageView: NSView {
     // ran out of drawables, and nextDrawable() held the main thread for a
     // refresh (16 ms). otherwise at once, which is sooner
     if gestureDrawing { setNeedsRedraw() } else { draw() }
+  }
+
+  /// a frame on screen drawn smaller than its pixels looks better with
+  /// its mipmaps, which have just been made
+  private func mipmapsMade() {
+    guard let zoom, let f = detail ?? whole, zoom.scale < f.region.scale * 0.999 else { return }
+    setNeedsRedraw()
   }
 
   /// a new image: it opens fitted, and nothing of the last one is shown

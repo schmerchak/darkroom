@@ -114,7 +114,9 @@ public enum CanvasShader {
     struct FrameMap {
       float4 rowX;
       float4 rowY;
+      float k;
       uint present;
+      uint levels;
     };
 
     // CanvasImageUniforms
@@ -124,11 +126,61 @@ public enum CanvasShader {
       FrameMap frames[2];
     };
 
-    // a frame at texel point t (texel i spans i to i + 1), held at its
-    // last texel past its edges
-    static float4 sampleFrame(texture2d<float> tex, float2 t) {
-      constexpr sampler lin(filter::linear, address::clamp_to_edge);
-      return tex.sample(lin, t / float2(tex.get_width(), tex.get_height()));
+    static float catmullRom(float x) {
+      x = abs(x);
+      if (x < 1) return (1.5 * x - 2.5) * x * x + 1;
+      if (x < 2) return ((-0.5 * x + 2.5) * x - 4) * x + 2;
+      return 0;
+    }
+
+    // a frame at texel point t (texel i spans i to i + 1), drawn m.k
+    // texels to a canvas pixel: Catmull-Rom, on the mipmap level nearest
+    // that size, its kernel widened to a canvas pixel where the level is
+    // still finer. sharp at rest, where frames sit off the pixel grid, and
+    // where drafts are drawn larger; drawn smaller during a zoom, the
+    // mipmaps keep fine detail from flickering. each frame's last texel
+    // holds past its edge. with `bounds`, lo and hi are the nearest
+    // texels' range, which a sharp filter's ringing overshoots
+    static float4 sampleFrame(texture2d<float> tex, float2 t, FrameMap m, bool bounds,
+                              thread float4 &lo, thread float4 &hi) {
+      float2 size0 = float2(tex.get_width(0), tex.get_height(0));
+      float lod = log2(max(m.k, 1e-6));
+      uint l = uint(clamp(floor(lod + 0.5), 0.0, float(m.levels - 1)));
+      float2 size = float2(tex.get_width(l), tex.get_height(l));
+      // the kernel's unit, in texels of the level
+      float r = max(1.0, m.k * size.x / size0.x);
+      float2 c = t * size / size0 - 0.5;
+      int2 last = int2(size) - 1;
+      float4 acc = 0;
+      if (r > 2) {
+        // drawn under half its size before its mipmaps are made
+        constexpr sampler lin(filter::linear, address::clamp_to_edge);
+        acc = tex.sample(lin, t / size0, level(0));
+      } else {
+        int2 first = int2(floor(c - 2 * r)) + 1;
+        int nx = min(int(floor(c.x + 2 * r)) - first.x + 1, 8), ny = min(int(floor(c.y + 2 * r)) - first.y + 1, 8);
+        float wx[8], wy[8];
+        float sx = 0, sy = 0;
+        for (int i = 0; i < nx; i++) { wx[i] = catmullRom((float(first.x + i) - c.x) / r); sx += wx[i]; }
+        for (int j = 0; j < ny; j++) { wy[j] = catmullRom((float(first.y + j) - c.y) / r); sy += wy[j]; }
+        for (int j = 0; j < ny; j++) {
+          float4 row = 0;
+          int y = clamp(first.y + j, 0, last.y);
+          for (int i = 0; i < nx; i++) row += wx[i] * tex.read(uint2(clamp(first.x + i, 0, last.x), y), l);
+          acc += wy[j] * row;
+        }
+        acc /= sx * sy;
+      }
+      if (bounds) {
+        int2 near = int2(floor(c));
+        float4 a = tex.read(uint2(clamp(near, int2(0), last)), l);
+        float4 b = tex.read(uint2(clamp(near + int2(1, 0), int2(0), last)), l);
+        float4 d = tex.read(uint2(clamp(near + int2(0, 1), int2(0), last)), l);
+        float4 e = tex.read(uint2(clamp(near + int2(1, 1), int2(0), last)), l);
+        lo = min(min(a, b), min(d, e));
+        hi = max(max(a, b), max(d, e));
+      }
+      return acc;
     }
 
     static float2 texel(FrameMap m, float2 p) {
@@ -139,9 +191,8 @@ public enum CanvasShader {
     // whole frame under it elsewhere; a pixel the outline crosses is
     // blended with the backdrop by how much of it the outline covers, so
     // the edges lie where the outline does, between pixels too. then
-    // DisplayClipping.mark(). the frame is sampled filtered, so at fit a
-    // displayed pixel is marked by the blend of the frame pixels under it,
-    // which is what it shows
+    // DisplayClipping.mark(), judged on the frame's value without the
+    // overshoot of a sharp filter, so that ringing marks nothing
     fragment half4 fimage(VOut in [[stage_in]], texture2d<float> whole [[texture(0)]],
                           texture2d<float> detail [[texture(1)]], constant Overlay &o [[buffer(0)]],
                           constant CanvasImage &im [[buffer(1)]]) {
@@ -149,19 +200,20 @@ public enum CanvasShader {
       float2 cover = clamp(min(p + 0.5, im.outline.zw) - max(p - 0.5, im.outline.xy), 0.0, 1.0);
       float coverage = cover.x * cover.y;
       if (coverage <= 0) return half4(im.backdrop);
-      float4 c;
+      float4 c, lo, hi;
       FrameMap d = im.frames[1], w = im.frames[0];
       float2 td = texel(d, p);
       if (d.present != 0 && all(td >= 0) && all(td <= float2(d.rowX.w, d.rowY.w))) {
-        c = sampleFrame(detail, td);
+        c = sampleFrame(detail, td, d, o.clipping != 0, lo, hi);
       } else if (w.present != 0) {
-        c = sampleFrame(whole, texel(w, p));
+        c = sampleFrame(whole, texel(w, p), w, o.clipping != 0, lo, hi);
       } else {
         return half4(im.backdrop);
       }
       if (o.clipping != 0) {
-        if (any(c.rgb >= o.highlight)) c = o.highlightColor;
-        else if (all(c.rgb <= o.shadow)) c = o.shadowColor;
+        float3 m = clamp(c.rgb, lo.rgb, hi.rgb);
+        if (any(m >= o.highlight)) c = o.highlightColor;
+        else if (all(m <= o.shadow)) c = o.shadowColor;
       }
       return half4(mix(im.backdrop, float4(c.rgb, 1), coverage));
     }
