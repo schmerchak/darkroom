@@ -57,6 +57,13 @@ public final class EditSession: @unchecked Sendable {
     }
   }
 
+  /// render the same view at a fraction of the viewport's resolution, a
+  /// quick draft while a setting is dragged; 1 for full resolution. the
+  /// next render() applies it
+  public func setDraft(_ fraction: Double) {
+    dte_session_set_draft(handle, Float(fraction))
+  }
+
   /// queue a value for a scalar params field (float, int, bool as 0/1,
   /// enum as its value); it is applied at the start of the next render
   @discardableResult

@@ -95,6 +95,17 @@ final class MetalImageView: NSView {
   /// for benchmarks: frames shown, and the zoomed regions among them
   private(set) var framesShown = 0, regionsShown = 0
   var hasTexture: Bool { whole != nil || detail != nil }
+  /// for benchmarks: the frame on top is at the canvas's resolution, not
+  /// a draft
+  var showsFullResolution: Bool {
+    guard let f = detail ?? whole, let zoom else { return false }
+    return f.region.scale >= zoom.scale * 0.99
+  }
+  /// for benchmarks: the frame on top, its size and scale
+  var shownFrame: String {
+    guard let f = detail ?? whole else { return "-" }
+    return "\(f.texture.width)x\(f.texture.height) px at scale \(String(format: "%.3f", f.region.scale))"
+  }
 
   /// nil until a frame tells the image's size
   private(set) var zoom: CanvasZoom?

@@ -498,6 +498,13 @@ final class EditorModel {
     }
     let elapsed = Double((clock.now - start).components.attoseconds) / 1e18
       + Double((clock.now - start).components.seconds)
+    // the full-resolution frame that follows the drag's drafts
+    let ended = clock.now
+    var settled: Duration?
+    while clock.now - ended < .seconds(3) {
+      if view?.showsFullResolution == true { settled = clock.now - ended; break }
+      try? await Task.sleep(for: .milliseconds(5))
+    }
     try? await Task.sleep(for: .milliseconds(500))
     let sorted = latencies.sorted()
     func mean(_ d: [Duration]) -> String { d.isEmpty ? "-" : ms(d.reduce(.zero, +) / d.count) }
@@ -510,6 +517,7 @@ final class EditorModel {
       startup: engine \(startup.engine.map(ms) ?? "-"), OpenCL \(startup.openCL.map(ms) ?? "-"), first frame \(startup.firstFrame.map(ms) ?? "-"), worst main-thread stall \(ms(startup.worstStall))
       per pass mean: render \(mean(passTimes.map(\.render))) upload \(mean(passTimes.map(\.upload))) main-thread hop \(mean(passTimes.map(\.hop)))
       viewport \(view.map { "\(Int($0.bounds.width))x\(Int($0.bounds.height)) pt" } ?? "-")\(setup)
+      full resolution on screen \(settled.map(ms) ?? "never") after the last edit: \(view?.shownFrame ?? "-")
       """
   }
 

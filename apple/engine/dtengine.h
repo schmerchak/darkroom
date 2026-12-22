@@ -55,6 +55,13 @@ void dte_session_set_viewport(dte_session *session, int width, int height);
    set_value's are. any thread */
 void dte_session_set_zoom(dte_session *session, float scale, float x, float y);
 
+/* render passes at a fraction (0 < fraction <= 1) of the viewport's
+   resolution: the same view, whole image or zoomed region, in fewer
+   pixels, as a quick draft while a setting is being dragged. 1, as a
+   session starts, renders at full resolution. applied at the next pass,
+   which it does not ask for itself: the caller renders it. any thread */
+void dte_session_set_draft(dte_session *session, float fraction);
+
 /* queue a value for a scalar field of a module's params (float, int,
    bool or enum), found by name through introspection, or for an element
    of a top-level array of numbers, named "name[index]" (negadoctor's

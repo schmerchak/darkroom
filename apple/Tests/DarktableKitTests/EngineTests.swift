@@ -277,6 +277,45 @@ struct AsyncEngineTests {
     #expect(fit.region.isWhole)
   }
 
+  /// a draft renders the same view at a fraction of the resolution: the
+  /// whole image at fit, smaller, and back at full size after
+  @Test func draftRendersTheViewSmaller() throws {
+    let session = try #require(Fixture.engine.open(path: Fixture.raw))
+    session.setViewport(width: 800, height: 600)
+    let fit = try #require(session.render())
+    session.setDraft(0.5)
+    let draft = try #require(session.render())
+    #expect(draft.region.isWhole)
+    #expect(abs(draft.region.scale - fit.region.scale / 2) < 1e-3)
+    #expect(abs(draft.width - fit.width / 2) <= 2 && abs(draft.height - fit.height / 2) <= 2)
+    #expect(abs(meanLevel(draft) - meanLevel(fit)) < 0.03 * meanLevel(fit))
+    // an edit renders at the draft's size until the draft ends
+    session.set(op: "exposure", field: "exposure", value: 1.5)
+    let edited = try #require(session.render())
+    #expect(edited.width == draft.width)
+    #expect(meanLevel(edited) > meanLevel(draft))
+    session.setDraft(1)
+    let full = try #require(session.render())
+    #expect(full.width == fit.width && full.height == fit.height)
+    #expect(abs(meanLevel(full) - meanLevel(edited)) < 0.03 * meanLevel(full))
+  }
+
+  /// zoomed, a draft covers the region the full render does
+  @Test func draftWhileZoomedCoversTheSameRegion() throws {
+    let session = try #require(Fixture.engine.open(path: Fixture.raw))
+    session.setViewport(width: 800, height: 600)
+    _ = try #require(session.render())
+    session.setZoom(.region(scale: 1, x: 0.3, y: 0.6))
+    let zoomed = try #require(session.render())
+    session.setDraft(0.5)
+    let draft = try #require(session.render())
+    #expect(abs(draft.region.scale - 0.5) < 1e-3)
+    #expect(abs(draft.region.imageRect.midX - zoomed.region.imageRect.midX) <= 2)
+    #expect(abs(draft.region.imageRect.midY - zoomed.region.imageRect.midY) <= 2)
+    #expect(abs(draft.region.imageRect.width - zoomed.region.imageRect.width) <= 4)
+    #expect(draft.width <= zoomed.width / 2 + 2)
+  }
+
   @Test func openAsyncOfMissingFileIsNil() async {
     #expect(await Fixture.engine.openAsync(path: "/nonexistent.cr2") == nil)
   }

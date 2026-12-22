@@ -53,6 +53,8 @@ struct dte_session
   // dte_session_set_zoom(): scale <= 0 fits
   float zoom_scale, zoom_x, zoom_y;
   gboolean zoom_changed;
+  // dte_session_set_draft(): 1 renders at full resolution
+  float draft;
   // the next pass starts over: new data was installed
   gboolean reprocess;
   // dte_session_hold() depth: while above 0, passes leave pending alone
@@ -217,6 +219,7 @@ dte_session *dte_session_open(const char *path)
   s->viewport_changed = TRUE;
   // fit, as dte_session_set_zoom() names it
   s->zoom_x = s->zoom_y = 0.5f;
+  s->draft = 1.0f;
   return s;
 }
 
@@ -336,6 +339,20 @@ void dte_session_set_viewport(dte_session *s, int width, int height)
     s->height = height;
     s->viewport_changed = TRUE;
     s->generation++;
+  }
+  g_mutex_unlock(&s->lock);
+}
+
+void dte_session_set_draft(dte_session *s, float fraction)
+{
+  if(!s || !(fraction > 0.0f)) return;
+  fraction = MIN(fraction, 1.0f);
+  g_mutex_lock(&s->lock);
+  if(fraction != s->draft)
+  {
+    s->draft = fraction;
+    // the viewport and the zoom scale both shrink by it
+    s->viewport_changed = TRUE;
   }
   g_mutex_unlock(&s->lock);
 }
@@ -1101,10 +1118,13 @@ dte_frame *dte_session_render(dte_session *s)
   s->viewport_changed = FALSE;
   const gboolean reprocess = s->reprocess;
   s->reprocess = FALSE;
-  const int width = s->width, height = s->height;
+  // a draft is the same view in fewer pixels: a smaller viewport, and a
+  // region at a proportionally smaller scale
+  const float draft = s->draft;
+  const int width = MAX(1, (int)(s->width * draft)), height = MAX(1, (int)(s->height * draft));
   const gboolean zoom_changed = s->zoom_changed;
   s->zoom_changed = FALSE;
-  const float zoom_scale = s->zoom_scale, zoom_x = s->zoom_x, zoom_y = s->zoom_y;
+  const float zoom_scale = s->zoom_scale * draft, zoom_x = s->zoom_x, zoom_y = s->zoom_y;
   g_mutex_unlock(&s->lock);
 
   // changes are applied here, between passes: written into the history
