@@ -220,7 +220,7 @@ final class MetalImageView: NSView {
   /// for benchmarks: the frame on top, its size and scale
   var shownFrame: String {
     guard let f = detail ?? whole else { return "-" }
-    return "\(f.texture.width)x\(f.texture.height) px at scale \(String(format: "%.3f", f.region.scale))"
+    return "\(f.texture.width)x\(f.texture.height) px at scale \(String(format: "%.3f", f.region.scale)), from \(f.region.x),\(f.region.y) (\(String(format: "%.2f,%.2f", f.region.left, f.region.top))) of \(f.region.imageWidth)x\(f.region.imageHeight)"
   }
 
   /// nil until a frame tells the image's size

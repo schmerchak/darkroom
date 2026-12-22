@@ -37,6 +37,8 @@ struct dte_frame
   int x, y;
   float scale;
   int image_width, image_height;
+  // dte_frame_origin()
+  double left, top;
   // dte_frame_geometry()
   uint64_t geometry;
   // dte_frame_orientation()
@@ -510,25 +512,126 @@ static void _follow_zoom(dt_dev_viewport_t *draft, const dt_dev_viewport_t *full
   draft->pipe->changed |= DT_DEV_PIPE_ZOOMED;
 }
 
-// where the pass just run lies in the image, as dt_dev_process_image_job()
-// computed it from the viewport: recomputed from the same state, which
-// only the render thread changes
-static void _rendered_region(dt_dev_viewport_t *port, dte_frame *out, const dt_frame_t *frame)
+// a piece's processed_roi_out, which the transforms read the scale of the
+// run that last computed it from (flip's mirror axis): they change with a
+// pass at another scale
+typedef struct _piece_roi_t
 {
-  dt_dev_pixelpipe_t *pipe = port->pipe;
+  const dt_dev_pixelpipe_iop_t *piece;
+  dt_iop_roi_t roi;
+} _piece_roi_t;
+
+// every piece's processed_roi_out. history mutex held
+static GArray *_piece_rois(const dt_dev_pixelpipe_t *pipe)
+{
+  GArray *rois = g_array_new(FALSE, FALSE, sizeof(_piece_roi_t));
+  for(const GList *l = pipe->nodes; l; l = g_list_next(l))
+  {
+    const dt_dev_pixelpipe_iop_t *p = l->data;
+    const _piece_roi_t saved = { p, p->processed_roi_out };
+    g_array_append_val(rois, saved);
+  }
+  return rois;
+}
+
+// put back processed_roi_out as _piece_rois() saved it; a piece made since
+// had none. history mutex held
+static void _set_piece_rois(dt_dev_pixelpipe_t *pipe, const GArray *rois)
+{
+  for(GList *l = pipe->nodes; l; l = g_list_next(l))
+  {
+    dt_dev_pixelpipe_iop_t *p = l->data;
+    dt_iop_roi_t roi = { 0 };
+    for(guint i = 0; i < rois->len; i++)
+    {
+      const _piece_roi_t *saved = &g_array_index(rois, _piece_roi_t, i);
+      if(saved->piece == p) roi = saved->roi;
+    }
+    p->processed_roi_out = roi;
+  }
+}
+
+// how far a pass at scale has moved the picture from where a pass at
+// full resolution puts it, in full resolution pixels: flip mirrors scaled
+// pixels about the last scaled pixel, which is not the full size image's
+// last pixel (_mirror_axis() in flip.c), and its transform says so. the
+// modules after it carry the shift on. as _picture_shift() in overlay.c,
+// over the whole pipe: flip's transform asked at the pass's scale, its
+// processed_roi_out kept from the run that last computed it. history
+// mutex held
+static void _picture_shift(dt_dev_pixelpipe_t *pipe, const float scale, float *dx, float *dy)
+{
+  *dx = *dy = 0.0f;
+  // a point of flip's output and the same point moved by the shift
+  float DT_ALIGNED_ARRAY v[4] = { 0.0f };
+  gboolean found = FALSE;
+  for(const GList *l = pipe->nodes; l; l = g_list_next(l))
+  {
+    dt_dev_pixelpipe_iop_t *p = l->data;
+    if(found && p->enabled && dt_iop_module_is_finalscale(p->module)) break;
+    if(!p->enabled || !p->data || !p->module->distort_transform) continue;
+    if(found)
+    {
+      p->module->distort_transform(p->module, p, v, 2);
+      continue;
+    }
+    if(!dt_iop_module_is(p->module, "flip") || p->iscale > 1.0f) continue;
+    dt_dev_pixelpipe_iop_t at = *p;
+    at.processed_roi_out.scale = scale;
+    float DT_ALIGNED_ARRAY c[4] = { 0.0f, 0.0f, p->buf_in.width - 1.0f, p->buf_in.height - 1.0f };
+    p->module->distort_transform(p->module, &at, c, 2);
+    const float sx = MIN(c[0], c[2]), sy = MIN(c[1], c[3]);
+    if(sx == 0.0f && sy == 0.0f) break;
+    v[0] = 0.5f * p->buf_out.width;
+    v[1] = 0.5f * p->buf_out.height;
+    v[2] = v[0] + sx;
+    v[3] = v[1] + sy;
+    found = TRUE;
+  }
+  if(found)
+  {
+    *dx = v[2] - v[0];
+    *dy = v[3] - v[1];
+  }
+}
+
+// where the pass just run lies in the image. its region is not kept, only
+// its center taken back to the input image (zoom_pos), through the
+// transforms as they stood before the pass: before_pass, the pieces' rois
+// then. brought forward through those same transforms it is the region's
+// center again, exactly. recomputed from the viewport through the
+// transforms after the pass instead, the region came out up to several
+// pixels off after a zoom of a mirrored image
+static void _rendered_region(dt_develop_t *dev, dt_dev_pixelpipe_t *pipe, const GArray *before_pass,
+                             dte_frame *out, const dt_frame_t *frame)
+{
   const dt_frame_geometry_t *g = dt_frame_geometry(frame);
-  dt_dev_zoom_t zoom;
-  int closeup;
-  float zoom_x = 0.0f, zoom_y = 0.0f;
-  dt_dev_get_viewport_params(port, &zoom, &closeup, &zoom_x, &zoom_y);
   const float scale = g->scale;
   const int pipe_width = scale * pipe->processed_width;
   const int pipe_height = scale * pipe->processed_height;
-  out->x = CLAMP(pipe_width * (.5 + zoom_x) - g->width / 2, 0, MAX(0, pipe_width - g->width));
-  out->y = CLAMP(pipe_height * (.5 + zoom_y) - g->height / 2, 0, MAX(0, pipe_height - g->height));
+  const float iscale = pipe->iscale > 0.0f ? pipe->iscale : 1.0f;
+  float DT_ALIGNED_ARRAY center[2] = { g->zoom_pos[0] / iscale, g->zoom_pos[1] / iscale };
+  float dx, dy;
+  dt_pthread_mutex_lock(&dev->history_mutex);
+  GArray *after_pass = _piece_rois(pipe);
+  _set_piece_rois(pipe, before_pass);
+  dt_dev_distort_transform_plus(dev, pipe, 0, DT_DEV_TRANSFORM_DIR_ALL_GEOMETRY, center, 1);
+  _set_piece_rois(pipe, after_pass);
+  g_array_free(after_pass, TRUE);
+  _picture_shift(pipe, scale, &dx, &dy);
+  dt_pthread_mutex_unlock(&dev->history_mutex);
+  out->x = CLAMP((int)lroundf(center[0] * scale - 0.5f * g->width), 0, MAX(0, pipe_width - g->width));
+  out->y = CLAMP((int)lroundf(center[1] * scale - 0.5f * g->height), 0, MAX(0, pipe_height - g->height));
   out->scale = scale;
   out->image_width = pipe->processed_width;
   out->image_height = pipe->processed_height;
+  // the pipe's pixel (x, y) samples the full resolution image at the point
+  // (x, y) / scale (dt_interpolation_resample() centers its kernel there),
+  // the center of full resolution pixel (x, y) / scale, moved by the
+  // shift; the frame's pixels are drawn as squares 1 / scale wide around
+  // their centers
+  out->left = (out->x - 0.5) / scale + 0.5 - dx;
+  out->top = (out->y - 0.5) / scale + 0.5 - dy;
 }
 
 // how the pass just run turned the image: the orientation module's
@@ -2379,6 +2482,7 @@ dte_frame *dte_session_render(dte_session *s)
   dt_dev_pixelpipe_t *pipe = port->pipe;
   dt_pthread_mutex_lock(&dev->history_mutex);
   dev->history_last_module = _cache_hint(s, port == draft_port);
+  GArray *before_pass = _piece_rois(pipe);
   dt_pthread_mutex_unlock(&dev->history_mutex);
   dt_dev_process_image_job(dev, port, pipe, -1, DT_DEVICE_NONE);
 
@@ -2389,10 +2493,11 @@ dte_frame *dte_session_render(dte_session *s)
   if(frame)
   {
     out = g_new0(dte_frame, 1);
-    _rendered_region(port, out, frame);
+    _rendered_region(dev, pipe, before_pass, out, frame);
     out->geometry = dt_dev_hash_distort_plus(dev, pipe, 0, DT_DEV_TRANSFORM_DIR_ALL);
     out->orientation = _pass_orientation(pipe);
   }
+  g_array_free(before_pass, TRUE);
   g_mutex_unlock(&s->render_lock);
 
   if(!frame) return NULL;
@@ -2431,6 +2536,12 @@ void dte_frame_region(const dte_frame *f, int *x, int *y, float *scale,
   *scale = f ? f->scale : 0.0f;
   *image_width = f ? f->image_width : 0;
   *image_height = f ? f->image_height : 0;
+}
+
+void dte_frame_origin(const dte_frame *f, double *left, double *top)
+{
+  *left = f ? f->left : 0.0;
+  *top = f ? f->top : 0.0;
 }
 
 uint64_t dte_frame_generation(const dte_frame *f)

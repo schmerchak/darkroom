@@ -397,6 +397,15 @@ const float *dte_frame_pixels(const dte_frame *frame);
    and y are 0 and the frame is the whole image */
 void dte_frame_region(const dte_frame *frame, int *x, int *y, float *scale,
                       int *image_width, int *image_height);
+/* where the frame's top-left corner lies in the whole image, exactly, in
+   pixels of the image at full resolution: the frame's pixel (i, j) covers
+   it from (left + i / scale, top + j / scale) to (left + (i + 1) / scale,
+   top + (j + 1) / scale). frames of one view at different scales, drawn
+   so, line up. the region's x / scale does not: a scaled pixel (x, y) is
+   darktable's sample at the center of full resolution pixel
+   (x, y) / scale, not in the middle of the area it stands for, and a pass
+   below full resolution mirrors (flip) about a whole scaled pixel */
+void dte_frame_origin(const dte_frame *frame, double *left, double *top);
 /* the generation the frame was rendered at */
 uint64_t dte_frame_generation(const dte_frame *frame);
 /* the geometry the frame was rendered with: darktable's hash of the

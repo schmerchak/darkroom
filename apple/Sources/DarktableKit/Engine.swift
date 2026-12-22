@@ -415,8 +415,10 @@ public final class Frame: @unchecked Sendable {
     var x: Int32 = 0, y: Int32 = 0, w: Int32 = 0, h: Int32 = 0
     var scale: Float = 0
     dte_frame_region(handle, &x, &y, &scale, &w, &h)
+    var left = 0.0, top = 0.0
+    dte_frame_origin(handle, &left, &top)
     region = FrameRegion(x: Int(x), y: Int(y), width: width, height: height, scale: Double(scale),
-                         imageWidth: Int(w), imageHeight: Int(h))
+                         imageWidth: Int(w), imageHeight: Int(h), left: left, top: top)
     pixels = UnsafeBufferPointer(start: dte_frame_pixels(handle), count: width * height * 4)
   }
 

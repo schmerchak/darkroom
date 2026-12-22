@@ -16,8 +16,13 @@ public struct FrameRegion: Equatable, Sendable {
   public var x, y, width, height: Int
   public var scale: Double
   public var imageWidth, imageHeight: Int
+  /// where its top-left corner lies in the image, in image pixels: not
+  /// x / scale, y / scale, which is off by up to a few pixels of the
+  /// frame (dte_frame_origin)
+  public var left, top: Double
 
-  public init(x: Int, y: Int, width: Int, height: Int, scale: Double, imageWidth: Int, imageHeight: Int) {
+  public init(x: Int, y: Int, width: Int, height: Int, scale: Double, imageWidth: Int, imageHeight: Int,
+              left: Double? = nil, top: Double? = nil) {
     self.x = x
     self.y = y
     self.width = width
@@ -25,13 +30,15 @@ public struct FrameRegion: Equatable, Sendable {
     self.scale = scale
     self.imageWidth = imageWidth
     self.imageHeight = imageHeight
+    self.left = left ?? (scale > 0 ? Double(x) / scale : 0)
+    self.top = top ?? (scale > 0 ? Double(y) / scale : 0)
   }
 
-  /// the part of the image it shows, in image pixels
+  /// the part of the image it shows, in image pixels: each of its pixels
+  /// a square 1 / scale wide
   public var imageRect: CGRect {
     guard scale > 0 else { return .zero }
-    return CGRect(x: Double(x) / scale, y: Double(y) / scale,
-                  width: Double(width) / scale, height: Double(height) / scale)
+    return CGRect(x: left, y: top, width: Double(width) / scale, height: Double(height) / scale)
   }
 
   public var imageSize: CGSize { CGSize(width: imageWidth, height: imageHeight) }
