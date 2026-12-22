@@ -375,8 +375,13 @@ struct VisibilityTests {
     #expect(!(try shown("rgblevels", ["autoscale": 1])).contains("preserve_colors"))
     #expect(try shown("tonecurve", ["tonecurve_autoscale_ab": 3]).contains("preserve_colors"))
     let lab = try shown("tonecurve", ["tonecurve_autoscale_ab": 1])
-    #expect(!lab.contains("preserve_colors") && lab.contains("tonecurve_autoscale_ab"))
+    #expect(!lab.contains("preserve_colors"))
     #expect(!lab.contains("tonecurve_preset") && !lab.contains("tonecurve_unbound_ab"))
+    // the modes and middle gray belong to the curve editor, which sets
+    // what goes with them
+    #expect(!lab.contains("tonecurve_autoscale_ab"))
+    let rgb = try shown("rgbcurve", ["curve_autoscale": 0])
+    #expect(!rgb.contains("curve_autoscale") && !rgb.contains("compensate_middle_grey"))
   }
 
   @Test func baseCurveShowsFusionSettingsWhenFusing() throws {

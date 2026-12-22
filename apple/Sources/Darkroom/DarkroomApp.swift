@@ -467,6 +467,37 @@ final class EditorModel {
     if changed { edited() }
   }
 
+  /// a curve module's mode: linked or independent channels. rgb curve,
+  /// switched to independent channels, starts G and B from the linked
+  /// curve while they are straight, as darktable does
+  func setCurveMode(_ module: ModuleState, _ layout: CurveLayout, _ mode: Double) {
+    var values = [layout.mode: mode]
+    if Int(mode) == layout.independent {
+      values.merge(layout.independentStart { module.field(named: $0)?.value }) { $1 }
+    }
+    set(module, values, action: "Curve Mode")
+  }
+
+  /// rgb curve's "compensate middle gray": darktable moves every node to
+  /// the new scale with it, so the curve keeps its effect (rgbcurve.c
+  /// gui_changed, 401-430). nothing changes if the working profile is
+  /// unknown
+  func setCompensateMiddleGray(_ module: ModuleState, _ layout: CurveLayout, _ on: Bool) {
+    guard let session, let field = module.field(named: "compensate_middle_grey"),
+          (field.value != 0) != on else { return }
+    var names: [String] = []
+    for c in layout.channels.indices {
+      let n = layout.curve(c) { module.field(named: $0)?.value }.nodes.count
+      for k in 0..<n { names += [layout.x(c, k), layout.y(c, k)] }
+    }
+    guard let mapped = session.middleGrey(
+      op: module.info.op, names.map { module.field(named: $0)?.value ?? 0 }, compensate: on)
+    else { return }
+    var values = Dictionary(uniqueKeysWithValues: zip(names, mapped))
+    values[field.info.name] = on ? 1 : 0
+    set(module, values, action: "Compensate Middle Gray")
+  }
+
   /// negadoctor's film base is being measured
   private(set) var measuringNegative = false
   /// what negadoctor's last measure of the film base found it from: a
@@ -813,13 +844,29 @@ final class EditorModel {
     var last = clock.now
     let exposure = modules.first { $0.info.id == "exposure#0" }
     let ev = exposure?.fields.first { $0.info.name == "exposure" }
+    // DARKROOM_BENCH_MODE=curve: a point of tone curve's curve dragged up
+    // and down instead, as the curve graph sends it
+    let tone = ProcessInfo.processInfo.environment["DARKROOM_BENCH_MODE"] == "curve"
+      ? modules.first { $0.info.id == "tonecurve#0" } : nil
+    let layout = CurveLayout.tonecurve
     let start = clock.now
     // as a slider drag is: one step of undo
     dragging(true)
     defer { dragging(false) }
     for i in 0..<ticks {
       let phase = Double(i) / Double(ticks) * 2 * .pi * 2
-      if let exposure, let ev { set(exposure, ev, value: 0.7 + 1.5 * sin(phase)) }
+      if let tone {
+        let value = { (name: String) in tone.field(named: name)?.value }
+        var curve = layout.curve(0, value)
+        let y = 0.5 + 0.2 * sin(phase)
+        if let k = curve.nodes.firstIndex(where: { abs($0.x - 0.5) < 1e-6 }) {
+          curve.move(k, to: CurvePoint(x: 0.5, y: y))
+        } else {
+          _ = curve.insert(CurvePoint(x: 0.5, y: y))
+        }
+        let values = layout.changes(0, to: curve, value)
+        if !values.isEmpty { set(tone, values, action: tone.title) }
+      } else if let exposure, let ev { set(exposure, ev, value: 0.7 + 1.5 * sin(phase)) }
       try? await Task.sleep(until: start + .microseconds(8333 * (i + 1)), clock: clock)
       let now = clock.now
       worstTick = max(worstTick, now - last)
@@ -840,7 +887,7 @@ final class EditorModel {
     func mean(_ d: [Duration]) -> String { d.isEmpty ? "-" : ms(d.reduce(.zero, +) / d.count) }
     func pct(_ p: Double) -> String { sorted.isEmpty ? "-" : ms(sorted[min(sorted.count - 1, Int(Double(sorted.count) * p))]) }
     return """
-      sweep \(ticks) edits at 120 Hz, planned \(seconds)s, took \(String(format: "%.2f", elapsed))s
+      sweep \(ticks) \(tone != nil ? "tone curve" : "exposure") edits at 120 Hz, planned \(seconds)s, took \(String(format: "%.2f", elapsed))s
       image updates on screen: \(framesPresented) (\(String(format: "%.1f", Double(framesPresented) / elapsed)) per second)
       edit->screen latency p50 \(pct(0.5)) p90 \(pct(0.9)) max \(pct(0.999))
       worst main-thread tick \(ms(worstTick)) (8.3 ms is on time), \(lateTicks) of \(ticks) ticks over 12.5 ms

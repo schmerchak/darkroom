@@ -1,0 +1,308 @@
+import AppKit
+import DarktableKit
+import SwiftUI
+
+/// tone curve's and rgb curve's curves, edited on a graph. introspection
+/// gives their nodes no control: they are arrays of x and y per curve.
+/// the graph follows what Apple's editors do (Final Cut Pro's color
+/// curves, Pixelmator Pro's curves): click to add a point, drag it, drag
+/// it off the graph or press Delete to remove it; a double-click removes
+/// one too. darktable's own rules hold: at most 20 nodes, the end nodes go
+/// back to their corners instead of being removed (Curve)
+struct CurveControls: View {
+  let model: EditorModel
+  let module: ModuleState
+  let layout: CurveLayout
+  @State private var channel = 0
+
+  private func value(_ name: String) -> Double? { module.field(named: name)?.value }
+
+  var body: some View {
+    let mode = module.field(named: layout.mode)
+    let channels = layout.shownChannels(mode: mode?.value ?? 0)
+    let shown = channels.contains(channel) ? channel : channels[0]
+    if let mode {
+      Picker(DisplayText.sentence(mode.info.label), selection: Binding(
+        get: { Int(mode.value) },
+        set: { model.setCurveMode(module, layout, Double($0)) })) {
+        ForEach(mode.info.options.filter { !$0.legacy }, id: \.value) {
+          Text(DisplayText.sentence($0.label)).tag($0.value)
+        }
+      }
+    }
+    if channels.count > 1 {
+      Picker("Curve", selection: Binding(get: { shown }, set: { channel = $0 })) {
+        ForEach(channels, id: \.self) { Text(layout.channels[$0]).tag($0) }
+      }
+      .pickerStyle(.segmented)
+      .tint(.neutralSelection)
+    }
+    CurveGraph(
+      curve: layout.curve(shown, value),
+      others: channels.filter { $0 != shown }.map { layout.curve($0, value) },
+      label: "\(DisplayText.sentence(module.info.name))\(channels.count > 1 ? ", \(layout.channels[shown])" : "")",
+      begin: { model.dragging(true) },
+      change: { curve in
+        let values = layout.changes(shown, to: curve, value)
+        if !values.isEmpty { model.set(module, values, action: module.title) }
+      },
+      end: { model.dragging(false) })
+      .aspectRatio(1, contentMode: .fit)
+      .help("Click to add a point and drag it. Drag a point off the graph, double-click it or press Delete to remove it.")
+
+    let type = layout.curve(shown, value).interpolation
+    Picker("Interpolation", selection: Binding(
+      get: { type },
+      set: { new in
+        let values = layout.interpolation(new, value)
+        if !values.isEmpty { model.set(module, values, action: "Interpolation") }
+      })) {
+      ForEach(CurveInterpolation.allCases, id: \.self) { Text($0.label).tag($0) }
+    }
+    .help("How the curve runs between its points, for every channel. Monotonic never overshoots.")
+    HStack {
+      Spacer()
+      Button(channels.count > 1 ? "Reset \(layout.channels[shown])" : "Reset Curve") {
+        let values = layout.reset(shown, current: value) { name in
+          module.field(named: name)?.info.defaultValue
+        }
+        if !values.isEmpty { model.set(module, values, action: "Reset Curve") }
+      }
+      .disabled(layout.reset(shown, current: value) { module.field(named: $0)?.info.defaultValue }.isEmpty)
+    }
+    if let compensate = module.field(named: "compensate_middle_grey") {
+      Toggle("Compensate middle gray", isOn: Binding(
+        get: { compensate.value != 0 },
+        set: { model.setCompensateMiddleGray(module, layout, $0) }))
+      .tint(.neutralControl)
+      .help("Scale the graph so middle gray sits at its center. The curve keeps its effect.")
+    }
+  }
+}
+
+/// the graph, drawn and edited in an AppKit view: it needs the click count
+/// for a double-click, the keyboard for Delete, and drags that start on
+/// a point or on empty space alike
+struct CurveGraph: NSViewRepresentable {
+  let curve: Curve
+  /// the module's other curves, drawn faintly
+  let others: [Curve]
+  /// what VoiceOver calls it
+  let label: String
+  /// a press on the graph: what changes until end() is one step of undo
+  let begin: () -> Void
+  /// the curve as the pointer left it, on every move
+  let change: (Curve) -> Void
+  let end: () -> Void
+
+  func makeNSView(context: Context) -> CurveGraphView { CurveGraphView() }
+
+  func updateNSView(_ view: CurveGraphView, context: Context) {
+    view.begin = begin
+    view.change = change
+    view.end = end
+    view.others = others
+    view.setAccessibilityLabel(label)
+    view.curve = curve
+  }
+}
+
+final class CurveGraphView: NSView {
+  /// the curve as the module has it
+  var curve = Curve(nodes: [], interpolation: .monotonic) {
+    didSet {
+      if curve != oldValue, drag == nil {
+        if let s = selected, !curve.nodes.indices.contains(s) { selected = nil }
+        needsDisplay = true
+      }
+    }
+  }
+  var others: [Curve] = [] {
+    didSet { if others != oldValue { needsDisplay = true } }
+  }
+  var begin: () -> Void = {}
+  var change: (Curve) -> Void = { _ in }
+  var end: () -> Void = {}
+
+  /// the point Delete removes
+  private var selected: Int?
+  /// a press under way: the curve when it started, the point it holds,
+  /// and the point's offset from the pointer, so that it does not jump
+  private var drag: (start: Curve, index: Int, offset: CGVector)?
+  /// what the drag has made of the curve so far: drawn at once, ahead of
+  /// the module
+  private var dragged: Curve?
+
+  /// room around the graph for the points on its edges
+  private let inset: CGFloat = 6
+  /// how near a point a click must be to take it, in points
+  private let reach: CGFloat = 7
+  /// how far past the graph a point must be dragged to be removed
+  private let offGraph: CGFloat = 16
+
+  override init(frame: NSRect) {
+    super.init(frame: frame)
+    setAccessibilityElement(true)
+    setAccessibilityRole(.group)
+  }
+
+  required init?(coder: NSCoder) { fatalError() }
+
+  override var acceptsFirstResponder: Bool { true }
+  override var isFlipped: Bool { false }
+
+  private var graph: CGRect { bounds.insetBy(dx: inset, dy: inset) }
+
+  private func point(_ p: CGPoint) -> CurvePoint {
+    CurvePoint(x: Double((p.x - graph.minX) / graph.width), y: Double((p.y - graph.minY) / graph.height))
+  }
+
+  private func location(_ p: CurvePoint) -> CGPoint {
+    CGPoint(x: graph.minX + CGFloat(p.x) * graph.width, y: graph.minY + CGFloat(p.y) * graph.height)
+  }
+
+  private func nearest(_ p: CGPoint) -> Int? {
+    curve.node(near: point(p), within: Double(reach), size: graph.size)
+  }
+
+  override func mouseDown(with event: NSEvent) {
+    window?.makeFirstResponder(self)
+    let p = convert(event.locationInWindow, from: nil)
+    if event.clickCount >= 2 {
+      guard let i = nearest(p) else { return }
+      var c = curve
+      if c.remove(i) { commit(c) }
+      selected = nil
+      needsDisplay = true
+      return
+    }
+    begin()
+    if let i = nearest(p) {
+      let at = location(curve.nodes[i])
+      drag = (curve, i, CGVector(dx: at.x - p.x, dy: at.y - p.y))
+      selected = i
+    } else {
+      var c = curve
+      guard let i = c.insert(point(p)) else {
+        end()
+        return
+      }
+      drag = (c, i, .zero)
+      selected = i
+      dragged = c
+      change(c)
+    }
+    needsDisplay = true
+  }
+
+  override func mouseDragged(with event: NSEvent) {
+    guard let drag else { return }
+    let p = convert(event.locationInWindow, from: nil)
+    let target = CGPoint(x: p.x + drag.offset.dx, y: p.y + drag.offset.dy)
+    var c = drag.start
+    // off the graph a point between the ends is removed, as long as the
+    // drag goes on there; back on the graph it is put back
+    let interior = drag.index > 0 && drag.index < drag.start.nodes.count - 1
+    if interior, !graph.insetBy(dx: -offGraph, dy: -offGraph).contains(target) {
+      c.remove(drag.index)
+      selected = nil
+    } else {
+      c.move(drag.index, to: point(target))
+      selected = drag.index
+    }
+    if c != dragged {
+      dragged = c
+      change(c)
+      needsDisplay = true
+    }
+  }
+
+  override func mouseUp(with event: NSEvent) {
+    guard drag != nil else { return }
+    drag = nil
+    dragged = nil
+    end()
+    needsDisplay = true
+  }
+
+  override func keyDown(with event: NSEvent) {
+    let deleteKeys: Set<UInt16> = [51, 117]  // delete, forward delete
+    guard deleteKeys.contains(event.keyCode), let i = selected, drag == nil else {
+      super.keyDown(with: event)
+      return
+    }
+    var c = curve
+    if c.remove(i) { commit(c) }
+    selected = nil
+    needsDisplay = true
+  }
+
+  /// a change made in one go, one step of undo
+  private func commit(_ c: Curve) {
+    begin()
+    change(c)
+    end()
+  }
+
+  override func draw(_ dirtyRect: NSRect) {
+    guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+    let g = graph
+    NSColor.quaternaryLabelColor.withAlphaComponent(0.08).setFill()
+    NSBezierPath(roundedRect: g, xRadius: 3, yRadius: 3).fill()
+
+    // quarters, and the straight curve
+    let grid = NSBezierPath()
+    for k in 1...3 {
+      let f = CGFloat(k) / 4
+      grid.move(to: CGPoint(x: g.minX + f * g.width, y: g.minY))
+      grid.line(to: CGPoint(x: g.minX + f * g.width, y: g.maxY))
+      grid.move(to: CGPoint(x: g.minX, y: g.minY + f * g.height))
+      grid.line(to: CGPoint(x: g.maxX, y: g.minY + f * g.height))
+    }
+    grid.lineWidth = 0.5
+    NSColor.separatorColor.setStroke()
+    grid.stroke()
+    let frame = NSBezierPath(roundedRect: g, xRadius: 3, yRadius: 3)
+    frame.lineWidth = 0.5
+    frame.stroke()
+    let diagonal = NSBezierPath()
+    diagonal.move(to: g.origin)
+    diagonal.line(to: CGPoint(x: g.maxX, y: g.maxY))
+    diagonal.lineWidth = 0.5
+    diagonal.setLineDash([3, 3], count: 2, phase: 0)
+    NSColor.tertiaryLabelColor.setStroke()
+    diagonal.stroke()
+
+    let resolution = min(1024, max(64, Int(g.width * (window?.backingScaleFactor ?? 2))))
+    ctx.saveGState()
+    ctx.clip(to: g)
+    for other in others { line(other, resolution, NSColor.tertiaryLabelColor, 1) }
+    let shown = dragged ?? curve
+    line(shown, resolution, NSColor.labelColor, 1.5)
+    ctx.restoreGState()
+
+    for (i, node) in shown.nodes.enumerated() {
+      let c = location(node)
+      let dot = NSBezierPath(ovalIn: CGRect(x: c.x - 3.5, y: c.y - 3.5, width: 7, height: 7))
+      (i == selected ? NSColor.labelColor : NSColor.windowBackgroundColor).setFill()
+      dot.fill()
+      dot.lineWidth = 1.5
+      NSColor.labelColor.setStroke()
+      dot.stroke()
+    }
+  }
+
+  private func line(_ c: Curve, _ resolution: Int, _ color: NSColor, _ width: CGFloat) {
+    let s = c.samples(resolution)
+    guard !s.isEmpty else { return }
+    let path = NSBezierPath()
+    for (i, y) in s.enumerated() {
+      let p = location(CurvePoint(x: Double(i) / Double(resolution - 1), y: y))
+      if i == 0 { path.move(to: p) } else { path.line(to: p) }
+    }
+    path.lineWidth = width
+    path.lineJoinStyle = .round
+    color.setStroke()
+    path.stroke()
+  }
+}

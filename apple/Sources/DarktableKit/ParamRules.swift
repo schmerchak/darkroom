@@ -672,9 +672,14 @@ public enum ParamRules {
 
     // rgbcurve.c, rgblevels.c and tonecurve.c: color preservation for
     // linked RGB channels only. tonecurve's preset and unbound flags have
-    // no widget
+    // no widget. the curves' modes, and rgb curve's middle gray, are in
+    // their curve editor (CurveControls), which sets what goes with them
     "rgbcurve": Rule(visible: { field, c in
-      field != "preserve_colors" ? true : when(c.is("curve_autoscale", 0), "Applies with linked RGB channels.")
+      switch field {
+      case "preserve_colors": when(c.is("curve_autoscale", 0), "Applies with linked RGB channels.")
+      case "curve_autoscale", "compensate_middle_grey": false
+      default: true
+      }
     }),
     "rgblevels": Rule(visible: { field, c in
       field != "preserve_colors" ? true : when(c.is("autoscale", 0), "Applies with linked RGB channels.")
@@ -682,7 +687,7 @@ public enum ParamRules {
     "tonecurve": Rule(visible: { field, c in
       switch field {
       case "preserve_colors": when(c.is("tonecurve_autoscale_ab", 3), "Applies with linked RGB channels.")
-      case "tonecurve_preset", "tonecurve_unbound_ab": false
+      case "tonecurve_preset", "tonecurve_unbound_ab", "tonecurve_autoscale_ab": false
       default: true
       }
     }),

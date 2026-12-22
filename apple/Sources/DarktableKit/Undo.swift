@@ -47,7 +47,9 @@ public final class EditUndo<State> {
   @discardableResult
   public func edit(_ name: String, _ body: () -> Bool) -> Bool {
     if gesture != nil {
-      let changed = body()
+      // still one batch: a curve's node added mid-drag moves the nodes
+      // after it, and a pass must not render them half moved
+      let changed = session.batch(body)
       if changed, gesture?.name == nil { gesture?.name = name }
       return changed
     }

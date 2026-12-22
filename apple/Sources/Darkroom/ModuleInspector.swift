@@ -18,12 +18,17 @@ final class ModuleState: Identifiable {
   var texts: [String: String]
   nonisolated var id: String { info.id }
 
+  /// the scalars and arrays' elements by name: a curve's control reads
+  /// more than a hundred of them on each drag
+  @ObservationIgnored private let byName: [String: FieldState]
+
   init(_ info: ModuleInfo) {
     self.info = info
     enabled = info.enabled
     fields = info.fields.map(FieldState.init)
     arrays = info.arrayFields.map(FieldState.init)
     texts = Dictionary(uniqueKeysWithValues: info.textFields.map { ($0.name, $0.value) })
+    byName = Dictionary((fields + arrays).map { ($0.info.name, $0) }) { first, _ in first }
   }
 
   /// its name in title case, as Edit > Undo names its edits
@@ -31,7 +36,7 @@ final class ModuleState: Identifiable {
 
   /// a scalar or an array's element, by name
   func field(named name: String) -> FieldState? {
-    fields.first { $0.info.name == name } ?? arrays.first { $0.info.name == name }
+    byName[name]
   }
 
   /// the settings with a control: the scalars, and the arrays a hand-made
@@ -75,7 +80,11 @@ final class ModuleState: Identifiable {
   /// text params a hand-made control edits
   private static let textControls: Set<String> = ["colorout.filename", "colorin.filename", "colorin.filename_work"]
   /// arrays a hand-made control edits
-  private static let arrayControls: Set<String> = ["negadoctor.Dmin", "negadoctor.wb_high", "negadoctor.wb_low"]
+  private static let arrayControls: Set<String> = [
+    "negadoctor.Dmin", "negadoctor.wb_high", "negadoctor.wb_low",
+    "tonecurve.tonecurve", "tonecurve.tonecurve_nodes", "tonecurve.tonecurve_type",
+    "rgbcurve.curve_nodes", "rgbcurve.curve_num_nodes", "rgbcurve.curve_type",
+  ]
 }
 
 @MainActor @Observable
@@ -312,6 +321,9 @@ struct ModuleSection: View {
       NegadoctorControls(model: model, module: module, showHidden: showHidden)
     }
     if module.info.op == "flip" { OrientationControls(model: model) }
+    if let layout = CurveLayout.of(module.info.op) {
+      CurveControls(model: model, module: module, layout: layout)
+    }
   }
 
   /// nil to leave the field out, "" to show it, otherwise why it is
