@@ -253,6 +253,14 @@ int dte_init(const char *root, const char *configdir, const char *library)
     return 1;
   }
 
+  // a pass after a zoom or pan renders just the viewport, not 1.2 times
+  // it (dt_dev_process_image_job): the next edit's pass, which renders
+  // the viewport alone, then reuses the zoom's cached modules instead of
+  // starting over from the raw. without the margin, a pan shows the
+  // whole-image frame under the moved one at its leading edge until the
+  // next frame lands
+  dt_conf_set_float("darkroom/ui/anticipate_move", 1.0f);
+
   // frames are composited by Core Animation in extended linear sRGB, so
   // the pipe renders straight to that and the OS does the display
   // transform, as the Quartz presenter has it (gui/presenter_quartz.m)

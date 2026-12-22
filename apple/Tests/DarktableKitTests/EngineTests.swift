@@ -232,9 +232,9 @@ struct AsyncEngineTests {
     let r = zoomed.region
     #expect(r.scale == 1)
     #expect(r.imageSize == size)
-    // the viewport's worth, and a margin darktable renders for panning
-    #expect(zoomed.width >= 800 && zoomed.width <= 1000)
-    #expect(zoomed.height >= 600 && zoomed.height <= 750)
+    // the viewport's worth, and darktable's border of a pixel or two
+    #expect(zoomed.width >= 800 && zoomed.width <= 804)
+    #expect(zoomed.height >= 600 && zoomed.height <= 604)
     #expect(abs(r.imageRect.midX - 0.3 * size.width) <= 1)
     #expect(abs(r.imageRect.midY - 0.6 * size.height) <= 1)
 
@@ -257,6 +257,21 @@ struct AsyncEngineTests {
     let frame = try #require(session.render())
     #expect(frame.region.x == 0)
     #expect(frame.region.y + frame.height == frame.region.imageHeight)
+  }
+
+  /// the pass after a zoom renders the region the next edit does, so that
+  /// the edit starts from what the zoom left in the pipe's cache. darktable
+  /// renders a zoom's pass larger by darkroom/ui/anticipate_move, and the
+  /// first edit after it then started over from the raw
+  @Test func theEditAfterAZoomRendersTheZoomsRegion() throws {
+    let session = try #require(Fixture.engine.open(path: Fixture.raw))
+    session.setViewport(width: 800, height: 600)
+    _ = try #require(session.render())
+    session.setZoom(.region(scale: 1, x: 0.3, y: 0.6))
+    let zoomed = try #require(session.render())
+    session.set(op: "exposure", field: "exposure", value: 1.5)
+    let edited = try #require(session.render())
+    #expect(edited.region == zoomed.region)
   }
 
   @Test func editWhileZoomedRendersTheRegionOnly() throws {
