@@ -79,6 +79,7 @@ final class Automation {
     case "reset": return reset(r)
     case "aspect": return aspect(r)
     case "enable", "toggle": return enable(r)
+    case "expand": return expand(r)
     case "instance": return instance(r)
     case "open": return r.bool("stall") == true ? await openMeasuringStall(r) : open(r)
     case "wait": return await wait(r)
@@ -205,6 +206,17 @@ final class Automation {
     model.imageOpen
       ? .failure("no module \"\(r.string("module") ?? "")\"; `modules` lists them")
       : .failure("no image is open")
+  }
+
+  /// what a module header's disclosure does: open or close the module,
+  /// or with "all" every module listed, as an Option-click
+  private func expand(_ r: AutomationRequest) -> AutomationResponse {
+    guard let m = module(r.string("module")) else { return noModule(r) }
+    let inspector = model.inspector
+    inspector.expanded = ModuleHeader.expanded(
+      inspector.expanded, setting: m.id, open: r.bool("on") ?? true,
+      listed: inspector.visible(model, showHidden: showHidden).map(\.id), all: r.bool("all") == true)
+    return .success(["expanded": .array(inspector.expanded.sorted().map { .string($0) })])
   }
 
   private func get(_ r: AutomationRequest) -> AutomationResponse {
@@ -735,8 +747,9 @@ final class Automation {
     }
     let at = NSPoint(x: x, y: content.bounds.height - y)
     let count = max(1, Int(r.number("count") ?? 1))
+    let flags: NSEvent.ModifierFlags = r.bool("option") == true ? .option : []
     func event(_ type: NSEvent.EventType, _ n: Int) -> NSEvent? {
-      NSEvent.mouseEvent(with: type, location: at, modifierFlags: [],
+      NSEvent.mouseEvent(with: type, location: at, modifierFlags: flags,
                          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                          context: nil, eventNumber: 0, clickCount: n, pressure: type == .leftMouseDown ? 1 : 0)
     }
@@ -761,6 +774,8 @@ final class Automation {
     guard let name = r.string("key"), !name.isEmpty else { return .failure("key needs \"key\"") }
     let named: [String: (UInt16, String)] = [
       "esc": (53, "\u{1b}"), "return": (36, "\r"), "tab": (48, "\t"), "delete": (51, "\u{7f}"),
+      "left": (123, "\u{F702}"), "right": (124, "\u{F703}"), "up": (126, "\u{F700}"), "down": (125, "\u{F701}"),
+      "space": (49, " "),
     ]
     let keys: [(UInt16, String)] = named[name].map { [$0] } ?? name.map { (0, String($0)) }
     let flags: NSEvent.ModifierFlags = r.bool("command") == true ? .command : []

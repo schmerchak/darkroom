@@ -29,6 +29,8 @@
 #   appstate aspect <name|start of one|turn>   crop's aspect menu, or its
 #                                landscape/portrait switch
 #   appstate enable <module> on|off | toggle <module>     its switch
+#   appstate expand <module> on|off [all]      its header's disclosure;
+#                                all: every listed module, as Option-click
 #   appstate instance new|duplicate|delete|up|down <module>   its header's
 #                                instance menu; `modules` lists the result
 #   appstate instance rename <module> [name]   the Rename… sheet's name
@@ -59,13 +61,13 @@
 #   appstate pick filmBase|autoAdjust [whole | cancel | x y w h]
 #                                negadoctor's measures: armed, then an area
 #                                (fractions of the image) or the whole one
-#   appstate click <x> <y> [count]   a click (count 2: double-click) at a
+#   appstate click <x> <y> [count] [option]   a click (count 2: double-click) at a
 #                                point of the window's content, in points
 #                                from its top left, sent to our window in
 #                                the app: no pointer, no focus taken. the
 #                                window stays inactive, so only views that
 #                                take a first click (text fields) get it
-#   appstate key esc|return|tab|delete|<text> [cmd]   keys to our window's
+#   appstate key esc|return|tab|delete|left|right|up|down|space|<text> [cmd]   keys to our window's
 #                                first responder, the same way
 #   appstate film missing|read   spektrafilm's data pack: act as if none
 #                                were installed (the installed one is left

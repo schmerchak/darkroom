@@ -213,6 +213,12 @@ case "aspect":
   guard let choice = args.first else { die(2, "usage: appstate aspect <name|start of one|turn>") }
   report(request(["cmd": "aspect", "aspect": args.joined(separator: " ")]), what: "aspect \(choice)")
 
+case "expand":
+  // expand <module> on|off [all]
+  guard let module = args.first else { die(2, "usage: appstate expand <module> on|off [all]") }
+  var c: [String: Any] = ["cmd": "expand", "module": module, "on": args.count < 2 || args[1] == "on"]
+  if args.dropFirst(2).contains("all") { c["all"] = true }
+  report(request(c), what: "expand \(args.joined(separator: " "))")
 case "enable", "toggle":
   guard let module = args.first else { die(2, "usage: appstate enable <module> on|off | toggle <module>") }
   var c: [String: Any] = ["cmd": cmd, "module": module]
@@ -326,9 +332,10 @@ case "click":
   var c: [String: Any] = ["cmd": "click"]
   if args.count >= 2, let x = Double(args[0]), let y = Double(args[1]) { c["x"] = x; c["y"] = y }
   if args.count >= 3, let n = Double(args[2]) { c["count"] = n }
+  if args.contains("option") { c["option"] = true }
   report(request(c), what: "click \(args.joined(separator: " "))")
 case "key":
-  // key esc|return|tab|delete|<text> [cmd]
+  // key esc|return|tab|delete|left|right|up|down|space|<text> [cmd]
   var c: [String: Any] = ["cmd": "key", "key": args.first ?? ""]
   if args.dropFirst().contains("cmd") { c["command"] = true }
   report(request(c), what: "key \(args.joined(separator: " "))")
