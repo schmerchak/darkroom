@@ -7,14 +7,46 @@ import Testing
 struct AdjustPanelTests {
   typealias A = Adjust
 
-  // White Balance, then Light with Exposure and Contrast, and since A3
-  // Highlights and Shadows after Contrast
+  // White Balance, then Light with Exposure and Contrast, since A3
+  // Highlights and Shadows after Contrast, and since A4 Whites and Blacks
   @Test func thePanelHasWhiteBalanceAndLight() {
-    #expect(A.inPanel == [.whiteBalancePreset, .temperature, .tint, .exposure, .contrast, .highlights, .shadows])
+    #expect(A.inPanel == [.whiteBalancePreset, .temperature, .tint, .exposure, .contrast, .highlights, .shadows,
+                          .whites, .blacks])
     let listed = A.listed(visible: { _ in true }, open: { _ in true })
     #expect(listed.map(\.group) == [.whiteBalance, .light])
     #expect(listed.map(\.controls) == [[.whiteBalancePreset, .temperature, .tint],
-                                       [.exposure, .contrast, .highlights, .shadows]])
+                                       [.exposure, .contrast, .highlights, .shadows, .whites, .blacks]])
+  }
+
+  // Whites and Blacks show as offsets from the image's default, "+"
+  // brightening, in the module row's units and decimals
+  @Test func whitesAndBlacksShowAsOffsetsThatBrighten() throws {
+    func display(_ c: A.Control, _ m: ModuleInfo, _ t: A.ToneMapper) throws -> (FieldDisplay, ParamField) {
+      let name = try #require(A.backing(of: c, toneMapper: t)?.field)
+      let field = try #require(m.fields.first { $0.name == name })
+      let values = Dictionary(m.fields.map { ($0.name, $0.value) }, uniquingKeysWith: { a, _ in a })
+      return (try #require(A.display(of: c, field: field, op: m.op, values: values, toneMapper: t)), field)
+    }
+    let (fw, fwField) = try display(.whites, AdjustTests.filmic(), .filmicrgb)
+    #expect(fw.shown(fwField.defaultValue) == 0)
+    #expect(fw.shown(3) == 1)
+    #expect(abs(fw.stored(1) - 3) < 1e-12)
+    #expect(fw.unit == " EV")
+    #expect(fw.defaultValue == nil)
+    #expect(fw.range == 0.1...16)
+    let (ab, _) = try display(.blacks, AdjustTests.agx(), .agx)
+    #expect(ab.shown(-11) == 1)
+    let (sb, sbField) = try display(.blacks, AdjustTests.sigmoid(), .sigmoid)
+    #expect(abs(sb.shown(sbField.defaultValue)) < 1e-12)
+    #expect(abs(sb.shown(0.5152) - 0.5) < 1e-12)
+    #expect(sb.unit == "%")
+    // sigmoid's row shows its black target to 4 decimals (sigmoid.c:1018)
+    #expect(sb.fractionLength == 4)
+    // the other controls show as their module rows do
+    let ex = AdjustTests.exposure
+    let exField = try #require(ex.fields.first { $0.name == "exposure" })
+    #expect(A.display(of: .exposure, field: exField, op: "exposure", values: [:], toneMapper: .sigmoid)
+              == ParamRules.display(of: exField, op: "exposure", values: [:]))
   }
 
   // A3 measured contrastntexture's cost on the ARW at 900x600 (about 9 ms
@@ -33,7 +65,7 @@ struct AdjustPanelTests {
     #expect(listed.first?.open == false)
     #expect(listed.map(\.rows) == [1])
     let open = A.listed(visible: { $0 != .tint }, open: { _ in true })
-    #expect(open.map(\.rows) == [3, 5])
+    #expect(open.map(\.rows) == [3, 7])
   }
 
   // the panel and each sub-group stay as the user left them, open at first
@@ -84,5 +116,19 @@ struct AdjustPanelEngineTests {
       }
       #expect((display?.unit ?? "") == unit, "\(control)")
     }
+  }
+
+  // the settings ToneRange keeps in step are the engine's
+  @Test func toneRangeSettingsExist() throws {
+    let session = try #require(Fixture.engine.open(path: Fixture.raw))
+    let modules = session.modules()
+    for (op, names) in [("filmicrgb", ["auto_hardness", "output_power", "grey_point_target", "white_point_source",
+                                       "black_point_source"]),
+                        ("agx", ["curve_pivot_x", "range_black_relative_ev", "range_white_relative_ev"])] {
+      let m = try #require(modules.first { $0.op == op && !$0.deprecated })
+      for name in names { #expect(m.fields.contains { $0.name == name }, "\(op).\(name)") }
+    }
+    let power = try #require(modules.first { $0.op == "filmicrgb" }?.fields.first { $0.name == "output_power" })
+    #expect(power.min == 1 && power.max == 10)
   }
 }

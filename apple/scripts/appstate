@@ -50,7 +50,7 @@
 #   appstate adjust              the Adjust panel: its sub-groups, each
 #                                control's module, value and why it hides
 #   appstate adjust <control> [value]   one control (exposure, contrast,
-#                                highlights, shadows,
+#                                highlights, shadows, whites, blacks,
 #                                temperature, tint), set as its slider sets
 #                                it: the parameter's value, kelvin, or the
 #                                signed tint

@@ -362,10 +362,27 @@ public enum Adjust {
 // MARK: the panel
 
 extension Adjust {
-  /// the controls the panel has so far (design-adjust.md 5, A2-A3). the
-  /// others are modeled above and come with A4-A7
+  /// the controls the panel has so far (design-adjust.md 5, A2-A4). the
+  /// others are modeled above and come with A5-A7
   public static let inPanel: [Control] = [.whiteBalancePreset, .temperature, .tint, .exposure, .contrast,
-                                          .highlights, .shadows]
+                                          .highlights, .shadows, .whites, .blacks]
+
+  /// how a control's slider shows its parameter: as the module's row
+  /// does, or for a control shown as an offset from the default (Whites
+  /// and Blacks), in the row's units and decimals but through the
+  /// control's transform, 0 at the image's default
+  public static func display(of control: Control, field: ParamField, op: String, values: [String: Double],
+                             toneMapper: ToneMapper?) -> FieldDisplay? {
+    let row = ParamRules.display(of: field, op: op, values: values)
+    guard case .number(_, let t, let unit) = backing(of: control, toneMapper: toneMapper)?.binding,
+          t.fromDefault else { return row }
+    let scale = (row?.scale ?? 1) * t.scale
+    let base = row?.defaultValue ?? field.defaultValue
+    let range = row?.range ?? field.min.flatMap { lo in field.max.map { lo...$0 } } ?? base...base
+    return FieldDisplay(label: control.label, range: range, defaultValue: row?.defaultValue, scale: scale,
+                        offset: -base * scale, unit: unit, fractionLength: row?.fractionLength ?? 2,
+                        help: row?.help)
+  }
 
   /// a sub-group as the panel lists it: its header, and while open the
   /// controls it shows

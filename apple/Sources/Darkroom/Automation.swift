@@ -254,9 +254,12 @@ final class Automation {
 
   /// a number as its row shows it: the text in its field and the span of
   /// its slider, in the parameter's units, as FieldControl lays them out
-  private func presentation(_ m: ModuleState, _ field: FieldState) -> [String: JSONValue] {
+  /// `adjust`: shown as that Adjust control shows it, else as the module's row
+  private func presentation(_ m: ModuleState, _ field: FieldState,
+                            adjust: (Adjust.Control, Adjust.ToneMapper?)? = nil) -> [String: JSONValue] {
     let values = m.values
-    let display = ParamRules.display(of: field.info, op: m.info.op, values: values)
+    let display = adjust.map { Adjust.display(of: $0.0, field: field.info, op: m.info.op, values: values, toneMapper: $0.1) }
+      ?? ParamRules.display(of: field.info, op: m.info.op, values: values)
     var out: [String: JSONValue] = [
       "shown": .string(ValueFormat.of(field.info, display: display).format(display?.shown(field.value) ?? field.value)
                        + (display?.unit ?? "")),
@@ -1111,11 +1114,12 @@ final class Automation {
       guard let m = model.adjustModule(control, in: modules) else { return o }
       o["module"] = .string(m.id)
       o["enabled"] = .bool(m.enabled)
-      if let backing = Adjust.backing(of: control, toneMapper: Adjust.toneMapper(in: modules, film: model.film)),
+      let mapper = Adjust.toneMapper(in: modules, film: model.film)
+      if let backing = Adjust.backing(of: control, toneMapper: mapper),
          let name = backing.field, let field = m.field(named: name) {
         o["field"] = .string(name)
         o["value"] = .number(field.value)
-        if case .number = backing.binding { o.merge(presentation(m, field)) { $1 } }
+        if case .number = backing.binding { o.merge(presentation(m, field, adjust: (control, mapper))) { $1 } }
       }
       return o
     }

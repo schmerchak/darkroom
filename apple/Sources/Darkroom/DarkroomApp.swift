@@ -622,6 +622,10 @@ final class EditorModel {
        let moved = CropAspect.moving(field.info.name, to: value, values: module.values, input: cropInput) {
       return set(module, moved)
     }
+    // an end of a tone mapper's range: what darktable moves with it
+    if let moved = ToneRange.moving(field.info.name, of: module.info.op, to: value, values: module.values) {
+      return set(module, moved, action: action)
+    }
     guard let session, field.value != value || !module.enabled else { return }
     let fresh = module.untouched
     let changed = step(action ?? module.title) {

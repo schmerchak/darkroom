@@ -23,9 +23,12 @@ extension EditorModel {
     }
   }
 
-  /// the ops the panel's controls set, and those their rules consult
+  /// the ops the panel's controls set under any tone mapper, and those
+  /// their rules consult
   private static let adjustReads: Set<String> = {
-    let used = Set(Adjust.inPanel.compactMap { Adjust.backing(of: $0, toneMapper: nil)?.op })
+    let used = Set(Adjust.inPanel.flatMap { control in
+      ([nil] + Adjust.ToneMapper.allCases).compactMap { Adjust.backing(of: control, toneMapper: $0)?.op }
+    })
     return used.union(used.flatMap { ParamRules.consulted(by: $0) })
   }()
 
@@ -57,7 +60,9 @@ extension EditorModel {
     guard let backing = Adjust.backing(of: control, toneMapper: Adjust.toneMapper(in: infos, film: film)),
           case .number(let name, _, _) = backing.binding,
           let module = adjustModule(control, in: infos), let field = module.field(named: name) else { return false }
-    set(module, field, value: value, action: control.undoName)
+    // held to the parameter's limits, as a slider or a typed value is
+    let held = min(max(value, field.info.min ?? value), field.info.max ?? value)
+    set(module, field, value: held, action: control.undoName)
     return true
   }
 }
@@ -91,7 +96,7 @@ extension EditorModel {
          let field = instance.fields.first(where: { $0.name == name }) {
         let values = Dictionary(instance.fields.map { ($0.name, $0.value) }, uniquingKeysWith: { a, _ in a })
         entry.field = name
-        entry.display = ParamRules.display(of: field, op: instance.op, values: values)
+        entry.display = Adjust.display(of: control, field: field, op: instance.op, values: values, toneMapper: mapper)
         entry.range = ParamRules.sliderRange(of: field, op: instance.op, values: values)
       }
       return (control, entry)
