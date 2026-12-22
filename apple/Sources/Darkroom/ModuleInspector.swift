@@ -420,9 +420,9 @@ struct ModuleInspector: View {
 
   // a List, not a Form: it lays out only the rows on screen, where a Form
   // re-laid out every module on each edit. three groups (ModuleGroups):
-  // the favorites, the rest without a header of its own, and the modules
-  // that only set up the image in a group that opens and closes, as a
-  // sidebar's section does
+  // the favorites, the rest, and the modules that only set up the image in
+  // a group that opens and closes, as a sidebar's section does. a group
+  // with no modules has no header either
   private var modules: some View {
     ScrollViewReader { proxy in
       List {
@@ -444,8 +444,13 @@ struct ModuleInspector: View {
           }
           .collapsible(false)
         }
-        Section {
-          ForEach(listed.rest.filter { listing.shown.contains($0.id) }, id: \.id) { row($0, listing) }
+        if !listed.groups.rest.isEmpty {
+          Section {
+            ForEach(listed.rest.filter { listing.shown.contains($0.id) }, id: \.id) { row($0, listing) }
+          } header: {
+            Text("Modules").foregroundStyle(.readableSecondary)
+          }
+          .collapsible(false)
         }
         if !listed.groups.pipeline.isEmpty {
           Section(isExpanded: Binding(
@@ -678,7 +683,15 @@ struct ModuleSection: View {
     // them either: an empty section header still added 13 pt per module
     Group {
       header
-      if isExpanded { settings }
+      // each settings row starts at the name, so that it is clear whose
+      // they are. the trailing edge stays on the margin. a sidebar keeps
+      // its rows' text to one line: at the narrowest inspector the indent
+      // cut long names and reasons short, so they wrap instead
+      if isExpanded {
+        Group { settings }
+          .padding(.leading, ModuleHeader.settingsIndent)
+          .lineLimit(nil)
+      }
     }
   }
 
@@ -742,7 +755,7 @@ struct ModuleSection: View {
   /// menu, each in its own slot (ModuleHeader.Slot)
   private var header: some View {
     let name = module.name
-    return HStack(spacing: 6) {
+    return HStack(spacing: ModuleHeader.nameSpacing) {
       // the label stays, hidden, so VoiceOver says which module it is
       if !switchless {
         Toggle(name, isOn: Binding(
@@ -750,6 +763,7 @@ struct ModuleSection: View {
           set: { model.setEnabled(module, $0) }))
         .toggleStyle(.checkbox)
         .labelsHidden()
+        .frame(width: ModuleHeader.switchWidth)
         .tint(.neutralControl)
         .disabled(!module.info.canDisable)
         .help(module.info.canDisable ? "Turn the module on or off" : "This module is always on")
@@ -1112,7 +1126,7 @@ struct SettingsDisclosure<Content: View>: View {
       }
       .help(help)
       .accessibilityAction(named: isExpanded ? "Collapse" : "Expand") { isExpanded.toggle() }
-      if isExpanded { content }
+      if isExpanded { Group { content }.padding(.leading, ModuleHeader.settingsIndent) }
     }
   }
 }

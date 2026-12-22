@@ -21,6 +21,15 @@ public enum ModuleHeader {
   /// side
   public static let trailingOverhang = (slotWidth - chevronIconWidth) / 2
 
+  /// the module's switch, a checkbox, in points, and the gap between it
+  /// and the name
+  public static let switchWidth = 16.0
+  public static let nameSpacing = 6.0
+  /// how far an open module's settings are indented, as an outline
+  /// indents its children: they start at the module's name. a disclosure
+  /// among them indents its own by the same step again
+  public static let settingsIndent = switchWidth + nameSpacing
+
   /// the disclosure shows while the pointer is over the header's row, as a
   /// Mac sidebar's section chevrons do, and while it has the keyboard
   /// focus. hidden, it keeps its slot and VoiceOver still reaches it.
