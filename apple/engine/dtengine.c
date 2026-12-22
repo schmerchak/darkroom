@@ -1467,6 +1467,31 @@ float *dte_session_module_input(dte_session *s, const char *op, const int instan
   return _module_input(s, op, instance, NULL, max_size, width, height);
 }
 
+int dte_session_module_input_size(dte_session *s, const char *op, const int instance,
+                                  int *width, int *height)
+{
+  if(!width || !height) return 0;
+  *width = *height = 0;
+  if(!s) return 0;
+  dt_iop_module_t *module = _module(s, op, instance);
+  if(!module) return 0;
+  // buf_in is the piece's full-resolution input as dt_dev_process() last
+  // laid the pipe out (develop.c, dt_dev_pixelpipe_get_dimensions); the
+  // node list changes under the history mutex
+  dt_dev_pixelpipe_t *pipe = s->dev.full.pipe;
+  dt_pthread_mutex_lock(&s->dev.history_mutex);
+  for(GList *n = pipe->nodes; n; n = g_list_next(n))
+  {
+    const dt_dev_pixelpipe_iop_t *piece = n->data;
+    if(piece->module != module) continue;
+    *width = piece->buf_in.width;
+    *height = piece->buf_in.height;
+    break;
+  }
+  dt_pthread_mutex_unlock(&s->dev.history_mutex);
+  return *width > 0 && *height > 0;
+}
+
 float *dte_session_module_input_area(dte_session *s, const char *op, const int instance,
                                      const float area[4], const int max_size, int *width,
                                      int *height)

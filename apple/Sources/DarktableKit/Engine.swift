@@ -253,6 +253,16 @@ public final class EditSession: @unchecked Sendable {
     return dte_session_get_enabled(handle, op, Int32(instance), &enabled) == 0 ? enabled != 0 : nil
   }
 
+  /// the size of the image a module is given, in full-resolution pixels,
+  /// as the last render laid it out; nil before one. it renders nothing,
+  /// but waits on the history lock a render holds now and then: call it
+  /// from a worker
+  public func moduleInputSize(op: String, instance: Int = 0) -> (width: Int, height: Int)? {
+    var width: Int32 = 0, height: Int32 = 0
+    guard dte_session_module_input_size(handle, op, Int32(instance), &width, &height) != 0 else { return nil }
+    return (Int(width), Int(height))
+  }
+
   /// the image as it enters a module, in the module's input color space,
   /// scaled to fit maxSize pixels: what darktable's color pickers sample.
   /// it renders a pipe of its own, about as long as a first render, so

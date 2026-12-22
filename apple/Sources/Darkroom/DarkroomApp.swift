@@ -371,6 +371,8 @@ final class EditorModel {
     undo.undoManager = undoManager
     self.undo = undo
     film = nil
+    cropInput = nil
+    cropInputGeometry = 0
     Task { await readFilmPack() }
     if let view {
       let size = view.bounds.size, scale = view.window?.backingScaleFactor ?? 2
@@ -388,6 +390,7 @@ final class EditorModel {
         self?.arrivedFrames?.append((uploaded.region, took))
         self?.lastFrameGeneration = uploaded.generation
         self?.mapRawClipping()
+        self?.readCropInput()
         self?.renderTime = took
         self?.passTimes.append((took, uploaded_at - start, clock.now - uploaded_at))
       }
@@ -447,6 +450,12 @@ final class EditorModel {
   func set(_ module: ModuleState, _ field: FieldState, value: Double) {
     if module.info.op == LocalContrast.op, field.info.name == "mode", field.value != value {
       return setLocalContrastMode(module, value)
+    }
+    // an edge of a crop held to a ratio: the box keeps it (crop.c
+    // gui_changed, 1160-1181), named as a setting's step is
+    if module.info.op == CropAspect.op, CropAspect.boxFields.contains(field.info.name), let cropInput,
+       let moved = CropAspect.moving(field.info.name, to: value, values: module.values, input: cropInput) {
+      return set(module, moved)
     }
     guard let session, field.value != value || !module.enabled else { return }
     let fresh = module.untouched
@@ -520,6 +529,47 @@ final class EditorModel {
       return changed
     }
     if changed { edited() }
+  }
+
+  /// crop's aspect ratio, the box fitted to it: one step of undo
+  func setCropAspect(_ module: ModuleState, _ preset: CropAspect.Preset) {
+    let change = cropInput.map { CropAspect.choosing(preset, values: module.values, input: $0) }
+      ?? ["ratio_d": Double(preset.d), "ratio_n": Double(preset.n)]
+    set(module, change, action: "\(module.title) Aspect")
+  }
+
+  /// crop's box turned from landscape to portrait or back, at its ratio
+  func turnCrop(_ module: ModuleState) {
+    let change = cropInput.map { CropAspect.turning(values: module.values, input: $0) }
+      ?? ["ratio_d": -(module.field(named: "ratio_d")?.value ?? 0)]
+    set(module, change, action: "\(module.title) Aspect")
+  }
+
+  /// the size of the image crop is given, as the last render laid it
+  /// out: what its aspect ratios are fitted to. nil before a render
+  private(set) var cropInput: (width: Double, height: Double)?
+  @ObservationIgnored private var cropInputGeometry: UInt64 = 0
+  @ObservationIgnored private var readingCropInput = false
+
+  /// read crop's input size again if the geometry on screen changed. it
+  /// waits on the history lock, so on a worker; nothing waits for it
+  func readCropInput() {
+    guard !readingCropInput, let session, let geometry = view?.shownGeometry,
+          geometry != cropInputGeometry else { return }
+    readingCropInput = true
+    Task {
+      let size = await Task.detached(priority: .utility) {
+        // crop has one instance (crop.c flags(), IOP_FLAGS_ONE_INSTANCE)
+        session.moduleInputSize(op: CropAspect.op)
+      }.value
+      readingCropInput = false
+      guard session === self.session else { return }
+      cropInputGeometry = geometry
+      // set only when it changes: the aspect control reads it
+      if let size, cropInput?.width != Double(size.width) || cropInput?.height != Double(size.height) {
+        cropInput = (Double(size.width), Double(size.height))
+      }
+    }
   }
 
   /// local contrast's filter. the two read sigma_r and sigma_s as other

@@ -76,6 +76,7 @@ final class Automation {
     case "set": return set(r)
     case "type": return typeIn(r)
     case "reset": return reset(r)
+    case "aspect": return aspect(r)
     case "enable", "toggle": return enable(r)
     case "instance": return instance(r)
     case "open": return r.bool("stall") == true ? await openMeasuringStall(r) : open(r)
@@ -267,6 +268,40 @@ final class Automation {
     model.set(m, field, value: display?.defaultValue ?? field.info.defaultValue)
     var answer: [String: JSONValue] = ["module": .string(m.id), "field": .string(name), "value": .number(field.value)]
     answer.merge(presentation(m, field)) { $1 }
+    return .success(answer)
+  }
+
+  /// crop's aspect menu, by name ("3:2, 4x6, 35mm"), the start of one
+  /// ("3:2", "square"), or "turn" for its landscape/portrait switch
+  private func aspect(_ r: AutomationRequest) -> AutomationResponse {
+    guard let m = module(r.string("module") ?? CropAspect.op), m.info.op == CropAspect.op else {
+      return .failure("aspect is crop's; no crop module")
+    }
+    guard let choice = r.string("aspect") else {
+      return .failure("aspect needs \"aspect\": a name from the menu, the start of one, or turn")
+    }
+    if choice == "turn" {
+      let d = m.field(named: "ratio_d")?.value ?? 0, n = m.field(named: "ratio_n")?.value ?? 0
+      guard CropAspect.turns(d: d, n: n) else { return .failure("the orientation switch is hidden: freehand or square") }
+      model.turnCrop(m)
+    } else {
+      guard let preset = CropAspect.presets.first(where: { $0.name.localizedCaseInsensitiveCompare(choice) == .orderedSame })
+              ?? CropAspect.presets.first(where: { $0.name.lowercased().hasPrefix(choice.lowercased()) })
+      else { return .failure("no aspect \"\(choice)\": \(CropAspect.presets.map(\.name).joined(separator: "; "))") }
+      model.setCropAspect(m, preset)
+    }
+    let values = m.values
+    let d = values["ratio_d"] ?? 0, n = values["ratio_n"] ?? 0
+    var answer: [String: JSONValue] = [
+      "module": .string(m.id),
+      "aspect": .string(CropAspect.preset(d: d, n: n)?.name ?? CropAspect.customName(d: d, n: n)),
+      "fields": .object(values.filter { ["ratio_d", "ratio_n"] .contains($0.key) || CropAspect.boxFields.contains($0.key) }
+        .mapValues { .number($0) }),
+    ]
+    if let input = model.cropInput {
+      answer["input"] = .array([.number(input.width), .number(input.height)])
+      if CropAspect.turns(d: d, n: n) { answer["portrait"] = .bool(CropAspect.portrait(d: d, input: input)) }
+    }
     return .success(answer)
   }
 

@@ -603,7 +603,8 @@ struct ModuleSection: View {
 
   /// whether handMade has controls for the module
   static func hasHandMade(_ op: String) -> Bool {
-    ["colorin", "colorout", "spektrafilm", "temperature", "negadoctor", "flip"].contains(op) || CurveLayout.of(op) != nil
+    ["colorin", "colorout", "spektrafilm", "temperature", "negadoctor", "flip", CropAspect.op].contains(op)
+      || CurveLayout.of(op) != nil
   }
 
   /// the modules' own controls, in place of darktable's for some settings
@@ -623,6 +624,7 @@ struct ModuleSection: View {
       NegadoctorControls(model: model, module: module, showHidden: showHidden)
     }
     if module.info.op == "flip" { OrientationControls(model: model) }
+    if module.info.op == CropAspect.op { CropAspectControls(model: model, module: module) }
     if let layout = CurveLayout.of(module.info.op) {
       CurveControls(model: model, module: module, layout: layout)
     }

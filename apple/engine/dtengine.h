@@ -238,6 +238,13 @@ enum
 float *dte_session_module_input(dte_session *session, const char *op, int instance,
                                 int max_size, int *width, int *height);
 
+/* the size of the image as it enters a module (op, the instance), in
+   full-resolution pixels, as the window's last render laid it out: 0 and
+   0 before the first render or for a module the pipe does not have. cheap:
+   it renders nothing */
+int dte_session_module_input_size(dte_session *session, const char *op, int instance,
+                                  int *width, int *height);
+
 /* an area of the module's input, as dte_session_module_input(): the area
    is left, top, right, bottom as fractions of the image the pipe outputs
    (what the window shows), taken back through the modules from this one

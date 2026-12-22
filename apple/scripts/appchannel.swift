@@ -208,6 +208,11 @@ case "reset":
   if args.count > 1 { c["field"] = args[1] }
   report(request(c), what: "reset \(args.joined(separator: " "))")
 
+case "aspect":
+  // crop's aspect menu, or its landscape/portrait switch
+  guard let choice = args.first else { die(2, "usage: appstate aspect <name|start of one|turn>") }
+  report(request(["cmd": "aspect", "aspect": args.joined(separator: " ")]), what: "aspect \(choice)")
+
 case "enable", "toggle":
   guard let module = args.first else { die(2, "usage: appstate enable <module> on|off | toggle <module>") }
   var c: [String: Any] = ["cmd": cmd, "module": module]
