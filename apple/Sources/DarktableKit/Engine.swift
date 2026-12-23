@@ -330,6 +330,12 @@ public final class EditSession: @unchecked Sendable {
   /// the next pass renders from scratch, as after new data was installed
   public func reprocess() { dte_session_reprocess(handle) }
 
+  /// crop mode: while on, frames show the image uncropped, as darktable's
+  /// canvas does while crop has the focus, and carry the crop's box
+  /// (Frame.crop). it writes no history and changes no setting; the next
+  /// pass applies it. it never waits for a pass: any thread
+  public func setCropEditing(_ on: Bool) { dte_session_set_crop_editing(handle, on ? 1 : 0) }
+
   public func render() -> Frame? {
     dte_session_render(handle).map(Frame.init)
   }
@@ -415,6 +421,21 @@ public struct PixelBuffer: Sendable {
   }
 }
 
+/// where crop lies in a frame rendered in crop mode, in image pixels at
+/// full resolution, as FrameRegion's left and top are: crop's input and
+/// the part it keeps, mapped through the modules after it
+public struct CropFrame: Equatable, Sendable {
+  /// the area the crop keeps
+  public var box: CGRect
+  /// the whole image it crops
+  public var bounds: CGRect
+
+  public init(box: CGRect, bounds: CGRect) {
+    self.box = box
+    self.bounds = bounds
+  }
+}
+
 /// float RGBA in extended linear sRGB, 1.0 at reference white. immutable
 public final class Frame: @unchecked Sendable {
   private let handle: OpaquePointer
@@ -430,6 +451,9 @@ public final class Frame: @unchecked Sendable {
   public let geometry: UInt64
   /// how its pass turned and mirrored the image
   public let orientation: Orientation
+  /// where the crop lies in it, for a frame rendered in crop mode
+  /// (EditSession.setCropEditing(_:)); nil otherwise
+  public let crop: CropFrame?
 
   init(_ handle: OpaquePointer) {
     self.handle = handle
@@ -438,6 +462,12 @@ public final class Frame: @unchecked Sendable {
     generation = dte_frame_generation(handle)
     geometry = dte_frame_geometry(handle)
     orientation = Orientation(rawValue: dte_frame_orientation(handle))
+    var box = [Double](repeating: 0, count: 4), bounds = [Double](repeating: 0, count: 4)
+    crop = dte_frame_crop(handle, &box, &bounds) != 0
+      ? CropFrame(box: CGRect(x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1]),
+                  bounds: CGRect(x: bounds[0], y: bounds[1], width: bounds[2] - bounds[0],
+                                 height: bounds[3] - bounds[1]))
+      : nil
     var x: Int32 = 0, y: Int32 = 0, w: Int32 = 0, h: Int32 = 0
     var scale: Float = 0
     dte_frame_region(handle, &x, &y, &scale, &w, &h)

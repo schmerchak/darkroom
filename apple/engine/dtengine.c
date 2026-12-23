@@ -43,6 +43,9 @@ struct dte_frame
   uint64_t geometry;
   // dte_frame_orientation()
   int orientation;
+  // dte_frame_crop(): rendered in crop mode, and where crop lies
+  gboolean cropping;
+  double box[4], bounds[4];
 };
 
 // what a queued change does to its module's instances, besides setting
@@ -139,6 +142,9 @@ struct dte_session
   int held;
   // the generation of the changes the last pass applied
   uint64_t applied;
+  // dte_session_set_crop_editing(), and whether it changed since a pass
+  // last took it
+  gboolean crop_editing, crop_editing_changed;
   // _checkpoint_t by id, and the next id
   GHashTable *checkpoints;
   uint64_t next_checkpoint;
@@ -147,6 +153,14 @@ struct dte_session
   GHashTable *histograms;
   // moves whenever one of them changes; read without the lock
   uint64_t histogram_serial;
+
+  // crop mode as the render thread applied it: the canvas pipes commit
+  // crop as the whole image (_commit_crop). written under the history
+  // mutex by the render thread, which alone commits those pipes
+  gboolean crop_bypass;
+  // crop_bypass as the full pipe's last pass had it, for the geometry
+  // read beside the render thread (_geometry)
+  int full_crop_bypass;
 
   // serializes dte_session_render() itself
   GMutex render_lock;
@@ -1952,6 +1966,149 @@ void dte_session_reprocess(dte_session *s)
   g_mutex_unlock(&s->lock);
 }
 
+void dte_session_set_crop_editing(dte_session *s, const int on)
+{
+  if(!s) return;
+  g_mutex_lock(&s->lock);
+  if(!on != !s->crop_editing)
+  {
+    s->crop_editing = on != 0;
+    s->crop_editing_changed = TRUE;
+    s->generation++;
+  }
+  g_mutex_unlock(&s->lock);
+}
+
+static dte_session *_session_of(dt_develop_t *dev)
+{
+  return (dte_session *)((char *)dev - G_STRUCT_OFFSET(dte_session, dev));
+}
+
+// the pipes the canvas shows: crop mode uncrops these only. the preview
+// pipe's histograms and an export's pipe keep the crop
+static gboolean _is_canvas_pipe(dte_session *s, const dt_dev_pixelpipe_t *pipe)
+{
+  return pipe == s->dev.full.pipe || pipe == s->draft_port.pipe;
+}
+
+// crop's own commit_params, but on the canvas pipes in crop mode with
+// the whole image as its box, as crop.c's commit_params does while the
+// module has the GUI's focus (crop.c:628-635). dt_iop_has_focus() needs
+// a GUI (imageop.c:2875-2881), which the engine has not, so its params
+// are changed on their way in instead. the ratio stays: crop reads it only
+// on export and thumbnail pipes (modify_roi_out). the piece's hash is of
+// the params in the history (dt_iop_commit_params), so the pipes' caches
+// are invalidated from crop on when the mode changes (_set_crop_bypass)
+static void _commit_crop(dt_iop_module_t *self, dt_iop_params_t *params,
+                         dt_dev_pixelpipe_t *pipe, dt_dev_pixelpipe_iop_t *piece)
+{
+  dte_session *s = _session_of(self->dev);
+  if(!_is_canvas_pipe(s, pipe) || !s->crop_bypass)
+  {
+    self->so->commit_params(self, params, pipe, piece);
+    return;
+  }
+  void *whole = g_malloc(self->params_size);
+  memcpy(whole, params, self->params_size);
+  static const char *const edges[] = { "cx", "cy", "cw", "ch" };
+  for(size_t i = 0; i < G_N_ELEMENTS(edges); i++)
+  {
+    dt_introspection_field_t *f = _field(self, edges[i]);
+    if(f) _write(f, _field_ptr(self, whole, edges[i]), i < 2 ? 0.0 : 1.0);
+  }
+  self->so->commit_params(self, whole, pipe, piece);
+  g_free(whole);
+}
+
+// every crop instance, new ones too, commits through _commit_crop.
+// history mutex held. the lowest crop's place in the pipe, INT_MAX for none
+static int _wrap_crops(dt_develop_t *dev)
+{
+  int order = INT_MAX;
+  for(GList *m = dev->iop; m; m = g_list_next(m))
+  {
+    dt_iop_module_t *module = m->data;
+    if(strcmp(module->op, "crop")) continue;
+    module->commit_params = _commit_crop;
+    order = MIN(order, module->iop_order);
+  }
+  return order;
+}
+
+// enter or leave crop mode on the canvas pipes: crop is committed again
+// and what they cached from it on is dropped, as dt_dev_reprocess_center()
+// does for a module that renders differently with the same params
+static void _set_crop_bypass(dte_session *s, const gboolean on)
+{
+  dt_develop_t *dev = &s->dev;
+  dt_pthread_mutex_lock(&dev->history_mutex);
+  if(on != s->crop_bypass)
+  {
+    s->crop_bypass = on;
+    const int order = _wrap_crops(dev);
+    dt_dev_pixelpipe_t *pipes[] = { dev->full.pipe, s->draft_port.pipe };
+    for(size_t i = 0; i < G_N_ELEMENTS(pipes) && order != INT_MAX; i++)
+    {
+      dt_dev_pixelpipe_t *p = pipes[i];
+      p->changed |= DT_DEV_PIPE_SYNCH;
+      p->cache_obsolete_order = MIN(p->cache_obsolete_order, (uint32_t)order);
+    }
+  }
+  else if(on)
+    _wrap_crops(dev);
+  dt_pthread_mutex_unlock(&dev->history_mutex);
+}
+
+// darktable's hash of the pipe's geometry (dte_frame_geometry()). crop
+// mode moves pixels without changing a setting, so it enters the hash
+static uint64_t _geometry(dt_develop_t *dev, dt_dev_pixelpipe_t *pipe, const gboolean bypass)
+{
+  dt_hash_t hash = dt_dev_hash_distort_plus(dev, pipe, 0, DT_DEV_TRANSFORM_DIR_ALL);
+  if(bypass && hash != DT_INVALID_HASH)
+  {
+    static const char tag[] = "crop mode";
+    hash = dt_hash(hash, tag, sizeof(tag));
+  }
+  return hash;
+}
+
+// where crop's first instance lies in what the pipe's last pass output,
+// at full resolution: its input, and the part its params keep, sent
+// through the modules after it, as crop.c's _set_max_clip() does. crop
+// itself passes the image through in crop mode, so it is left out
+static gboolean _crop_frame(dte_session *s, dt_dev_pixelpipe_t *pipe, double box[4],
+                            double bounds[4])
+{
+  dt_develop_t *dev = &s->dev;
+  dt_iop_module_t *m = _module(s, "crop", 0);
+  if(!m) return FALSE;
+  dt_pthread_mutex_lock(&dev->history_mutex);
+  const dt_dev_pixelpipe_iop_t *piece = dt_dev_distort_get_iop_pipe(dev, pipe, m);
+  const float wp = piece ? piece->buf_in.width : 0.0f;
+  const float hp = piece ? piece->buf_in.height : 0.0f;
+  float edges[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+  static const char *const names[] = { "cx", "cy", "cw", "ch" };
+  for(size_t i = 0; i < G_N_ELEMENTS(names) && piece && piece->enabled; i++)
+  {
+    dt_introspection_field_t *f = _field(m, names[i]);
+    if(f) edges[i] = CLAMPF(_read(f, _field_ptr(m, m->params, names[i])), 0.0f, 1.0f);
+  }
+  const int order = m->iop_order;
+  dt_pthread_mutex_unlock(&dev->history_mutex);
+  if(wp < 1.0f || hp < 1.0f) return FALSE;
+
+  float points[8] = { 0.0f, 0.0f, wp, hp,
+                      edges[0] * wp, edges[1] * hp, edges[2] * wp, edges[3] * hp };
+  if(!dt_dev_distort_transform_plus(dev, pipe, order, DT_DEV_TRANSFORM_DIR_FORW_EXCL, points, 4))
+    return FALSE;
+  for(int i = 0; i < 4; i++)
+  {
+    bounds[i] = points[i];
+    box[i] = points[4 + i];
+  }
+  return TRUE;
+}
+
 void dte_session_cache_bytes(dte_session *s, uint64_t *full, uint64_t *draft)
 {
   *full = *draft = 0;
@@ -2657,6 +2814,9 @@ dte_frame *dte_session_render(dte_session *s)
   const float draft = s->draft;
   const int width = s->width, height = s->height;
   const float zoom_scale = s->zoom_scale, zoom_x = s->zoom_x, zoom_y = s->zoom_y;
+  const gboolean crop_editing = s->crop_editing;
+  const gboolean crop_editing_changed = s->crop_editing_changed;
+  s->crop_editing_changed = FALSE;
   g_mutex_unlock(&s->lock);
 
   // changes are applied here, between passes: written into the history
@@ -2664,6 +2824,8 @@ dte_frame *dte_session_render(dte_session *s)
   // it, which a continuous slider drag would keep doing (develop.c, the
   // restart at the end of the job)
   _apply_pending(s, pending);
+  // after the changes: a crop instance they added is wrapped too
+  if(crop_editing_changed || s->crop_bypass) _set_crop_bypass(s, crop_editing);
 
   // both viewports follow the view, so that either is ready to render it;
   // the draft's is the same view in fewer pixels: a smaller viewport, and
@@ -2712,6 +2874,8 @@ dte_frame *dte_session_render(dte_session *s)
   GArray *before_pass = _piece_rois(pipe);
   dt_pthread_mutex_unlock(&dev->history_mutex);
   dt_dev_process_image_job(dev, port, pipe, -1, DT_DEVICE_NONE);
+  if(pipe == dev->full.pipe)
+    __atomic_store_n(&s->full_crop_bypass, s->crop_bypass, __ATOMIC_RELEASE);
 
   dt_pthread_mutex_lock(&pipe->backbuf_mutex);
   dt_frame_t *frame = dt_frame_ref(pipe->frame);
@@ -2721,8 +2885,9 @@ dte_frame *dte_session_render(dte_session *s)
   {
     out = g_new0(dte_frame, 1);
     _rendered_region(dev, pipe, before_pass, out, frame);
-    out->geometry = dt_dev_hash_distort_plus(dev, pipe, 0, DT_DEV_TRANSFORM_DIR_ALL);
+    out->geometry = _geometry(dev, pipe, s->crop_bypass);
     out->orientation = _pass_orientation(pipe);
+    out->cropping = s->crop_bypass && _crop_frame(s, pipe, out->box, out->bounds);
   }
   g_array_free(before_pass, TRUE);
   g_mutex_unlock(&s->render_lock);
@@ -2781,6 +2946,14 @@ uint64_t dte_frame_geometry(const dte_frame *f)
   return f ? f->geometry : 0;
 }
 
+int dte_frame_crop(const dte_frame *f, double box[4], double bounds[4])
+{
+  if(!f || !f->cropping) return 0;
+  memcpy(box, f->box, sizeof(f->box));
+  memcpy(bounds, f->bounds, sizeof(f->bounds));
+  return 1;
+}
+
 int dte_frame_orientation(const dte_frame *f)
 {
   return f ? f->orientation : 0;
@@ -2798,7 +2971,8 @@ uint64_t dte_session_geometry(dte_session *s)
   dt_pthread_mutex_lock(&s->dev.history_mutex);
   const gboolean built = pipe->nodes != NULL;
   dt_pthread_mutex_unlock(&s->dev.history_mutex);
-  return built ? dt_dev_hash_distort_plus(&s->dev, pipe, 0, DT_DEV_TRANSFORM_DIR_ALL) : 0;
+  return built ? _geometry(&s->dev, pipe, __atomic_load_n(&s->full_crop_bypass, __ATOMIC_ACQUIRE))
+               : 0;
 }
 
 // the raw clipping mask takes every GRID-th pixel back through the
@@ -2819,7 +2993,8 @@ unsigned char *dte_session_raw_clipping(dte_session *s, int *width, int *height,
   dt_develop_t *dev = &s->dev;
   dt_dev_pixelpipe_t *pipe = dev->full.pipe;
 
-  const dt_hash_t before = dt_dev_hash_distort_plus(dev, pipe, 0, DT_DEV_TRANSFORM_DIR_ALL);
+  const dt_hash_t before =
+    _geometry(dev, pipe, __atomic_load_n(&s->full_crop_bypass, __ATOMIC_ACQUIRE));
   // the white point as rawprepare last applied it, which an edit can
   // move; the threshold rawoverexposed.c computes is that, at its default
   // of 1.0
@@ -2890,7 +3065,7 @@ unsigned char *dte_session_raw_clipping(dte_session *s, int *width, int *height,
   // a pass that changed the geometry meanwhile leaves a mask of the old
   // one, or of a mix of both
   if(mask
-     && (dt_dev_hash_distort_plus(dev, pipe, 0, DT_DEV_TRANSFORM_DIR_ALL) != before
+     && (_geometry(dev, pipe, __atomic_load_n(&s->full_crop_bypass, __ATOMIC_ACQUIRE)) != before
          || pipe->processed_width != w || pipe->processed_height != h))
   {
     g_free(mask);

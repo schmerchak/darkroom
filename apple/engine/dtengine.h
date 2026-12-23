@@ -408,6 +408,15 @@ int dte_session_middle_grey(dte_session *session, const char *op, int instance, 
 /* render the next pass from scratch, as after new data was installed */
 void dte_session_reprocess(dte_session *session);
 
+/* crop mode: while on (1), the canvas pipes (the full-resolution and the
+   draft pipe, not the histograms' nor an export's) render the image
+   uncropped, as darktable's do while crop has the GUI's focus
+   (crop.c commit_params), and their frames carry the crop's box
+   (dte_frame_crop()). it writes no history and changes no setting: off
+   (0) renders the crop again. it only marks the session, never waiting
+   for a pass; the next pass applies it. any thread */
+void dte_session_set_crop_editing(dte_session *session, int on);
+
 /* the bytes held by the session's pixelpipe caches, for diagnostics: the
    full-resolution pipe's and the draft pipe's. read without waiting for
    a pass, so possibly a pass old. any thread */
@@ -497,6 +506,14 @@ uint64_t dte_frame_geometry(const dte_frame *frame);
    dt_image_orientation_t (0-7) as the orientation module applied it,
    0 when it was off */
 int dte_frame_orientation(const dte_frame *frame);
+/* for a frame rendered in crop mode (dte_session_set_crop_editing()),
+   where crop's first instance lies in it, in the frame's image
+   coordinates (dte_frame_origin()): box, the area it keeps, and bounds,
+   the whole image it crops, each as left, top, right, bottom. both are
+   crop's input mapped through the modules after it, as darktable's crop
+   GUI maps them (crop.c _set_max_clip). with crop off, box is bounds.
+   0 for a frame rendered outside crop mode, 1 otherwise */
+int dte_frame_crop(const dte_frame *frame, double box[4], double bounds[4]);
 void dte_frame_release(dte_frame *frame);
 
 #ifdef __cplusplus
