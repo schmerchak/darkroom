@@ -157,6 +157,34 @@ struct StraightenTests {
 /// through every orientation
 @Suite(.serialized) @MainActor
 struct StraightenEngineTests {
+  // crop's input, which its aspect ratios are fitted to, comes with each
+  // frame as the pass that made it laid it out: a draft of a new angle
+  // has the new size, while the full pipe's layout still has the old
+  @Test func everyFrameCarriesCropsInputAsItsPassLaidItOut() throws {
+    let s = try #require(Fixture.engine.open(path: Fixture.raw))
+    s.setViewport(width: 900, height: 600)
+    let level = try #require(s.render())
+    let flat = try #require(level.cropInput)
+    #expect(s.moduleInputSize(op: "crop").map { [Double($0.width), Double($0.height)] } == [flat.width, flat.height])
+
+    s.setDraft(0.25)
+    s.set(op: Straighten.op, field: Straighten.field, value: 10)
+    let draft = try #require(s.render())
+    let turned = try #require(draft.cropInput)
+    #expect(turned.width > flat.width && turned.height > flat.height)
+    // what a read of the full pipe gave until it rendered again
+    #expect(s.moduleInputSize(op: "crop").map { [Double($0.width), Double($0.height)] } == [flat.width, flat.height])
+
+    s.setDraft(1)
+    let full = try #require(s.render())
+    #expect(full.cropInput.map { [$0.width, $0.height] } == [turned.width, turned.height])
+    #expect(s.moduleInputSize(op: "crop").map { [Double($0.width), Double($0.height)] } == [turned.width, turned.height])
+    // crop mode passes crop through: its input is still what it is given
+    s.setCropEditing(true)
+    let editing = try #require(s.render())
+    #expect(editing.cropInput.map { [$0.width, $0.height] } == [turned.width, turned.height])
+  }
+
   // flip's orientation: the image as shot, a quarter turn, and two mirrors
   @Test(arguments: [0, 5, 2, 1, 4])
   func theShownAngleIsHowThePictureTurns(orientation: Int) throws {

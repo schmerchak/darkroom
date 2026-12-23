@@ -480,6 +480,10 @@ public final class Frame: @unchecked Sendable {
   /// where the crop lies in it, for a frame rendered in crop mode
   /// (EditSession.setCropEditing(_:)); nil otherwise
   public let crop: CropFrame?
+  /// crop's input in full-resolution pixels, as the pass that made the
+  /// frame laid it out: what crop's aspect ratios are fitted to. nil
+  /// without crop
+  public let cropInput: (width: Double, height: Double)?
 
   init(_ handle: OpaquePointer) {
     self.handle = handle
@@ -498,6 +502,7 @@ public final class Frame: @unchecked Sendable {
                     ? (0..<4).map { CGPoint(x: image[2 * $0], y: image[2 * $0 + 1]) } : nil)
       : nil
     var x: Int32 = 0, y: Int32 = 0, w: Int32 = 0, h: Int32 = 0
+    cropInput = dte_frame_crop_input(handle, &w, &h) != 0 ? (Double(w), Double(h)) : nil
     var scale: Float = 0
     dte_frame_region(handle, &x, &y, &scale, &w, &h)
     var left = 0.0, top = 0.0

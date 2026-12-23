@@ -48,6 +48,8 @@ struct dte_frame
   double box[4], bounds[4];
   // dte_frame_crop_image(): the corners of the image as rotation leaves it
   double image[8];
+  // dte_frame_crop_input(): crop's input as the pass laid it out
+  int crop_input[2];
 };
 
 // what a queued change does to its module's instances, besides setting
@@ -2088,6 +2090,26 @@ static uint64_t _geometry(dt_develop_t *dev, dt_dev_pixelpipe_t *pipe, const gbo
   return hash;
 }
 
+// crop's first instance's full-resolution input as the pipe's last pass
+// laid it out: what its aspect ratios are fitted to. the draft pipe lays
+// it out at full resolution too, and before the full pipe renders again
+static void _crop_input(dte_session *s, dt_dev_pixelpipe_t *pipe, int size[2])
+{
+  size[0] = size[1] = 0;
+  dt_iop_module_t *m = _module(s, "crop", 0);
+  if(!m) return;
+  dt_pthread_mutex_lock(&s->dev.history_mutex);
+  for(GList *n = pipe->nodes; n; n = g_list_next(n))
+  {
+    const dt_dev_pixelpipe_iop_t *piece = n->data;
+    if(piece->module != m) continue;
+    size[0] = piece->buf_in.width;
+    size[1] = piece->buf_in.height;
+    break;
+  }
+  dt_pthread_mutex_unlock(&s->dev.history_mutex);
+}
+
 // where crop's first instance lies in what the pipe's last pass output,
 // at full resolution: its input, and the part its params keep, sent
 // through the modules after it, as crop.c's _set_max_clip() does. crop
@@ -3024,6 +3046,7 @@ dte_frame *dte_session_render(dte_session *s)
     out->geometry = _geometry(dev, pipe, s->crop_bypass);
     out->orientation = _pass_orientation(pipe);
     out->cropping = s->crop_bypass && _crop_frame(s, pipe, out->box, out->bounds, out->image);
+    _crop_input(s, pipe, out->crop_input);
   }
   g_array_free(before_pass, TRUE);
   g_mutex_unlock(&s->render_lock);
@@ -3088,6 +3111,14 @@ int dte_frame_crop(const dte_frame *f, double box[4], double bounds[4])
   memcpy(box, f->box, sizeof(f->box));
   memcpy(bounds, f->bounds, sizeof(f->bounds));
   return 1;
+}
+
+int dte_frame_crop_input(const dte_frame *f, int *width, int *height)
+{
+  if(!f || !width || !height) return 0;
+  *width = f->crop_input[0];
+  *height = f->crop_input[1];
+  return *width > 0 && *height > 0;
 }
 
 int dte_frame_crop_image(const dte_frame *f, double image[8])

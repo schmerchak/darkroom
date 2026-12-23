@@ -67,7 +67,7 @@ final class FrameUploader: @unchecked Sendable {
     }
     return UploadedFrame(texture: tex, generation: frame.generation, region: frame.region,
                          geometry: frame.geometry, orientation: frame.orientation, crop: frame.crop,
-                         mipmaps: mipmaps)
+                         cropInput: frame.cropInput, mipmaps: mipmaps)
   }
 }
 
@@ -85,6 +85,8 @@ struct UploadedFrame: @unchecked Sendable {
   let orientation: Orientation
   /// where the crop lies, for a frame rendered in crop mode
   let crop: CropFrame?
+  /// crop's input as its pass laid it out (Frame.cropInput)
+  let cropInput: (width: Double, height: Double)?
   let mipmaps: Mipmaps
 
   var canvasFrame: CanvasFrame {
@@ -152,6 +154,8 @@ final class MetalImageView: NSView {
   /// the frame on top shows the image uncropped, with its crop here: what
   /// tells a frame of crop mode from one rendered before it was entered
   var shownCrop: CropFrame? { (detail ?? whole)?.crop }
+  /// crop's input as the frame on top was laid out
+  var shownCropInput: (width: Double, height: Double)? { (detail ?? whole)?.cropInput }
   /// how the frame on top was turned, which the canvas may be ahead of
   var shownFrameOrientation: Orientation? { (detail ?? whole)?.orientation }
 

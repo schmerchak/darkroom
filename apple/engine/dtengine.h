@@ -523,6 +523,11 @@ int dte_frame_crop(const dte_frame *frame, double box[4], double bounds[4]);
    leaves empty corners inside bounds; without rotation they are bounds'
    corners. 0 for a frame rendered outside crop mode, 1 otherwise */
 int dte_frame_crop_image(const dte_frame *frame, double image[8]);
+/* crop's input, in full-resolution pixels, as the pass that made the
+   frame laid it out: the size its aspect ratios are fitted to. a draft
+   pass lays it out as the full pipe will. in crop mode too, where crop
+   passes it through. 0 without crop, 1 otherwise */
+int dte_frame_crop_input(const dte_frame *frame, int *width, int *height);
 /* crop mode: a box drawn on the canvas, in the image coordinates of
    dte_frame_crop()'s box (left, top, right, bottom), taken back to crop's
    params cx, cy, cw, ch, as darktable's crop GUI does when a drag ends

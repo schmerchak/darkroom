@@ -564,7 +564,6 @@ final class EditorModel {
     self.undo = undo
     film = nil
     cropInput = nil
-    cropInputGeometry = 0
     Task { await readFilmPack() }
     if let view {
       let size = view.bounds.size, scale = view.window?.backingScaleFactor ?? 2
@@ -585,7 +584,7 @@ final class EditorModel {
         self?.arrivedFrames?.append((uploaded.region, took))
         self?.lastFrameGeneration = uploaded.generation
         self?.mapRawClipping()
-        self?.readCropInput()
+        self?.noteCropInput()
         self?.renderTime = took
         self?.passTimes.append((took, uploaded_at - start, clock.now - uploaded_at))
       }
@@ -848,9 +847,7 @@ final class EditorModel {
   }
 
   /// the frame of crop mode on the canvas, turned as the edit is: the
-  /// image crop is given as it is now, and the picture's corners.
-  /// cropInput lagged an angle change: a 3:2 chosen a second after it came
-  /// out at the image's shape before the turn
+  /// image crop is given as it is now, and the picture's corners
   private var cropFrameShown: CropFrame? {
     guard cropping, let view, let crop = view.shownCrop, view.shownFrameOrientation == shownOrientation,
           crop.bounds.width > 0, crop.bounds.height > 0 else { return nil }
@@ -1194,31 +1191,17 @@ final class EditorModel {
     return changed
   }
 
-  /// the size of the image crop is given, as the last render laid it
-  /// out: what its aspect ratios are fitted to. nil before a render
+  /// the size of the image crop is given, as the frame on the canvas was
+  /// laid out: what its aspect ratios are fitted to. nil before a render.
+  /// not read from the full pipe: a draft of a new angle shows before that
+  /// pipe lays the angle out
   private(set) var cropInput: (width: Double, height: Double)?
-  @ObservationIgnored private var cropInputGeometry: UInt64 = 0
-  @ObservationIgnored private var readingCropInput = false
 
-  /// read crop's input size again if the geometry on screen changed. it
-  /// waits on the history lock, so on a worker; nothing waits for it
-  func readCropInput() {
-    guard !readingCropInput, let session, let geometry = view?.shownGeometry,
-          geometry != cropInputGeometry else { return }
-    readingCropInput = true
-    Task {
-      let size = await Task.detached(priority: .utility) {
-        // crop has one instance (crop.c flags(), IOP_FLAGS_ONE_INSTANCE)
-        session.moduleInputSize(op: CropAspect.op)
-      }.value
-      readingCropInput = false
-      guard session === self.session else { return }
-      cropInputGeometry = geometry
-      // set only when it changes: the aspect control reads it
-      if let size, cropInput?.width != Double(size.width) || cropInput?.height != Double(size.height) {
-        cropInput = (Double(size.width), Double(size.height))
-      }
-    }
+  /// a frame was shown: crop's input as it was laid out
+  private func noteCropInput() {
+    guard let size = view?.shownCropInput else { return }
+    // set only when it changes: the aspect control reads it
+    if cropInput?.width != size.width || cropInput?.height != size.height { cropInput = size }
   }
 
   /// local contrast's filter. the two read sigma_r and sigma_s as other
