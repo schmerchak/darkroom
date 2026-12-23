@@ -738,23 +738,12 @@ final class EditorModel {
   /// sub-group. switches stay as they are, as a reset in Lightroom moves
   /// only its sliders: a module that is off stays off
   func resetAdjust(_ group: Adjust.Group) {
-    resetAdjust(Adjust.inPanel.filter { $0.group == group }, action: "Reset \(group.title)")
-  }
-
-  /// one control's reset, as a double-click of its name does in
-  /// Lightroom: what it owns (Adjust.owned), as one step of undo
-  func resetAdjust(_ control: Adjust.Control) {
-    resetAdjust([control], action: "Reset \(control.label)")
-  }
-
-  /// what `controls`, those shown now, own back to the image's defaults
-  private func resetAdjust(_ controls: [Adjust.Control], action: String) {
     guard let session else { return }
     let infos = adjustModules(live: true)
     let mapper = Adjust.toneMapper(in: infos, film: film)
     // each module once, in the panel's order: all of it, or the settings
     var scopes: [(module: ModuleState, whole: Bool, fields: [String])] = []
-    for control in controls where adjustVisibility(control, in: infos) == .shown {
+    for control in Adjust.inPanel where control.group == group && adjustVisibility(control, in: infos) == .shown {
       guard let module = adjustModule(control, in: infos) else { continue }
       let owned = Adjust.owned(by: control, toneMapper: mapper)
       if owned == .nothing { continue }
@@ -768,7 +757,7 @@ final class EditorModel {
       case .nothing: break
       }
     }
-    let changed = step(action) {
+    let changed = step("Reset \(group.title)") {
       var changed = false
       for (module, whole, fields) in scopes {
         let editable = module.editable

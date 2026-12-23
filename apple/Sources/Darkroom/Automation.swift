@@ -1388,19 +1388,10 @@ final class Automation {
       }
     }
     if let name = r.string("reset") {
-      let group = Adjust.Group(rawValue: name) ?? Adjust.Group.allCases.first(where: {
+      guard let group = Adjust.Group(rawValue: name) ?? Adjust.Group.allCases.first(where: {
         $0.title.localizedCaseInsensitiveCompare(name) == .orderedSame
-      })
-      // a control: the double-click of its name
-      if group == nil, let control = Adjust.Control.named(name) {
-        guard model.adjustVisibility(control, in: modules) == .shown else {
-          return .failure("\(control.label) is not shown")
-        }
-        model.resetAdjust(control)
-        return .success(["reset": .string(control.rawValue)])
-      }
-      guard let group else {
-        return .failure("no Adjust group or control \"\(name)\": \(Adjust.Group.allCases.map(\.rawValue).joined(separator: ", "))")
+      }) else {
+        return .failure("no Adjust group \"\(name)\": \(Adjust.Group.allCases.map(\.rawValue).joined(separator: ", "))")
       }
       guard let g = model.inspector.adjust(model, showHidden: false, live: true).first(where: { $0.group == group }),
             groupModified(g) else { return .failure("\(group.title) has nothing to reset (its reset is hidden)") }
