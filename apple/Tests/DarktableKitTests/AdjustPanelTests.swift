@@ -196,6 +196,8 @@ struct AdjustPanelTests {
     #expect(A.owned(by: .exposure, toneMapper: nil) == .fields(["exposure"]))
     #expect(A.owned(by: .whites, toneMapper: .filmicrgb) == .fields(["white_point_source"]))
     #expect(A.owned(by: .whites, toneMapper: nil) == .nothing)
+    // AgX's Whites moves its shoulder too (Adjust.AgxWhites)
+    #expect(A.owned(by: .whites, toneMapper: .agx) == .fields(["range_white_relative_ev", "curve_shoulder_power"]))
     #expect(A.owned(by: .grain, toneMapper: nil) == .fields(["grain_on", "grain_amount"]))
     #expect(A.owned(by: .film, toneMapper: nil) == .nothing)
   }

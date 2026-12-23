@@ -594,6 +594,7 @@ extension Adjust {
                       "print_development_min"])
     case .paper: return .fields(["paper_hash", "scan_film", "print_development_min"])
     case .grain: return .fields(["grain_on", "grain_amount"])
+    case .whites where toneMapper == .agx: return .fields([AgxWhites.white, AgxWhites.shoulder])
     default: return backing(of: control, toneMapper: toneMapper)?.field.map { .fields([$0]) } ?? .nothing
     }
   }
@@ -640,5 +641,72 @@ public struct CenteredSlider: Sendable, Equatable {
   public func value(at position: Double, in span: ClosedRange<Double>) -> Double {
     let c = middle(span)
     return c + position * (position >= 0 ? span.upperBound - c : c - span.lowerBound)
+  }
+}
+
+extension Adjust {
+  /// Whites under AgX, as Lightroom's (F77, a deliberate departure from
+  /// darktable the user approved; the module's rows keep darktable's).
+  /// darktable's white relative exposure, with the pivot held, moved the
+  /// ARW's top 1% by under 1 level from 5 to 13 EV: its brightest tones
+  /// sit about 1.5 EV over the pivot, on the curve's straight stretch,
+  /// which keeps its slope in EV whatever the range (agx.c:907-908). so
+  /// "+" brings the white down toward the pivot, held at its exposure,
+  /// in steps even in 1 / (white - pivot), to 1 EV over it at +100%;
+  /// "-" softens the shoulder, curve_shoulder_power down to 0.5 in even
+  /// steps of its logarithm (in even steps of the power, the first half
+  /// moved the top 2 levels, the second 13), which rolls the top off
+  /// sooner. both leave the pivot and its slope, so the midtones stay.
+  /// positions run -1...1
+  public struct AgxWhites: Sendable, Equatable {
+    public static let white = "range_white_relative_ev", shoulder = "curve_shoulder_power"
+    /// +100%: the white this many EV over the pivot
+    static let nearest = 1.0
+    /// -100%: the shoulder's power
+    static let softest = 0.5
+
+    /// the image's defaults, which 0 is
+    let white0: Double
+    let shoulder0: Double
+
+    public init(white: Double, shoulder: Double) {
+      white0 = white
+      shoulder0 = shoulder
+    }
+
+    /// the scene exposure the pivot sits at (agx.c:1127)
+    private static func pivot(_ v: [String: Double]) -> Double {
+      let black = v["range_black_relative_ev"] ?? -10, white = v[Self.white] ?? 6.5
+      return black + (v["curve_pivot_x"] ?? 0) * (white - black)
+    }
+
+    public func position(_ values: [String: Double]) -> Double {
+      let shoulder = values[Self.shoulder] ?? shoulder0
+      if shoulder < shoulder0, shoulder0 > Self.softest {
+        return max(-log(shoulder0 / max(shoulder, 1e-6)) / log(shoulder0 / Self.softest), -1)
+      }
+      let pivot = Self.pivot(values)
+      let d0 = white0 - pivot, d = (values[Self.white] ?? white0) - pivot
+      guard d0 > Self.nearest, d < d0, d > 0 else { return 0 }
+      return min((1 / d - 1 / d0) / (1 / Self.nearest - 1 / d0), 1)
+    }
+
+    /// what the control at `position` sets, the pivot held where the
+    /// white moves (ToneRange). `values` are AgX's now
+    public func setting(_ position: Double, values: [String: Double]) -> [String: Double] {
+      let p = min(max(position, -1), 1)
+      var white = white0
+      var shoulder = shoulder0
+      if p < 0 {
+        shoulder = shoulder0 * pow(min(Self.softest / shoulder0, 1), -p)
+      } else {
+        let pivot = Self.pivot(values)
+        let d0 = white0 - pivot
+        if d0 > Self.nearest { white = pivot + 1 / (1 / d0 + p * (1 / Self.nearest - 1 / d0)) }
+      }
+      var change = ToneRange.moving(Self.white, of: ToneMapper.agx.op, to: white, values: values) ?? [Self.white: white]
+      change[Self.shoulder] = shoulder
+      return change
+    }
   }
 }

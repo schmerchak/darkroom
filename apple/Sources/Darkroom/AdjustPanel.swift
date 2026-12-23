@@ -60,6 +60,11 @@ extension EditorModel {
     guard let backing = Adjust.backing(of: control, toneMapper: Adjust.toneMapper(in: infos, film: film)),
           let name = backing.rowField,
           let module = adjustModule(control, in: infos), let field = module.field(named: name) else { return false }
+    // AgX's Whites: a position, -1...1, as its slider sets it
+    if let whites = agxWhites(control, module) {
+      set(module, whites.setting(value, values: module.values), action: control.undoName)
+      return true
+    }
     // held to the parameter's limits, as a slider or a typed value is
     let held = min(max(value, field.info.min ?? value), field.info.max ?? value)
     if control == .grain {
@@ -68,6 +73,14 @@ extension EditorModel {
       set(module, field, value: held, action: control.undoName)
     }
     return true
+  }
+
+  /// Whites when it is AgX's (Adjust.AgxWhites), from the image's defaults
+  func agxWhites(_ control: Adjust.Control, _ module: ModuleState) -> Adjust.AgxWhites? {
+    guard control == .whites, module.info.op == Adjust.ToneMapper.agx.op,
+          let white = module.field(named: Adjust.AgxWhites.white),
+          let shoulder = module.field(named: Adjust.AgxWhites.shoulder) else { return nil }
+    return Adjust.AgxWhites(white: module.startingValue(of: white), shoulder: module.startingValue(of: shoulder))
   }
 
   /// whether a control's setting is off its default: what its sub-group's
@@ -254,7 +267,10 @@ struct AdjustRows: View {
         let entry = entries[control]
         let why: String? = if case .hidden(let why) = entry?.visibility { why } else { nil }
         Group {
-          if control == .grain, let entry, let module = module(entry.module),
+          if let entry, let module = module(entry.module), let whites = model.agxWhites(control, module) {
+            let row = AgxWhitesControl(model: model, module: module, whites: whites)
+            if let why { grayed(row.disabled(true), why) } else { row }
+          } else if control == .grain, let entry, let module = module(entry.module),
              let on = module.field(named: "grain_on"), let amount = module.field(named: "grain_amount") {
             let row = GrainControl(model: model, module: module, on: on, amount: amount, entry: entry)
             if let why { grayed(row.disabled(true), why) } else { row }
@@ -313,6 +329,33 @@ private struct GrainControl: View {
     FieldControl(field: shown, choices: [], label: Adjust.Control.grain.label, display: entry.display,
                  range: entry.range) {
       model.set(module, Adjust.grain($0), action: Adjust.Control.grain.undoName)
+    }
+  }
+}
+
+/// Whites under AgX, as Lightroom's: -100..+100%, moving the white and
+/// the shoulder (Adjust.AgxWhites). it reads the settings the position
+/// depends on, so it alone redraws when they change
+private struct AgxWhitesControl: View {
+  let model: EditorModel
+  let module: ModuleState
+  let whites: Adjust.AgxWhites
+  private static let display = FieldDisplay(label: Adjust.Control.whites.label, range: -1...1, defaultValue: 0,
+                                            scale: 100, unit: "%", fractionLength: 0)
+  private static let range = SliderRange(everyday: -1...1, limits: -1...1)
+
+  var body: some View {
+    let names = [Adjust.AgxWhites.white, Adjust.AgxWhites.shoulder, "range_black_relative_ev", "curve_pivot_x"]
+    let values = Dictionary(uniqueKeysWithValues: names.compactMap { name in
+      module.field(named: name).map { (name, $0.value) }
+    })
+    if let white = module.field(named: Adjust.AgxWhites.white) {
+      let shown = FieldState(white.info)
+      let _ = shown.value = whites.position(values)
+      FieldControl(field: shown, choices: [], label: Adjust.Control.whites.label, display: Self.display,
+                   range: Self.range) {
+        model.set(module, whites.setting($0, values: module.values), action: Adjust.Control.whites.undoName)
+      }
     }
   }
 }

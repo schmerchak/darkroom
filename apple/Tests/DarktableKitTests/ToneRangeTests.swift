@@ -47,3 +47,64 @@ struct ToneRangeTests {
     #expect(ToneRange.moving("curve_pivot_x", of: "agx", to: 0.5, values: ["range_black_relative_ev": -10]) == nil)
   }
 }
+
+/// Adjust's Whites under AgX, as Lightroom's (F77): darktable's white
+/// relative exposure moved the top of this ARW by under 1 level between
+/// 5 and 13 EV, as the image's brightest tones sit about 1.5 EV over the
+/// pivot, on AgX's straight stretch
+struct AgxWhitesTests {
+  typealias W = Adjust.AgxWhites
+  let values: [String: Double] = ["range_black_relative_ev": -10, "range_white_relative_ev": 6.5,
+                                  "curve_pivot_x": 10.0 / 16.5, "curve_shoulder_power": 3.3]
+  var whites: W { W(white: 6.5, shoulder: 3.3) }
+
+  private func pivotEV(_ v: [String: Double]) -> Double {
+    v["range_black_relative_ev"]! + v["curve_pivot_x"]! * (v["range_white_relative_ev"]! - v["range_black_relative_ev"]!)
+  }
+
+  @Test func zeroIsTheImagesDefaults() {
+    #expect(whites.position(values) == 0)
+    let set = whites.setting(0, values: values)
+    #expect(set["range_white_relative_ev"] == 6.5)
+    #expect(set["curve_shoulder_power"] == 3.3)
+  }
+
+  // "+" brings the white down toward the pivot, held at its exposure, so
+  // the midtones stay; +100% puts it 1 EV over the pivot. the steps are
+  // even in 1 / (white - pivot), which is how far along the shoulder a
+  // tone sits
+  @Test func plusBringsTheWhiteDownToTheImage() throws {
+    let full = whites.setting(1, values: values)
+    #expect(abs(full["range_white_relative_ev"]! - 1) < 1e-9)
+    #expect(full["curve_shoulder_power"] == 3.3)
+    var after = values
+    after.merge(full) { $1 }
+    #expect(abs(pivotEV(after) - 0) < 1e-9)
+    let half = whites.setting(0.5, values: values)
+    #expect(abs(1 / half["range_white_relative_ev"]! - (1 / 6.5 + 0.5 * (1 - 1 / 6.5))) < 1e-9)
+  }
+
+  // "-" softens the shoulder, which darkens the top and leaves the pivot
+  // and its slope: -100% is a power of 0.5, in even steps of its log
+  @Test func minusSoftensTheShoulder() {
+    let set = whites.setting(-1, values: values)
+    #expect(abs(set["curve_shoulder_power"]! - 0.5) < 1e-9)
+    #expect(set["range_white_relative_ev"] == 6.5)
+    #expect(abs(whites.setting(-0.5, values: values)["curve_shoulder_power"]! - (3.3 * 0.5).squareRoot()) < 1e-9)
+  }
+
+  @Test func aPositionReadsBack() {
+    for p in [-1, -0.4, 0, 0.25, 0.7, 1.0] {
+      var after = values
+      after.merge(whites.setting(p, values: values)) { $1 }
+      #expect(abs(whites.position(after) - p) < 1e-9, "\(p)")
+    }
+    // the module's own rows can go past either end
+    var past = values
+    past["curve_shoulder_power"] = 0.1
+    #expect(whites.position(past) == -1)
+    past = values
+    past["range_white_relative_ev"] = 12
+    #expect(whites.position(past) == 0)
+  }
+}
