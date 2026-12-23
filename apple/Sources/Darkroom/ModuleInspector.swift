@@ -220,19 +220,19 @@ final class InspectorState {
     .favorites: GroupSection.load(.favorites), .rest: GroupSection.load(.rest),
   ]
   private(set) var sectionOverride: [ModuleGroups.Group: Bool] = [:]
-  /// the Adjust panel's and its sub-groups' open state, as the user left
-  /// them (AdjustSection); nil keys the panel
-  private(set) var adjustStored: [Adjust.Group?: Bool] = Dictionary(
-    uniqueKeysWithValues: ([nil] + Adjust.Group.allCases.map { $0 }).map { ($0, AdjustSection.load($0)) })
+  /// Adjust's sub-groups' open state, as the user left them
+  /// (AdjustSection)
+  private(set) var adjustStored: [Adjust.Group: Bool] = Dictionary(
+    uniqueKeysWithValues: Adjust.Group.allCases.map { ($0, AdjustSection.load($0)) })
   /// those a search result opened for this image, as the module groups'
   /// (sectionOverride)
-  private(set) var adjustOverride: [Adjust.Group?: Bool] = [:]
+  private(set) var adjustOverride: [Adjust.Group: Bool] = [:]
 
-  /// whether the Adjust panel (nil) or one of its sub-groups is open
-  func adjustOpen(_ group: Adjust.Group?) -> Bool { adjustOverride[group] ?? adjustStored[group] ?? true }
+  /// whether one of Adjust's sub-groups is open
+  func adjustOpen(_ group: Adjust.Group) -> Bool { adjustOverride[group] ?? adjustStored[group] ?? true }
 
-  /// the user opens or closes the Adjust panel (nil) or a sub-group
-  func setAdjustOpen(_ group: Adjust.Group?, _ open: Bool) {
+  /// the user opens or closes a sub-group
+  func setAdjustOpen(_ group: Adjust.Group, _ open: Bool) {
     adjustStored[group] = open
     adjustOverride[group] = nil
     AdjustSection.save(group, open: open)
@@ -309,8 +309,9 @@ final class InspectorState {
 
   var searching: Bool { !filter.isEmpty }
 
-  /// leaves the search for a result: its module opens, scrolled to it,
-  /// and the setting is highlighted for a moment
+  /// leaves the search for a result: the mode that holds it comes, its
+  /// module opens, scrolled to it, and the setting is highlighted for a
+  /// moment
   func open(_ r: InspectorSearch.Result, in model: EditorModel) {
     filter = ""
     selection = nil
@@ -318,8 +319,8 @@ final class InspectorState {
     // canvas's shortcuts
     model.window?.makeFirstResponder(nil)
     if let target = Adjust.target(module: r.module, setting: r.setting) {
-      // the panel and the sub-group open, for this image
-      for group in [nil, target.group] where !adjustOpen(group) { adjustOverride[group] = true }
+      // the sub-group opens, for this image
+      if !adjustOpen(target.group) { adjustOverride[target.group] = true }
     } else if let m = model.modules.first(where: { $0.id == r.module }) {
       if !m.enabled { pinned.insert(r.module) }
       // a module in a closed group: the group opens
@@ -330,6 +331,7 @@ final class InspectorState {
       }
     }
     if !r.module.hasPrefix("adjust.") { model.openModule(r.module) }
+    model.reveal(.holding(module: r.module, setting: r.setting))
     revealed = r
     highlighted = r.id
     Task {
@@ -442,54 +444,38 @@ final class InspectorState {
   }
 }
 
-/// every module's settings, with controls generated from darktable's
-/// description of its parameters
+/// the inspector, as the window's split view has it: only the model, so
+/// that the inspector coming and going finds nothing changed in it.
+/// evaluated again as it slid, it made the module list compare every row,
+/// about 15 ms
+struct InspectorRoot: View {
+  let model: EditorModel
+  var body: some View { ModuleInspector(model: model) }
+}
+
+/// the inspector: a search field over Adjust's pane or the modules', and
+/// crop's in place of all three
 struct ModuleInspector: View {
   @Bindable var model: EditorModel
-  /// the inspector is showing
-  @Binding var isPresented: Bool
   @AppStorage(HiddenSettings.key) private var showHidden = false
-  @AppStorage(HiddenModules.showKey) private var showHiddenModules = false
-  /// the rows let into the list so far, for the image opened
-  /// `listedFor`: an opened image's go in a few rows a frame
-  @State private var allowed = 0
-  @State private var listedFor = 0
-  /// the list has been shown: until then it lists nothing, not even the
-  /// groups' headers. a first show (after a launch with the inspector
-  /// hidden) slides the inspector in, and its rows are sized cold, about
-  /// twice as slow as later: they go in one a frame
-  @State private var sized = false
-  /// Adjust's rows are all in the list: they stay through the next open
-  /// (listing)
-  @State private var adjustIn = false
-  /// what of the panel is in it: the search field, then the list. a window
-  /// opened with the inspector hidden has neither until it is first shown,
-  /// and then one a frame: made along with the split view's expanding,
-  /// they were 30 ms more of that frame
-  @State private var built: Int
-  private static let field = 1, list = 2
-
-  init(model: EditorModel, isPresented: Binding<Bool>) {
-    self.model = model
-    _isPresented = isPresented
-    _built = State(initialValue: isPresented.wrappedValue ? Self.list : 0)
-  }
+  @State private var fill = InspectorFill()
 
   private var state: InspectorState { model.inspector }
   private var searching: Bool { state.searching }
 
   var body: some View {
     let results = state.results(in: model, showHidden: showHidden)
-    ZStack {
-      if built >= Self.field { panel(results) }
+    // over a clear color, which fills the inspector: asked what size they
+    // would like, the panes laid themselves out each time it slid
+    Color.clear.overlay {
+      ZStack {
+        if fill.field { panel(results) }
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .modifier(CropPaneSwap(model: model, fill: fill))
     }
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
-    // hidden, neither fills: the crop pane's controls let in then were all
-    // sized in the frame the inspector was first shown, 35 ms more
-    .modifier(CropPaneSwap(model: model, listed: listedFor == model.opened && allowed == .max))
-    .task(id: [model.opened, isPresented ? 1 : 0]) { await fill() }
-    // negadoctor's picked areas show on the canvas while it is open
-    .onChange(of: negadoctorOpen, initial: true) { model.showsPickedAreas = negadoctorOpen }
+    .modifier(FillsPanes(model: model, fill: fill))
+    .modifier(ShowsPickedAreas(model: model))
     // a new instance opens, to be set up
     .onChange(of: model.openedInstance) {
       guard let id = model.openedInstance else { return }
@@ -506,7 +492,7 @@ struct ModuleInspector: View {
             Image(systemName: "camera.aperture").foregroundStyle(.readableTertiary)
           }
         }
-      } else if searching && results.isEmpty && !model.cropping {
+      } else if searching && results.isEmpty && model.pane != .crop {
         ContentUnavailableView {
           Label { Text("No Results for “\(state.filter)”").foregroundStyle(.readableSecondary) } icon: {
             Image(systemName: "magnifyingglass").foregroundStyle(.readableTertiary)
@@ -523,7 +509,7 @@ struct ModuleInspector: View {
     return VStack(spacing: 0) {
       // in the panel it filters, as a sidebar's filter field is, not in the
       // window's toolbar. read here, so that a request redraws the field
-      SearchField(model: model, text: $state.filter, prompt: "Modules and settings", focusRequested: model.findRequested,
+      SearchField(model: model, text: $state.filter, prompt: "Adjustments and modules", focusRequested: model.findRequested,
                   focused: { model.findRequested = false },
                   move: { state.selection = InspectorSearch.move(state.selection, by: $0, in: results.map(\.id)) },
                   submit: {
@@ -534,18 +520,14 @@ struct ModuleInspector: View {
         .padding(.horizontal)
         .padding(.top, 8)
       ZStack {
-        if built >= Self.list {
-          modules
-            // kept while searching, only hidden: building its rows again
-            // after each search cost the main thread 100 ms. at opacity 0 it
-            // is out of the accessibility tree, and the results above take
-            // the clicks. switching its hit testing or accessibility as well
-            // reloaded every row, 40-50 ms a keystroke
-            .opacity(searching ? 0 : 1)
-        } else {
-          // its room, so that the field is at the top
-          Color.clear
+        // its room, so that the field is at the top
+        Color.clear
+        if fill.list {
+          ModuleList(model: model, fill: fill, showHidden: showHidden)
+            .modifier(UnderPane(model: model))
         }
+        AdjustPane(model: model, fill: fill, showHidden: showHidden)
+          .modifier(OverPane(model: model))
         if searching {
           SearchResults(results: results, selection: $state.selection, open: open)
         }
@@ -554,33 +536,33 @@ struct ModuleInspector: View {
     }
   }
 
+  private func open(_ r: InspectorSearch.Result) { state.open(r, in: model) }
+}
+
+/// the Modules pane: every module's settings, with controls generated from
+/// darktable's description of its parameters
+struct ModuleList: View {
+  let model: EditorModel
+  let fill: InspectorFill
+  let showHidden: Bool
+  @AppStorage(HiddenModules.showKey) private var showHiddenModules = false
+
+  private var state: InspectorState { model.inspector }
+
   // a List, not a Form: it lays out only the rows on screen, where a Form
   // re-laid out every module on each edit. three groups (ModuleGroups):
   // the favorites, the rest, and the modules that only set up the image,
   // each a group that opens and closes, as a sidebar's section does. a
   // group with no modules has no header either
-  private var modules: some View {
+  var body: some View {
     ScrollViewReader { proxy in
       List {
         let listing = listing
         let listed = listing.listed
         let favorites = listed.favorites.filter { listing.shown.contains($0.id) }
-        // the everyday edits first, above the module groups, open or
-        // closed as they are (design-adjust.md 1)
-        if sized, !listing.adjust.isEmpty {
-          Section(isExpanded: Binding(get: { state.adjustOpen(nil) }, set: { open in
-            withAnimation(.easeInOut(duration: 0.2)) { state.setAdjustOpen(nil, open) }
-          })) {
-            AdjustRows(model: model, showHidden: showHidden,
-                       limit: listing.adjustShown < listing.adjust.count ? listing.adjustShown : nil,
-                       partial: listing.adjustPartial)
-          } header: {
-            Text("Adjust").foregroundStyle(.readableSecondary)
-          }
-        }
         // the groups' headers stay while an image's rows go in: taking
         // them out and back with the rows cost the open 10 ms more
-        if sized, !listed.groups.favorites.isEmpty {
+        if fill.sized, !listed.groups.favorites.isEmpty {
           Section(isExpanded: sectionBinding(.favorites, open: listed.favoritesOpen)) {
             ForEach(favorites, id: \.id) { row($0, listing) }
               // instances move together: Favorites.moving
@@ -592,14 +574,14 @@ struct ModuleInspector: View {
             Text("Favorites").foregroundStyle(.readableSecondary)
           }
         }
-        if sized, !listed.groups.rest.isEmpty {
+        if fill.sized, !listed.groups.rest.isEmpty {
           Section(isExpanded: sectionBinding(.rest, open: listed.restOpen)) {
             ForEach(listed.rest.filter { listing.shown.contains($0.id) }, id: \.id) { row($0, listing) }
           } header: {
             Text("Modules").foregroundStyle(.readableSecondary)
           }
         }
-        if sized, !listed.groups.pipeline.isEmpty {
+        if fill.sized, !listed.groups.pipeline.isEmpty {
           Section(isExpanded: Binding(
             get: { listed.pipelineOpen },
             set: { open in withAnimation(.easeInOut(duration: 0.2)) {
@@ -619,13 +601,9 @@ struct ModuleInspector: View {
       .environment(\.sliderEditing) { [model] in model.dragging($0) }
       .onChange(of: state.highlighted) {
         guard let id = state.highlighted, let r = state.revealed, r.id == id else { return }
-        // Adjust's white balance and film menus are drawn by controls of
-        // their own, with no row id: their sub-group's header, a few rows up
-        let own = Adjust.target(module: r.module, setting: r.setting)?.control.map {
-          $0.group == .whiteBalance || $0.ownControl
-        } ?? false
-        let target = r.setting == nil || own ? r.module : id
-        let anchor: UnitPoint = r.setting == nil || own ? .top : .center
+        guard InspectorMode.holding(module: r.module, setting: r.setting) == .modules else { return }
+        let target = r.setting == nil ? r.module : id
+        let anchor: UnitPoint = r.setting == nil ? .top : .center
         // the list inserts the opened module's rows after this update, and
         // animates them in: scrolled at once, a row far down was not there
         // yet and nothing moved. again once the rows are in place
@@ -666,12 +644,6 @@ struct ModuleInspector: View {
   /// what the list shows while it fills
   private struct Listing {
     let listed: InspectorState.Listed
-    /// the Adjust panel's sub-groups, and how many of them are in the
-    /// list yet
-    let adjust: [Adjust.Listed]
-    let adjustShown: Int
-    /// how many controls of the last of them show; nil when all do
-    let adjustPartial: Int?
     /// the modules in the list yet, and how many they are
     let shown: Set<String>
     let count: Int
@@ -686,98 +658,32 @@ struct ModuleInspector: View {
   /// the visible modules in the list yet, and how many of the last
   /// one's settings rows. the frame an image arrives in lists none: it
   /// already updates the whole window, and rows in it too stalled the
-  /// main thread 46-52 ms instead of 33-42. fill() adds them. Adjust's
-  /// rows, the same for every image, stay once they are all in: taken out
-  /// and let back in, they cost each open about 8 ms more
+  /// main thread 46-52 ms instead of 33-42. InspectorFill adds them
   private var listing: Listing {
     let listed = groups
     let all = listed.modules
-    let adjust = self.adjust
-    let adjustRows = adjustIn ? [] : self.adjustRows(adjust)
-    let shown = ListBatches.shown(rows: adjustRows + rows(all), allowed: listedFor == model.opened ? allowed : 0)
-    // the panel's sub-groups go in first, header first, as a module's
-    // rows do: Light's seven rows in one frame stalled an open 50-75 ms
-    let adjustShown = min(shown.items, adjustRows.count)
-    let prefix = all.prefix(shown.items - adjustShown)
+    let shown = ListBatches.shown(rows: Self.rows(all, state), allowed: fill.rows(for: model.opened))
+    let prefix = all.prefix(shown.items)
     let afterOpen = [listed.favorites, listed.rest, listed.pipeline].flatMap { group in
       zip(group, group.dropFirst()).filter { state.expanded.contains($0.0.id) }.map(\.1.id)
     }
-    return Listing(listed: listed, adjust: adjust, adjustShown: adjustIn ? adjust.count : adjustShown,
-                   adjustPartial: shown.items <= adjustRows.count ? shown.partial : nil, shown: Set(prefix.map(\.id)),
-                   count: prefix.count, last: prefix.last?.id,
-                   partial: shown.items > adjustRows.count ? shown.partial : nil, afterOpen: Set(afterOpen))
+    return Listing(listed: listed, shown: Set(prefix.map(\.id)), count: prefix.count, last: prefix.last?.id,
+                   partial: shown.partial, afterOpen: Set(afterOpen))
   }
-
-  /// rows the list sizes in one frame, about 7 ms each
-  private static let rowsPerFrame = 2
 
   /// a module's rows: its header and, open, its own controls and about
   /// one per setting
-  private func rows(_ modules: [ModuleState]) -> [Int] {
+  static func rows(_ modules: [ModuleState], _ state: InspectorState) -> [Int] {
     modules.map {
       1 + (state.expanded.contains($0.id) ? $0.fields.count + (ModuleSection.hasHandMade($0.info.op) ? 1 : 0) : 0)
     }
   }
-
-  /// the Adjust panel's rows, per sub-group: none while it is closed
-  private func adjustRows(_ adjust: [Adjust.Listed]) -> [Int] {
-    state.adjustOpen(nil) ? adjust.map(\.rows) : []
-  }
-
-  /// the Adjust panel's sub-groups, from the values the image opened with
-  private var adjust: [Adjust.Listed] { state.adjust(model, showHidden: showHidden, live: false) }
-
-  /// lets the opened image's modules into the list a few rows a frame: an
-  /// open module's header first, then its settings. only while the
-  /// inspector shows: SwiftUI builds a hidden inspector's list too, and the
-  /// rows let in then were all sized in the frame it was first shown, a
-  /// 115-125 ms stall after a launch with it hidden
-  private func fill() async {
-    let image = model.opened
-    allowed = ListBatches.start(allowed: allowed, listedFor: listedFor, image: image)
-    listedFor = image
-    guard isPresented else { return }
-    while built < Self.list {
-      try? await Task.sleep(for: .milliseconds(16))
-      guard !Task.isCancelled else { return }
-      built += 1
-    }
-    let first = !sized
-    if first {
-      try? await Task.sleep(for: .milliseconds(16))
-      guard !Task.isCancelled else { return }
-      sized = true
-    }
-    while allowed < ((adjustIn ? [] : adjustRows(adjust)) + rows(visible)).reduce(0, +) {
-      try? await Task.sleep(for: .milliseconds(16))
-      guard !Task.isCancelled, model.opened == image else { return }
-      // the launch's image is not on the canvas yet: rows let in while it
-      // renders stalled the main thread 25-70 ms a frame, and its first
-      // frame came about 100 ms later. later opens keep the last image's
-      // until theirs comes, and fill at once
-      guard model.hasImage else { continue }
-      allowed += first ? 1 : Self.rowsPerFrame
-    }
-    // modules made, shown or opened later go in at once
-    allowed = .max
-    // not before an image is open: with none there was nothing to fill,
-    // and the first image's rows would all go in at once
-    adjustIn = !adjust.isEmpty
-  }
-
-  private func open(_ r: InspectorSearch.Result) { state.open(r, in: model) }
 
   private var groups: InspectorState.Listed {
     state.groups(model, showHidden: showHidden, showHiddenModules: showHiddenModules)
   }
 
   private var visible: [ModuleState] { groups.modules }
-
-  private var negadoctorOpen: Bool {
-    guard isPresented, let m = model.modules.first(where: { $0.info.op == "negadoctor" && $0.info.instance == 0 })
-    else { return false }
-    return state.expanded.contains(m.id) && visible.contains { $0 === m }
-  }
 }
 
 /// the search's results, one line each: a module, or a setting under its
@@ -1929,7 +1835,7 @@ struct ImageCommands: Commands {
       // is on. a plain key, so it does not reach the menu while a text
       // field is being typed in. ⌘R turns the image, which the crop
       // pane does too: the two are related
-      Toggle("Crop", isOn: Binding(get: { model.cropping }, set: { _ in model.toggleCrop() }))
+      Toggle("Crop", isOn: Binding(get: { model.cropping }, set: { _ in model.press(.crop) }))
         .keyboardShortcut("r", modifiers: [])
         .disabled(!model.canCrop)
       // Lightroom's crop keys, O and X, plain as R is. the choice of

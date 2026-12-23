@@ -14,7 +14,8 @@ extension EditorModel {
                  canMultiInstance: module.info.canMultiInstance, canMoveUp: module.info.canMoveLater,
                  canMoveDown: module.info.canMoveEarlier, instances: module.instances,
                  atDefaults: module.layout(in: self).atDefaults, favorite: inspector.favorites.contains(op),
-                 hidden: inspector.hiddenOps.contains(op), busy: changingInstances || renaming != nil, covered: cropping)
+                 hidden: inspector.hiddenOps.contains(op), busy: changingInstances || renaming != nil,
+                 covered: chrome.mode != .modules || chrome.allHidden)
   }
 
   func perform(_ command: ModuleCommand, on module: ModuleState) {
@@ -83,9 +84,8 @@ private struct FocusedModuleItems: View {
   }
 }
 
-/// the sheet that renames an instance. on the window, not the inspector:
-/// the Module menu works while the inspector is hidden. a sheet, not an
-/// alert: an alert's text field did not take the focus
+/// the sheet that renames an instance. on the window, not the inspector,
+/// which may slide out under it. a sheet, not an alert: an alert's text field did not take the focus
 struct RenameSheetHost: ViewModifier {
   @Bindable var model: EditorModel
 

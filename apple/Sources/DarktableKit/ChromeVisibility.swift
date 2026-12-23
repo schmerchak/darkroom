@@ -1,24 +1,69 @@
 import Foundation
 
-/// what the window shows around the image. the inspector is a preference
-/// kept across launches; the interface as a whole is hidden only for a
-/// while, to see the image alone, and comes back with the next launch.
-/// hiding it all leaves the inspector's preference alone, so that showing
-/// it all again brings back what was there
-public struct ChromeVisibility: Equatable, Sendable {
-  /// the inspector shown, a bool in the user's defaults
-  public static let inspectorKey = "showInspector"
+/// what the inspector is for, one at a time, in the order of the toolbar's
+/// group and the View menu. no mode is Preview: just the photo
+public enum InspectorMode: String, CaseIterable, Sendable {
+  case adjust, crop, modules
 
-  /// the inspector, when the interface is shown
-  public private(set) var inspectorShown: Bool
+  public var title: String {
+    switch self {
+    case .adjust: "Adjust"
+    case .crop: "Crop"
+    case .modules: "Modules"
+    }
+  }
+
+  /// its plain key: E and R are Lightroom's for Edit and Crop
+  public var key: Character {
+    switch self {
+    case .adjust: "e"
+    case .crop: "r"
+    case .modules: "m"
+    }
+  }
+
+  public var symbol: String {
+    switch self {
+    case .adjust: "slider.horizontal.3"
+    case .crop: "crop"
+    case .modules: "plyometric.box"
+    }
+  }
+
+  /// the mode that shows a search result
+  public static func holding(module: String, setting: String?) -> InspectorMode {
+    Adjust.target(module: module, setting: setting) == nil ? .modules : .adjust
+  }
+}
+
+/// what the window shows around the image: the inspector while a mode is
+/// on, and the interface as a whole, hidden for a while to see the image
+/// alone. a launch starts in Preview; only the last of Adjust and Modules
+/// is kept, for Show Inspector and Edit > Find
+public struct ChromeVisibility: Equatable, Sendable {
+  /// the last of Adjust and Modules, a mode's name in the user's defaults
+  public static let panelKey = "inspectorPanel"
+  /// what was stored when the inspector had a switch of its own
+  private static let formerKey = "showInspector"
+
+  /// nil: Preview
+  public private(set) var mode: InspectorMode?
+  /// the last of Adjust and Modules
+  public private(set) var panel: InspectorMode
+  /// what the inspector holds: the mode's pane, and in Preview still the
+  /// last one's, which slides out with it
+  public private(set) var pane: InspectorMode
+  /// where crop was entered from
+  private var cropFrom: InspectorMode?
   /// the toolbar, the inspector and what floats over the canvas are hidden
   public private(set) var allHidden = false
 
-  public init(inspectorShown: Bool = true) {
-    self.inspectorShown = inspectorShown
+  public init(panel: InspectorMode = .adjust) {
+    self.panel = panel == .modules ? .modules : .adjust
+    pane = self.panel
   }
 
-  public var inspectorPresented: Bool { inspectorShown && !allHidden }
+  public var inspectorPresented: Bool { mode != nil && !allHidden }
   public var toolbarShown: Bool { !allHidden }
   /// the render stats and the export's progress
   public var overlaysShown: Bool { !allHidden }
@@ -27,29 +72,50 @@ public struct ChromeVisibility: Equatable, Sendable {
   public var inspectorTitle: String { inspectorPresented ? "Hide Inspector" : "Show Inspector" }
   public var allTitle: String { allHidden ? "Show Interface" : "Hide Interface" }
 
-  /// Show Inspector while everything is hidden brings everything back,
-  /// with the inspector: it would make no sense alone beside an image
-  /// without its toolbar
-  public mutating func toggleInspector() {
-    if allHidden {
-      allHidden = false
-      inspectorShown = true
-    } else {
-      inspectorShown.toggle()
-    }
+  private mutating func go(to mode: InspectorMode?) {
+    if mode == .crop, self.mode != .crop { cropFrom = self.mode }
+    if mode != .crop { cropFrom = nil }
+    self.mode = mode
+    guard let mode else { return }
+    pane = mode
+    if mode != .crop { panel = mode }
   }
+
+  /// a mode's button or key: on, or off to Preview when it is on. with
+  /// everything hidden nothing says which is on, so it shows the mode; but
+  /// for crop, whose box does
+  public mutating func press(_ mode: InspectorMode) {
+    if mode == self.mode, !allHidden || mode == .crop { return go(to: nil) }
+    reveal(mode)
+  }
+
+  /// Done and Cancel: back to where crop was entered from
+  public mutating func endCrop() {
+    if mode == .crop { go(to: cropFrom) }
+  }
+
+  /// between Preview and the last of Adjust and Modules. with everything
+  /// hidden it brings everything back, in the mode that was on: the
+  /// inspector would make no sense alone beside an image without its toolbar
+  public mutating func toggleInspector() { setInspector(!inspectorPresented) }
 
   /// the inspector was opened or closed by its own means, as dragging its
   /// edge closes it
   public mutating func setInspector(_ shown: Bool) {
-    if shown { allHidden = false }
-    inspectorShown = shown
+    if shown { reveal(mode ?? panel) } else { go(to: nil) }
   }
 
   public mutating func toggleAll() { allHidden.toggle() }
 
-  /// something in the inspector is asked for, as Edit > Find does
-  public mutating func revealInspector() { setInspector(true) }
+  /// something in a mode's pane is asked for, as a search result
+  public mutating func reveal(_ mode: InspectorMode) {
+    allHidden = false
+    go(to: mode)
+  }
+
+  /// Edit > Find: the field is in Adjust and Modules, and `panel` is the
+  /// one that is on, or the last
+  public mutating func revealSearch() { reveal(panel) }
 
   /// Esc: shows everything that was hidden; false when nothing was, so
   /// that the key goes on to whatever else it does
@@ -60,11 +126,12 @@ public struct ChromeVisibility: Equatable, Sendable {
   }
 
   public static func load(from defaults: UserDefaults = .standard) -> ChromeVisibility {
-    ChromeVisibility(inspectorShown: defaults.object(forKey: inspectorKey) as? Bool ?? true)
+    ChromeVisibility(panel: defaults.string(forKey: panelKey).flatMap(InspectorMode.init) ?? .adjust)
   }
 
-  /// only the inspector's preference: the rest is not remembered
   public func save(to defaults: UserDefaults = .standard) {
-    defaults.set(inspectorShown, forKey: Self.inspectorKey)
+    // only a change: a default written tells every view that reads one
+    if defaults.string(forKey: Self.panelKey) != panel.rawValue { defaults.set(panel.rawValue, forKey: Self.panelKey) }
+    if defaults.object(forKey: Self.formerKey) != nil { defaults.removeObject(forKey: Self.formerKey) }
   }
 }

@@ -239,10 +239,9 @@ final class EditorModel {
   /// typed quickly. a hidden inspector is shown first, and its field
   /// takes the focus when it appears
   func find() {
-    guard !cropping else { return }
-    // the search field is in the inspector
+    guard chrome.mode != .crop else { return }
     let wasShown = chrome.inspectorPresented
-    if !wasShown { changeChrome { $0.revealInspector() } }
+    if !wasShown { changeChrome { $0.revealSearch() } }
     if !inspectorPresented {
       // not sliding in yet: one still sliding out would take the focus out
       // with it
@@ -263,12 +262,13 @@ final class EditorModel {
   /// the instance being renamed, its sheet up, and the name typed so far
   var renaming: ModuleState?
   var newName = ""
-  /// what the window shows around the image: the View menu's Hide
-  /// Inspector and Hide Interface
+  /// what the window shows around the image: the inspector's modes, and
+  /// the View menu's Hide Interface
   private(set) var chrome = ChromeVisibility.load()
   /// what the views read, apart: a view that reads only one is not
-  /// updated when the other changes
-  private(set) var inspectorPresented = ChromeVisibility.load().inspectorPresented
+  /// updated when another changes
+  private(set) var inspectorPresented = false
+  private(set) var pane = ChromeVisibility.load().pane
   private(set) var interfaceHidden = false
   /// File > Export, and an export running
   let export = ExportModel()
@@ -296,11 +296,9 @@ final class EditorModel {
   private(set) var gpu: Bool?
   /// what the Adjust panel shows, apart from the settings it is worked out
   /// from (AdjustPanel.swift). made in start(): made while a view is drawn,
-  /// the view would watch those settings itself. while the panel is closed
-  /// it is not worked out: no edit then costs its ~0.25 ms (F74)
-  @ObservationIgnored private(set) lazy var adjustLayout = Derived(while: { [weak self] in
-    self?.inspector.adjustOpen(nil) ?? false
-  }) { [weak self] in
+  /// the view would watch those settings itself. ~0.25 ms an edit, out of
+  /// sight too: Adjust is then as it should be when it is switched to
+  @ObservationIgnored private(set) lazy var adjustLayout = Derived { [weak self] in
     self?.adjustEntries() ?? [:]
   }
 
@@ -419,6 +417,13 @@ final class EditorModel {
   func zoomToFit() { view?.zoomToFit() }
   func actualSize() { view?.actualSize() }
 
+  /// a mode's button, key or menu item: switches it on, or off to Preview
+  func press(_ mode: InspectorMode) {
+    guard mode != .crop || canCrop else { return }
+    changeChrome { $0.press(mode) }
+  }
+  /// what a search found is in this mode
+  func reveal(_ mode: InspectorMode) { changeChrome { $0.reveal(mode) } }
   func toggleInspector() { changeChrome { $0.toggleInspector() } }
   func toggleInterface() { changeChrome { $0.toggleAll() } }
   /// Esc on the canvas: false when nothing was hidden
@@ -436,6 +441,7 @@ final class EditorModel {
   private func slideInspector() {
     guard inspectorPresented != chrome.inspectorPresented, slide.start() else { return }
     withAnimation { inspectorPresented = chrome.inspectorPresented }
+    if inspectorPresented { paneMoved() }
     if inspectorPresented, findWhenShown { findRequested = true }
     findWhenShown = false
   }
@@ -449,22 +455,34 @@ final class EditorModel {
       return
     }
     guard shown != chrome.inspectorPresented else { return }
-    chrome.setInspector(shown)
-    chrome.save()
-    inspectorPresented = chrome.inspectorPresented
-    if interfaceHidden != chrome.allHidden { showInterface(!chrome.allHidden) }
+    // there already: nothing is left to slide
+    inspectorPresented = shown
+    changeChrome { $0.setInspector(shown) }
   }
 
   // animated as the system shows and hides an inspector, with the canvas
   // resizing beside it: CanvasZoom keeps the image fitted, or the point at
-  // its center, at every step
-  private func changeChrome(_ change: (inout ChromeVisibility) -> Void) {
+  // its center, at every step. crop mode starts and ends with its mode;
+  // `keepCrop`: as Done ends it, not as Cancel
+  private func changeChrome(keepCrop: Bool = true, _ change: (inout ChromeVisibility) -> Void) {
     var c = chrome
     change(&c)
     guard c != chrome else { return }
-    chrome = c
-    saveChromeLater()
     let interface = interfaceHidden != c.allHidden
+    func swap() {
+      chrome = c
+      if c.mode == .crop, !cropping { beginCrop() }
+      if c.mode != .crop, cropping { leaveCrop(done: keepCrop) }
+      if pane != c.pane {
+        pane = c.pane
+        paneMoved()
+      }
+    }
+    // in the slide's own animation when there is one: a change left
+    // pending before it laid the window out twice, ~12 ms more. the panes
+    // themselves do not animate (Aside)
+    if !interface, c.inspectorPresented != inspectorPresented { withAnimation { swap() } } else { swap() }
+    saveChromeLater()
     if interface { withAnimation { showInterface(!c.allHidden) } }
     if !c.inspectorPresented { findWhenShown = false }
     guard interface else { return slideInspector() }
@@ -476,7 +494,7 @@ final class EditorModel {
     }
   }
 
-  /// the inspector's preference, stored once the inspector has slid and
+  /// the last of Adjust and Modules, stored once the inspector has slid and
   /// its rows are in: UserDefaults tells every view that reads a default,
   /// about 7 ms more of the frame that shows it
   @ObservationIgnored private var chromeSave: Task<Void, Never>?
@@ -591,7 +609,7 @@ final class EditorModel {
     undo = nil
     cropping = false
     view?.cropping = false
-    coveredPanel.cover(false, in: view?.window)
+    changeChrome { $0.endCrop() }
     self.session = session
     autosave = Autosave { [weak self, weak session] in
       guard let self, let session else { return }
@@ -957,24 +975,28 @@ final class EditorModel {
   }
 
   /// crop mode: the canvas shows the whole image and the inspector the
-  /// Crop pane, until Done or Cancel (design-adjust.md 4)
+  /// Crop pane, until Done or Cancel (design-adjust.md 4). it follows
+  /// chrome's mode, and ends later when a box is still on its way to crop
   private(set) var cropping = false
-  /// the panel under the crop pane, out of Tab's way meanwhile
+  /// the module list under another pane, out of Tab's way meanwhile
   @ObservationIgnored private let coveredPanel = CoveredPanel()
-  /// the crop pane beside the window, out of Tab's way meanwhile
+  /// the panes beside the window, out of Tab's way meanwhile
   @ObservationIgnored private let awayPane = AwayPane()
 
-  /// the crop pane slid in or out, or let in a control: out of sight, its
-  /// controls refuse the focus. only a later layout puts the pane's views
+  /// a pane came in or went aside, or let in a control: out of sight, its
+  /// controls refuse the focus. only a later layout puts the panes' views
   /// where they go, and no one callback came after it every time (a
   /// transaction's completion missed it at times), so the views are
   /// looked for again a few times; a look costs about 0.05 ms
   func paneMoved() {
-    if cropping { return awayPane.away(false, in: view?.window) }
+    coveredPanel.cover(pane != .modules, in: view?.window)
     Task { [self] in
-      for wait in [0, 50, 250] {
+      // the last once the inspector has slid in with them
+      for wait in [0, 50, 250, 500] {
         try? await Task.sleep(for: .milliseconds(wait))
-        if !cropping { awayPane.away(true, in: view?.window) }
+        guard inspectorPresented else { return }
+        awayPane.look(in: view?.window)
+        coveredPanel.cover(pane != .modules, in: view?.window)
       }
     }
   }
@@ -986,36 +1008,38 @@ final class EditorModel {
   /// Image > Crop can enter crop mode, or leave it
   var canCrop: Bool { imageOpen && cropModule != nil }
 
-  /// Image > Crop: enter crop mode, or leave it as Done does
-  func toggleCrop() {
-    if cropping { endCrop(done: true) } else { startCrop() }
-  }
-
   /// crop mode starts: what it changes until it ends is one step of undo.
   /// the canvas keeps the frame it shows until a sharp frame of the whole
   /// image replaces it, with no draft between (RenderLoop.renderSharpNext)
-  func startCrop() {
+  private func beginCrop() {
     guard !cropping, canCrop, let session else { return }
     if picking != nil { cancelPick() }
     undo?.beginTask()
     session.setCropEditing(true)
     cropping = true
     view?.cropping = true
-    coveredPanel.cover(true, in: view?.window)
     loop?.renderSharpNext()
+  }
+
+  /// crop mode's Done and Cancel: back to where it was entered from
+  func endCrop(done: Bool) {
+    // not a second time while a Done waits for the box
+    guard cropping, chrome.mode == .crop else { return }
+    changeChrome(keepCrop: done) { $0.endCrop() }
   }
 
   /// crop mode ends: Done keeps what it changed as one step named "Crop",
   /// Cancel takes it all back. the canvas returns to the cropped image as
   /// it entered: one sharp frame
-  func endCrop(done: Bool) {
+  private func leaveCrop(done: Bool) {
     guard cropping, let session else { return }
     // Return while the Angle slider is held keeps the box its angle gives
     if done, angleDrag { angleDragging(false) }
     if done, let pending = cropCommit {
       Task {
         await pending.value
-        endCrop(done: true)
+        // entered again meanwhile: it goes on
+        if chrome.mode != .crop { leaveCrop(done: true) }
       }
       return
     }
@@ -1028,7 +1052,6 @@ final class EditorModel {
     session.setCropEditing(false)
     cropping = false
     view?.cropping = false
-    coveredPanel.cover(false, in: view?.window)
     loop?.renderSharpNext()
   }
 
@@ -2501,7 +2524,7 @@ struct ContentView: View {
   var body: some View {
     CanvasArea(model: model)
       .inspector(isPresented: inspectorPresented) {
-        ModuleInspector(model: model, isPresented: inspectorPresented)
+        InspectorRoot(model: model)
           .inspectorColumnWidth(min: 260, ideal: 320)
       }
       .navigationTitle(model.title)
@@ -2632,20 +2655,27 @@ struct ZoomCommands: Commands {
   }
 }
 
-/// View menu: the inspector and the rest of the window's interface, as
-/// toggling pairs. ⌥⌘I is the HIG's standard shortcut for an inspector,
-/// and Keynote's and Pages' for theirs; SwiftUI's own InspectorCommands
-/// item stayed disabled while the window was in the background. F hides
-/// the toolbar, inspector and overlays at once, as Lightroom's F shows
-/// the image alone: a plain key, so it does not reach the menu while a
-/// text field is being typed in. not Tab, as darktable and Photoshop
-/// have it: with keyboard navigation on, Tab moves the focus between
-/// controls, and a menu item would take it from them
+/// View menu: the inspector's modes, with a checkmark on the one that is
+/// on, then the inspector and the rest of the window's interface, as
+/// toggling pairs. the modes' keys and F, which hides the toolbar,
+/// inspector and overlays at once as Lightroom's F shows the image alone,
+/// are plain: they do not reach the menu while a text field is being typed
+/// in. ⌥⌘I is the HIG's standard shortcut for an inspector, and Keynote's
+/// and Pages' for theirs; SwiftUI's own InspectorCommands item stayed
+/// disabled while the window was in the background. not Tab for F, as
+/// darktable and Photoshop have it: with keyboard navigation on, Tab moves
+/// the focus between controls, and a menu item would take it from them
 struct ChromeCommands: Commands {
   let model: EditorModel
 
   var body: some Commands {
     CommandGroup(replacing: .sidebar) {
+      ForEach(InspectorMode.allCases, id: \.self) { mode in
+        Toggle(mode.title, isOn: Binding(get: { model.chrome.mode == mode }, set: { _ in model.press(mode) }))
+          .keyboardShortcut(KeyEquivalent(mode.key), modifiers: [])
+          .disabled(mode == .crop && !model.canCrop)
+      }
+      Divider()
       Button(model.chrome.inspectorTitle) { model.toggleInspector() }
         .keyboardShortcut("i", modifiers: [.command, .option])
       Button(model.chrome.allTitle) { model.toggleInterface() }

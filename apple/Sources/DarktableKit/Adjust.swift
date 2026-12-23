@@ -500,19 +500,16 @@ extension Adjust.Control {
   }
 }
 
-/// whether the Adjust panel, and each of its sub-groups, is open: as the
-/// user left it, across images, open at first
+/// whether each of Adjust's sub-groups is open: as the user left it,
+/// across images, open at first
 public enum AdjustSection {
-  /// nil: the panel's own
-  public static func key(_ group: Adjust.Group?) -> String {
-    group.map { "adjustOpen.\($0.rawValue)" } ?? "adjustOpen"
-  }
+  public static func key(_ group: Adjust.Group) -> String { "adjustOpen.\(group.rawValue)" }
 
-  public static func load(_ group: Adjust.Group?, from defaults: UserDefaults = .standard) -> Bool {
+  public static func load(_ group: Adjust.Group, from defaults: UserDefaults = .standard) -> Bool {
     defaults.object(forKey: key(group)) as? Bool ?? true
   }
 
-  public static func save(_ group: Adjust.Group?, open: Bool, to defaults: UserDefaults = .standard) {
+  public static func save(_ group: Adjust.Group, open: Bool, to defaults: UserDefaults = .standard) {
     defaults.set(open, forKey: key(group))
   }
 }

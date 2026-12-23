@@ -3,81 +3,186 @@ import Testing
 @testable import DarktableKit
 
 struct ChromeVisibilityTests {
-  @Test func everythingShowsByDefault() {
+  typealias Mode = InspectorMode
+
+  /// a launch that leaves `panel` as the last of Adjust and Modules, with
+  /// `mode` switched on
+  private func chrome(_ mode: Mode?, panel: Mode = .adjust, hidden: Bool = false) -> ChromeVisibility {
+    var c = ChromeVisibility(panel: panel)
+    if let mode { c.press(mode) }
+    if hidden { c.toggleAll() }
+    return c
+  }
+
+  // just the photo, with the toolbar over it
+  @Test func aLaunchIsPreview() {
     let c = ChromeVisibility()
-    #expect(c.inspectorPresented && c.toolbarShown && c.overlaysShown)
-    #expect(c.inspectorTitle == "Hide Inspector")
+    #expect(c.mode == nil && !c.inspectorPresented)
+    #expect(c.toolbarShown && c.overlaysShown)
+    #expect(c.inspectorTitle == "Show Inspector")
     #expect(c.allTitle == "Hide Interface")
   }
 
-  @Test func theInspectorToggles() {
-    var c = ChromeVisibility()
-    c.toggleInspector()
-    #expect(!c.inspectorPresented && c.toolbarShown)
-    #expect(c.inspectorTitle == "Show Inspector")
-    c.toggleInspector()
-    #expect(c.inspectorPresented)
+  // the group's order in the toolbar and the View menu
+  @Test func theModesAreInOrder() {
+    #expect(Mode.allCases == [.adjust, .crop, .modules])
+    #expect(Mode.allCases.map(\.title) == ["Adjust", "Crop", "Modules"])
+    #expect(Mode.allCases.map(\.key) == ["e", "r", "m"])
   }
 
-  // the image alone: no toolbar, inspector or overlays; the inspector's
-  // preference is kept for when it all comes back
-  @Test func hidingAllKeepsTheInspectorsPreference() {
-    var c = ChromeVisibility()
-    c.toggleAll()
-    #expect(!c.inspectorPresented && !c.toolbarShown && !c.overlaysShown)
-    #expect(c.inspectorShown)
-    #expect(c.allTitle == "Show Interface")
-    #expect(c.inspectorTitle == "Show Inspector")
-    c.toggleAll()
-    #expect(c.inspectorPresented && c.toolbarShown && c.overlaysShown)
+  // a mode's button: on from anywhere, and off to Preview when it is on
+  @Test(arguments: [nil] + Mode.allCases, Mode.allCases)
+  func aModesButton(from: Mode?, to: Mode) {
+    var c = chrome(from)
+    c.press(to)
+    #expect(c.mode == (from == to ? nil : to))
+    #expect(c.inspectorPresented == (from != to))
+    // sliding out, the inspector keeps the pane it had
+    #expect(c.pane == to)
+  }
 
-    var closed = ChromeVisibility(inspectorShown: false)
-    closed.toggleAll()
-    closed.toggleAll()
-    #expect(!closed.inspectorPresented && closed.toolbarShown)
+  // Done and Cancel go back to where crop was entered from
+  @Test(arguments: [nil, Mode.adjust, .modules])
+  func leavingCropGoesBack(from: Mode?) {
+    var c = chrome(from)
+    c.press(.crop)
+    #expect(c.mode == .crop && c.pane == .crop)
+    c.endCrop()
+    #expect(c.mode == from)
+    #expect(c.pane == from ?? .crop)
+    // outside crop mode there is nothing to end
+    let before = c
+    c.endCrop()
+    #expect(c == before)
+  }
+
+  // crop entered, left for a mode and entered again goes back to that one
+  @Test func theWayBackIsTheLastEntrys() {
+    var c = chrome(.adjust)
+    c.press(.crop)
+    c.press(.modules)
+    c.press(.crop)
+    c.endCrop()
+    #expect(c.mode == .modules)
+  }
+
+  // ⌥⌘I: between Preview and the last of Adjust and Modules
+  @Test func theInspectorTogglesTheLastPanel() {
+    var c = chrome(.modules)
+    c.toggleInspector()
+    #expect(c.mode == nil && c.inspectorTitle == "Show Inspector")
+    c.toggleInspector()
+    #expect(c.mode == .modules && c.inspectorTitle == "Hide Inspector")
+    // crop is never the last: it is left, and Modules comes back
+    c.press(.crop)
+    c.toggleInspector()
+    #expect(c.mode == nil)
+    c.toggleInspector()
+    #expect(c.mode == .modules)
+    // a first time gives Adjust
+    var first = ChromeVisibility()
+    first.toggleInspector()
+    #expect(first.mode == .adjust)
+  }
+
+  // its edge dragged closed is Preview, whatever the mode was
+  @Test(arguments: Mode.allCases)
+  func draggedClosedIsPreview(mode: Mode) {
+    var c = chrome(mode, panel: .modules)
+    c.setInspector(false)
+    #expect(c.mode == nil && c.pane == mode)
+    c.setInspector(true)
+    #expect(c.mode == (mode == .crop ? .modules : mode))
+  }
+
+  // the image alone, on top of any mode, which comes back with the rest
+  @Test(arguments: [nil] + Mode.allCases)
+  func hidingAllKeepsTheMode(mode: Mode?) {
+    var c = chrome(mode, hidden: true)
+    #expect(!c.inspectorPresented && !c.toolbarShown && !c.overlaysShown)
+    #expect(c.mode == mode)
+    #expect(c.allTitle == "Show Interface" && c.inspectorTitle == "Show Inspector")
+    c.toggleAll()
+    #expect(c == chrome(mode))
   }
 
   // Esc brings everything back, and only then takes the key
   @Test func escapeShowsAllOnlyWhenHidden() {
-    var c = ChromeVisibility()
+    var c = chrome(.adjust)
     let ignored = c.escape()
     #expect(!ignored)
-    #expect(c.inspectorPresented)
     c.toggleAll()
     let taken = c.escape()
     #expect(taken)
     #expect(c.toolbarShown && c.inspectorPresented && !c.allHidden)
   }
 
+  // Show Inspector with everything hidden shows everything, in the mode
+  // that was on or the last one
   @Test func showInspectorWhileAllHiddenShowsEverything() {
-    var c = ChromeVisibility(inspectorShown: false)
-    c.toggleAll()
-    c.toggleInspector()
-    #expect(!c.allHidden && c.inspectorPresented && c.toolbarShown)
+    for (mode, then) in [(nil, Mode.modules), (.adjust, .adjust), (.crop, .crop)] as [(Mode?, Mode)] {
+      var c = chrome(mode, panel: .modules, hidden: true)
+      c.toggleInspector()
+      #expect(!c.allHidden && c.mode == then)
+    }
   }
 
-  // Edit > Find while everything is hidden: the search field is in the
-  // inspector
-  @Test func revealingTheInspectorShowsAll() {
-    var c = ChromeVisibility()
-    c.toggleAll()
-    c.revealInspector()
-    #expect(!c.allHidden && c.inspectorPresented)
+  // a mode's key with everything hidden shows it, the one that is on too:
+  // nothing said that it was on
+  @Test func aModesKeyWhileAllHiddenShowsIt() {
+    for mode in [nil] + Mode.allCases.map({ $0 }) {
+      for key in Mode.allCases where !(mode == .crop && key == .crop) {
+        var c = chrome(mode, hidden: true)
+        c.press(key)
+        #expect(!c.allHidden && c.mode == key)
+      }
+    }
+    // the crop's box does say so: R ends it, and the image stays alone
+    var c = chrome(.crop, hidden: true)
+    c.press(.crop)
+    #expect(c.allHidden && c.mode == nil)
   }
 
-  // the inspector's visibility is remembered across launches; hiding all
-  // is not
-  @Test func onlyTheInspectorIsSaved() throws {
+  // Edit > Find: the search field is in Adjust and Modules
+  @Test func findOpensTheLastPanel() {
+    var c = chrome(nil, panel: .modules)
+    c.revealSearch()
+    #expect(c.mode == .modules)
+    var hidden = chrome(.adjust, panel: .modules, hidden: true)
+    hidden.revealSearch()
+    #expect(!hidden.allHidden && hidden.mode == .adjust)
+  }
+
+  // a search result opens the mode that holds it
+  @Test func aResultOpensItsMode() {
+    #expect(Mode.holding(module: "adjust.light", setting: nil) == .adjust)
+    #expect(Mode.holding(module: "adjust.light", setting: "exposure") == .adjust)
+    #expect(Mode.holding(module: "exposure#0", setting: "exposure") == .modules)
+    var c = chrome(.adjust)
+    c.reveal(.modules)
+    #expect(c.mode == .modules)
+    c.reveal(.modules)
+    #expect(c.mode == .modules)
+  }
+
+  // the last of Adjust and Modules is remembered, never the mode itself or
+  // that all was hidden; what earlier versions stored goes
+  @Test func onlyTheLastPanelIsSaved() throws {
     let suite = "ChromeVisibilityTests.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
-    #expect(ChromeVisibility.load(from: defaults).inspectorShown)
-    var c = ChromeVisibility()
-    c.toggleInspector()
+    defaults.set(true, forKey: "showInspector")
+    #expect(ChromeVisibility.load(from: defaults) == ChromeVisibility())
+    var c = chrome(.modules)
+    c.press(.crop)
     c.toggleAll()
     c.save(to: defaults)
-    let loaded = ChromeVisibility.load(from: defaults)
-    #expect(!loaded.inspectorShown)
-    #expect(!loaded.allHidden)
+    #expect(defaults.object(forKey: "showInspector") == nil)
+    #expect(ChromeVisibility.load(from: defaults) == ChromeVisibility(panel: .modules))
+    // crop or nonsense stored is Adjust
+    for stored in ["crop", "x"] {
+      defaults.set(stored, forKey: ChromeVisibility.panelKey)
+      #expect(ChromeVisibility.load(from: defaults) == ChromeVisibility())
+    }
   }
 }

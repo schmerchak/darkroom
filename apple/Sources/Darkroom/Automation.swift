@@ -59,10 +59,10 @@ final class Automation {
     enable <module> on|off [stall] | toggle <module> | expand <module> on|off [all] [stall] | instance new|duplicate|delete|up|down <module> |
     open <path> [stall] | wait <what> [timeout] |
     search <text> | results | listed | select <id|index|title> | undo | redo | instance hide|show|favorite|unfavorite <module> |
-    favorites [move <module> <index>] | pipeline open|close | section favorites|modules|adjust[.<group>] [open|close] |
+    favorites [move <module> <index>] | pipeline open|close | section favorites|modules|adjust.<group> [open|close] |
     adjust [<control> [value]] | adjust reset <group> |
     rotate left|right|flipH|flipV | zoom in|out|fit|actual | menu <path...> [stall] [after] |
-    chrome [inspector|interface|esc] [stall] [after] | crop [enter|done|cancel|toggle|reset] [stall] [after] |
+    mode [adjust|crop|modules|preview] [stall] [after] | chrome [inspector|interface|esc] [stall] [after] | crop [enter|done|cancel|toggle|reset] [stall] [after] |
     cropangle set|drag|line|tool [angle] [events] [x0 y0 x1 y1] [on] |
     pinch to <scale> | by <factor> [events] | pan <dx> <dy> [events] |
     snapshot <path> | draft hold|release | window minimized|onscreen|behind | appearance light|dark|system |
@@ -97,6 +97,7 @@ final class Automation {
     case "undo", "redo": return undo(r.command == "redo")
     case "rotate": return rotate(r)
     case "zoom": return zoom(r)
+    case "mode": return await mode(r)
     case "chrome": return await chrome(r)
     case "crop": return await crop(r)
     case "cropdrag": return await cropDrag(r)
@@ -593,15 +594,14 @@ final class Automation {
     switch r.string("group") {
     case "favorites": group = .favorites
     case "modules": group = .rest
-    // the Adjust panel, or one of its sub-groups: "adjust.light"
-    case let name? where name == "adjust" || name.hasPrefix("adjust."):
-      let sub = name == "adjust" ? nil : Adjust.Group(rawValue: String(name.dropFirst("adjust.".count)))
-      if name != "adjust", sub == nil {
+    // one of Adjust's sub-groups: "adjust.light"
+    case let name? where name.hasPrefix("adjust."):
+      guard let sub = Adjust.Group(rawValue: String(name.dropFirst("adjust.".count))) else {
         return .failure("no Adjust group \"\(name)\": \(Adjust.Group.allCases.map { "adjust.\($0.rawValue)" }.joined(separator: ", "))")
       }
       if let open = r.bool("open") { model.inspector.setAdjustOpen(sub, open) }
       return .success(["open": .bool(model.inspector.adjustOpen(sub))])
-    default: return .failure("section takes \"group\": favorites, modules, adjust or adjust.<group>")
+    default: return .failure("section takes \"group\": favorites, modules or adjust.<group>")
     }
     if let open = r.bool("open") { model.inspector.setSectionOpen(group, open) }
     return .success(["open": .bool(model.inspector.sectionOpen(group)),
@@ -675,8 +675,9 @@ final class Automation {
 
   private func chromeState() -> JSONValue {
     var c: [String: JSONValue] = [
-      "inspector": .bool(model.chrome.inspectorPresented), "inspectorPreference": .bool(model.chrome.inspectorShown),
-      "interfaceHidden": .bool(model.chrome.allHidden),
+      "inspector": .bool(model.chrome.inspectorPresented), "interfaceHidden": .bool(model.chrome.allHidden),
+      "mode": .string(model.chrome.mode?.rawValue ?? "preview"), "panel": .string(model.chrome.panel.rawValue),
+      "pane": .string(model.pane.rawValue), "shown": .bool(model.inspectorPresented),
     ]
     c["toolbar"] = .bool(model.chrome.toolbarShown)
     if let z = model.canvasZoom {
@@ -686,6 +687,23 @@ final class Automation {
       c["fitting"] = .bool(z.fitting)
     }
     return .object(c)
+  }
+
+  /// the inspector's modes as the toolbar's buttons switch them: a mode's
+  /// is clicked unless it is on, and for "preview" the one that is on.
+  /// "press" clicks whichever way it goes. "stall" as chrome
+  private func mode(_ r: AutomationRequest) async -> AutomationResponse {
+    let name = r.string("mode") ?? ""
+    if name.isEmpty { return .success(["chrome": chromeState()]) }
+    let to = InspectorMode(rawValue: name)
+    guard to != nil || name == "preview" else { return .failure("mode takes adjust, crop, modules or preview") }
+    guard to != .crop || model.canCrop else { return .failure("Crop is disabled: no image, or no crop module") }
+    let on = model.chrome.allHidden ? nil : model.chrome.mode
+    var answer = await measuringStall(r) {
+      if let button = to ?? on, r.bool("press") == true || to != on { model.press(button) }
+    }
+    answer["chrome"] = chromeState()
+    return .success(answer)
   }
 
   /// the View menu's Hide Inspector and Hide Interface, or Esc on the
@@ -733,10 +751,10 @@ final class Automation {
     case "enter":
       guard model.canCrop else { return .failure("Crop is disabled: no image, or no crop module") }
       guard !model.cropping else { return .failure("already in crop mode") }
-      act = { self.model.startCrop() }
+      act = { self.model.press(.crop) }
     case "toggle":
       guard model.canCrop else { return .failure("Image > Crop is disabled") }
-      act = { self.model.toggleCrop() }
+      act = { self.model.press(.crop) }
     case "done", "cancel":
       guard model.cropping else { return .failure("not in crop mode") }
       let done = r.string("action") == "done"
@@ -1416,7 +1434,6 @@ final class Automation {
     guard let name = r.string("control") else {
       let listed = model.inspector.adjust(model, showHidden: showHidden, live: true)
       return .success([
-        "open": .bool(model.inspector.adjustOpen(nil)),
         "groups": .array(listed.map { g in
           .object(["group": .string(g.group.rawValue), "title": .string(g.group.title), "open": .bool(g.open),
                    "modified": .bool(groupModified(g)),

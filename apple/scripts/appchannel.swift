@@ -236,7 +236,6 @@ case "adjust":
   }
   let answer = request(c)
   guard (answer["ok"] as? Bool) == true, args.isEmpty else { report(answer, what: "adjust \(args.joined(separator: " "))") }
-  print("adjust \((answer["open"] as? Bool) == false ? "closed" : "open")")
   for g in answer["groups"] as? [[String: Any]] ?? [] {
     print("-- \(g["title"] ?? "") \((g["open"] as? Bool) == false ? "(closed)" : "")\((g["modified"] as? Bool) == true ? " (modified)" : "")")
     for o in g["controls"] as? [[String: Any]] ?? [] {
@@ -354,6 +353,16 @@ case "rotate":
 
 case "zoom":
   report(request(["cmd": "zoom", "to": args.first ?? ""]), what: "zoom \(args.first ?? "")")
+
+case "mode":
+  // mode [adjust|crop|modules|preview] [--press] [--stall] [--after s]
+  let stall = flag("--stall"), press = flag("--press")
+  let after = option("--after").flatMap(Double.init)
+  var c: [String: Any] = ["cmd": "mode", "mode": args.first ?? ""]
+  if press { c["press"] = true }
+  if stall { c["stall"] = true }
+  if let after { c["after"] = after }
+  report(request(c), what: "mode \(args.first ?? "")")
 
 case "chrome":
   // chrome [inspector|interface|esc] [--stall] [--after s]

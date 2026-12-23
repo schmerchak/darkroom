@@ -25,7 +25,7 @@ public enum ModuleCommand: CaseIterable, Sendable {
     /// an instance change is still being applied, or the sheet that
     /// renames one is up
     public var busy = false
-    /// crop mode covers the modules
+    /// the modules are out of sight: another mode is on, or none
     public var covered = false
 
     public init(title: String, module: String, canMultiInstance: Bool, canMoveUp: Bool, canMoveDown: Bool,

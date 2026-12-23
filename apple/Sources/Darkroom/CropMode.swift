@@ -12,22 +12,70 @@ struct WindowToolbar: ToolbarContent {
       Button("Open", systemImage: "folder") { model.importing = true }
         .help("Open an image")
     }
-    // a group of its own (F85, user): an editing tool, not one of the
-    // window's. a fixed spacer splits the shared glass capsule in two
-    ToolbarSpacer(.fixed)
-    // in crop mode as Image > Crop is: it leaves, keeping the crop
-    ToolbarItem {
-      Button("Crop", systemImage: "crop") { model.toggleCrop() }
-        .disabled(!model.canCrop)
-        .help("Crop the image")
-    }
-    // at the trailing edge, over the inspector it shows, as Apple's apps
-    // place theirs
+    // a group of its own (F85, user): editing tools, not the window's. a
+    // fixed spacer splits the shared glass capsule in two
     ToolbarSpacer(.fixed)
     ToolbarItem {
-      Button("Inspector", systemImage: "sidebar.trailing") { model.toggleInspector() }
-        .help(model.inspectorPresented ? "Hide the inspector" : "Show the inspector")
+      ModeGroup(model: model)
     }
+  }
+}
+
+/// the inspector's modes in the toolbar, the current one highlighted; its
+/// button switches it off, to Preview. AppKit's control, which follows the
+/// model by itself: SwiftUI has nothing to update as the mode changes
+struct ModeGroup: NSViewRepresentable {
+  let model: EditorModel
+
+  func makeNSView(context: Context) -> ModeControl { ModeControl(model) }
+  func updateNSView(_ control: ModeControl, context: Context) {}
+  func sizeThatFits(_ proposal: ProposedViewSize, nsView: ModeControl, context: Context) -> CGSize? {
+    nsView.intrinsicContentSize
+  }
+}
+
+final class ModeControl: NSSegmentedControl {
+  private let model: EditorModel
+  private static let modes = InspectorMode.allCases
+
+  init(_ model: EditorModel) {
+    self.model = model
+    super.init(frame: .zero)
+    segmentCount = Self.modes.count
+    // each a switch of its own: the current one switches off
+    trackingMode = .selectAny
+    for (i, mode) in Self.modes.enumerated() {
+      // the description is what VoiceOver reads
+      setImage(NSImage(systemSymbolName: mode.symbol, accessibilityDescription: mode.title), forSegment: i)
+      setToolTip(mode.title, forSegment: i)
+    }
+    setAccessibilityLabel("Inspector")
+    target = self
+    action = #selector(pressed)
+    follow()
+  }
+
+  required init?(coder: NSCoder) { fatalError("not from a nib") }
+
+  /// shows the model's mode, now and after each change to it
+  private func follow() {
+    withObservationTracking {
+      let (mode, canCrop) = (model.chrome.mode, model.canCrop)
+      for (i, m) in Self.modes.enumerated() {
+        if isSelected(forSegment: i) != (m == mode) { setSelected(m == mode, forSegment: i) }
+        let enabled = m != .crop || canCrop
+        if isEnabled(forSegment: i) != enabled { setEnabled(enabled, forSegment: i) }
+      }
+    } onChange: { [weak self] in
+      Task { @MainActor in self?.follow() }
+    }
+  }
+
+  @objc private func pressed() {
+    // the one that no longer agrees with the model was clicked
+    guard let i = Self.modes.indices.first(where: { isSelected(forSegment: $0) != (Self.modes[$0] == model.chrome.mode) })
+    else { return }
+    model.press(Self.modes[i])
   }
 }
 
@@ -61,6 +109,7 @@ struct CropPrompt: View {
     // disabled, its buttons leave Return and Esc to the window
     .disabled(!shown)
     .offset(y: shown ? 0 : Self.away)
+    .animation(nil, value: shown)
     .accessibilityHidden(!shown)
   }
 
@@ -68,43 +117,42 @@ struct CropPrompt: View {
   private static let away: CGFloat = 400
 }
 
-/// crop mode's pane while it waits beside the window, out of sight: its
-/// controls refuse the focus. they were still Tab's stops and the
-/// SwiftUI focus went there (the angle field, Straighten, the rotate and
-/// flip buttons). the pane disabled instead redrew its controls on each
-/// entry and Done, 54-64 ms (F76). AppKit's views, found by where they
-/// are: the pane is the window's only content laid out beyond its edge
-/// (the crop prompt below it is disabled)
+/// the panes that wait beside the window, out of sight: their controls
+/// refuse the focus. they were still Tab's stops and the SwiftUI focus
+/// went there (the angle field, Straighten, the rotate and flip buttons).
+/// a pane disabled instead redrew its controls each time it came and went,
+/// 54-64 ms (F76). AppKit's views, found by where they are: the panes are
+/// the window's only content laid out beyond its edge (the crop prompt
+/// below it is disabled)
 @MainActor
 final class AwayPane {
   /// the controls taken out, to be put back as they were
   private let controls = NSHashTable<NSControl>.weakObjects()
-  private var isAway = false
-  /// the window's focus, watched while the pane is away
+  /// the window's focus, watched since the first look
   private var watch: NSKeyValueObservation?
   private weak var watched: NSWindow?
   /// steps on in a row, bounded in case nothing in sight takes the focus
   private var bounces = 0
 
-  func away(_ away: Bool, in window: NSWindow?) {
-    isAway = away
-    if away, let window, window !== watched { watchFocus(in: window) }
-    if !away {
-      for control in controls.allObjects { control.refusesFirstResponder = false }
-      controls.removeAllObjects()
-      return
-    }
+  /// takes out the controls out of sight, and puts back those in it
+  func look(in window: NSWindow?) {
     guard let window, let content = window.contentView else { return }
-    // the focus left in the pane at Done, or that went there, goes back
-    // to the window, where it is outside crop mode when no field has it
+    if window !== watched { watchFocus(in: window) }
+    // the focus left in a pane as it went aside, or that went there, goes
+    // back to the window, where it is when no field has it
     var focus = window.firstResponder as? NSView
     if let editor = focus as? NSTextView, editor.isFieldEditor { focus = editor.delegate as? NSView }
+    func inSight(_ view: NSView) -> Bool { view.convert(view.bounds, to: nil).intersects(content.bounds) }
+    for control in controls.allObjects where inSight(control) {
+      control.refusesFirstResponder = false
+      controls.remove(control)
+    }
     var stack = [content]
     while let view = stack.popLast() {
-      // the inspector's list is in sight, and its rows many
+      // the module list is never aside, and its rows many
       if view is NSTableView { continue }
       if let control = view as? NSControl, !control.refusesFirstResponder, !(control is PanelSearchField),
-         !control.convert(control.bounds, to: nil).intersects(content.bounds) {
+         !inSight(control) {
         control.refusesFirstResponder = true
         controls.add(control)
       }
@@ -120,10 +168,10 @@ final class AwayPane {
     return !view.convert(view.bounds, to: nil).intersects(content.bounds)
   }
 
-  /// the pane's SwiftUI controls (its aspect menu, the angle slider) take
+  /// the panes' SwiftUI controls (the aspect menu, the angle slider) take
   /// the focus through views SwiftUI makes as Tab goes (KeyViewProxy),
   /// which refuse nothing: Tab reached them beside the window. one that
-  /// takes it while the pane is away passes it on, the way Tab went.
+  /// takes it while its pane is away passes it on, the way Tab went.
   /// disabling those controls instead cost entry and Done ~10 ms each
   private func watchFocus(in window: NSWindow) {
     watched = window
@@ -133,7 +181,7 @@ final class AwayPane {
   }
 
   private func focusChanged(in window: NSWindow) {
-    guard isAway, var view = window.firstResponder as? NSView else { bounces = 0; return }
+    guard var view = window.firstResponder as? NSView else { bounces = 0; return }
     if let editor = view as? NSTextView, editor.isFieldEditor, let owner = editor.delegate as? NSView { view = owner }
     guard Self.outOfSight(view, in: window) else { bounces = 0; return }
     bounces += 1
@@ -141,7 +189,7 @@ final class AwayPane {
     // not from inside the change of focus
     DispatchQueue.main.async { [self] in
       guard window.firstResponder === view || (window.firstResponder as? NSTextView)?.delegate === view else { return }
-      if bounces > 20 {
+      if bounces > 60 {
         bounces = 0
         window.makeFirstResponder(nil)
       } else if back {
@@ -166,32 +214,27 @@ final class AwayPane {
 /// does not evaluate the panel's body again
 struct CropPaneSwap: ViewModifier {
   let model: EditorModel
-  /// the inspector's list has filled for the open image
-  let listed: Bool
+  let fill: InspectorFill
 
   func body(content: Content) -> some View {
-    GeometryReader { proxy in
-      let away = proxy.size.width + 100
-      ZStack {
-        content
-          .opacity(model.cropping ? 0.001 : 1)
-          .accessibilityHidden(model.cropping)
-        CropPane(model: model, listed: listed)
-          .background { Color.clear.contentShape(.rect) }
-          .offset(x: model.cropping ? 0 : away)
-          .accessibilityHidden(!model.cropping)
-      }
+    let shown = model.pane == .crop
+    ZStack {
+      content
+        .opacity(shown ? 0.001 : 1)
+        .animation(nil, value: shown)
+        .accessibilityHidden(shown)
+      CropPane(model: model, fill: fill)
+        .modifier(Aside(shown: shown))
     }
     .clipped()
-    .onChange(of: model.cropping) { model.paneMoved() }
   }
 }
 
-/// the inspector's lists (its modules, a search's results) taken out of
-/// the window's key view loop while the crop pane covers them. all but
-/// transparent, the module list was still Tab's next stop from the canvas
-/// or the pane. the panel disabled instead reloaded every row: crop mode's
-/// entry and Done stalled 60-110 ms. the pane has no table of its own
+/// the module list taken out of the window's key view loop while another
+/// pane covers it. all but transparent, it was still Tab's next stop from
+/// the canvas or the pane. the panel disabled instead reloaded every row:
+/// crop mode's entry and Done stalled 60-110 ms. the other panes have no
+/// table of their own
 @MainActor
 final class CoveredPanel {
   /// the tables taken out, to be put back as they were
@@ -226,23 +269,14 @@ final class CoveredPanel {
 /// slid in, a 70-100 ms stall
 struct CropPane: View {
   let model: EditorModel
-  let listed: Bool
-  /// what is let in so far: the scroll view, then its rows. they go in one
-  /// a frame once the inspector's list has filled: made in the frame the
-  /// modules arrived, they were sized along with the whole inspector,
-  /// 25-55 ms more of the launch's worst stall, and going in while the list
-  /// filled they added to its frames. they stay for later images
-  @State private var shown = 0
-  private static let steps = 5
+  let fill: InspectorFill
 
   var body: some View {
     ZStack {
-      // in crop mode before it is all in: everything at once
-      if model.cropping || shown > 0 { pane(model.cropping ? Self.steps : shown) }
+      if fill.crop > 0 { pane(fill.crop) }
     }
-    .task(id: listed && model.cropModule != nil) { await fill() }
     // a control let in out of sight is kept out of Tab's way too
-    .onChange(of: [shown, model.ashiftModule == nil ? 0 : 1]) { model.paneMoved() }
+    .onChange(of: [fill.crop, model.ashiftModule == nil ? 0 : 1]) { model.paneMoved() }
   }
 
   private func pane(_ shown: Int) -> some View {
@@ -275,15 +309,6 @@ struct CropPane: View {
       .padding(.horizontal, 14)
       .padding(.top, 12.5)
       .frame(maxWidth: .infinity, alignment: .leading)
-    }
-  }
-
-  private func fill() async {
-    guard listed, model.cropModule != nil else { return }
-    while shown < Self.steps {
-      try? await Task.sleep(for: .milliseconds(16))
-      guard !Task.isCancelled else { return }
-      shown += 1
     }
   }
 }

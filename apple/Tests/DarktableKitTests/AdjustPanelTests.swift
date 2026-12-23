@@ -171,19 +171,16 @@ struct AdjustPanelTests {
     #expect(light.prefix(20) == light)
   }
 
-  // the panel and each sub-group stay as the user left them, open at first
+  // each sub-group stays as the user left them, open at first
   @Test func openStateIsRememberedPerSubGroup() throws {
     let suite = "AdjustPanelTests.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
-    #expect(AdjustSection.load(nil, from: defaults))
     #expect(A.Group.allCases.allSatisfy { AdjustSection.load($0, from: defaults) })
     AdjustSection.save(.light, open: false, to: defaults)
-    AdjustSection.save(nil, open: false, to: defaults)
     #expect(!AdjustSection.load(.light, from: defaults))
-    #expect(!AdjustSection.load(nil, from: defaults))
     #expect(AdjustSection.load(.whiteBalance, from: defaults))
-    let keys = [AdjustSection.key(nil)] + A.Group.allCases.map { AdjustSection.key($0) }
+    let keys = A.Group.allCases.map { AdjustSection.key($0) }
     #expect(Set(keys).count == keys.count)
     #expect(!keys.contains(GroupSection.key(.favorites)) && !keys.contains(GroupSection.key(.rest)))
   }

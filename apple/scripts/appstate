@@ -46,9 +46,9 @@
 #                                move: as a drag among them
 #   appstate pipeline [open|close]   the Image Pipeline group's disclosure
 #   appstate section favorites|modules [open|close]   that group's disclosure
-#   appstate section adjust|adjust.<group> [open|close]   the Adjust panel's,
-#                                or a sub-group's (adjust.light)
-#   appstate adjust              the Adjust panel: its sub-groups, each
+#   appstate section adjust.<group> [open|close]   one of Adjust's
+#                                sub-groups' (adjust.light)
+#   appstate adjust              the Adjust pane: its sub-groups, each
 #                                control's module, value and why it hides
 #   appstate adjust <control> [value]   one control (exposure, blackLevel,
 #                                contrast, highlights, shadows, whites, blacks,
@@ -69,6 +69,12 @@
 #   appstate search <text> | results | select <index|id|title>
 #   appstate undo | redo | rotate left|right|flipH|flipV
 #   appstate zoom in|out|fit|actual            the View menu's items
+#   appstate mode [adjust|crop|modules|preview] [--press] [--stall] [--after s]
+#                                the inspector's mode, by the toolbar's
+#                                buttons: clicks that mode's unless it is
+#                                on (--press: also then, which switches it
+#                                off), for preview the one that is on;
+#                                --stall as chrome. a launch is in preview
 #   appstate chrome [inspector|interface|esc] [--stall] [--after s]
 #                                View > Hide/Show Inspector, Hide/Show
 #                                Interface, or Esc to the canvas; the
