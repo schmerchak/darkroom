@@ -3,6 +3,7 @@
 #include "dtengine.h"
 
 #include "common/darktable.h"
+#include "common/mipmap_cache.h"
 
 #include <glib.h>
 
@@ -22,6 +23,18 @@ extern GMutex dte_library_write_lock;
 int dte_rating_bits(dt_imgid_t imgid);
 /* set them in the library, and leave the sidecar as it is */
 void dte_set_rating_bits(dt_imgid_t imgid, int bits);
+
+/* darktable decodes a photo with a copy of what the library says of it, and
+   writes all of the copy back once done (mipmap_cache.c,
+   dt_mipmap_cache_get_with_caller): stars or a reject given meanwhile were
+   lost. while a photo's decoded raw is held, nothing decodes it.
+   dte_hold_decoded() waits for a decoding under way, or decodes it, and
+   answers whether there is an image; dte_release_decoded() follows either
+   way. the write lock may be held */
+gboolean dte_hold_decoded(dt_imgid_t imgid, dt_mipmap_buffer_t *buf);
+void dte_release_decoded(dt_mipmap_buffer_t *buf);
+/* it is decoded, or being decoded */
+gboolean dte_has_decoded(dt_imgid_t imgid);
 
 typedef gboolean (*dte_write)(dt_imgid_t imgid, gconstpointer data);
 

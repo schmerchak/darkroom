@@ -58,6 +58,11 @@ static gboolean _read(const dt_imgid_t imgid, dte_marks *marks)
   return TRUE;
 }
 
+static gboolean _same(const dte_marks *a, const dte_marks *b)
+{
+  return a->stars == b->stars && a->flag == b->flag && a->labels == b->labels;
+}
+
 int dte_image_marks(const int image, dte_marks *marks)
 {
   if(!darktable.db || !marks) return 0;
@@ -73,6 +78,25 @@ void dte_set_rating_bits(const dt_imgid_t imgid, const int bits)
   if(!img) return;
   img->flags = (img->flags & ~DTE_RATING_BITS) | bits;
   dt_image_cache_write_release(img, DT_IMAGE_CACHE_RELAXED);
+}
+
+gboolean dte_hold_decoded(const dt_imgid_t imgid, dt_mipmap_buffer_t *buf)
+{
+  dt_mipmap_cache_get(buf, imgid, DT_MIPMAP_FULL, DT_MIPMAP_BLOCKING, 'r');
+  return buf->buf && buf->loader_status == DT_IMAGEIO_OK;
+}
+
+// a photo that failed to decode before comes without a buffer, but held
+void dte_release_decoded(dt_mipmap_buffer_t *buf)
+{
+  dt_mipmap_cache_release(buf);
+}
+
+gboolean dte_has_decoded(const dt_imgid_t imgid)
+{
+  // mipmap_cache.c, _get_key()
+  const uint32_t key = ((uint32_t)DT_MIPMAP_FULL << 28) | ((imgid - 1) & 0xfffffff);
+  return dt_cache_contains(&darktable.mipmap_cache->mip_full.cache, key);
 }
 
 typedef struct _change_t
@@ -104,7 +128,7 @@ static gboolean _write_marks(const dt_imgid_t imgid, gconstpointer data)
       if(c->to.labels & (1 << i)) dt_colorlabels_set_label(imgid, i);
   }
   dte_marks now;
-  return _read(imgid, &now) && now.stars == c->to.stars && now.flag == c->to.flag && now.labels == c->to.labels;
+  return _read(imgid, &now) && _same(&now, &c->to);
 }
 
 int dte_image_set_marks(const int image, const dte_marks *marks)
@@ -118,6 +142,21 @@ int dte_image_set_marks(const int image, const dte_marks *marks)
   if(_read(image, &change.from))
   {
     failed = dte_image_write(image, _write_marks, &change);
+    // one being decoded now may have been read before that, and is written
+    // back as it was: seen to once it is done. a decoding that starts later
+    // reads the marks as they are now
+    if(dte_has_decoded(image))
+    {
+      dt_mipmap_buffer_t buf;
+      dte_hold_decoded(image, &buf);
+      dte_marks now;
+      if(_read(image, &now) && !_same(&now, marks))
+      {
+        change.from = now;
+        failed = dte_image_write(image, _write_marks, &change);
+      }
+      dte_release_decoded(&buf);
+    }
     // the library is as it was: the image cache too
     if(failed == 1)
       dte_set_rating_bits(image, change.from.stars | (change.from.flag == DTE_FLAG_REJECT ? DT_IMAGE_REJECTED : 0));

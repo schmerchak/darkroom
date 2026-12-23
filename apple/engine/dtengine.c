@@ -483,6 +483,17 @@ static dt_imgid_t _import(const char *path)
   return imgid;
 }
 
+// the library's id of a photo it has, by its path
+static dt_imgid_t _known(const char *path)
+{
+  gchar *directory = g_path_get_dirname(path), *name = g_path_get_basename(path);
+  const dt_filmid_t film = dt_film_get_id(directory);
+  const dt_imgid_t imgid = dt_is_valid_filmid(film) ? dt_image_get_id(film, name) : NO_IMGID;
+  g_free(name);
+  g_free(directory);
+  return imgid;
+}
+
 // both read an image's sidecar and write it (image.c,
 // dt_image_synch_all_xmp in the import; develop.c, dt_dev_read_history_ext).
 // an image that had none is left without: it gets one with its first edit,
@@ -510,23 +521,38 @@ dte_session *dte_session_open(const char *path)
   if(!_initialized || !path || !g_file_test(path, G_FILE_TEST_IS_REGULAR))
     return NULL;
 
+  // darktable imports any file with a raw's extension. decode it now, so
+  // one that is not an image fails here rather than rendering nothing; the
+  // first render then finds the buffer in the mipmap cache. a failed load
+  // may still hand back a placeholder buffer, so the status decides. one
+  // the library has is held before its sidecar is read again: a thumbnail's
+  // decoding would take that back (dte_hold_decoded())
+  dt_mipmap_buffer_t raw;
+  gboolean loaded = FALSE;
+  g_mutex_lock(&dte_library_write_lock);
+  const dt_imgid_t known = _known(path);
+  g_mutex_unlock(&dte_library_write_lock);
+  if(dt_is_valid_imgid(known)) loaded = dte_hold_decoded(known, &raw);
+
   g_mutex_lock(&dte_library_write_lock);
   gboolean had = _has_sidecar(path);
   const dt_imgid_t imgid = _import(path);
   if(!had) _remove_sidecar(path);
   g_mutex_unlock(&dte_library_write_lock);
-  if(!dt_is_valid_imgid(imgid)) return NULL;
-
-  // darktable imports any file with a raw's extension. decode it now, so
-  // one that is not an image fails here rather than rendering nothing; the
-  // first render then finds the buffer in the mipmap cache. a failed load
-  // may still hand back a placeholder buffer, so the status decides. one
-  // without a buffer has nothing to release (dt_dev_process_image_job)
-  dt_mipmap_buffer_t buf;
-  dt_mipmap_cache_get(&buf, imgid, DT_MIPMAP_FULL, DT_MIPMAP_BLOCKING, 'r');
-  const gboolean loaded = buf.buf && buf.loader_status == DT_IMAGEIO_OK;
-  if(buf.buf) dt_mipmap_cache_release(&buf);
-  if(!loaded) return NULL;
+  if(imgid != known)
+  {
+    if(dt_is_valid_imgid(known)) dte_release_decoded(&raw);
+    if(!dt_is_valid_imgid(imgid)) return NULL;
+    loaded = dte_hold_decoded(imgid, &raw);
+  }
+  if(!loaded)
+  {
+    if(!dt_is_valid_imgid(imgid)) return NULL;
+    dte_release_decoded(&raw);
+    // the cache would remember the failure of a file put right since
+    dt_mipmap_cache_evict_at_size(imgid, DT_MIPMAP_FULL);
+    return NULL;
+  }
 
   dte_session *s = calloc(1, sizeof(dte_session));
   s->imgid = imgid;
@@ -544,6 +570,7 @@ dte_session *dte_session_open(const char *path)
   dt_dev_load_image(dev, imgid);
   if(!had) _remove_sidecar(path);
   g_mutex_unlock(&dte_library_write_lock);
+  dte_release_decoded(&raw);
   // dt_dev_load_image() reads the history without replaying it into the
   // modules' params
   dt_dev_pop_history_items_ext(dev, dev->history_end);
@@ -1655,6 +1682,8 @@ static void _discard_history(dte_session *s)
   dt_history_delete_on_image_ext(s->imgid, FALSE, FALSE);
   // its init_history step, _remove_preset_flag() (common/history.c:49),
   // without the reload that goes with it there
+  dt_mipmap_buffer_t raw;
+  dte_hold_decoded(s->imgid, &raw);
   dt_image_t *image = dt_image_cache_get(s->imgid, 'w');
   if(image)
   {
@@ -1666,6 +1695,7 @@ static void _discard_history(dte_session *s)
   dt_pthread_mutex_lock(&darktable.dev_threadsafe);
   dt_dev_read_history_ext(dev, s->imgid, FALSE);
   dt_pthread_mutex_unlock(&darktable.dev_threadsafe);
+  dte_release_decoded(&raw);
   dt_dev_pop_history_items_ext(dev, dev->history_end);
   dt_ioppr_resync_iop_list(dev);
   dt_ioppr_resync_modules_order(dev);
