@@ -28,6 +28,18 @@ public final class Engine: Sendable {
     dte_session_open(path).map(EditSession.init)
   }
 
+  /// a photo of the library, by its id: as the library has it, where a path
+  /// has its sidecar read again and reaches no duplicate. from a worker
+  public func open(photo: Int) -> EditSession? { dte_session_open_photo(Int32(photo)).map(EditSession.init) }
+
+  /// decodes a photo that is likely to be opened next, so that opening it
+  /// finds it in memory. from a worker
+  @discardableResult
+  public func prepare(photo: Int) -> Bool { dte_photo_prepare(Int32(photo)) != 0 }
+
+  /// what prepare or an opening left in memory goes, once nothing uses it
+  public func forget(photo: Int) { _ = dte_image_decoded(Int32(photo), 1) }
+
   /// the profiles darktable offers for export, in its menu's order
   public func outputProfiles() -> [ColorProfile] { ColorProfile.decode(dte_output_profiles_json()) }
 

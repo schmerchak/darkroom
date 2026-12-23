@@ -43,6 +43,10 @@ void dte_shutdown(void);
 /* import and open one image for editing, its history replayed. NULL on
    failure */
 dte_session *dte_session_open(const char *path);
+/* the same for a photo of the library, by its id: a duplicate too, and as the
+   library has it. the sidecar is not read again. NULL for no such photo, or
+   one that cannot be decoded now */
+dte_session *dte_session_open_photo(int image);
 /* apply what is queued, then write the edit to the library and the
    image's XMP sidecar, as darktable's darkroom saves, unless they hold it:
    an image that was only opened gets no sidecar. it waits for a render
@@ -729,8 +733,11 @@ unsigned char *dte_embedded_preview(const char *path, size_t *size);
    decoded. release with dte_free() */
 unsigned char *dte_photo_render(int image, int size, int *width, int *height);
 
-/* for tests: whether a photo is decoded in memory, or being decoded. with
-   `forget` it is dropped first */
+/* decode a photo that is likely to be opened next, so that opening it finds it
+   in memory. from a worker. 0 if it cannot be decoded */
+int dte_photo_prepare(int image);
+/* whether a photo is decoded in memory, or being decoded. with `forget` it is
+   dropped first, unless it is in use */
 int dte_image_decoded(int image, int forget);
 
 #ifdef __cplusplus

@@ -27,6 +27,9 @@ public final class LibraryWriter<Change: LibraryChange>: @unchecked Sendable {
     }
   }
 
+  /// on the queue, once everything set before was tried
+  func after(_ work: @escaping @Sendable () -> Void) { queue.async(execute: work) }
+
   /// returns once everything set was tried
   public func flush() { queue.sync { tryPending() } }
 

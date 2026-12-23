@@ -116,6 +116,15 @@ public enum PhotoLibrary {
     }
   }
 
+  /// a photo's file; nil for no such photo. it waits for a write to the
+  /// library: off the main thread
+  public static func path(of photo: Int) -> String? {
+    var look = dte_look()
+    guard dte_photo_look(Int32(photo), &look) != 0 else { return nil }
+    defer { dte_look_free(&look) }
+    return String(cString: look.path)
+  }
+
   /// whether each folder can be read now
   public static func states(of folders: [LibraryFolder]) async -> [LibraryFolder.ID: FileState] {
     await run(on: disks) {

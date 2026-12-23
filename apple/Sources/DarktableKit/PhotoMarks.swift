@@ -133,6 +133,17 @@ public final class CurrentMarks {
   /// the window's
   @ObservationIgnored public weak var undoManager: UndoManager?
   @ObservationIgnored private let writer: LibraryWriter<MarksChange>
+  @ObservationIgnored private let read: @Sendable (Int) -> PhotoMarks?
+  /// photos whose marks are being read, and what was changed meanwhile
+  @ObservationIgnored private var reading: [Int: [Early]] = [:]
+  /// of the photos shown so far, as they were last
+  @ObservationIgnored private var known: [Int: PhotoMarks] = [:]
+
+  private struct Early {
+    let name: String
+    let told: Badge.Content
+    let change: (inout PhotoMarks) -> Void
+  }
 
   public struct Badge: Equatable, Sendable {
     public enum Content: Equatable, Sendable {
@@ -145,7 +156,9 @@ public final class CurrentMarks {
 
   public convenience init() { self.init(writer: LibraryWriter { $0.marks.write(image: $0.image) }) }
 
-  init(writer: LibraryWriter<MarksChange>) { self.writer = writer }
+  init(writer: LibraryWriter<MarksChange>, read: @escaping @Sendable (Int) -> PhotoMarks? = { PhotoMarks.read(image: $0) }) {
+    (self.writer, self.read) = (writer, read)
+  }
 
   /// another photo is in the window, or none
   public func show(_ marks: PhotoMarks, of image: Int?) {
@@ -153,6 +166,50 @@ public final class CurrentMarks {
     self.image = image
     self.marks = marks
     badge = nil
+  }
+
+  /// a photo of the library is in the window. its marks are read off the main
+  /// thread, once those given before are written: `expected` shows until then,
+  /// a list's. what is changed meanwhile shows too, and is written to the
+  /// marks the library has, whichever photo is in the window by then
+  public func show(_ image: Int, expected: PhotoMarks) {
+    show(known[image] ?? expected, of: image)
+    if let early = reading[image] {
+      for e in early { e.change(&marks) }
+      return
+    }
+    reading[image] = []
+    writer.after { [read] in
+      let found = read(image)
+      Task { @MainActor in self.found(found, of: image) }
+    }
+  }
+
+  private func found(_ found: PhotoMarks?, of image: Int) {
+    guard let early = reading.removeValue(forKey: image) else { return }
+    guard self.image == image else {
+      write(early, to: found, of: image)
+      return
+    }
+    // no such photo any more
+    guard let found else { return show(PhotoMarks(), of: nil) }
+    var marks = found
+    known[image] = found
+    if early.isEmpty { return self.marks = found }
+    for e in early {
+      let from = marks
+      e.change(&marks)
+      if marks != from { go(from: from, to: marks, e.name, e.told) }
+    }
+    if self.marks != marks { self.marks = marks }
+  }
+
+  private func write(_ early: [Early], to found: PhotoMarks?, of image: Int) {
+    guard let found else { return }
+    var marks = found
+    for e in early { e.change(&marks) }
+    known[image] = marks
+    if marks != found { writer.set(MarksChange(image: image, marks: marks)) }
   }
 
   public func rate(_ stars: Int) {
@@ -182,7 +239,14 @@ public final class CurrentMarks {
   }
 
   /// returns once everything is written
-  public func flush() { writer.flush() }
+  public func flush() {
+    if reading.contains(where: { !$0.value.isEmpty }) { writer.flush() }
+    for (image, early) in reading where !early.isEmpty {
+      reading[image] = nil
+      write(early, to: read(image), of: image)
+    }
+    writer.flush()
+  }
 
   /// the same off the main thread: before a photo is opened, whose sidecar
   /// is read again
@@ -191,23 +255,28 @@ public final class CurrentMarks {
     await Task.detached { writer.flush() }.value
   }
 
-  private func change(_ name: String, _ told: Badge.Content, _ change: (inout PhotoMarks) -> Void) {
-    guard image != nil else { return }
+  private func change(_ name: String, _ told: Badge.Content, _ change: @escaping (inout PhotoMarks) -> Void) {
+    guard let image else { return }
     // told also of a photo that has it: the key did something
     tell(told)
     var to = marks
     change(&to)
-    if to != marks { go(to: to, name, told) }
+    if reading[image] != nil {
+      reading[image]!.append(Early(name: name, told: told, change: change))
+      marks = to
+    } else if to != marks {
+      go(from: marks, to: to, name, told)
+    }
   }
 
   private func tell(_ content: Badge.Content) {
     if tellsChanges { badge = Badge(content: content, serial: (badge?.serial ?? 0) + 1) }
   }
 
-  private func go(to: PhotoMarks, _ name: String, _ told: Badge.Content) {
+  private func go(from: PhotoMarks, to: PhotoMarks, _ name: String, _ told: Badge.Content) {
     guard let image else { return }
-    let from = marks
     marks = to
+    known[image] = to
     writer.set(MarksChange(image: image, marks: to))
     guard let undoManager else { return }
     // as EditUndo's steps
@@ -221,7 +290,7 @@ public final class CurrentMarks {
         case .label: .label(from.label)
         }
         target.tell(back)
-        target.go(to: from, name, back)
+        target.go(from: to, to: from, name, back)
       }
     }
     undoManager.setActionName(name)

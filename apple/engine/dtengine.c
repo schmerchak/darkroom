@@ -466,8 +466,32 @@ int dte_session_at_defaults(dte_session *s)
   return at;
 }
 
+// the library holds more of a photo than its sidecar: where that cannot be
+// written, what was given since is in the library alone. one put there later,
+// newer than the one the library read, is read (as control/crawler.c tells)
+static gboolean _library_is_ahead(const dt_imgid_t imgid, const char *path)
+{
+  if(!dt_is_valid_imgid(imgid)) return FALSE;
+  gchar *directory = g_path_get_dirname(path), *sidecar = g_strconcat(path, ".xmp", NULL);
+  GStatBuf there;
+  gboolean ahead = g_access(directory, W_OK) != 0 && !g_stat(sidecar, &there);
+  if(ahead)
+  {
+    sqlite3_stmt *stmt;
+    DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db),
+                                "SELECT write_timestamp FROM main.images WHERE id = ?1", -1, &stmt, NULL);
+    DT_DEBUG_SQLITE3_BIND_INT(stmt, 1, imgid);
+    if(sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_int64(stmt, 0) > 0)
+      ahead = there.st_mtime <= sqlite3_column_int64(stmt, 0);
+    sqlite3_finalize(stmt);
+  }
+  g_free(sidecar);
+  g_free(directory);
+  return ahead;
+}
+
 // import an image, or find it in the library, which then takes over what
-// its sidecar says (image.c, _image_import_internal)
+// its sidecar says (image.c, _image_import_internal), unless it is ahead
 static dt_imgid_t _import(const char *path)
 {
   // dt_film_new() needs a zeroed film: it holds a mutex
@@ -478,10 +502,19 @@ static dt_imgid_t _import(const char *path)
   const dt_filmid_t filmid = dt_film_new(&film, directory);
   // the setting for a new photo's stars is used too for one the library has
   // whose sidecar tells none, another application's: it keeps its own
-  const int before = dte_rating_bits(dt_image_get_id(filmid, name));
+  const dt_imgid_t known = dt_image_get_id(filmid, name);
+  const int before = dte_rating_bits(known);
   if(before > 0) dt_conf_set_int("ui_last/import_initial_rating", before & DT_VIEW_RATINGS_MASK);
+  const gboolean ahead = _library_is_ahead(known, path);
+  darktable.prefer_library_history = ahead;
   const dt_imgid_t imgid = dt_image_import(filmid, path, TRUE, FALSE);
+  darktable.prefer_library_history = FALSE;
   dt_conf_set_int("ui_last/import_initial_rating", 0);
+  gchar *sidecar = g_strconcat(path, ".xmp", NULL);
+  GStatBuf there;
+  if(!ahead && dt_is_valid_imgid(imgid) && !g_stat(sidecar, &there))
+    dt_image_set_write_timestamp(imgid, there.st_mtime);
+  g_free(sidecar);
   // a sidecar cannot tell the stars of a rejected photo
   if(before > 0 && before & DT_IMAGE_REJECTED && dte_rating_bits(imgid) == DT_IMAGE_REJECTED)
     dte_set_rating_bits(imgid, before);
@@ -580,6 +613,52 @@ static void _ready(dte_session *s)
   s->histograms = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 }
 
+// a session of a photo in the library that is decoded and held
+static dte_session *_open(const dt_imgid_t imgid)
+{
+  char path[PATH_MAX] = { 0 };
+  gboolean from_cache = FALSE;
+  dt_image_full_path(imgid, path, sizeof(path), &from_cache);
+  // a duplicate has a sidecar of its own
+  dt_image_path_append_version(imgid, path, sizeof(path));
+
+  dte_session *s = _new_session(imgid);
+  dt_develop_t *dev = &s->dev;
+  // it writes the history it reads: the presets applied to a new image
+  g_mutex_lock(&dte_library_write_lock);
+  const gboolean had = _has_sidecar(path);
+  dt_dev_load_image(dev, imgid);
+  if(!had) _remove_sidecar(path);
+  g_mutex_unlock(&dte_library_write_lock);
+  // dt_dev_load_image() reads the history without replaying it into the
+  // modules' params
+  dt_dev_pop_history_items_ext(dev, dev->history_end);
+
+  _ready(s);
+  // an image the library holds no edit of (dt_image_altered(), as the
+  // lighttable marks one) starts where it opened
+  dt_pthread_mutex_lock(&dev->history_mutex);
+  _note_edit(s, !dt_image_altered(imgid));
+  dt_pthread_mutex_unlock(&dev->history_mutex);
+  return s;
+}
+
+dte_session *dte_session_open_photo(const int image)
+{
+  if(!_initialized || !dt_is_valid_imgid(image)) return NULL;
+  char path[PATH_MAX] = { 0 };
+  gboolean from_cache = FALSE;
+  dt_image_full_path(image, path, sizeof(path), &from_cache);
+  if(!g_file_test(path, G_FILE_TEST_IS_REGULAR)) return NULL;
+  dt_mipmap_buffer_t raw;
+  const gboolean loaded = dte_hold_decoded(image, &raw);
+  dte_session *s = loaded ? _open(image) : NULL;
+  dte_release_decoded(&raw);
+  // as in dte_session_open(): the file may be put right, or its disk back
+  if(!loaded) dt_mipmap_cache_evict_at_size(image, DT_MIPMAP_FULL);
+  return s;
+}
+
 dte_session *dte_session_open(const char *path)
 {
   if(!_initialized || !path || !g_file_test(path, G_FILE_TEST_IS_REGULAR))
@@ -599,7 +678,7 @@ dte_session *dte_session_open(const char *path)
   if(dt_is_valid_imgid(known)) loaded = dte_hold_decoded(known, &raw);
 
   g_mutex_lock(&dte_library_write_lock);
-  gboolean had = _has_sidecar(path);
+  const gboolean had = _has_sidecar(path);
   const dt_imgid_t imgid = _import(path);
   if(!had) _remove_sidecar(path);
   g_mutex_unlock(&dte_library_write_lock);
@@ -618,25 +697,8 @@ dte_session *dte_session_open(const char *path)
     return NULL;
   }
 
-  dte_session *s = _new_session(imgid);
-  dt_develop_t *dev = &s->dev;
-  // it writes the history it reads: the presets applied to a new image
-  g_mutex_lock(&dte_library_write_lock);
-  had = _has_sidecar(path);
-  dt_dev_load_image(dev, imgid);
-  if(!had) _remove_sidecar(path);
-  g_mutex_unlock(&dte_library_write_lock);
+  dte_session *s = _open(imgid);
   dte_release_decoded(&raw);
-  // dt_dev_load_image() reads the history without replaying it into the
-  // modules' params
-  dt_dev_pop_history_items_ext(dev, dev->history_end);
-
-  _ready(s);
-  // an image the library holds no edit of (dt_image_altered(), as the
-  // lighttable marks one) starts where it opened
-  dt_pthread_mutex_lock(&dev->history_mutex);
-  _note_edit(s, !dt_image_altered(imgid));
-  dt_pthread_mutex_unlock(&dev->history_mutex);
   return s;
 }
 

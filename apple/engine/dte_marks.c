@@ -144,11 +144,14 @@ int dte_image_set_marks(const int image, const dte_marks *marks)
     failed = dte_image_write(image, _write_marks, &change);
     // one being decoded now may have been read before that, and is written
     // back as it was: seen to once it is done. a decoding that starts later
-    // reads the marks as they are now
+    // reads the marks as they are now. the library is not kept from others
+    // meanwhile: it takes some 100 ms
     if(dte_has_decoded(image))
     {
       dt_mipmap_buffer_t buf;
+      g_mutex_unlock(&dte_library_write_lock);
       dte_hold_decoded(image, &buf);
+      g_mutex_lock(&dte_library_write_lock);
       dte_marks now;
       if(_read(image, &now) && !_same(&now, marks))
       {
