@@ -498,8 +498,18 @@ final class MetalImageView: NSView {
   private(set) var lastReadout: String?
 
   /// a layer over the Metal layer rather than text drawn by a shader:
-  /// AppKit lays the text out, and only when it changes
-  private lazy var readoutLayer: (pill: CALayer, text: CATextLayer) = {
+  /// AppKit lays the text out, and only when it changes. made on its first
+  /// show: made to be hidden as crop mode started, its font cost the
+  /// first entry 3-4 ms
+  private var readoutLayer: (pill: CALayer, text: CATextLayer) {
+    if let made = readoutLayerMade { return made }
+    let made = makeReadoutLayer()
+    readoutLayerMade = made
+    return made
+  }
+  private var readoutLayerMade: (pill: CALayer, text: CATextLayer)?
+
+  private func makeReadoutLayer() -> (pill: CALayer, text: CATextLayer) {
     // no implicit animations: it jumps where it is put
     let still: [String: CAAction] = ["position": NSNull(), "bounds": NSNull(), "frame": NSNull(),
                                       "hidden": NSNull(), "contents": NSNull()]
@@ -517,7 +527,7 @@ final class MetalImageView: NSView {
     pill.addSublayer(text)
     metalLayer.addSublayer(pill)
     return (pill, text)
-  }()
+  }
   private static let readoutFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
   /// the readout's text size by its shape: its digits are all one width,
   /// so "6210 × 4140" is measured once for every size of four digits by
@@ -544,9 +554,9 @@ final class MetalImageView: NSView {
   private func placeReadout() {
     guard let readout, let zoom = shownZoom else {
       readoutRedraw?.cancel()
-      if !readoutLayer.pill.isHidden {
-        readoutLayer.pill.isHidden = true
-        readoutLayer.text.string = nil
+      if let (pill, text) = readoutLayerMade, !pill.isHidden {
+        pill.isHidden = true
+        text.string = nil
       }
       return
     }
@@ -1257,8 +1267,7 @@ final class MetalImageView: NSView {
     else { return nil }
     ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
     // the readout floats over the canvas in a layer of its own
-    let pill = readoutLayer.pill
-    if !pill.isHidden {
+    if let pill = readoutLayerMade?.pill, !pill.isHidden {
       let scale = metalLayer.contentsScale
       let f = pill.frame
       let top = metalLayer.isGeometryFlipped ? f.minY : bounds.height - f.maxY
