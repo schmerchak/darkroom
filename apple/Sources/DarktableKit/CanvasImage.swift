@@ -101,8 +101,13 @@ public struct CanvasImageUniforms: Sendable {
 public final class CanvasImageRenderer {
   public let pipeline: MTLRenderPipelineState
 
-  public init(device: MTLDevice, pixelFormat: MTLPixelFormat) throws {
-    let lib = try device.makeLibrary(source: CanvasShader.source, options: nil)
+  public convenience init(device: MTLDevice, pixelFormat: MTLPixelFormat) throws {
+    try self.init(device: device, library: device.makeLibrary(source: CanvasShader.source, options: nil),
+                  pixelFormat: pixelFormat)
+  }
+
+  /// from CanvasShader.source compiled into `lib`
+  public init(device: MTLDevice, library lib: MTLLibrary, pixelFormat: MTLPixelFormat) throws {
     let d = MTLRenderPipelineDescriptor()
     d.vertexFunction = lib.makeFunction(name: "vmain")
     d.fragmentFunction = lib.makeFunction(name: "fimage")

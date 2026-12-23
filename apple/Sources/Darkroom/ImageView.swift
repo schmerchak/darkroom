@@ -121,57 +121,9 @@ final class MetalImageView: NSView {
     DispatchQueue.main.async { self?.mipmapsMade() }
   }
   private lazy var queue = device.makeCommandQueue()!
-  private lazy var imageRenderer = try! CanvasImageRenderer(device: device, pixelFormat: .rgba16Float)
-  private lazy var rawPipeline: MTLRenderPipelineState = {
-    let lib = try! device.makeLibrary(source: CanvasShader.source, options: nil)
-    let d = MTLRenderPipelineDescriptor()
-    d.vertexFunction = lib.makeFunction(name: "vframe")
-    d.fragmentFunction = lib.makeFunction(name: "fraw")
-    d.colorAttachments[0].pixelFormat = .rgba16Float
-    return try! device.makeRenderPipelineState(descriptor: d)
-  }()
-  private lazy var outlinePipeline: MTLRenderPipelineState = {
-    let lib = try! device.makeLibrary(source: CanvasShader.source, options: nil)
-    let d = MTLRenderPipelineDescriptor()
-    d.vertexFunction = lib.makeFunction(name: "vmain")
-    d.fragmentFunction = lib.makeFunction(name: "foutline")
-    let color = d.colorAttachments[0]!
-    color.pixelFormat = .rgba16Float
-    color.isBlendingEnabled = true
-    color.sourceRGBBlendFactor = .sourceAlpha
-    color.destinationRGBBlendFactor = .oneMinusSourceAlpha
-    color.sourceAlphaBlendFactor = .one
-    color.destinationAlphaBlendFactor = .oneMinusSourceAlpha
-    return try! device.makeRenderPipelineState(descriptor: d)
-  }()
-  private lazy var linePipeline: MTLRenderPipelineState = {
-    let lib = try! device.makeLibrary(source: CanvasShader.source, options: nil)
-    let d = MTLRenderPipelineDescriptor()
-    d.vertexFunction = lib.makeFunction(name: "vmain")
-    d.fragmentFunction = lib.makeFunction(name: "fline")
-    let color = d.colorAttachments[0]!
-    color.pixelFormat = .rgba16Float
-    color.isBlendingEnabled = true
-    color.sourceRGBBlendFactor = .sourceAlpha
-    color.destinationRGBBlendFactor = .oneMinusSourceAlpha
-    color.sourceAlphaBlendFactor = .one
-    color.destinationAlphaBlendFactor = .oneMinusSourceAlpha
-    return try! device.makeRenderPipelineState(descriptor: d)
-  }()
-  private lazy var rectPipeline: MTLRenderPipelineState = {
-    let lib = try! device.makeLibrary(source: CanvasShader.source, options: nil)
-    let d = MTLRenderPipelineDescriptor()
-    d.vertexFunction = lib.makeFunction(name: "vmain")
-    d.fragmentFunction = lib.makeFunction(name: "frect")
-    let color = d.colorAttachments[0]!
-    color.pixelFormat = .rgba16Float
-    color.isBlendingEnabled = true
-    color.sourceRGBBlendFactor = .sourceAlpha
-    color.destinationRGBBlendFactor = .oneMinusSourceAlpha
-    color.sourceAlphaBlendFactor = .one
-    color.destinationAlphaBlendFactor = .oneMinusSourceAlpha
-    return try! device.makeRenderPipelineState(descriptor: d)
-  }()
+  /// nil until they are made: the canvas draws nothing before then
+  private var pipelines: CanvasPipelines?
+  private var pipelinesLoad: Task<CanvasPipelines, Never>?
   /// the last frame of the whole image, and a zoomed region over it
   private var whole: UploadedFrame?
   private var detail: UploadedFrame?
@@ -599,6 +551,20 @@ final class MetalImageView: NSView {
     metalLayer.framebufferOnly = true
     wantsLayer = true
     layer = metalLayer
+    // compiling the shaders blocked the first draw 360-410 ms after an
+    // update; on a worker it is done long before darktable's first frame
+    let device = device
+    pipelinesLoad = Task { [weak self] in
+      let p: CanvasPipelines
+      do {
+        p = try await CanvasPipelines.load(device: device, pixelFormat: .rgba16Float)
+      } catch {
+        fatalError("canvas shaders: \(error)")
+      }
+      self?.pipelines = p
+      if self?.zoom != nil { self?.setNeedsRedraw() }
+      return p
+    }
   }
 
   required init?(coder: NSCoder) { fatalError() }
@@ -856,7 +822,7 @@ final class MetalImageView: NSView {
 
   /// the areas picked before, dashed, and the one being drawn. a point
   /// wide each way, light inside dark
-  private func drawPickAreas(_ enc: MTLRenderCommandEncoder, _ z: CanvasZoom) {
+  private func drawPickAreas(_ enc: MTLRenderCommandEncoder, _ z: CanvasZoom, _ p: CanvasPipelines) {
     let imageSize = z.image
     var areas = pickedAreas.map {
       (CGRect(x: $0.minX * imageSize.width, y: $0.minY * imageSize.height,
@@ -867,7 +833,7 @@ final class MetalImageView: NSView {
     }
     guard !areas.isEmpty else { return }
     let line = metalLayer.contentsScale
-    enc.setRenderPipelineState(outlinePipeline)
+    enc.setRenderPipelineState(p.outline)
     for (area, picked) in areas where !area.isEmpty {
       // where the area lies, not rounded to the pixel grid: the image
       // moves by fractions of a pixel, and the outline with it
@@ -885,12 +851,12 @@ final class MetalImageView: NSView {
   }
 
   /// crop mode's box over the uncropped image (CropOverlay)
-  private func drawCropBox(_ enc: MTLRenderCommandEncoder, _ z: CanvasZoom) {
+  private func drawCropBox(_ enc: MTLRenderCommandEncoder, _ z: CanvasZoom, _ p: CanvasPipelines) {
     guard cropShown, let box = cropBox, let bounds = cropBounds else { return }
     let elements = CropOverlay.elements(box: z.canvasRect(box), bounds: z.canvasRect(bounds),
                                         point: metalLayer.contentsScale, dragging: cropDrag != nil,
                                         fine: straightenGrid)
-    enc.setRenderPipelineState(rectPipeline)
+    enc.setRenderPipelineState(p.rect)
     for var e in elements {
       var clip = canvasClipRect(e.quad)
       enc.setVertexBytes(&clip, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
@@ -898,7 +864,7 @@ final class MetalImageView: NSView {
       enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
     }
     guard let line = straightenLine else { return }
-    enc.setRenderPipelineState(linePipeline)
+    enc.setRenderPipelineState(p.line)
     for var l in CropOverlay.straightenLine(from: z.canvasPoint(line.from), to: z.canvasPoint(line.to),
                                             point: metalLayer.contentsScale) {
       var clip = canvasClipRect(l.quad)
@@ -923,6 +889,8 @@ final class MetalImageView: NSView {
   private var drawablesOut = 0
 
   private func draw() {
+    // drawn again when they are ready
+    guard let pipelines else { return }
     // no drawable to spare: draw at the next refresh instead of waiting
     guard drawablesOut < metalLayer.maximumDrawableCount - 1 else {
       setNeedsRedraw()
@@ -933,7 +901,7 @@ final class MetalImageView: NSView {
     Self.worstDrawableWait = max(Self.worstDrawableWait, .now - t0)
     guard let drawable = d,
           let cmd = queue.makeCommandBuffer() else { return }
-    encode(cmd, into: drawable.texture)
+    encode(cmd, into: drawable.texture, pipelines)
     let generation = textureGeneration
     cmd.addScheduledHandler { [weak self] _ in
       DispatchQueue.main.async { self?.onPresented?(generation) }
@@ -955,8 +923,9 @@ final class MetalImageView: NSView {
     let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: w, height: h, mipmapped: false)
     d.usage = .renderTarget
     d.storageMode = .shared
-    guard let texture = device.makeTexture(descriptor: d), let cmd = queue.makeCommandBuffer() else { return nil }
-    encode(cmd, into: texture)
+    guard let pipelines = await pipelinesLoad?.value, let texture = device.makeTexture(descriptor: d),
+          let cmd = queue.makeCommandBuffer() else { return nil }
+    encode(cmd, into: texture, pipelines)
     // waits for the GPU off the main thread
     await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
       cmd.addCompletedHandler { _ in done.resume() }
@@ -980,7 +949,7 @@ final class MetalImageView: NSView {
   }
 
   /// what the canvas shows, drawn into `target`
-  private func encode(_ cmd: MTLCommandBuffer, into target: MTLTexture) {
+  private func encode(_ cmd: MTLCommandBuffer, into target: MTLTexture, _ p: CanvasPipelines) {
     let pass = MTLRenderPassDescriptor()
     pass.colorAttachments[0].texture = target
     pass.colorAttachments[0].loadAction = .clear
@@ -989,15 +958,15 @@ final class MetalImageView: NSView {
     pass.colorAttachments[0].storeAction = .store
     let enc = cmd.makeRenderCommandEncoder(descriptor: pass)!
     if let zoom {
-      imageRenderer.draw(enc, canvas: canvas, zoom: zoom, orientation: orientation,
-                         whole: whole?.canvasFrame, detail: detail?.canvasFrame,
-                         overlay: CanvasOverlay(clipping: showClipping), backdrop: background.rgba)
+      p.image.draw(enc, canvas: canvas, zoom: zoom, orientation: orientation,
+                   whole: whole?.canvasFrame, detail: detail?.canvasFrame,
+                   overlay: CanvasOverlay(clipping: showClipping), backdrop: background.rgba)
       // a mask is of the frame on top's geometry, so it turns with it
       if showRawClipping, let mask = rawMask, let top = detail ?? whole, mask.geometry == top.geometry {
         let turn = orientation.relative(to: top.orientation)
         let size = turn.swapsAxes ? CGSize(width: mask.size.height, height: mask.size.width) : mask.size
         if size == zoom.image {
-          enc.setRenderPipelineState(rawPipeline)
+          enc.setRenderPipelineState(p.raw)
           var rect = clipRect(CGRect(origin: .zero, size: size), zoom)
           var bits = UInt32(turn.rawValue)
           enc.setVertexBytes(&rect, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
@@ -1006,8 +975,8 @@ final class MetalImageView: NSView {
           enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
       }
-      drawCropBox(enc, zoom)
-      drawPickAreas(enc, zoom)
+      drawCropBox(enc, zoom, p)
+      drawPickAreas(enc, zoom, p)
     }
     enc.endEncoding()
   }
