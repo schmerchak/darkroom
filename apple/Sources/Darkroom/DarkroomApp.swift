@@ -3382,7 +3382,9 @@ struct ContentView: View {
     }
       .inspector(isPresented: inspectorPresented) {
         InspectorRoot(model: model)
-          .inspectorColumnWidth(min: 260, ideal: 320)
+          // without a maximum, dragged until the photo has its least width, it
+          // sets AppKit's layout off without end, which ends the app
+          .inspectorColumnWidth(min: 260, ideal: 320, max: 480)
           // in the inspector's part of the toolbar, which the system keeps the
           // window's title out of: it is cut short before it
           .toolbar { WindowToolbar(model: model) }
