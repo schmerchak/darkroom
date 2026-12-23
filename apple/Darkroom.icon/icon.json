@@ -8,7 +8,14 @@
           "fill" : "system-light",
           "glass" : true,
           "image-name" : "el1.svg",
-          "name" : "element 1"
+          "name" : "element 1",
+          "position" : {
+            "scale" : 1,
+            "translation-in-points" : [
+              0,
+              -10
+            ]
+          }
         },
         {
           "blend-mode" : "normal",
@@ -20,7 +27,7 @@
             "scale" : 1,
             "translation-in-points" : [
               0,
-              -13
+              -23.989815021509173
             ]
           }
         },
@@ -34,7 +41,7 @@
             "scale" : 1,
             "translation-in-points" : [
               0,
-              -23.639999999999986
+              -23.805564407791735
             ]
           }
         },
@@ -48,7 +55,7 @@
             "scale" : 1,
             "translation-in-points" : [
               0,
-              -3
+              -4.711501907791785
             ]
           }
         },
@@ -62,7 +69,7 @@
             "scale" : 1,
             "translation-in-points" : [
               0,
-              -3
+              7.741935592208279
             ]
           }
         },
@@ -71,7 +78,14 @@
           "fill" : "system-light",
           "glass" : true,
           "image-name" : "el6.svg",
-          "name" : "element 6"
+          "name" : "element 6",
+          "position" : {
+            "scale" : 1,
+            "translation-in-points" : [
+              0,
+              10
+            ]
+          }
         }
       ],
       "shadow" : {
