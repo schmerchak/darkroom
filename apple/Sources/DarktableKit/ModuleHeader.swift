@@ -11,6 +11,8 @@ public enum ModuleHeader {
   public static let slotWidth = 22.0
   /// between the slots, in points
   public static let spacing = 2.0
+  /// all the slots together
+  public static let slotsWidth = slotWidth * Double(Slot.allCases.count) + spacing * Double(Slot.allCases.count - 1)
   /// the disclosure's chevron as drawn in its slot, in points: its ink is
   /// 5.5 pt wide collapsed and 9.5 pt turned down, so 8 puts the one
   /// 0.5 pt inside the margin and the other 0.5 pt past it

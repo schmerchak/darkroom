@@ -601,7 +601,11 @@ struct ModuleList: View {
       }
       .listStyle(.sidebar)
       .environment(\.scrollPause, state.scrollPause)
-      .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { [pause = state.scrollPause] _, _ in pause.moved() }
+      // scrolled by hand only: the rows that Tab, VoiceOver or a search
+      // result scrolls to are there for the next key at once
+      .onReceive(NotificationCenter.default.publisher(for: NSScrollView.didLiveScrollNotification)) { [state] in
+        if ($0.object as? NSScrollView)?.documentView is NSTableView { state.scrollPause.moved() }
+      }
       .environment(\.sliderEditing) { [model] in model.dragging($0) }
       .onChange(of: state.highlighted) {
         guard let id = state.highlighted, let r = state.revealed, r.id == id else { return }
@@ -850,10 +854,22 @@ struct ModuleSection: View {
     }
   }
 
-  /// the switch and the name, then reset and the disclosure, each in its
-  /// own slot (ModuleHeader.Slot). its commands are the context menu's
-  /// (ModuleCommandItems)
+  /// the header, the same to the eye either way: while the list scrolls a
+  /// row comes in with its switch and name alone, and gets the rest once
+  /// the list rests. all of it at once took 9 ms, longer than a display
+  /// frame at 120 Hz
   private var header: some View {
+    CompletedAtRest(pause: model.inspector.scrollPause) { completeHeader } early: {
+      // with the slots' room, for a name long enough to truncate
+      switchAndName(help: false) { Color.clear.frame(width: ModuleHeader.slotsWidth - ModuleHeader.trailingOverhang, height: 1) }
+        .modifier(HeaderRow(module: module, highlighted: headerHighlighted, afterOpen: afterOpen))
+    }
+  }
+
+  private var headerHighlighted: Bool { highlighted == "\(module.id)/" }
+
+  /// the switch and the name, then `slots`
+  private func switchAndName(help: Bool = true, @ViewBuilder slots: () -> some View) -> some View {
     let name = module.name
     return HStack(spacing: ModuleHeader.nameSpacing) {
       // the label stays, hidden, so VoiceOver says which module it is
@@ -866,7 +882,8 @@ struct ModuleSection: View {
         .frame(width: ModuleHeader.switchWidth)
         .tint(.neutralControl)
         .disabled(!module.info.canDisable)
-        .help(module.info.canDisable ? "Turn the module on or off" : "This module is always on")
+        .modifier(HelpTag(text: !help ? nil : module.info.canDisable ? "Turn the module on or off"
+                                                                     : "This module is always on"))
       }
       // the name and the room after it open and close the module, as
       // the chevron does (NameToggle)
@@ -903,6 +920,17 @@ struct ModuleSection: View {
         Spacer(minLength: 0)
       }
       .modifier(NameToggle(toggle: { disclose(!isExpanded, all: $0) }))
+      slots()
+    }
+    .lineLimit(1)
+  }
+
+  /// with reset and the disclosure, each in its own slot
+  /// (ModuleHeader.Slot). its commands are the context menu's
+  /// (ModuleCommandItems)
+  private var completeHeader: some View {
+    let name = module.name
+    return switchAndName {
       // the two in one color, at 4.5:1 (SlotHighlight). the chevron's ink lies on the rows' trailing margin, its slot past
       // it (ModuleHeader.trailingOverhang). the row takes no pointer
       // there: the outer part of the chevron's hover fill takes no click,
@@ -915,15 +943,10 @@ struct ModuleSection: View {
       }
       .padding(.trailing, -ModuleHeader.trailingOverhang)
     }
-    .lineLimit(1)
     // the chevron and reset show while the pointer is anywhere on the row
     .modifier(HeaderHover())
-    .modifier(SettingHighlight(on: highlighted == "\(module.id)/", vertical: 0))
     .modifier(FocusedHeader(model: model, module: module))
-    // with the list's own inset of 4 pt each side, a row of 32 pt
-    .frame(minHeight: 24)
-    // the panel above ends before it
-    .padding(.top, afterOpen ? 4 : 0)
+    .modifier(HeaderRow(module: module, highlighted: headerHighlighted, afterOpen: afterOpen))
     .contextMenu { ModuleCommandItems(model: model, module: module, menu: .context) }
     // VoiceOver reaches each control in the row; the header's actions
     // are offered on each of them too
@@ -944,15 +967,16 @@ struct ModuleSection: View {
   @ViewBuilder private func trailing(_ slot: ModuleHeader.Slot, name: String) -> some View {
     switch slot {
     case .reset:
-      ResetButton(name: name, modified: !atDefaults) { model.reset(module) }
-        .disabled(atDefaults)
-        // hidden, not dimmed, with nothing to reset (UI principles); its
-        // slot stays
-        .opacity(atDefaults ? 0 : 1)
-        .accessibilityHidden(atDefaults)
-        .help(module.info.otherFields > 0
-              ? "Reset the settings shown here to their defaults"
-              : "Reset the module's settings to their defaults")
+      // left out, not dimmed, with nothing to reset (UI principles); its
+      // slot stays
+      if atDefaults {
+        Color.clear.frame(height: 1)
+      } else {
+        ResetButton(name: name, modified: true) { model.reset(module) }
+          .help(module.info.otherFields > 0
+                ? "Reset the settings shown here to their defaults"
+                : "Reset the module's settings to their defaults")
+      }
     case .disclosure:
       // shown while the row is hovered or the chevron has the keyboard
       // focus, as a Mac sidebar's (ModuleHeader.disclosureShown)
@@ -1007,6 +1031,56 @@ struct ModuleSection: View {
     case .shown: ""
     case .hidden(let why): showHidden || revealed == field.name ? why : nil
     case .never: nil
+    }
+  }
+}
+
+/// a module header's row in the list: its size and what lies behind it
+private struct HeaderRow: ViewModifier {
+  let module: ModuleState
+  let highlighted: Bool
+  let afterOpen: Bool
+
+  func body(content: Content) -> some View {
+    content
+      // the slots' height, with or without them
+      .frame(minHeight: ModuleHeader.slotWidth)
+      .modifier(SettingHighlight(on: highlighted, vertical: 0))
+      .modifier(FocusedTint(module: module))
+      // with the list's own inset of 4 pt each side, a row of 32 pt
+      .frame(minHeight: 24)
+      // the panel above ends before it
+      .padding(.top, afterOpen ? 4 : 0)
+  }
+}
+
+/// a row's content, which while its list scrolls is `early`'s until the
+/// list rests (ScrollPause). a row that has come in complete stays so, and
+/// every row does with VoiceOver or Switch Control on: what they are on
+/// must not be replaced under them
+private struct CompletedAtRest<Complete: View, Early: View>: View {
+  let pause: ScrollPause
+  @ViewBuilder let complete: Complete
+  @ViewBuilder let early: Early
+  @State private var isComplete: Bool
+
+  init(pause: ScrollPause, @ViewBuilder complete: () -> Complete, @ViewBuilder early: () -> Early) {
+    self.pause = pause
+    self.complete = complete()
+    self.early = early()
+    _isComplete = State(initialValue: !pause.moving || Self.neverEarly)
+  }
+
+  private static var neverEarly: Bool {
+    let workspace = NSWorkspace.shared
+    return workspace.isVoiceOverEnabled || workspace.isSwitchControlEnabled
+  }
+
+  var body: some View {
+    if isComplete {
+      complete
+    } else {
+      early.task { if await pause.rested() { isComplete = true } }
     }
   }
 }
@@ -1160,8 +1234,8 @@ struct SlotHighlight<Content: View>: View {
 /// and reset. kept here, not in the module's view, so that a change
 /// redraws those alone and not the module's settings
 ///
-/// while the list scrolls the rows pass under a resting pointer, and each
-/// showed its buttons for a moment and hid them again: it waits until the
+/// a row that passes under a resting pointer while the list scrolls would
+/// show its buttons for a moment and hide them again: it waits until the
 /// list rests (ScrollPause)
 struct HeaderHover: ViewModifier {
   @State private var hovered = false

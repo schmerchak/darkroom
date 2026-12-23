@@ -76,19 +76,28 @@ extension InspectorState {
   }
 }
 
-/// a header's part in the module focus: its tint, and the keyboard focus
-/// on its switch, reset or chevron granting it. a modifier of its own, so
-/// that a focus change redraws neither the header nor the module's rows
+/// the keyboard focus on a header's switch, reset or chevron grants its
+/// module the focus. a modifier of its own, as FocusedTint, so that a focus
+/// change redraws neither the header nor the module's rows
 struct FocusedHeader: ViewModifier {
   let model: EditorModel
   let module: ModuleState
   @FocusState private var keyboard: Bool
-  @Environment(\.colorScheme) private var colorScheme
 
   func body(content: Content) -> some View {
     content
       .focused($keyboard)
       .onChange(of: keyboard) { model.focus.keyboard(module.id, keyboard) }
+  }
+}
+
+/// the focused module's header tinted
+struct FocusedTint: ViewModifier {
+  let module: ModuleState
+  @Environment(\.colorScheme) private var colorScheme
+
+  func body(content: Content) -> some View {
+    content
       .background {
         if module.focused {
           RoundedRectangle(cornerRadius: ButtonHighlight.cornerRadius)
