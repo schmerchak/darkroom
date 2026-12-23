@@ -162,6 +162,9 @@ private final class Retired: @unchecked Sendable {
     writer = nil
     before = nil
     loop = nil
+    // not left to closing: a pass in progress holds the session too, and
+    // closes it when it ends, after the photo was taken to be saved
+    session?.save()
     session = nil
   }
 }
