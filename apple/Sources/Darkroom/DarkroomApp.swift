@@ -2037,7 +2037,8 @@ final class EditorModel {
   /// on what `grab` names (the middle, an edge's middle or a corner),
   /// swung back and forth by up to `by` canvas points along a sine, ending
   /// out at `by`, then released. nil when the box is not on the canvas
-  func cropDrag(_ grab: CropBox.Grab, by: CGVector, events: Int, shift: Bool, option: Bool) async -> GestureTiming? {
+  func cropDrag(_ grab: CropBox.Grab, by: CGVector, events: Int, shift: Bool, option: Bool,
+                hold: Double = 0) async -> GestureTiming? {
     guard let view, let zoom = view.zoom, let box = view.cropBox else { return nil }
     let x = grab.contains(.left) ? box.minX : grab.contains(.right) ? box.maxX : box.midX
     let y = grab.contains(.top) ? box.minY : grab.contains(.bottom) ? box.maxY : box.midY
@@ -2049,6 +2050,8 @@ final class EditorModel {
       view.moveCropDrag(to: CGPoint(x: start.x + by.dx * px * swing, y: start.y + by.dy * px * swing),
                         shift: shift, option: option)
     }
+    // held where it ended, as a hand would at the canvas's edge
+    if hold > 0 { try? await Task.sleep(for: .seconds(hold)) }
     view.endCropDrag()
     return timing
   }

@@ -704,7 +704,8 @@ final class Automation {
 
   /// the crop box dragged as the mouse drags it (EditorModel.cropDrag),
   /// at 120 Hz: "grab" is move, left, top, right, bottom or a corner
-  /// (topleft, ...); "dx", "dy" in canvas points; "events" (480 = 4 s)
+  /// (topleft, ...); "dx", "dy" in canvas points; "events" (480 = 4 s);
+  /// "hold" seconds held at the end before the release
   private func cropDrag(_ r: AutomationRequest) async -> AutomationResponse {
     guard model.cropping else { return .failure("not in crop mode") }
     let names: [String: CropBox.Grab] = [
@@ -714,7 +715,8 @@ final class Automation {
     guard let grab = names[r.string("grab") ?? "move"] else { return .failure("grab: one of \(names.keys.sorted())") }
     let events = max(1, Int(r.number("events") ?? 480))
     guard let t = await model.cropDrag(grab, by: CGVector(dx: r.number("dx") ?? 0, dy: r.number("dy") ?? 0), events: events,
-                                       shift: r.bool("shift") ?? false, option: r.bool("option") ?? false)
+                                       shift: r.bool("shift") ?? false, option: r.bool("option") ?? false,
+                                       hold: r.number("hold") ?? 0)
     else { return .failure("the crop box is not on the canvas yet") }
     var answer = gestureAnswer(t)
     answer["crop"] = cropState()

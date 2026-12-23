@@ -217,6 +217,8 @@ final class MetalImageView: NSView {
       }
       if cropDrag?.grab == .move { NSCursor.pop() }
       cropDrag = nil
+      cropPointer = nil
+      autoscrollAt = nil
       cropBox = nil
       cropBounds = nil
       cropHeldUntil = 0
@@ -405,7 +407,47 @@ final class MetalImageView: NSView {
   /// the pointer moved to a canvas point. Shift keeps a freehand box's
   /// shape and Option resizes it about its middle, as in Lightroom
   func moveCropDrag(to canvasPoint: CGPoint, shift: Bool = false, option: Bool = false) {
-    guard let drag = cropDrag, let zoom, let bounds = cropBounds else { return }
+    guard cropDrag != nil else { return }
+    cropPointer = (canvasPoint, shift, option)
+    applyCropDrag()
+    // held at the canvas's edge, zoomed in: the view scrolls on its own
+    if let zoom, zoom.autoscroll(at: canvasPoint, point: metalLayer.contentsScale) != .zero, autoscrollAt == nil {
+      autoscrollAt = CACurrentMediaTime()
+      setNeedsRedraw()
+    }
+  }
+
+  /// where the pointer is in a box drag, in canvas pixels, with Shift and
+  /// Option: the drag follows it as the view scrolls under it
+  private var cropPointer: (point: CGPoint, shift: Bool, option: Bool)?
+  /// the view scrolls under a box drag held at the canvas's edge: since
+  /// this display time
+  private var autoscrollAt: CFTimeInterval?
+
+  /// a refresh while autoscrolling: the view moves by the time since the
+  /// last, and the box follows the pointer over the image moved under it
+  private func autoscroll() {
+    guard let at = autoscrollAt else { return }
+    let now = CACurrentMediaTime()
+    guard cropDrag != nil, let pointer = cropPointer, let zoom else {
+      autoscrollAt = nil
+      return
+    }
+    let v = zoom.autoscroll(at: pointer.point, point: metalLayer.contentsScale)
+    guard v != .zero else {
+      autoscrollAt = nil
+      return
+    }
+    // a late refresh moves no further than two would have
+    let dt = min(now - at, 1.0 / 30)
+    autoscrollAt = now
+    pan(by: CGVector(dx: v.dx * dt, dy: v.dy * dt))
+    applyCropDrag()
+    needsRedraw = true
+  }
+
+  private func applyCropDrag() {
+    guard let drag = cropDrag, let zoom, let bounds = cropBounds, let (canvasPoint, shift, option) = cropPointer else { return }
     let p = zoom.imagePoint(canvasPoint)
     var ratio = cropRatio?(bounds.size)
     if ratio == nil, shift, drag.start.height > 0 { ratio = drag.start.width / drag.start.height }
@@ -505,6 +547,8 @@ final class MetalImageView: NSView {
   func endCropDrag() {
     guard let drag = cropDrag else { return }
     cropDrag = nil
+    cropPointer = nil
+    autoscrollAt = nil
     readout = nil
     if drag.grab == .move { NSCursor.pop() }
     setNeedsRedraw()
@@ -1024,11 +1068,12 @@ final class MetalImageView: NSView {
   }
 
   @objc private func refresh(_ link: CADisplayLink) {
-    guard needsRedraw || transition != nil else {
+    guard needsRedraw || transition != nil || autoscrollAt != nil else {
       link.isPaused = true
       return
     }
     needsRedraw = false
+    autoscroll()
     // the animation's last frame lands where the view is, then it ends
     if transition != nil, !transitioning {
       transition = nil

@@ -285,6 +285,27 @@ public struct CanvasZoom: Equatable, Sendable {
                    origin: CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
   }
 
+  /// how fast a drag held at the canvas's edge scrolls the view, as a
+  /// pan's delta per second in canvas pixels: from `zone` inside an edge
+  /// and past it, faster the deeper, as Lightroom and Photoshop scroll
+  /// under a held handle. none at fit, and none toward a side whose image
+  /// edge is already `zone` or more inside the canvas: there is nothing
+  /// more to show. `point` is a point in canvas pixels
+  public func autoscroll(at p: CGPoint, point: Double, zone: Double = 12) -> CGVector {
+    guard !fitting, point > 0 else { return .zero }
+    let z = zone * point
+    let topLeft = canvasPoint(.zero), bottomRight = canvasPoint(CGPoint(x: image.width, y: image.height))
+    // points a second for a pointer `depth` points into the zone or past it
+    func speed(_ depth: Double) -> Double { min(60 + 15 * depth / point, 1500) * point }
+    func axis(_ v: Double, _ length: Double, _ lo: Double, _ hi: Double) -> Double {
+      if v < z, lo < z { return speed(z - v) }
+      if v > length - z, hi > length - z { return -speed(v - (length - z)) }
+      return 0
+    }
+    return CGVector(dx: axis(p.x, canvas.width, topLeft.x, bottomRight.x),
+                    dy: axis(p.y, canvas.height, topLeft.y, bottomRight.y))
+  }
+
   // the center that keeps the canvas on the image where the image is
   // larger, and the image centered where it is smaller
   private func onImage(_ c: Double, _ length: Double, _ view: Double) -> Double {

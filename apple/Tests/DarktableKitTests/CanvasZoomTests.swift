@@ -416,4 +416,31 @@ struct CanvasZoomTests {
     #expect(!z.fitting && z.scale == 1)
     #expect(close(z.imagePoint(mid), CGPoint(x: under.x + 1000, y: under.y + 1000), 1e-9))
   }
+
+  /// a crop drag held at the canvas's edge while zoomed in scrolls toward
+  /// it, faster further past, and stops once that edge of the image is in
+  @Test func autoscrollTowardTheEdgeTheDragIsHeldAt() {
+    var z = CanvasZoom(canvas: canvas, image: image)
+    #expect(z.autoscroll(at: CGPoint(x: 1850, y: 600), point: 2) == .zero)
+    z.actualSize()
+    // in the middle: still
+    #expect(z.autoscroll(at: CGPoint(x: 900, y: 600), point: 2) == .zero)
+    // past the right edge: the image moves left, to show more of its right
+    let right = z.autoscroll(at: CGPoint(x: 1850, y: 600), point: 2)
+    #expect(right.dx < 0 && right.dy == 0)
+    let further = z.autoscroll(at: CGPoint(x: 2000, y: 600), point: 2)
+    #expect(further.dx < right.dx)
+    // just inside the edge, within its zone: slowly
+    let near = z.autoscroll(at: CGPoint(x: 1790, y: 600), point: 2)
+    #expect(near.dx < 0 && near.dx > right.dx)
+    // the top-left corner: right and down
+    let corner = z.autoscroll(at: CGPoint(x: -10, y: -10), point: 2)
+    #expect(corner.dx > 0 && corner.dy > 0)
+    // capped
+    #expect(abs(z.autoscroll(at: CGPoint(x: 9000, y: 600), point: 2).dx) == 3000)
+    // panned to the image's right edge and past it: nothing more to show
+    z.pan(by: CGVector(dx: -10000, dy: 0))
+    #expect(z.autoscroll(at: CGPoint(x: 1850, y: 600), point: 2).dx == 0)
+    #expect(z.autoscroll(at: CGPoint(x: -10, y: 600), point: 2).dx > 0)
+  }
 }
