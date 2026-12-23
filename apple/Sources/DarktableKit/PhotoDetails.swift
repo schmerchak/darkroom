@@ -34,12 +34,21 @@ public final class PhotoDetails {
     return self.writer
   }
 
+  /// the photo is left, and the next one's info not read yet: this one's stays
+  /// and takes no change. returns its writer, as open(_:writer:)
+  public func close() -> MetadataWriter? {
+    commit()
+    undoManager?.removeAllActions(withTarget: self)
+    defer { writer = nil }
+    return writer
+  }
+
   /// what a field shows: the text being typed, or the photo's
   public func text(_ field: PhotoInfo.Field) -> String { drafts[field] ?? photo[field] }
 
   public func type(_ text: String, in field: PhotoInfo.Field) {
     // a field also tells its text when it is left untouched
-    if text != self.text(field) { drafts[field] = text }
+    if writer != nil, text != self.text(field) { drafts[field] = text }
   }
 
   /// the field was left, or Return pressed: what was typed is stored
@@ -103,6 +112,7 @@ public final class PhotoDetails {
   }
 
   private func change(_ change: MetadataChange, _ name: String) {
+    guard let writer else { return }
     let back: MetadataChange
     switch change {
     case .text(let field, let text):
@@ -114,7 +124,7 @@ public final class PhotoDetails {
       back = .tag(tag, attached: !attached)
       photo.setTag(tag, attached: attached)
     }
-    writer?.set(change)
+    writer.set(change)
     guard let undoManager else { return }
     // as EditUndo's steps
     let group = !undoManager.groupsByEvent && !undoManager.isUndoing && !undoManager.isRedoing

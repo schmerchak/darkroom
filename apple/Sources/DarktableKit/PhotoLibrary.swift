@@ -125,6 +125,18 @@ public enum PhotoLibrary {
     return String(cString: look.path)
   }
 
+  /// the longer side of the whole photo, roughly; nil if it was never read.
+  /// as path(of:)
+  public static func longSide(of photo: Int) -> Int? {
+    var look = dte_look()
+    guard dte_photo_look(Int32(photo), &look) != 0 else { return nil }
+    defer { dte_look_free(&look) }
+    return look.width > 0 ? Int(max(look.width, look.height)) : nil
+  }
+
+  /// whether its file can be read now. as path(of:), and it asks the disk
+  public static func state(of photo: Int) -> FileState { path(of: photo).map { FileState(path: $0) } ?? .missing }
+
   /// whether each folder can be read now
   public static func states(of folders: [LibraryFolder]) async -> [LibraryFolder.ID: FileState] {
     await run(on: disks) {

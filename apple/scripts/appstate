@@ -16,6 +16,11 @@
 #   appstate open <path>         what File > Open does with a file, then wait
 #   appstate open <path> --stall   the same, answering the main thread's
 #                                worst stall until 1.5 s past its first frame
+#   appstate photos [folder]     the library's photos, or a folder's, by name:
+#                                what `photo` and `switches` step through.
+#                                appstate json '{"cmd":"photo","by":1}' or
+#                                "id"; '{"cmd":"switches","count":20}' times
+#                                the steps (Automation.swift, switches)
 #   appstate wait started|open [name]|rendered|settled|drafted|alert [--timeout s]
 #                                (default 10 s; any wait but `alert` stops at
 #                                an alert and prints it)

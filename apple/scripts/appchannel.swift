@@ -154,6 +154,14 @@ case "json":
   print(String(decoding: out, as: UTF8.self))
   exit((answer["ok"] as? Bool) == true ? 0 : 1)
 
+case "photos":
+  // photos [folder]
+  var command: [String: Any] = ["cmd": "photos"]
+  if let folder = args.first { command["folder"] = folder }
+  let answer = request(command)
+  for p in answer["photos"] as? [[String: Any]] ?? [] { print(p["id"] ?? "-", p["name"] ?? "-", p["version"] ?? "-") }
+  exit((answer["ok"] as? Bool) == true ? 0 : 1)
+
 case "ping":
   // exit 0 once the channel answers; for scripts that wait for a launch
   exit(send(["cmd": "ping"]) != nil ? 0 : 2)

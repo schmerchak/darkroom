@@ -92,6 +92,8 @@ public struct CanvasImageUniforms: Sendable {
   public var backdrop = SIMD4<Float>.zero
   public var whole = CanvasFrameMap()
   public var detail = CanvasFrameMap()
+  /// x: how much of the detail frame shows, over the whole one
+  public var fade = SIMD4<Float>(repeating: 1)
 
   public init() {}
 }
@@ -137,9 +139,11 @@ public final class CanvasImageRenderer {
 
   /// draws into a pass on a canvas of `canvas` pixels
   public func draw(_ enc: MTLRenderCommandEncoder, canvas: CGSize, zoom z: CanvasZoom, orientation: Orientation,
-                   whole: CanvasFrame?, detail: CanvasFrame?, overlay: CanvasOverlay, backdrop: SIMD4<Float>) {
+                   whole: CanvasFrame?, detail: CanvasFrame?, fade: Double = 1, overlay: CanvasOverlay,
+                   backdrop: SIMD4<Float>) {
     guard let any = whole ?? detail else { return }
     var u = uniforms(zoom: z, orientation: orientation, whole: whole, detail: detail, backdrop: backdrop)
+    u.fade.x = Float(fade)
     var overlay = overlay
     // a pixel past the outline each way, for the partly covered ones
     let r = CanvasLayout.outline(z).insetBy(dx: -1, dy: -1)

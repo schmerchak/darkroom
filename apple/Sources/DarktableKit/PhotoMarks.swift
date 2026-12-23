@@ -165,6 +165,7 @@ public final class CurrentMarks {
     undoManager?.removeAllActions(withTarget: self)
     self.image = image
     self.marks = marks
+    if let image { known[image] = marks }
     badge = nil
   }
 
@@ -252,7 +253,7 @@ public final class CurrentMarks {
   /// is read again
   public func flushed() async {
     let writer = writer
-    await Task.detached { writer.flush() }.value
+    repeat { await Task.detached { writer.flush() }.value } while !reading.isEmpty
   }
 
   private func change(_ name: String, _ told: Badge.Content, _ change: @escaping (inout PhotoMarks) -> Void) {

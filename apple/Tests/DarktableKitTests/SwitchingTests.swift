@@ -179,7 +179,8 @@ import Testing
 
   @Test func aDuplicateHasAnEditOfItsOwn() throws {
     let path = Fixture.raw
-    let id = try #require(engine.open(path: path)).libraryID
+    let first = try #require(engine.open(path: path))
+    let id = first.libraryID, start = first.get(op: "exposure", field: "exposure")
     let two = id + 2_000_000
     #expect(dte_library_exec("""
       CREATE TEMP TABLE one AS SELECT * FROM main.images WHERE id = \(id);
@@ -192,6 +193,17 @@ import Testing
     for (photo, value) in [(id, 0.5), (two, 2.0)] {
       #expect(try #require(engine.open(photo: photo)).get(op: "exposure", field: "exposure") == value)
     }
+    // the row says it was set up, and it has no history: darktable takes it
+    // for an old edit, which upset the workflow of all photos opened later
+    #expect(try #require(engine.open(path: Fixture.raw)).get(op: "exposure", field: "exposure") == start)
+    // and an export of its own
+    let out = Fixture.scratch.appending(path: "duplicate-\(UUID())")
+    var settings = ExportSettings()
+    settings.folder = out.path
+    let result = try #require(engine.export(settings, paths: ["\(id)", "\(two)"])).run()
+    #expect(result.images.map(\.source).allSatisfy { $0.hasSuffix((path as NSString).lastPathComponent) })
+    let sizes = try result.files.map { try Data(contentsOf: URL(filePath: $0)) }
+    #expect(sizes.count == 2 && sizes[0] != sizes[1])
     let own = (path as NSString).deletingPathExtension + "_01.cr2.xmp"
     #expect(FileManager.default.fileExists(atPath: own) && FileManager.default.fileExists(atPath: path + ".xmp"))
   }

@@ -135,6 +135,7 @@ public enum CanvasShader {
       float4 outline;
       float4 backdrop;
       FrameMap frames[2];
+      float4 fade;
     };
 
     static float catmullRom(float x) {
@@ -216,6 +217,11 @@ public enum CanvasShader {
       float2 td = texel(d, p);
       if (d.present != 0 && all(td >= 0) && all(td <= float2(d.rowX.w, d.rowY.w))) {
         c = sampleFrame(detail, td, d, o.clipping != 0, lo, hi);
+        // the photo's preview gives way to its render
+        if (im.fade.x < 1 && w.present != 0) {
+          float4 l, h;
+          c = mix(sampleFrame(whole, texel(w, p), w, false, l, h), c, im.fade.x);
+        }
       } else if (w.present != 0) {
         c = sampleFrame(whole, texel(w, p), w, o.clipping != 0, lo, hi);
       } else {

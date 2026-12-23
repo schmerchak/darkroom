@@ -627,7 +627,14 @@ static dte_session *_open(const dt_imgid_t imgid)
   // it writes the history it reads: the presets applied to a new image
   g_mutex_lock(&dte_library_write_lock);
   const gboolean had = _has_sidecar(path);
+  // for an old edit without a white balance it switches the workflow for a
+  // moment, and back to a string it has freed (develop.c:2242-2247): photos
+  // opened later then started with other settings
+  gchar *workflow = dt_conf_get_string("plugins/darkroom/workflow");
   dt_dev_load_image(dev, imgid);
+  if(!dt_conf_is_equal("plugins/darkroom/workflow", workflow))
+    dt_conf_set_string("plugins/darkroom/workflow", workflow);
+  g_free(workflow);
   if(!had) _remove_sidecar(path);
   g_mutex_unlock(&dte_library_write_lock);
   // dt_dev_load_image() reads the history without replaying it into the

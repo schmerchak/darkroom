@@ -47,13 +47,39 @@ final class FrameUploader: @unchecked Sendable {
   /// made on the GPU afterwards: nothing waits for them, and the canvas
   /// reads only the full-size level until they are done
   func texture(for frame: Frame) -> UploadedFrame? {
-    let d = MTLTextureDescriptor.texture2DDescriptor(
-      pixelFormat: .rgba32Float, width: frame.width, height: frame.height, mipmapped: true)
+    guard let base = frame.pixels.baseAddress,
+          let (tex, mipmaps) = texture(.rgba32Float, width: frame.width, height: frame.height, base,
+                                       bytesPerRow: frame.width * 16) else { return nil }
+    return UploadedFrame(texture: tex, generation: frame.generation, edit: frame.edit, region: frame.region,
+                         geometry: frame.geometry, orientation: frame.orientation, crop: frame.crop,
+                         cropInput: frame.cropInput, mipmaps: mipmaps)
+  }
+
+  /// a photo's preview, in the canvas's colors, for a photo whose longer side
+  /// is about `side` pixels in full. off the main thread: 10-20 ms
+  func texture(for preview: CGImage, side: Int?) -> UploadedFrame? {
+    let w = preview.width, h = preview.height
+    let info = CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.floatComponents.rawValue
+      | CGBitmapInfo.byteOrder16Little.rawValue
+    guard let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 16, bytesPerRow: w * 8,
+                            space: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!, bitmapInfo: info) else { return nil }
+    c.draw(preview, in: CGRect(x: 0, y: 0, width: w, height: h))
+    guard let base = c.data, let (tex, mipmaps) = texture(.rgba16Float, width: w, height: h, base, bytesPerRow: w * 8)
+    else { return nil }
+    let scale = side.map { Double(max(w, h)) / Double(max($0, 1)) } ?? 1
+    let region = FrameRegion(x: 0, y: 0, width: w, height: h, scale: scale, imageWidth: Int((Double(w) / scale).rounded()),
+                             imageHeight: Int((Double(h) / scale).rounded()))
+    return UploadedFrame(texture: tex, generation: 0, edit: 0, region: region, geometry: 0, orientation: .none, crop: nil,
+                         cropInput: nil, mipmaps: mipmaps, isPreview: true)
+  }
+
+  private func texture(_ format: MTLPixelFormat, width: Int, height: Int, _ pixels: UnsafeRawPointer,
+                       bytesPerRow: Int) -> (MTLTexture, Mipmaps)? {
+    let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: width, height: height, mipmapped: true)
     d.usage = .shaderRead
     d.storageMode = .shared
-    guard let tex = device.makeTexture(descriptor: d), let base = frame.pixels.baseAddress else { return nil }
-    tex.replace(region: MTLRegionMake2D(0, 0, frame.width, frame.height), mipmapLevel: 0,
-                withBytes: base, bytesPerRow: frame.width * 16)
+    guard let tex = device.makeTexture(descriptor: d) else { return nil }
+    tex.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0, withBytes: pixels, bytesPerRow: bytesPerRow)
     let mipmaps = Mipmaps()
     if tex.mipmapLevelCount > 1, let cmd = queue?.makeCommandBuffer(), let blit = cmd.makeBlitCommandEncoder() {
       blit.generateMipmaps(for: tex)
@@ -65,9 +91,7 @@ final class FrameUploader: @unchecked Sendable {
       }
       cmd.commit()
     }
-    return UploadedFrame(texture: tex, generation: frame.generation, edit: frame.edit, region: frame.region,
-                         geometry: frame.geometry, orientation: frame.orientation, crop: frame.crop,
-                         cropInput: frame.cropInput, mipmaps: mipmaps)
+    return (tex, mipmaps)
   }
 }
 
@@ -84,12 +108,23 @@ struct UploadedFrame: @unchecked Sendable {
   let edit: UInt64
   let region: FrameRegion
   let geometry: UInt64
-  let orientation: Orientation
+  var orientation: Orientation
   /// where the crop lies, for a frame rendered in crop mode
   let crop: CropFrame?
   /// crop's input as its pass laid it out (Frame.cropInput)
   let cropInput: (width: Double, height: Double)?
   let mipmaps: Mipmaps
+  /// stands for a photo until its first render: turned as the photo is shown,
+  /// whatever its orientation module says
+  var isPreview = false
+
+  /// the same, to stand for the photo when it is shown again
+  var asPreview: UploadedFrame {
+    var frame = self
+    frame.isPreview = true
+    frame.orientation = .none
+    return frame
+  }
 
   var canvasFrame: CanvasFrame {
     CanvasFrame(texture: texture, region: region, orientation: orientation,
@@ -125,7 +160,9 @@ final class MetalImageView: NSView {
   private var detail: UploadedFrame?
   private let metalLayer = CAMetalLayer()
   /// the frames on screen, for the histogram
-  var frames: [UploadedFrame] { [whole, detail].compactMap { $0 } }
+  var frames: [UploadedFrame] { [whole, detail].compactMap { $0 }.filter { !$0.isPreview } }
+  /// the frame on top, once the photo has one
+  private var top: UploadedFrame? { (detail ?? whole).flatMap { $0.isPreview ? nil : $0 } }
 
   /// frames kept from before (frames), in place of those on screen: the
   /// view stays where it is
@@ -156,7 +193,7 @@ final class MetalImageView: NSView {
     didSet { if showRawClipping { setNeedsRedraw() } }
   }
   /// the geometry of the frame on top, which the raw mask must match
-  var shownGeometry: UInt64? { (detail ?? whole)?.geometry }
+  var shownGeometry: UInt64? { top?.geometry }
   /// the frame on top shows the image uncropped, with its crop here: what
   /// tells a frame of crop mode from one rendered before it was entered
   var shownCrop: CropFrame? { (detail ?? whole)?.crop }
@@ -172,7 +209,7 @@ final class MetalImageView: NSView {
   var orientation = Orientation.none {
     didSet {
       guard orientation != oldValue else { return }
-      if var z = zoom {
+      if !isAdopting, var z = zoom {
         z.turn(by: orientation.relative(to: oldValue))
         update(z)
       }
@@ -619,6 +656,12 @@ final class MetalImageView: NSView {
     if let box = cropBox, box != drag.start { commitCrop(box) }
   }
 
+  /// what was done to the box goes to the engine now: the photo is left
+  func finishCrop() {
+    endCropDrag()
+    if let nudge = nudgeCommit, !nudge.isCancelled { nudge.perform() }
+  }
+
   private func commitCrop(_ box: CGRect) {
     cropHeldUntil = .max
     onCropBox?(box)
@@ -780,7 +823,7 @@ final class MetalImageView: NSView {
   /// for benchmarks: the frame on top is at the canvas's resolution, not
   /// a draft
   var showsFullResolution: Bool {
-    guard let f = detail ?? whole, let zoom else { return false }
+    guard let f = top, let zoom else { return false }
     return f.region.scale >= zoom.scale * 0.99
   }
   /// for benchmarks: the frame on top, its size and scale
@@ -843,7 +886,85 @@ final class MetalImageView: NSView {
     draw()
   }
 
+  // MARK: from one photo to the next
+
+  /// the frames are the last photo's, until something of the next is there
+  private var isNextPhoto = false
+  /// how the next photo is turned, once known
+  private var nextOrientation = Orientation.none
+  private var isAdopting = false
+  /// the preview under the first render, while that fades in: the camera's
+  /// picture and darktable's differ in color and contrast
+  private var fading: (preview: UploadedFrame, start: CFTimeInterval)?
+  private static let fadeDuration = 0.15
+  /// the preview, then the first render, was drawn
+  var onFirstDraw: ((_ isPreview: Bool) -> Void)?
+  private var drawnPreview = true, drawnRender = true
+
+  /// another photo is to be shown, fitted. the last one stays on the canvas
+  /// until show(preview:) or show(_:), as gray between them would flash
+  func nextPhoto() {
+    isNextPhoto = true
+    nextOrientation = .none
+    drawnPreview = false
+    drawnRender = false
+    fading = nil
+    rawMask = nil
+    picking = false
+    pickedAreas = []
+  }
+
+  /// nothing of the next photo is there yet
+  var isWaiting: Bool { isNextPhoto }
+
+  /// the last photo goes, and nothing takes its place
+  func clear() {
+    nextPhoto()
+    startNextPhoto()
+    onZoomState?(ZoomState())
+    setNeedsRedraw()
+  }
+
+  private func startNextPhoto() {
+    guard isNextPhoto else { return }
+    isNextPhoto = false
+    transition = nil
+    zoom = nil
+    whole = nil
+    detail = nil
+    orientation = nextOrientation
+  }
+
+  /// the photo's edit is known, and turns it so: its preview is turned
+  /// already, and the last photo stays as it is
+  func adopt(_ to: Orientation) {
+    if isNextPhoto { return nextOrientation = to }
+    guard whole?.isPreview == true else { return orientation = to }
+    whole!.orientation = to
+    isAdopting = true
+    orientation = to
+    isAdopting = false
+  }
+
+  /// the photo until its first render comes
+  func show(preview: UploadedFrame) {
+    guard isNextPhoto || whole?.isPreview == true, detail == nil else { return }
+    let to = isNextPhoto ? nextOrientation : orientation
+    startNextPhoto()
+    whole = preview
+    whole!.orientation = to
+    if var z = zoom {
+      z.resize(image: preview.region.imageSize)
+      update(z)
+    } else {
+      update(CanvasZoom(canvas: canvas, image: preview.region.imageSize))
+    }
+    draw()
+  }
+
   func show(_ frame: UploadedFrame) {
+    startNextPhoto()
+    if let whole, whole.isPreview, detail == nil { fading = (whole, CACurrentMediaTime()) }
     let previous = detail ?? whole
     framesShown += 1
     if !frame.region.isWhole { regionsShown += 1 }
@@ -946,19 +1067,7 @@ final class MetalImageView: NSView {
 
   /// for test scripts: the view as drawn, and whether it is still moving
   var drawnZoom: CanvasZoom? { shownZoom }
-  var animating: Bool { transitioning }
-
-  /// a new image: it opens fitted, and nothing of the last one is shown
-  /// zoomed
-  func reset() {
-    transition = nil
-    zoom = nil
-    detail = nil
-    rawMask = nil
-    picking = false
-    pickedAreas = []
-    onZoomState?(ZoomState())
-  }
+  var animating: Bool { transitioning || fading != nil }
 
   // MARK: zooming
 
@@ -1143,7 +1252,7 @@ final class MetalImageView: NSView {
   }
 
   @objc private func refresh(_ link: CADisplayLink) {
-    guard needsRedraw || transition != nil || autoscrollAt != nil else {
+    guard needsRedraw || transition != nil || fading != nil || autoscrollAt != nil else {
       link.isPaused = true
       return
     }
@@ -1153,6 +1262,7 @@ final class MetalImageView: NSView {
     if transition != nil, !transitioning {
       transition = nil
     }
+    if let fading, CACurrentMediaTime() - fading.start >= Self.fadeDuration { self.fading = nil }
     draw()
   }
 
@@ -1253,6 +1363,9 @@ final class MetalImageView: NSView {
     }
     cmd.present(drawable)
     cmd.commit()
+    guard !isNextPhoto, let top = detail ?? whole, !(top.isPreview ? drawnPreview : drawnRender) else { return }
+    if top.isPreview { drawnPreview = true } else { drawnRender = true }
+    onFirstDraw?(top.isPreview)
   }
 
   /// the canvas as it would be drawn now, into an image instead of the
@@ -1316,11 +1429,13 @@ final class MetalImageView: NSView {
     pass.colorAttachments[0].storeAction = .store
     let enc = cmd.makeRenderCommandEncoder(descriptor: pass)!
     if let zoom = shownZoom {
+      let fade = fading.map { min(max((CACurrentMediaTime() - $0.start) / Self.fadeDuration, 0), 1) } ?? 1
+      let under = fading?.preview ?? whole, over = fading == nil ? detail : detail ?? whole
       p.image.draw(enc, canvas: canvas, zoom: zoom, orientation: orientation,
-                   whole: whole?.canvasFrame, detail: detail?.canvasFrame,
+                   whole: under?.canvasFrame, detail: over?.canvasFrame, fade: fade,
                    overlay: CanvasOverlay(marking: markedClipping), backdrop: background.rgba)
       // a mask is of the frame on top's geometry, so it turns with it
-      if showRawClipping, let mask = rawMask, let top = detail ?? whole, mask.geometry == top.geometry {
+      if showRawClipping, let mask = rawMask, let top, mask.geometry == top.geometry {
         let turn = orientation.relative(to: top.orientation)
         let size = turn.swapsAxes ? CGSize(width: mask.size.height, height: mask.size.width) : mask.size
         if size == zoom.image {

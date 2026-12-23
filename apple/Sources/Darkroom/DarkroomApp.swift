@@ -122,11 +122,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   // under it: put the window away, and quit once it has started. likewise
   // while the last image's session closes, which saves its edit
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-    guard model.starting || model.closingImage else { return .terminateNow }
+    model.finishCrop()
+    guard model.starting || model.isBusyToQuit else { return .terminateNow }
     for window in sender.windows { window.orderOut(nil) }
     Task {
       await model.waitUntilStarted()
-      await model.waitUntilClosed()
+      await model.finishToQuit()
       sender.reply(toApplicationShouldTerminate: true)
     }
     return .terminateLater
@@ -195,7 +196,7 @@ struct EditorSnapshot {
   }
   var modules: [Module] = []
   /// per image, the view transforms spektrafilm replaced
-  var replaced: [String: [String]] = [:]
+  var replaced: [Int: [String]] = [:]
   var negativeBase: Negadoctor.FilmBase.Source?
   /// FilmLevels' curve was being made, and `modules` lacks it
   var makingFilmLevels = false
@@ -352,11 +353,9 @@ final class EditorModel {
   private(set) var busy: String?
 
   private var engine: Task<Engine?, Never>?
-  /// the open image's file
-  private var imagePath: String?
   /// per image, the view transforms spektrafilm replaced, for turning it
   /// off to bring back. kept while the app runs
-  private var replacedTransforms: [String: [String]] = [:]
+  private var replacedTransforms: [Int: [String]] = [:]
   /// spektrafilm was on when the image opened: its edit keeps its film
   private var filmInUseAtOpen = false
   /// spektrafilm went on before its data pack was there, so the view
@@ -485,6 +484,7 @@ final class EditorModel {
     view.onStraightenDone = { [weak self] in
       if self?.straightening == true { self?.straightening = false }
     }
+    view.onFirstDraw = { [weak self] isPreview in self?.note(isPreview ? \.preview : \.sharp) }
     view.onZoomState = { [weak self] state in
       if self?.zoomState != state { self?.zoomState = state }
     }
@@ -494,6 +494,7 @@ final class EditorModel {
   /// the edit or the photo before it (`change`). the edit follows as it
   /// comes back
   private func kickShown(_ change: (EditSession) -> Void) {
+    if session != nil, !before.shown { setCanvasBusy(true) }
     if before.shown { before.kick(change) } else { loop?.kick() }
   }
 
@@ -534,6 +535,10 @@ final class EditorModel {
   /// a mode's button, key or menu item: switches it on, or off to Preview
   func press(_ mode: InspectorMode) {
     guard mode != .crop || canCrop else { return }
+    if mode == .crop, session == nil {
+      cropsOnceOpen.toggle()
+      return
+    }
     changeChrome { $0.press(mode) }
   }
   /// what a search found is in this mode
@@ -666,25 +671,37 @@ final class EditorModel {
     _ = await engine?.value
   }
 
-  /// the last image's session, closing on a worker: closing saves its edit
-  /// to the library and the sidecar, and waits for a render pass in
-  /// progress, on the main thread 3-4 ms of an open's own frame at best
-  @ObservationIgnored private var closing: Task<Void, Never>?
-  @ObservationIgnored private(set) var closingImage = false
+  /// the photos left, their sessions closing on a worker: closing saves an
+  /// edit to the library and the sidecar, and waits for a render pass in
+  /// progress, on the main thread 3-4 ms of a switch's own frame at best
+  @ObservationIgnored private let closings = ClosingPhotos()
 
-  private func close(_ retired: Retired, autosave: Autosave? = nil) {
-    closingImage = true
-    closing = Task {
+  private func close(_ retired: Retired, of photo: Int, autosave: Autosave? = nil, crop: Task<Void, Never>? = nil,
+                     edited: Bool = false) {
+    closings.add(photo) { [weak self] in
+      await crop?.value
       await autosave?.stop()
       await Task.detached(priority: .userInitiated) { retired.release() }.value
-      closingImage = false
+      if edited { self?.thumbnails.changed(photo) }
     }
   }
 
-  /// until the last image's edit is saved: before an image is opened, which
-  /// may be that one, and before the app quits
-  func waitUntilClosed() async {
-    await closing?.value
+  /// something of a photo is still to be saved, or to be opened
+  var isBusyToQuit: Bool { !closings.isEmpty || opening || (cropping && cropCommit != nil) }
+
+  /// what quitting waits for. a crop goes on as it stands, as with Done
+  func finishToQuit() async {
+    opens.cancel()
+    await cropCommit?.value
+    await opens.finished()
+    await closings.closed()
+  }
+
+  /// the arrow keys move the crop's box ahead of the engine
+  func finishCrop() {
+    guard cropping else { return }
+    view?.finishCrop()
+    if angleDrag { angleDragging(false) }
   }
 
   /// an image was asked for during the launch: it ends once that is on
@@ -693,6 +710,274 @@ final class EditorModel {
   /// opens asked for, one at a time: the last asked for is the one shown.
   /// two at once could both finish, the earlier last
   @ObservationIgnored private let opens = OpenQueue()
+  /// the engine opens one
+  @ObservationIgnored private var opening = false
+
+  // MARK: the library's photos
+
+  /// the ones the window steps through, in the order of the list shown
+  @ObservationIgnored private(set) var photos: [LibraryPhoto] = []
+  @ObservationIgnored private var places: [Int: Int] = [:]
+  /// the photo in the window, from the moment it is asked for: its session
+  /// comes later
+  private(set) var photo: Int?
+  /// why it cannot be opened; .present for a file that is no photo
+  private(set) var problem: FileState?
+
+  @ObservationIgnored lazy var thumbnails: ThumbnailQueue = {
+    let queue = ThumbnailQueue(directory: Paths.support.appending(path: "thumbnails"))
+    queue.onReady = { [weak self] photo in
+      if photo == self?.photo { self?.showPreview() }
+    }
+    return queue
+  }()
+  /// what ThumbnailQueue.isCanvasBusy was set to
+  @ObservationIgnored private var canvasBusy = false
+  /// which way the photos are stepped through: 1 or -1
+  @ObservationIgnored private var direction = 1
+  @ObservationIgnored private var lastSwitch: ContinuousClock.Instant?
+  /// how large the photos around are in full, read ahead of time
+  @ObservationIgnored private var longSides: [Int: Int] = [:]
+  /// the photo being made ready to open, or made ready last
+  @ObservationIgnored private var prepared: Int?
+  /// the last photo as it was left: going back to it shows its edit at once
+  @ObservationIgnored private var lastLeft: (photo: Int, frame: UploadedFrame)?
+  /// a preview is on its way to the canvas, and the image last put there
+  @ObservationIgnored private var makingPreview = false
+  @ObservationIgnored private var previewed: (photo: Int, image: CGImage)?
+  /// R pressed before the photo was open
+  @ObservationIgnored private var cropsOnceOpen = false
+  /// something was changed since the photo was opened
+  @ObservationIgnored private var editedSinceOpen = false
+  /// cropped when it was left: a box on its way to its params still counts
+  @ObservationIgnored private weak var leftCropping: EditSession?
+  /// for test scripts: how long the last switches took
+  @ObservationIgnored var switchTimes: [SwitchTime]?
+
+  struct SwitchTime {
+    let photo: Int
+    let asked: ContinuousClock.Instant
+    var preview, opened, sharp: Duration?
+    /// of the main thread: leaving the last photo, and taking this one's
+    /// session
+    var leaving, taking: Duration?
+  }
+
+  private func note(_ what: WritableKeyPath<SwitchTime, Duration?>) {
+    guard let last = switchTimes?.last, last.photo == photo, last[keyPath: what] == nil else { return }
+    switchTimes![switchTimes!.count - 1][keyPath: what] = .now - last.asked
+  }
+
+  /// another list to step through. the photo in the window stays
+  func show(photos: [LibraryPhoto]) {
+    self.photos = photos
+    places = Dictionary(photos.enumerated().map { ($1.id, $0) }) { first, _ in first }
+    wantThumbnails()
+  }
+
+  /// the photo that many places on in the list; nil past its ends
+  func photo(by step: Int) -> LibraryPhoto? {
+    guard let photo, let place = places[photo], photos.indices.contains(place + step) else { return nil }
+    return photos[place + step]
+  }
+
+  /// to the next photo or the one before. false at the list's end
+  @discardableResult func step(by step: Int) -> Bool {
+    guard let next = photo(by: step) else { return false }
+    direction = step < 0 ? -1 : 1
+    open(next)
+    return true
+  }
+
+  /// longer than it takes to press a key again: a switch after this opens at
+  /// once, and one before it once the photo has rested
+  private static let steppingPause = Duration.milliseconds(400)
+  private static let rest = Duration.milliseconds(150)
+
+  /// a photo of the library: its preview at once, its render once that is
+  /// there. the last photo's edit is saved meanwhile
+  func open(_ next: LibraryPhoto) {
+    guard next.id != photo || problem != nil else { return }
+    if !launch.over { openRequested = true }
+    start()
+    switchTimes?.append(SwitchTime(photo: next.id, asked: .now))
+    let isStepping = lastSwitch.map { .now - $0 < Self.steppingPause } ?? false
+    lastSwitch = .now
+    leave()
+    photo = next.id
+    // a frame later: the title bar's layout takes 7 ms of the main thread
+    Task {
+      try? await Task.sleep(for: .milliseconds(16))
+      if photo == next.id { title = next.name }
+    }
+    // written only where they differ: the window's views would update
+    if !imageOpen { imageOpen = true }
+    if busy != nil { busy = nil }
+    if error != nil { error = nil }
+    marks.show(next.id, expected: next.marks)
+    view?.nextPhoto()
+    setCanvasBusy(true)
+    if let lastLeft, lastLeft.photo == next.id { view?.show(preview: lastLeft.frame) }
+    wantThumbnails()
+    showPreview()
+    openSession(after: isStepping ? Self.rest : .zero)
+    note(\.leaving)
+    Task {
+      // nothing of it yet: not the last photo under this one's name
+      try? await Task.sleep(for: .milliseconds(500))
+      guard photo == next.id, problem == nil, view?.isWaiting == true else { return }
+      view?.clear()
+      busy = "Opening \(next.name)…"
+    }
+  }
+
+  private func setCanvasBusy(_ busy: Bool) {
+    guard busy != canvasBusy else { return }
+    canvasBusy = busy
+    thumbnails.isCanvasBusy = busy
+  }
+
+  private var previewPixels: Int {
+    guard let view else { return 2048 }
+    return Int(max(view.bounds.width, view.bounds.height) * (view.window?.backingScaleFactor ?? 2))
+  }
+
+  /// the photo's until it has rendered, and those around it: more of them
+  /// the way the photos are stepped through
+  private func wantThumbnails() {
+    guard photo != nil else { return }
+    let near = [1, 2, -1, 3, 4].compactMap { photo(by: $0 * direction)?.id }
+    let shown = framesArrived == 0 ? photo.map { [$0] } ?? [] : []
+    thumbnails.want("photo", visible: shown, near: near, pixels: previewPixels)
+    let unknown = (shown + near).filter { longSides[$0] == nil }
+    guard !unknown.isEmpty else { return }
+    // the library may be busy: no preview waits for it
+    for photo in unknown { longSides[photo] = 0 }
+    Task {
+      let sides = await Task.detached(priority: .utility) { unknown.map { PhotoLibrary.longSide(of: $0) } }.value
+      for (photo, side) in zip(unknown, sides) { longSides[photo] = side }
+    }
+  }
+
+  private func showPreview() {
+    guard !makingPreview, let photo, framesArrived == 0, let view,
+          let image = thumbnails.thumbnail(of: photo, pixels: previewPixels)?.image,
+          previewed?.photo != photo || previewed?.image !== image else { return }
+    makingPreview = true
+    previewed = (photo, image)
+    let uploader = view.uploader, side = longSides[photo].flatMap { $0 > 0 ? $0 : nil }
+    Task {
+      let made = await Task.detached(priority: .userInteractive) { uploader.texture(for: image, side: side) }.value
+      makingPreview = false
+      if photo == self.photo, framesArrived == 0, let made {
+        busy = nil
+        view.show(preview: made)
+      }
+      // another photo by now, or a better preview
+      showPreview()
+    }
+  }
+
+  /// once the photo is there: the next one's file is read ahead
+  private func prepareNext() {
+    guard let next = photo(by: direction)?.id, next != prepared else { return }
+    prepared = next
+    Task {
+      guard let engine = await engine?.value, prepared == next else { return }
+      _ = await Task.detached(priority: .utility) { engine.prepare(photo: next) }.value
+    }
+  }
+
+  /// for test scripts: the photo's file is read again when it is opened
+  func forget(photo: Int) async {
+    guard let engine = await engine?.value else { return }
+    await Task.detached { engine.forget(photo: photo) }.value
+    prepared = nil
+  }
+
+  private func openSession(after rest: Duration) {
+    opens.enqueue(after: rest) { [weak self] latest in
+      guard let self, let photo, let engine = await engine?.value else { return }
+      opening = true
+      defer { opening = false }
+      await closings.closed(photo)
+      guard latest() else { return }
+      let (made, state) = await Task.detached(priority: .userInitiated) { () -> (Opened?, FileState) in
+        guard let session = engine.open(photo: photo) else { return (nil, PhotoLibrary.state(of: photo)) }
+        return (Opened(session, path: PhotoLibrary.path(of: photo) ?? ""), .present)
+      }.value
+      guard latest() else {
+        if let made { close(Retired(loop: nil, session: made.session), of: photo) }
+        return
+      }
+      note(\.opened)
+      let start = ContinuousClock.now
+      if let made { take(made) } else { cannotOpen(state) }
+      if switchTimes?.isEmpty == false { switchTimes![switchTimes!.count - 1].taking = .now - start }
+    }
+  }
+
+  private func cannotOpen(_ state: FileState) {
+    problem = state
+    busy = nil
+    renderTime = nil
+    latency = nil
+    imageOpen = false
+    modules = []
+    image = []
+    if view?.isWaiting == true { view?.clear() }
+    setCanvasBusy(false)
+    launch.finish()
+  }
+
+  /// the photo in the window is left: its edit is saved on a worker. crop mode
+  /// ends with it, its changes kept, as Done keeps them. the inspector keeps
+  /// its rows until the next one's are there, and changes nothing
+  private func leave() {
+    cropsOnceOpen = false
+    if problem != nil { problem = nil }
+    finishCrop()
+    if cropping {
+      editedSinceOpen = true
+      if cropCommit != nil { leftCropping = session }
+    }
+    if let photo, let session, !before.shown, !cropping, lastFrameGeneration == session.generation,
+       let frame = view?.frames.last, frame.region.isWhole, frame.crop == nil, view?.showsFullResolution == true {
+      lastLeft = (photo, frame.asPreview)
+    } else if lastLeft?.photo == photo {
+      lastLeft = nil
+    }
+    endTyping()
+    let retired = Retired(loop: loop, session: session)
+    loop?.stop()
+    retired.before = before.close()
+    retired.writer = details.close()
+    if let photo, session != nil {
+      close(retired, of: photo, autosave: autosave, crop: cropping ? cropCommit : nil, edited: editedSinceOpen)
+    }
+    session = nil
+    loop = nil
+    live = nil
+    autosave = nil
+    editedSinceOpen = false
+    // undo is per image: the steps hold the last image's session
+    undoManager?.removeAllActions()
+    undo = nil
+    if cropping {
+      cropping = false
+      angleStart = nil
+      angleTurned = false
+      straightening = false
+      view?.cropping = false
+    }
+    changeChrome { $0.endCrop() }
+    if picking != nil { picking = nil }
+    if pickingModule != nil { pickingModule = nil }
+    if !pickedAreas.isEmpty { pickedAreas = [:] }
+    edits = []
+    framesArrived = 0
+    lastFrameGeneration = 0
+  }
 
   func open(_ url: URL) {
     if !launch.over { openRequested = true }
@@ -701,47 +986,78 @@ final class EditorModel {
     opens.enqueue { [weak self] latest in await self?.openAsync(url, latest: latest) }
   }
 
+  /// a photo's session, and what the window shows of it: describing every
+  /// module takes milliseconds, more than a frame
+  private struct Opened: @unchecked Sendable {
+    let session: EditSession
+    let path: String
+    let modules: [ModuleInfo]
+    let inputProfiles: [ColorProfile]
+    let whiteBalance: WhiteBalance?
+    let info: PhotoInfo
+    let tags: [String]
+    let marks: PhotoMarks
+    let atDefaults: Bool
+
+    init(_ session: EditSession, path: String) {
+      self.session = session
+      self.path = path
+      modules = session.modules()
+      inputProfiles = session.inputProfiles()
+      whiteBalance = session.whiteBalance()
+      info = session.photoInfo(path: path)
+      tags = EditSession.libraryTags()
+      marks = PhotoMarks.read(image: session.libraryID) ?? PhotoMarks()
+      atDefaults = session.atDefaults
+    }
+  }
+
+  /// a file: the last photo stays until it is open
   private func openAsync(_ url: URL, latest: () -> Bool) async {
     guard let engine = await engine?.value else {
       if latest() { busy = nil }
       return
     }
-    await waitUntilClosed()
+    opening = true
+    defer { opening = false }
+    await closings.closed()
     await marks.flushed()
     // asked for since: this one is not wanted any more
     guard latest() else { return }
-    let made = await engine.openAsync(path: url.path)
-    let itsMarks = await Task.detached { made.flatMap { PhotoMarks.read(image: $0.libraryID) } }.value ?? PhotoMarks()
+    let made = await Task.detached(priority: .userInitiated) {
+      engine.open(path: url.path).map { Opened($0, path: url.path) }
+    }.value
     guard latest() else {
       // closing saves its sidecar: on a worker, as a shown one's is
-      close(Retired(loop: nil, session: made))
+      if let made { close(Retired(loop: nil, session: made.session), of: made.session.libraryID) }
       return
     }
     busy = nil
-    guard let session = made else {
+    guard let made else {
       launch.finish()
       fail("The file “\(url.lastPathComponent)” could not be opened.",
            "darktable could not read this file as an image.")
+      // it was asked for before the photo in the window had opened
+      if session == nil, photo != nil, problem == nil { openSession(after: .zero) }
       return
     }
     error = nil
-    imageOpen = true
+    leave()
+    photo = made.session.libraryID
     title = url.lastPathComponent
-    marks.show(itsMarks, of: session.libraryID)
-    let retired = Retired(loop: loop, session: self.session)
-    let lastAutosave = autosave
-    loop?.stop()
-    retired.before = before.close()
-    endTyping()
-    // undo is per image: the steps hold the last image's session. crop
-    // mode ends with it, its changes kept, as Done keeps them: they are in
-    // that session's history already
-    undoManager?.removeAllActions()
-    undo = nil
-    cropping = false
-    view?.cropping = false
-    changeChrome { $0.endCrop() }
+    imageOpen = true
+    marks.show(made.marks, of: made.session.libraryID)
+    view?.nextPhoto()
+    setCanvasBusy(true)
+    take(made)
+    wantThumbnails()
+  }
+
+  /// the photo in the window is open: its edit is shown and can be changed
+  private func take(_ opened: Opened) {
+    let session = opened.session, infos = opened.modules
     self.session = session
+    let photo = session.libraryID
     autosave = Autosave { [weak self, weak session] in
       guard let self, let session else { return }
       // the crop is not saved before it is done: the edit crop mode began
@@ -752,43 +1068,28 @@ final class EditorModel {
       await Task.detached(priority: .utility) {
         if let start { _ = session.save(at: start) } else { _ = session.save() }
       }.value
+      thumbnails.changed(photo)
     }
-    view?.reset()
-    picking = nil
-    pickingModule = nil
-    pickedAreas = [:]
     negativeBase = nil
-    edits = []
-    // the last image's render time is no measure of this one
-    renderTime = nil
-    latency = nil
-    framesArrived = 0
-    lastFrameGeneration = 0
-    atDefaults = session.atDefaults
+    atDefaults = opened.atDefaults
     curveHistograms = [:]
     histogramSerial = 0
-    // describing every module takes milliseconds: more than a frame
-    let (infos, inputs, wb, info, tags) = await Task.detached {
-      (session.modules(), session.inputProfiles(), session.whiteBalance(), session.photoInfo(path: url.path),
-       EditSession.libraryTags())
-    }.value
     modules = infos.map(ModuleState.init)
     renaming = nil
     inspector.imageOpened()
     focus.imageOpened(infos.map { .init(id: $0.id, op: $0.op, instance: $0.instance, enabled: $0.enabled) },
                       expanded: inspector.expanded)
-    opened += 1
+    self.opened += 1
     nameInstances()
     changingInstances = false
     filmLevelsMade = nil
-    inputProfiles = inputs
-    whiteBalance = wb
+    inputProfiles = opened.inputProfiles
+    whiteBalance = opened.whiteBalance
     lastTemperature = nil
-    if let wb, let temperature = modules.first(where: { $0.info.id == "temperature#0" }) {
+    if let wb = opened.whiteBalance, let temperature = modules.first(where: { $0.info.id == "temperature#0" }) {
       let stored = WhiteBalance.channels.map { temperature.field(named: $0)?.value ?? 1 }
       customWhiteBalance = wb.applied(preset: WhiteBalance.preset(temperature.field(named: "preset")?.value), stored: stored)
     }
-    imagePath = url.path
     let spektrafilm = modules.first { $0.info.id == "spektrafilm#0" }
     filmInUseAtOpen = spektrafilm?.enabled ?? false
     filmSwitchWaiting = false
@@ -796,11 +1097,10 @@ final class EditorModel {
     pipe = PipeOrder(infos)
     image = session.image
     exposure = session.exposure
-    endTyping()
-    retired.writer = details.open(info, writer: MetadataWriter(session: session))
-    details.libraryTags = tags
+    _ = details.open(opened.info, writer: MetadataWriter(session: session))
+    details.libraryTags = opened.tags
     cameraOrientation = session.imageOrientation
-    view?.orientation = shownOrientation
+    view?.adopt(shownOrientation)
     let undo = EditUndo(session: session, capture: { [weak self] in self?.snapshot() ?? EditorSnapshot() },
                         apply: { [weak self] in self?.show($0) })
     undo.undoManager = undoManager
@@ -808,14 +1108,16 @@ final class EditorModel {
     film = nil
     cropInput = nil
     Task { await readFilmPack() }
-    if let view {
-      let size = view.bounds.size, scale = view.window?.backingScaleFactor ?? 2
-      session.setViewport(width: Int(size.width * scale), height: Int(size.height * scale))
-    }
-    guard let uploader = view?.uploader else { return }
+    guard let view else { return }
+    let size = view.bounds.size, scale = view.window?.backingScaleFactor ?? 2
+    session.setViewport(width: Int(size.width * scale), height: Int(size.height * scale))
+    // its preview may have been zoomed into
+    let hasPreview = !view.isWaiting && view.hasTexture
+    if hasPreview, let zoom = view.zoom { session.setZoom(zoom.request) }
+    let uploader = view.uploader
     let readCurves: @Sendable () -> Void = { [weak self] in
       let histograms = session.histogramSerial
-      Task { @MainActor in self?.readHistograms(at: histograms) }
+      Task { @MainActor in if session === self?.session { self?.readHistograms(at: histograms) } }
     }
     let live = LiveHistogram(device: uploader.device) { live in
       HistogramWorker.shared.kick(session, overview: live, done: readCurves)
@@ -836,20 +1138,33 @@ final class EditorModel {
       let histograms = session.histogramSerial
       let atDefaults = session.atDefaults
       Task { @MainActor in
-        if self?.atDefaults != atDefaults { self?.atDefaults = atDefaults }
-        self?.readHistograms(at: histograms)
-        if self?.before.takes(edited: uploaded) != true { self?.view?.show(uploaded) }
-        self?.framesArrived += 1
-        self?.arrivedFrames?.append((uploaded.region, took))
-        self?.lastFrameGeneration = uploaded.generation
-        self?.mapRawClipping()
-        self?.noteCropInput()
-        self?.renderTime = took
-        self?.passTimes.append((took, uploaded_at - start, clock.now - uploaded_at))
+        // the photo may have been left during the pass
+        guard let self, session === self.session else { return }
+        if self.atDefaults != atDefaults { self.atDefaults = atDefaults }
+        self.readHistograms(at: histograms)
+        if !self.before.takes(edited: uploaded) { self.view?.show(uploaded) }
+        self.framesArrived += 1
+        self.arrivedFrames?.append((uploaded.region, took))
+        self.lastFrameGeneration = uploaded.generation
+        self.mapRawClipping()
+        self.noteCropInput()
+        self.renderTime = took
+        // the last photo's
+        if self.framesArrived == 1, self.latency != nil { self.latency = nil }
+        self.passTimes.append((took, uploaded_at - start, clock.now - uploaded_at))
+        if self.framesArrived == 1 { self.wantThumbnails() }
+        if self.settled {
+          self.setCanvasBusy(false)
+          self.prepareNext()
+        }
       }
     } onHistograms: { readCurves() }
-    loop?.kick()
-    close(retired, autosave: lastAutosave)
+    // a draft would take the sharp preview's place for a moment
+    if hasPreview { loop?.renderSharpNext() } else { loop?.kick() }
+    if cropsOnceOpen {
+      cropsOnceOpen = false
+      press(.crop)
+    }
   }
 
   /// the curve modules' histograms, once the engine has new ones. it
@@ -1195,6 +1510,7 @@ final class EditorModel {
     }
     if done { undo?.endTask("Crop") } else { undo?.cancelTask() }
     autosave?.changed()
+    editedSinceOpen = true
     angleStart = nil
     angleDrag = false
     angleTurned = false
@@ -1277,7 +1593,18 @@ final class EditorModel {
       await previous?.value
       let params = await Task.detached(priority: .userInitiated) { session.cropParams(box: box, ratio: ratio) }.value
       defer { if cropCommits == id { cropCommit = nil } }
-      guard session === self.session else { return }
+      guard session === self.session else {
+        // the photo was left meanwhile: the crop is kept, as Done keeps it
+        guard session === leftCropping, !angleSince(id), let params else { return }
+        _ = session.batch {
+          var changed = false
+          for (name, value) in params where session.store(op: CropAspect.op, instance: 0, field: name, value: value) != nil {
+            changed = true
+          }
+          return changed
+        }
+        return
+      }
       // an angle set since works from the box drawn, and its params are
       // of the turned image: these, of the image before, would undo it
       if cropping, !angleSince(id), let params, let crop = cropModule { set(crop, params, action: crop.title) }
@@ -1683,7 +2010,7 @@ final class EditorModel {
   /// that waited for it happens, as its own step of undo
   private func filmArrived() {
     filmSwitchWaiting = false
-    guard let session, let path = imagePath else { return }
+    guard let session, let photo else { return }
     let involved = viewTransformModules
     let result = ViewTransforms.filmArrived(
       enabled: Dictionary(uniqueKeysWithValues: involved.map { ($0.info.op, $0.enabled) }))
@@ -1698,7 +2025,7 @@ final class EditorModel {
         any = true
       }
       if any {
-        replacedTransforms[path] = result.remembered
+        replacedTransforms[photo] = result.remembered
         followFilm(on: true)
       }
       return any
@@ -1742,9 +2069,9 @@ final class EditorModel {
   /// its edit saved first when asked (on a worker: a save waits for a
   /// render pass), since an export renders the history the library holds
   private func exportSource(save: Bool) async -> (engine: Engine, paths: [String])? {
-    guard let engine = await engine?.value, let session, let path = imagePath else { return nil }
+    guard let engine = await engine?.value, let session, let photo else { return nil }
     if save { _ = await Task.detached(priority: .userInitiated) { session.save() }.value }
-    return (engine, [path])
+    return (engine, [String(photo)])
   }
 
   /// write the edit to the library and the image's sidecar. it waits for
@@ -1842,10 +2169,10 @@ final class EditorModel {
   /// replaced is forgotten: the view transforms come back with the reset
   func resetAll() {
     guard canResetAll else { return }
-    let path = imagePath
+    let photo = photo
     changeInstances("Reset All Settings", values: true) { session in
       guard session.discardHistory() else { return false }
-      if let path { replacedTransforms[path] = nil }
+      if let photo { replacedTransforms[photo] = nil }
       return true
     }
   }
@@ -2084,13 +2411,13 @@ final class EditorModel {
       }
     }
     let involved = viewTransformModules
-    let path = imagePath ?? ""
+    let photo = photo ?? 0
     let usable = film?.usable == true
     if op == ViewTransforms.film { filmSwitchWaiting = on && !usable }
     let result = ViewTransforms.switching(
       op, on: on, enabled: Dictionary(uniqueKeysWithValues: involved.map { ($0.info.op, $0.enabled) }),
-      remembered: replacedTransforms[path] ?? [], filmUsable: usable)
-    replacedTransforms[path] = result.remembered
+      remembered: replacedTransforms[photo] ?? [], filmUsable: usable)
+    replacedTransforms[photo] = result.remembered
     for (other, state) in result.others {
       guard let m = involved.first(where: { $0.info.op == other }), session.setEnabled(op: other, state)
       else { continue }
@@ -2236,8 +2563,10 @@ final class EditorModel {
       view.orientation = shown
       showPickedAreas()
     }
+    setCanvasBusy(true)
     edits.append((session.generation, .now))
     autosave?.changed()
+    editedSinceOpen = true
     loop?.kick()
   }
 
@@ -2419,7 +2748,7 @@ final class EditorModel {
 
   /// the process's resident size and footprint, and what the session's
   /// pipe caches hold, in MB
-  private func memoryReport() -> String {
+  func memoryReport() -> String {
     var info = task_vm_info_data_t()
     var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
     let result = withUnsafeMutablePointer(to: &info) {
@@ -2779,7 +3108,8 @@ struct CanvasArea: View {
   var body: some View {
     VStack(spacing: 0) {
       canvas
-      if model.barShown, model.imageOpen { BottomBar(model: model) }
+      // the marks are the library's: a photo whose file is gone has them too
+      if model.barShown, model.imageOpen || model.problem != nil { BottomBar(model: model) }
     }
   }
 
@@ -2808,6 +3138,20 @@ struct CanvasArea: View {
             .padding(20)
             .background(OverlayBackground(), in: .rect(cornerRadius: 12))
             .environment(\.colorScheme, .dark)
+        } else if let problem = model.problem {
+          ContentUnavailableView {
+            Label {
+              Text(problem.title(of: model.title)).foregroundStyle(.readableSecondary)
+            } icon: {
+              Image(systemName: "exclamationmark.triangle").foregroundStyle(.readableTertiary)
+            }
+          } description: {
+            Text(problem.message).foregroundStyle(.readableSecondary)
+          }
+          .fixedSize()
+          .padding(24)
+          .background(OverlayBackground(), in: .rect(cornerRadius: 12))
+          .environment(\.colorScheme, .dark)
         } else if !model.imageOpen {
           // its text in the readable color: the view's own secondary
           // style left the description at 4.4:1
@@ -2839,6 +3183,24 @@ struct CanvasArea: View {
   }
 }
 
+extension FileState {
+  /// what the canvas says of a photo that cannot be opened
+  func title(of name: String) -> String {
+    switch self {
+    case .present: "“\(name)” Can’t Be Opened"
+    case .missing: "“\(name)” Can’t Be Found"
+    case .offline: "“\(name)” Is on a Disk That Isn’t Connected"
+    }
+  }
+  var message: String {
+    switch self {
+    case .present: "darktable could not read this file as an image."
+    case .missing: "The file was moved, renamed or deleted."
+    case .offline: "Connect the disk to edit this photo."
+    }
+  }
+}
+
 struct ContentView: View {
   @Bindable var model: EditorModel
   private var inspectorPresented: Binding<Bool> {
@@ -2855,7 +3217,7 @@ struct ContentView: View {
           // window's title out of: it is cut short before it
           .toolbar { WindowToolbar(model: model) }
       }
-      .navigationTitle(model.title)
+      .modifier(ShowsTitle(model: model))
       .alert(model.error?.title ?? "", isPresented: $model.showingError) {
         Button("OK") {}
       } message: {
@@ -2897,6 +3259,13 @@ struct ContentView: View {
         }
       }
   }
+}
+
+/// a modifier of its own, as FillsPanes: the title changes with each photo
+/// stepped to, and the window's root need not be evaluated for it
+private struct ShowsTitle: ViewModifier {
+  let model: EditorModel
+  func body(content: Content) -> some View { content.navigationTitle(model.title) }
 }
 
 /// what the canvas shows while it waits for an area to be drawn: what to

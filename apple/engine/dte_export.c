@@ -231,6 +231,14 @@ static dt_imageio_module_data_t *_format_params(const _settings_t *s,
 // the image's id, imported as the darkroom imports it (dte_session_open)
 static dt_imgid_t _image(const char *path)
 {
+  if(path && g_ascii_isdigit(path[0]))
+  {
+    const dt_imgid_t imgid = atoi(path);
+    dt_image_t *img = dt_image_cache_get(imgid, 'r');
+    const gboolean there = img && dt_is_valid_imgid(img->id);
+    if(img) dt_image_cache_read_release(img);
+    return there ? imgid : NO_IMGID;
+  }
   if(!path || !g_file_test(path, G_FILE_TEST_IS_REGULAR)) return NO_IMGID;
   const dt_imgid_t known = dt_image_get_id_full_path(path);
   if(dt_is_valid_imgid(known)) return known;
@@ -244,6 +252,15 @@ static dt_imgid_t _image(const char *path)
   g_mutex_unlock(&dte_library_write_lock);
   dt_film_cleanup(&film);
   return imgid;
+}
+
+// the file an image is, to be named to the user. release with g_free()
+static gchar *_source(const char *path)
+{
+  if(!g_ascii_isdigit(path[0])) return g_strdup(path);
+  char full[PATH_MAX] = { 0 };
+  dt_image_full_path(atoi(path), full, sizeof(full), NULL);
+  return g_strdup(full[0] ? full : path);
 }
 
 // the files an image goes to, as disk.c store() names them: the pattern
@@ -497,7 +514,9 @@ int dte_export_run(dte_export *e)
     if(!dt_is_valid_imgid(imgid))
     {
       e->status[i] = "failed";
-      e->errors[i] = g_strdup_printf("`%s' could not be opened", e->paths[i]);
+      gchar *source = _source(e->paths[i]);
+      e->errors[i] = g_strdup_printf("`%s' could not be opened", source);
+      g_free(source);
       failed++;
       g_atomic_int_inc(&e->done);
       continue;
@@ -562,7 +581,9 @@ char *dte_export_result_json(const dte_export *e)
   {
     json_builder_begin_object(b);
     json_builder_set_member_name(b, "source");
-    json_builder_add_string_value(b, e->paths[i]);
+    gchar *source = _source(e->paths[i]);
+    json_builder_add_string_value(b, source);
+    g_free(source);
     json_builder_set_member_name(b, "status");
     json_builder_add_string_value(b, e->status[i] ? e->status[i] : "canceled");
     json_builder_set_member_name(b, "files");

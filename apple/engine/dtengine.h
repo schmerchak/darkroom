@@ -284,7 +284,8 @@ int dte_wb_temperature(const double cam_to_xyz[12], const double coeffs[4],
        on_conflict: "unique" (a name with _01 and up), "overwrite" or
          "skip" }
    what is left out takes darktable's defaults. images are paths: an image
-   not in the library yet is imported */
+   not in the library yet is imported. or a photo's id in the library in
+   digits, which reaches a duplicate */
 
 /* the formats this build exports to that the frontend offers, in its
    menu's order, as a JSON array
@@ -718,6 +719,9 @@ typedef struct dte_look
   int orientation;
   /* its embedded preview does not show it: dte_photo_render() */
   int render;
+  /* roughly how large the photo is in full, uncropped and not turned; 0, 0 if
+     the library does not know yet */
+  int width, height;
 } dte_look;
 
 /* 1, or 0 for no such photo. release with dte_look_free() */

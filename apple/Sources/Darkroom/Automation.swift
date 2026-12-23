@@ -61,7 +61,7 @@ final class Automation {
   static let commands = """
     ping | state | modules | get <module> [field] | set <module> <field> <value> |
     enable <module> on|off [stall] | toggle <module> | expand <module> on|off [all] [stall] | instance new|duplicate|delete|up|down <module> |
-    open <path> [stall] | wait <what> [timeout] |
+    open <path> [stall] | photos [folder] | photo <id> | photo by <n> | switches [count] [by] [every] | wait <what> [timeout] |
     search <text> | results | listed | select <id|index|title> | undo | redo | instance hide|show|favorite|unfavorite <module> |
     favorites [move <module> <index>] | pipeline open|close | section favorites|modules|adjust.<group> [open|close] |
     adjust [<control> [value]] | adjust reset <group> | info |
@@ -90,6 +90,9 @@ final class Automation {
     case "expand": return await expand(r)
     case "instance": return instance(r)
     case "open": return r.bool("stall") == true ? await openMeasuringStall(r) : open(r)
+    case "photos": return await photos(r)
+    case "photo": return photo(r)
+    case "switches": return await switches(r)
     case "wait": return await wait(r)
     case "search": return search(r)
     case "results": return .success(results())
@@ -182,6 +185,8 @@ final class Automation {
       "orientation": .string(String(describing: model.shownOrientation)),
       "beeps": .number(Double(AlertMute.swallowed ?? 0)),
     ]
+    if let photo = model.photo { s["photo"] = .number(Double(photo)) }
+    if let problem = model.problem { s["problem"] = .string(String(describing: problem)) }
     if let busy = model.busy { s["busy"] = .string(busy) }
     if let t = model.renderTime { s["renderMs"] = .number(milliseconds(t)) }
     if let l = model.latency { s["latencyMs"] = .number(milliseconds(l)) }
@@ -264,7 +269,7 @@ final class Automation {
     let m = model.marks.marks
     return .object(["stars": .number(Double(m.stars)), "flag": .string(String(describing: m.flag)),
                     "label": m.label.map { .string(String(describing: $0)) } ?? .null,
-                    "bar": .bool(model.barShown && model.imageOpen),
+                    "bar": .bool(model.barShown && (model.imageOpen || model.problem != nil)),
                     "badge": model.marks.badge.map { .string(String(describing: $0.content)) } ?? .null])
   }
 
@@ -537,6 +542,84 @@ final class Automation {
     await heartbeat.value
     return .success(["frameMs": .number(milliseconds(framed)), "worstStallMs": .number(milliseconds(worst)),
                      "worstStallEndedMs": .number(milliseconds(worstAt))])
+  }
+
+  /// the library's photos by name, or those of the folder that ends in
+  /// `folder`: the window steps through them from now on
+  private func photos(_ r: AutomationRequest) async -> AutomationResponse {
+    var source = PhotoSource.all
+    if let name = r.string("folder") {
+      guard let folder = await PhotoLibrary.folders().first(where: { $0.path.hasSuffix(name) }) else {
+        return .failure("no folder \(name)")
+      }
+      source = .folder(folder.id)
+    }
+    model.show(photos: await PhotoLibrary.photos(in: source, by: PhotoOrder(key: .name)))
+    return .success(["photos": .array(model.photos.map {
+      .object(["id": .number(Double($0.id)), "name": .string($0.name), "version": .number(Double($0.version))])
+    })])
+  }
+
+  /// to a photo of that list, by its id or so many places on. it answers at
+  /// once: `wait settled` follows
+  private func photo(_ r: AutomationRequest) -> AutomationResponse {
+    if let by = r.number("by") {
+      guard model.step(by: Int(by)) else { return .failure("the list ends here, or the photo is not in it") }
+    } else {
+      guard let id = r.number("id"), let next = model.photos.first(where: { $0.id == Int(id) }) else {
+        return .failure("id: one that `photos` lists")
+      }
+      model.open(next)
+    }
+    return .success(["photo": model.photo.map { .number(Double($0)) } ?? .null, "title": .string(model.title)])
+  }
+
+  /// steps through the list `count` times. with `every`, so many ms apart, as
+  /// a key held down does; without, each once the last photo is sharp and has
+  /// rested for `rest` seconds. it answers per step the ms to the preview, to
+  /// the open session and to the sharp frame, each as it was handed to the
+  /// display, and the main thread's worst stall. `forget`: each photo's file
+  /// is read anew. the list is walked back and forth
+  private func switches(_ r: AutomationRequest) async -> AutomationResponse {
+    guard model.photos.count > 1, model.photo != nil else { return .failure("no list: `photos`, then `photo`") }
+    let count = r.count("count", default: 20, limit: 500)
+    var by = Int(r.number("by") ?? 1)
+    var stalls: [JSONValue] = [], busy: [JSONValue] = [], spells: [JSONValue] = [], stuck = 0
+    model.switchTimes = []
+    defer { model.switchTimes = nil }
+    func step() {
+      if !model.step(by: by) { by = -by; model.step(by: by) }
+    }
+    if let every = r.number("every") {
+      let answer = await measuringStall(after: every * Double(count) / 1000 + r.seconds("after", default: 2)) {
+        Task { @MainActor in
+          let clock = ContinuousClock(), start = clock.now
+          for i in 0..<count {
+            step()
+            try? await clock.sleep(until: start + .milliseconds(every) * (i + 1))
+          }
+        }
+      }
+      stalls = [answer["worstStallMs"] ?? .null]
+      busy = [answer["busyMs"] ?? .null]
+    } else {
+      for _ in 0..<count {
+        if r.bool("forget") == true, let next = model.photo(by: by) { await model.forget(photo: next.id) }
+        let answer = await measuringStall(after: r.seconds("rest", default: 1)) { step() }
+        let start = ContinuousClock.now
+        while !model.settled, model.problem == nil, .now - start < .seconds(10) { try? await Task.sleep(for: .milliseconds(20)) }
+        if !model.settled { stuck += 1 }
+        stalls.append(answer["worstStallMs"] ?? .null)
+        busy.append(answer["busyMs"] ?? .null)
+        spells.append(answer["spells"] ?? .null)
+      }
+    }
+    func ms(_ d: Duration?) -> JSONValue { d.map { .number(milliseconds($0)) } ?? .null }
+    return .success(["steps": .array((model.switchTimes ?? []).map {
+      .object(["photo": .number(Double($0.photo)), "preview": ms($0.preview), "opened": ms($0.opened), "sharp": ms($0.sharp),
+               "leaving": ms($0.leaving), "taking": ms($0.taking)])
+    }), "stalls": .array(stalls), "busy": .array(busy), "spells": .array(spells), "stuck": .number(Double(stuck)), "memory": .string(model.memoryReport()),
+       "title": .string(model.title), "settled": .bool(model.settled)])
   }
 
   /// typed into the search field, which is in Modules
@@ -964,9 +1047,14 @@ final class Automation {
   }
 
   /// the main thread's worst stall while `act` runs and until `after`
-  /// seconds past it, from a 4 ms heartbeat on the main actor
+  /// seconds past it, from a 4 ms heartbeat on the main actor. the beats come
+  /// late by themselves, up to about 11 ms: "busyMs" is the longest the main
+  /// run loop went without waiting for something to do
   private func measuringStall(after: Double, _ act: () -> Void) async -> [String: JSONValue] {
+    let busy = BusyTime()
+    defer { busy.stop() }
     let clock = ContinuousClock()
+    var acts = 0.0
     var worst = Duration.zero
     var worstAt = Duration.zero
     // every beat later than 20 ms, as [ended at, length] past the action
@@ -988,13 +1076,15 @@ final class Automation {
     // a beat first, so the action's own time is measured
     try? await Task.sleep(for: .milliseconds(20))
     start = clock.now
+    acts = CACurrentMediaTime()
     act()
     let acted = clock.now - start
     try? await Task.sleep(for: .seconds(after))
     beating = false
     await heartbeat.value
     return ["worstStallMs": .number(milliseconds(worst)), "worstStallEndedMs": .number(milliseconds(worstAt)),
-            "actionMs": .number(milliseconds(acted)), "late": .array(late)]
+            "busyMs": .number(busy.longest * 1000),
+            "spells": .array(busy.spells.map { .array([.number((($0.start - acts) * 1000).rounded()), .number(($0.length * 1000).rounded())]) }), "actionMs": .number(milliseconds(acted)), "late": .array(late)]
   }
 
   /// a pinch about the canvas's center, as trackpad events at 120 Hz
@@ -1894,4 +1984,31 @@ final class Automation {
 
 private func milliseconds(_ d: Duration) -> Double {
   ((Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15) * 10).rounded() / 10
+}
+
+/// how long the main run loop goes without waiting, at the longest
+@MainActor private final class BusyTime {
+  private(set) var longest = 0.0
+  /// each over 5 ms: when it began, and its length
+  private(set) var spells: [(start: CFTimeInterval, length: Double)] = []
+  private var woke: CFTimeInterval?
+  private var observer: CFRunLoopObserver?
+
+  init() {
+    observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity([.afterWaiting, .beforeWaiting]).rawValue, true, .max) { [weak self] _, activity in
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        if activity == .afterWaiting { self.woke = CACurrentMediaTime(); return }
+        if let woke = self.woke {
+          let now = CACurrentMediaTime()
+          self.longest = max(self.longest, now - woke)
+          if now - woke > 0.005 { self.spells.append((woke, now - woke)) }
+        }
+        self.woke = nil
+      }
+    }
+    CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+  }
+
+  func stop() { if let observer { CFRunLoopObserverInvalidate(observer) } }
 }
