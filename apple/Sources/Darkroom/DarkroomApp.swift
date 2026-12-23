@@ -2771,9 +2771,11 @@ struct ContentView: View {
       .inspector(isPresented: inspectorPresented) {
         InspectorRoot(model: model)
           .inspectorColumnWidth(min: 260, ideal: 320)
+          // in the inspector's part of the toolbar, which the system keeps the
+          // window's title out of: it is cut short before it
+          .toolbar { WindowToolbar(model: model) }
       }
       .navigationTitle(model.title)
-      .toolbar { WindowToolbar(model: model) }
       .alert(model.error?.title ?? "", isPresented: $model.showingError) {
         Button("OK") {}
       } message: {

@@ -8,6 +8,8 @@ struct WindowToolbar: ToolbarContent {
   let model: EditorModel
 
   var body: some ToolbarContent {
+    // at the window's edge, whether the inspector is open or closed
+    ToolbarSpacer(.flexible)
     ToolbarItem {
       Button("Open", systemImage: "folder") { model.importing = true }
         .help("Open an image")
