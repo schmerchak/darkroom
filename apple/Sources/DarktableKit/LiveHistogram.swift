@@ -13,21 +13,17 @@ public final class LiveHistogram: @unchecked Sendable {
   public struct Reading: Sendable {
     public let histogram: PhotoHistogram
     public let drawing: HistogramDrawing
-    /// where the photo clips. zoomed in, also where the region on the
-    /// canvas does: the small render can lose a speck that is marked there
-    public let clipping: ClippingEnds
   }
 
   /// no more often than this: more would not be seen, and costs the main
   /// thread
   static let interval = 1.0 / 60
 
-  private typealias Counted = (texture: MTLTexture, edit: UInt64)
   private struct Waiting {
     var active = false
     var size = CGSize.zero
-    /// the latest frames not counted yet
-    var whole: Counted?, region: Counted?
+    /// the latest frame of the whole image not counted yet
+    var whole: MTLTexture?
     /// the canvas shows a region
     var zoomed = false
     /// the edit the latest frame of the whole image shows, and the one a
@@ -46,7 +42,6 @@ public final class LiveHistogram: @unchecked Sendable {
   // the queue's
   private var binner: HistogramBinner?
   private var held: PhotoHistogram?
-  private var regionClipping: ClippingEnds = []
   private var started: DispatchTime?
 
   private let device: MTLDevice
@@ -76,7 +71,6 @@ public final class LiveHistogram: @unchecked Sendable {
       guard waiting.active != active else { return }
       waiting.active = active
       waiting.whole = nil
-      waiting.region = nil
       waiting.requested = nil
       if !active { waiting.reading = nil }
     }
@@ -98,15 +92,13 @@ public final class LiveHistogram: @unchecked Sendable {
       guard waiting.active else { return false }
       waiting.zoomed = !whole
       if whole {
-        waiting.whole = (texture, edit)
+        waiting.whole = texture
         waiting.wholeEdit = edit
-        waiting.region = nil
         waiting.requested = nil
-      } else {
-        waiting.region = (texture, edit)
+        schedule()
+        return false
       }
-      schedule()
-      guard !whole, waiting.wholeEdit != edit, waiting.requested != edit else { return false }
+      guard waiting.wholeEdit != edit, waiting.requested != edit else { return false }
       waiting.requested = edit
       return true
     }
@@ -120,7 +112,7 @@ public final class LiveHistogram: @unchecked Sendable {
       waiting.requested = nil
       // back at fit meanwhile: the canvas's own frames are better
       guard waiting.active, waiting.zoomed, let frame, let texture else { return }
-      waiting.whole = (texture, frame.edit)
+      waiting.whole = texture
       waiting.wholeEdit = frame.edit
       schedule()
     }
@@ -142,34 +134,27 @@ public final class LiveHistogram: @unchecked Sendable {
       return queue.asyncAfter(deadline: due) { [weak self] in self?.count() }
     }
     started = .now()
-    let (whole, region, zoomed, size) = lock.withLock {
+    let (whole, size) = lock.withLock {
       defer {
         waiting.whole = nil
-        waiting.region = nil
         waiting.resized = false
       }
-      return (waiting.whole, waiting.region, waiting.zoomed, waiting.size)
+      return (waiting.whole, waiting.size)
     }
-    if binner == nil, whole != nil || region != nil { binner = HistogramBinner(device: device) }
+    if binner == nil, whole != nil { binner = HistogramBinner(device: device) }
     var frames = 0
-    if let whole, let h = binner?.histogram(of: whole.texture) {
+    if let whole, let h = binner?.histogram(of: whole) {
       held = h
-      frames += 1
-    }
-    if !zoomed { regionClipping = [] }
-    if let region, let h = binner?.histogram(of: region.texture) {
-      regionClipping = h.clipping
       frames += 1
     }
     let reading = held.flatMap { h in
       size.width > 0 && size.height > 0
-        ? Reading(histogram: h, drawing: HistogramDrawing(h, size: size), clipping: h.clipping.union(regionClipping))
-        : nil
+        ? Reading(histogram: h, drawing: HistogramDrawing(h, size: size)) : nil
     }
     lock.withLock {
       waiting.counted += frames
       waiting.scheduled = false
-      if waiting.whole != nil || waiting.region != nil || waiting.resized { schedule() }
+      if waiting.whole != nil || waiting.resized { schedule() }
       guard waiting.active, let reading else { return }
       // one on its way is replaced: the main actor shows the latest
       let posted = waiting.reading != nil

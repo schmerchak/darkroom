@@ -22,11 +22,21 @@ public struct PhotoHistogram: Equatable, Sendable {
     shadows = counts[3 * Self.binCount + 1]
   }
 
-  /// the ends where the photo clips: where Show Clipping marks any pixel
+  /// how much of the photo clips at an end before that is worth a warning:
+  /// nearly every photo has a glint or a dark crack that does, and lit for
+  /// those a triangle says nothing. a share, so that a draft or a small
+  /// render says what the full one does
+  public static let clippedShare = 0.001
+
+  /// the ends where the photo clips by clippedShare or more. Show Clipping
+  /// marks every pixel that does, however few
   public var clipping: ClippingEnds {
+    // each pixel is in one bin of a channel
+    let pixels = Double(channels[0].reduce(0) { $0 + Int($1) })
+    func clips(_ n: UInt32) -> Bool { n > 0 && Double(n) / pixels >= Self.clippedShare }
     var ends: ClippingEnds = []
-    if highlights > 0 { ends.insert(.highlights) }
-    if shadows > 0 { ends.insert(.shadows) }
+    if clips(highlights) { ends.insert(.highlights) }
+    if clips(shadows) { ends.insert(.shadows) }
     return ends
   }
 

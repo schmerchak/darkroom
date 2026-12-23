@@ -34,6 +34,30 @@ struct PhotoHistogramTests {
     #expect(h.channels[2][255] == 1 && h.channels[2][0] == 1)
   }
 
+  /// a flat photo of `pixels` with some that clip
+  func clipped(highlights: UInt32 = 0, shadows: UInt32 = 0, of pixels: UInt32) -> ClippingEnds {
+    var counts = [UInt32](repeating: 0, count: 770)
+    for c in 0..<3 {
+      counts[256 * c] = shadows
+      counts[256 * c + 128] = pixels - highlights - shadows
+      counts[256 * c + 255] = highlights
+    }
+    counts[768] = highlights
+    counts[769] = shadows
+    return PhotoHistogram(counts: counts).clipping
+  }
+
+  // a draft, and a 33 MP photo
+  @Test(arguments: [240_000, 33_000_000] as [UInt32]) func aTriangleLightsAtAShareOfThePhoto(pixels: UInt32) {
+    let share = pixels / 1000
+    #expect(clipped(highlights: share, of: pixels) == .highlights)
+    #expect(clipped(highlights: share - 1, of: pixels) == [])
+    #expect(clipped(shadows: share, of: pixels) == .shadows)
+    #expect(clipped(shadows: share - 1, of: pixels) == [])
+    #expect(clipped(highlights: share, shadows: share, of: pixels) == .both)
+    #expect(clipped(of: pixels) == [])
+  }
+
   @Test func theTrianglesFollowDisplayClippingAtItsThresholds() throws {
     let hi = DisplayClipping.highlight, lo = DisplayClipping.shadow
     let samples: [SIMD4<Float>] = [
@@ -191,21 +215,21 @@ struct ExposureInfoTests {
   @Test func zoomedInItAsksForTheWholeImageOnlyAfterAnEdit() async throws {
     live.setActive(true)
     live.frame(try flat(0.5), edit: 1, whole: true)
-    // a region of the same edit, dark: the whole image's shape stays, and
-    // the speck clipped in the region lights its triangle
+    // a region of the same edit, dark, with a clipped speck that is much
+    // of it: what is shown stays the whole image's, its triangles too
     live.frame(try flat(0.01, extra: 1), edit: 1, whole: false)
     try await idle()
-    #expect(asked.count == 0)
+    #expect(asked.count == 0 && live.counted == 1)
     let r = try #require(shown.readings.last)
     #expect(r.histogram.channels[0].firstIndex(of: 64) == 188)
-    #expect(r.histogram.clipping == [] && r.clipping == .highlights)
+    #expect(r.histogram.clipping == [])
 
     live.frame(try flat(0.01), edit: 2, whole: false)
     live.frame(try flat(0.01), edit: 2, whole: false)
     #expect(asked.count == 1 && live.wantsOverview)
     live.overview(nil)
     try await idle()
-    #expect(shown.readings.last?.clipping == [])
+    #expect(shown.readings.last?.histogram.clipping == [])
     // back at fit, the canvas's own frames do
     live.frame(try flat(0.2), edit: 2, whole: true)
     try await idle()

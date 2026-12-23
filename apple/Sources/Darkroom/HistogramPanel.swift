@@ -41,7 +41,8 @@ final class HistogramModel {
     guard live === self.live else { return }
     self.reading = reading
     view?.show(reading.drawing)
-    if clipping != reading.clipping { clipping = reading.clipping }
+    let clipping = reading.histogram.clipping
+    if self.clipping != clipping { self.clipping = clipping }
   }
 
   /// for test scripts
@@ -119,8 +120,9 @@ struct HistogramPanel: View {
   }
 }
 
-/// lit while the photo clips at its end, in the color of its marks, and
-/// on, with a fill, while the marks are shown. J is both ends'
+/// lit while enough of the photo clips at its end, in the color of its
+/// marks, and on, with a fill, while the marks are shown, lit or not. J is
+/// both ends'
 private struct ClippingButton: View {
   let histogram: HistogramModel
   let end: ClippingEnds
@@ -145,7 +147,7 @@ private struct ClippingButton: View {
     .toggleStyle(CornerToggleStyle())
     .help(on ? "Hide \(name)" : "Show \(name)")
     .accessibilityLabel("Show \(name)")
-    .accessibilityHint(clips ? "The photo clips here." : "Nothing clips here.")
+    .accessibilityHint(clips ? "The photo clips here." : "Little or nothing clips here.")
   }
 }
 
