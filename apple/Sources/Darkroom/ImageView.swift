@@ -144,6 +144,20 @@ final class MetalImageView: NSView {
     color.destinationAlphaBlendFactor = .oneMinusSourceAlpha
     return try! device.makeRenderPipelineState(descriptor: d)
   }()
+  private lazy var rectPipeline: MTLRenderPipelineState = {
+    let lib = try! device.makeLibrary(source: CanvasShader.source, options: nil)
+    let d = MTLRenderPipelineDescriptor()
+    d.vertexFunction = lib.makeFunction(name: "vmain")
+    d.fragmentFunction = lib.makeFunction(name: "frect")
+    let color = d.colorAttachments[0]!
+    color.pixelFormat = .rgba16Float
+    color.isBlendingEnabled = true
+    color.sourceRGBBlendFactor = .sourceAlpha
+    color.destinationRGBBlendFactor = .oneMinusSourceAlpha
+    color.sourceAlphaBlendFactor = .one
+    color.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+    return try! device.makeRenderPipelineState(descriptor: d)
+  }()
   /// the last frame of the whole image, and a zoomed region over it
   private var whole: UploadedFrame?
   private var detail: UploadedFrame?
@@ -233,7 +247,177 @@ final class MetalImageView: NSView {
       } else if !picking, !interfaceHidden, window?.firstResponder === self {
         window?.makeFirstResponder(nil)
       }
+      if cropDrag?.grab == .move { NSCursor.pop() }
+      cropDrag = nil
+      cropBox = nil
+      cropBounds = nil
+      cropHeldUntil = 0
+      nudgeCommit?.cancel()
+      window?.invalidateCursorRects(for: self)
+      setNeedsRedraw()
     }
+  }
+
+  // MARK: the crop box
+
+  /// the crop's box as the canvas draws it, and the image it lies in, in
+  /// image pixels (CropFrame's). it follows the frames of crop mode, but
+  /// a drag moves it at once: nothing waits for the engine
+  private(set) var cropBox: CGRect?
+  private var cropBounds: CGRect?
+  /// a drag of the box under way: what it holds, the box it started
+  /// from, and where it started, in image pixels
+  private var cropDrag: (grab: CropBox.Grab, start: CGRect, from: CGPoint)?
+  /// a box moved here and given to the engine (onCropBox): frames rendered
+  /// before the engine had it would put the old box back, so the box
+  /// takes theirs only from this generation on. .max while the params
+  /// are being worked out
+  private var cropHeldUntil: UInt64 = 0
+  /// the box was moved by keys: given to the engine once they stop
+  private var nudgeCommit: DispatchWorkItem?
+  /// the box was moved: crop's params should become it, as when
+  /// darktable's crop GUI commits it on release (crop.c:1915-1935)
+  var onCropBox: ((CGRect) -> Void)?
+  /// the width over the height the box keeps, from crop's aspect, for an
+  /// image of the given size; nil for freehand
+  var cropRatio: ((CGSize) -> Double?)?
+
+  /// the box can be drawn and dragged: the frame on top is of crop mode
+  /// and turned as the canvas is (a frame from before a turn has its box
+  /// the old way round)
+  private var cropShown: Bool {
+    guard cropping, cropBox != nil, cropBounds != nil, let top = detail ?? whole else { return false }
+    return top.crop != nil && top.orientation == orientation
+  }
+
+  /// the engine has the box: frames of `generation` on show it. the frame
+  /// on top already may
+  func releaseCropHold(after generation: UInt64) {
+    cropHeldUntil = generation
+    if let top = detail ?? whole { takeCropBox(from: top) }
+  }
+
+  private func takeCropBox(from frame: UploadedFrame) {
+    guard cropping, let crop = frame.crop else { return }
+    cropBounds = crop.bounds
+    guard cropDrag == nil, frame.generation >= cropHeldUntil, cropBox != crop.box else { return }
+    cropBox = crop.box
+    setNeedsRedraw()
+  }
+
+  /// how far from an edge a press takes it, in image pixels: 10 points
+  /// outside, 20 inside, as Lightroom's handles reach about
+  private func cropReach(_ z: CanvasZoom) -> CropBox.Reach {
+    let point = metalLayer.contentsScale / z.scale
+    return CropBox.Reach(outside: 10 * point, inside: 20 * point)
+  }
+
+  /// a press at a canvas point: false if it takes nothing of the box
+  @discardableResult
+  func beginCropDrag(at canvasPoint: CGPoint) -> Bool {
+    guard cropShown, let zoom, let box = cropBox else { return false }
+    let p = zoom.imagePoint(canvasPoint)
+    guard let grab = CropBox.grab(at: p, box: box, reach: cropReach(zoom)) else { return false }
+    nudgeCommit?.perform()
+    cropDrag = (grab, box, p)
+    if grab == .move { NSCursor.closedHand.push() }
+    // the thirds show while the box is held
+    setNeedsRedraw()
+    return true
+  }
+
+  /// the pointer moved to a canvas point. Shift keeps a freehand box's
+  /// shape and Option resizes it about its middle, as in Lightroom
+  func moveCropDrag(to canvasPoint: CGPoint, shift: Bool = false, option: Bool = false) {
+    guard let drag = cropDrag, let zoom, let bounds = cropBounds else { return }
+    let p = zoom.imagePoint(canvasPoint)
+    var ratio = cropRatio?(bounds.size)
+    if ratio == nil, shift, drag.start.height > 0 { ratio = drag.start.width / drag.start.height }
+    let box = CropBox.dragged(drag.grab, start: drag.start, by: CGVector(dx: p.x - drag.from.x, dy: p.y - drag.from.y),
+                              bounds: bounds, ratio: ratio, aboutCenter: option)
+    guard box != cropBox else { return }
+    cropBox = box
+    setNeedsRedraw()
+  }
+
+  /// the press ended: the box goes to the engine if it moved
+  func endCropDrag() {
+    guard let drag = cropDrag else { return }
+    cropDrag = nil
+    if drag.grab == .move { NSCursor.pop() }
+    setNeedsRedraw()
+    if let box = cropBox, box != drag.start { commitCrop(box) }
+  }
+
+  private func commitCrop(_ box: CGRect) {
+    cropHeldUntil = .max
+    onCropBox?(box)
+  }
+
+  /// the arrow keys: the box moves a point, ten with Shift, and goes to
+  /// the engine when the keys stop
+  private func nudgeCrop(_ event: NSEvent) -> Bool {
+    let steps: [UInt16: CGVector] = [123: CGVector(dx: -1, dy: 0), 124: CGVector(dx: 1, dy: 0),
+                                     125: CGVector(dx: 0, dy: 1), 126: CGVector(dx: 0, dy: -1)]
+    guard let step = steps[event.keyCode] else { return false }
+    guard cropShown, cropDrag == nil, let zoom, let box = cropBox, let bounds = cropBounds else { return true }
+    let points = (event.modifierFlags.contains(.shift) ? 10 : 1) * metalLayer.contentsScale / zoom.scale
+    let moved = CropBox.nudged(box, by: CGVector(dx: step.dx * points, dy: step.dy * points), bounds: bounds)
+    guard moved != box else { return true }
+    cropBox = moved
+    cropHeldUntil = .max
+    setNeedsRedraw()
+    nudgeCommit?.cancel()
+    let commit = DispatchWorkItem { [weak self] in
+      guard let self, let box = cropBox else { return }
+      nudgeCommit = nil
+      commitCrop(box)
+    }
+    nudgeCommit = commit
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: commit)
+    return true
+  }
+
+  /// the pointer's look over the box: a resize arrow on an edge or a
+  /// corner, a hand inside
+  private func cropCursor(at canvasPoint: CGPoint) -> NSCursor? {
+    guard cropShown, let zoom, let box = cropBox else { return nil }
+    guard let grab = CropBox.grab(at: zoom.imagePoint(canvasPoint), box: box, reach: cropReach(zoom)) else { return nil }
+    let position: NSCursor.FrameResizePosition
+    switch grab {
+    case .move: return .openHand
+    case [.left, .top]: position = .topLeft
+    case [.right, .top]: position = .topRight
+    case [.left, .bottom]: position = .bottomLeft
+    case [.right, .bottom]: position = .bottomRight
+    case .left: position = .left
+    case .right: position = .right
+    case .top: position = .top
+    default: position = .bottom
+    }
+    return .frameResize(position: position, directions: .all)
+  }
+
+  private lazy var cropTracking: NSTrackingArea = {
+    let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .cursorUpdate, .activeInKeyWindow, .inVisibleRect],
+                              owner: self, userInfo: nil)
+    addTrackingArea(area)
+    return area
+  }()
+
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    _ = cropTracking
+  }
+
+  override func mouseMoved(with event: NSEvent) {
+    guard cropping, cropDrag == nil else { return super.mouseMoved(with: event) }
+    (cropCursor(at: canvasPoint(event)) ?? (zoom?.fitting == false ? .openHand : .arrow)).set()
+  }
+
+  override func cursorUpdate(with event: NSEvent) {
+    guard cropping else { return super.cursorUpdate(with: event) }
+    mouseMoved(with: event)
   }
   /// Return (true) or Esc in crop mode: Done or Cancel
   var onEndCrop: ((Bool) -> Void)?
@@ -258,7 +442,10 @@ final class MetalImageView: NSView {
     } else if picking, event.keyCode == 53 {
       onCancelPick?()
     } else if cropping, event.keyCode == 36 || event.keyCode == 76 || event.keyCode == 53 {
+      nudgeCommit?.perform()
       onEndCrop?(event.keyCode != 53)
+    } else if cropping, nudgeCrop(event) {
+      // the box moved
     } else if event.keyCode == 53, onEscape?() == true {
       // the interface is back
     } else {
@@ -347,6 +534,7 @@ final class MetalImageView: NSView {
       detail = frame
     }
     textureGeneration = frame.generation
+    takeCropBox(from: frame)
     // the image's size is known from its first frame, and changes with a
     // crop. a frame rendered before a turn has the size from before it
     let size = frame.region.imageSize
@@ -462,6 +650,7 @@ final class MetalImageView: NSView {
       pickTo = pickFrom
       return
     }
+    if cropping, beginCropDrag(at: canvasPoint(event)) { return }
     if event.clickCount == 2 {
       let p = canvasPoint(event)
       change { $0.punch(at: p) }
@@ -477,6 +666,11 @@ final class MetalImageView: NSView {
       guard pickFrom != nil, let zoom else { return }
       pickTo = zoom.imagePoint(canvasPoint(event))
       setNeedsRedraw()
+      return
+    }
+    if cropDrag != nil {
+      let flags = event.modifierFlags
+      moveCropDrag(to: canvasPoint(event), shift: flags.contains(.shift), option: flags.contains(.option))
       return
     }
     guard let from = dragFrom else { return }
@@ -501,11 +695,14 @@ final class MetalImageView: NSView {
                      width: r.width / zoom.image.width, height: r.height / zoom.image.height))
       return
     }
+    if cropDrag != nil { return endCropDrag() }
     if dragFrom != nil, zoom?.fitting == false { NSCursor.pop() }
     dragFrom = nil
   }
 
   override func resetCursorRects() {
+    // the box's cursor follows the pointer (cursorUpdate)
+    if cropping { return }
     if picking {
       addCursorRect(bounds, cursor: .crosshair)
     } else if let zoom, !zoom.fitting {
@@ -570,6 +767,20 @@ final class MetalImageView: NSView {
       enc.setFragmentBytes(&style, length: MemoryLayout<PickOutline.Style>.stride, index: 1)
       var clip = canvasClipRect(r.insetBy(dx: -line - 1, dy: -line - 1))
       enc.setVertexBytes(&clip, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
+      enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+    }
+  }
+
+  /// crop mode's box over the uncropped image (CropOverlay)
+  private func drawCropBox(_ enc: MTLRenderCommandEncoder, _ z: CanvasZoom) {
+    guard cropShown, let box = cropBox, let bounds = cropBounds else { return }
+    let elements = CropOverlay.elements(box: z.canvasRect(box), bounds: z.canvasRect(bounds),
+                                        point: metalLayer.contentsScale, dragging: cropDrag != nil)
+    enc.setRenderPipelineState(rectPipeline)
+    for var e in elements {
+      var clip = canvasClipRect(e.quad)
+      enc.setVertexBytes(&clip, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
+      enc.setFragmentBytes(&e, length: MemoryLayout<CropOverlay.Element>.stride, index: 0)
       enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
     }
   }
@@ -672,6 +883,7 @@ final class MetalImageView: NSView {
           enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
       }
+      drawCropBox(enc, zoom)
       drawPickAreas(enc, zoom)
     }
     enc.endEncoding()

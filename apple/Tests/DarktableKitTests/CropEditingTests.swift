@@ -101,6 +101,38 @@ struct CropEditingTests {
     #expect(near(frame.box, expected, within: 1), "box \(frame.box), expected \(expected)")
   }
 
+  /// a box drawn on the canvas goes back to crop's params: the inverse of
+  /// Frame.crop, through framing's border too (crop.c _commit_box)
+  @Test func aDrawnBoxGoesBackToTheParams() throws {
+    let s = try #require(Fixture.engine.open(path: Fixture.raw))
+    s.setViewport(width: 900, height: 600)
+    #expect(s.cropParams(box: CGRect(x: 0, y: 0, width: 10, height: 10), ratio: (0, 0)) == nil)
+    cropped(s)
+    s.setEnabled(op: "borders", true)
+    #expect(s.set(op: "borders", field: "size", value: 0.2))
+    s.setCropEditing(true)
+    let rendered = try #require(s.render())
+    let frame = try #require(rendered.crop)
+    // the box the params give comes back as those params
+    let same = try #require(s.cropParams(box: frame.box, ratio: (0, 0)))
+    for (k, v) in ["cx": 0.2, "cy": 0.1, "cw": 0.7, "ch": 0.6] {
+      #expect(abs(same[k]! - v) < 1e-3, "\(k) \(same[k]!)")
+    }
+    // the whole image, and past it: clamped to it
+    let whole = try #require(s.cropParams(box: frame.bounds.insetBy(dx: -50, dy: -50), ratio: (0, 0)))
+    #expect(whole == ["cx": 0, "cy": 0, "cw": 1, "ch": 1])
+    // held to 3:2, as darktable aligns it: the width over the height in
+    // crop's input is 3:2 to a pixel
+    let b = frame.bounds
+    let box = CGRect(x: b.minX + 0.1 * b.width, y: b.minY + 0.1 * b.height, width: 0.5 * b.width, height: 0.6 * b.height)
+    let held = try #require(s.cropParams(box: box, ratio: (3, 2)))
+    let input = try #require(s.moduleInputSize(op: "crop"))
+    let w = (held["cw"]! - held["cx"]!) * Double(input.width), h = (held["ch"]! - held["cy"]!) * Double(input.height)
+    #expect(abs(w / h - (input.width >= input.height ? 1.5 : 2.0 / 3)) < 2 / h, "\(w) x \(h)")
+    // nothing was set
+    #expect(s.get(op: "crop", field: "cx").map { abs($0 - 0.2) < 1e-6 } == true)
+  }
+
   /// with crop off, the box is the whole image
   @Test func anUnusedCropBoxesTheWholeImage() throws {
     let s = try #require(Fixture.engine.open(path: Fixture.raw))

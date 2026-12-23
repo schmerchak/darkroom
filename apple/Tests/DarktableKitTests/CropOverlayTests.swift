@@ -1,0 +1,97 @@
+import CoreGraphics
+import Metal
+import Testing
+@testable import DarktableKit
+
+/// crop mode's overlay: the dimmed outside, outline, handles and thirds
+struct CropOverlayTests {
+  let bounds = CGRect(x: 10.25, y: 8.5, width: 600, height: 400)
+  let box = CGRect(x: 110.4, y: 60.7, width: 300.3, height: 200.2)
+
+  @Test func dimsTheImageOutsideTheBoxOnly() {
+    let dim = CropOverlay.elements(box: box, bounds: bounds, point: 2, dragging: false)[0]
+    #expect(dim.color == CropOverlay.dim)
+    // inside the box: nothing; outside it, on the image: the dim;
+    // past the image: nothing
+    #expect(CropOverlay.shade(dim, x: 200, y: 150).w == 0)
+    #expect(abs(CropOverlay.shade(dim, x: 50, y: 150).w - CropOverlay.dim.w) < 1e-6)
+    #expect(CropOverlay.shade(dim, x: 5, y: 150).w == 0)
+    // the box's left edge at 110.4: the pixel from 110 to 111 is 40% outside
+    #expect(abs(CropOverlay.shade(dim, x: 110, y: 150).w - CropOverlay.dim.w * 0.4) < 1e-5)
+  }
+
+  @Test func thirdsOnlyWhileDragging() {
+    let still = CropOverlay.elements(box: box, bounds: bounds, point: 2, dragging: false)
+    let dragged = CropOverlay.elements(box: box, bounds: bounds, point: 2, dragging: true)
+    #expect(dragged.count == still.count + 4)
+  }
+
+  /// inside the box, so they show where it meets the canvas's edge
+  @Test func handlesSitInsideTheBoxAtItsCornersAndEdges() {
+    let h = CropOverlay.handles(box, point: 2)
+    #expect(h.count == 12)
+    for r in h { #expect(box.insetBy(dx: -1e-9, dy: -1e-9).contains(r)) }
+    // the top-left L in the corner
+    #expect(h[0].origin == box.origin && h[0].height == 6 && h[1].minX == box.minX && h[1].minY == box.minY + 6)
+    // the bottom-right one
+    #expect(abs(h[6].maxX - box.maxX) < 1e-9 && abs(h[6].maxY - box.maxY) < 1e-9)
+    // the top edge's bar is centered
+    #expect(abs(h[8].midX - box.midX) < 1e-9)
+    // a small box gets short handles
+    let small = CropOverlay.handles(CGRect(x: 0, y: 0, width: 30, height: 60), point: 2)
+    #expect(small[8].width == 10)
+  }
+
+  @Test func theShaderDrawsWhatShadeComputes() throws {
+    let device = try #require(MTLCreateSystemDefaultDevice())
+    let w = 48, h = 40
+    let e = CropOverlay.Element(CGRect(x: 3.3, y: 4.6, width: 38.2, height: 29.9),
+                                hole: CGRect(x: 12.75, y: 10.1, width: 15.5, height: 11.3),
+                                color: [0.2, 0.4, 0.6, 0.7])
+    let lib = try device.makeLibrary(source: CanvasShader.source, options: nil)
+    let d = MTLRenderPipelineDescriptor()
+    d.vertexFunction = lib.makeFunction(name: "vmain")
+    d.fragmentFunction = lib.makeFunction(name: "frect")
+    let color = try #require(d.colorAttachments[0])
+    color.pixelFormat = .rgba32Float
+    color.isBlendingEnabled = true
+    color.sourceRGBBlendFactor = .sourceAlpha
+    color.destinationRGBBlendFactor = .oneMinusSourceAlpha
+    color.sourceAlphaBlendFactor = .one
+    color.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+    let pipeline = try device.makeRenderPipelineState(descriptor: d)
+    let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Float, width: w, height: h, mipmapped: false)
+    td.storageMode = .shared
+    td.usage = [.renderTarget]
+    let target = try #require(device.makeTexture(descriptor: td))
+    let cmd = try #require(device.makeCommandQueue()?.makeCommandBuffer())
+    let pass = MTLRenderPassDescriptor()
+    pass.colorAttachments[0].texture = target
+    pass.colorAttachments[0].loadAction = .clear
+    pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+    pass.colorAttachments[0].storeAction = .store
+    let enc = try #require(cmd.makeRenderCommandEncoder(descriptor: pass))
+    enc.setRenderPipelineState(pipeline)
+    var style = e
+    enc.setFragmentBytes(&style, length: MemoryLayout<CropOverlay.Element>.stride, index: 0)
+    // the quad as the canvas places it: the element's own, in clip space
+    let q = e.quad
+    var rect = SIMD4<Float>(Float(q.minX / Double(w) * 2 - 1), Float(1 - q.minY / Double(h) * 2),
+                            Float(q.maxX / Double(w) * 2 - 1), Float(1 - q.maxY / Double(h) * 2))
+    enc.setVertexBytes(&rect, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
+    enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+    enc.endEncoding()
+    cmd.commit()
+    cmd.waitUntilCompleted()
+    var out = [SIMD4<Float>](repeating: .zero, count: w * h)
+    target.getBytes(&out, bytesPerRow: w * 16, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+    for y in 0..<h {
+      for x in 0..<w {
+        let want = CropOverlay.shade(e, x: x, y: y)
+        let expect = SIMD4(want.x * want.w, want.y * want.w, want.z * want.w, want.w)
+        let got = out[y * w + x]
+        #expect((0..<4).allSatisfy { abs(got[$0] - expect[$0]) < 2e-3 }, "pixel \(x),\(y): \(got) vs \(expect)")
+      }
+    }
+  }
+}

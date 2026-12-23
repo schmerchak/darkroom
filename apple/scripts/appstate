@@ -79,6 +79,12 @@
 #                                Image > Crop, the pane's Reset; no action:
 #                                the mode, whether the canvas shows the image
 #                                uncropped, crop's params; --stall as chrome
+#   appstate cropdrag <grab> <dx> <dy> [events] [--shift] [--option]
+#                                crop mode: the box dragged as the mouse
+#                                drags it, at 120 Hz (480 events = 4 s), by
+#                                what grab names (move, left, ..., topleft,
+#                                ...), swung up to dx, dy points and ending
+#                                there; late ticks, then the crop state
 #   appstate pinch to <scale> | by <factor> [events]   a pinch about the
 #                                canvas's center, as trackpad events at 120 Hz
 #   appstate pan <dx> <dy> [events]   a two-finger scroll moving the image

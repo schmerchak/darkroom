@@ -253,6 +253,25 @@ public enum CanvasShader {
       return half4(half3(rgb), half(a));
     }
 
+    // CropOverlay.Element
+    struct RectStyle { float4 rect; float4 hole; float4 color; };
+
+    // how much of the pixel centered on p the rectangle r (left, top,
+    // right, bottom) covers
+    static float cover(float4 r, float2 p) {
+      float2 o = max(min(p + 0.5, r.zw) - max(p - 0.5, r.xy), 0);
+      return o.x * o.y;
+    }
+
+    // one piece of crop mode's overlay, blended over the canvas: a
+    // rectangle less a hole, each pixel shaded by how much of it is
+    // covered. CropOverlay.shade() is the same on the CPU
+    fragment half4 frect(VOut in [[stage_in]], constant RectStyle &s [[buffer(0)]]) {
+      float a = s.color.a * max(cover(s.rect, in.pos.xy) - cover(s.hole, in.pos.xy), 0.0);
+      if (a <= 0) discard_fragment();
+      return half4(half3(s.color.rgb), half(a));
+    }
+
     // a raw clipping mask over the whole image, one byte per image pixel,
     // with mipmaps: where the canvas shows the image smaller than its
     // pixels, a canvas pixel is marked if any pixel under it is

@@ -98,6 +98,7 @@ final class Automation {
     case "zoom": return zoom(r)
     case "chrome": return await chrome(r)
     case "crop": return await crop(r)
+    case "cropdrag": return await cropDrag(r)
     case "pinch": return await pinch(r)
     case "pan": return await pan(r)
     case "menu": return menu(r)
@@ -699,6 +700,25 @@ final class Automation {
     return .success(answer)
   }
 
+  /// the crop box dragged as the mouse drags it (EditorModel.cropDrag),
+  /// at 120 Hz: "grab" is move, left, top, right, bottom or a corner
+  /// (topleft, ...); "dx", "dy" in canvas points; "events" (480 = 4 s)
+  private func cropDrag(_ r: AutomationRequest) async -> AutomationResponse {
+    guard model.cropping else { return .failure("not in crop mode") }
+    let names: [String: CropBox.Grab] = [
+      "move": .move, "left": .left, "top": .top, "right": .right, "bottom": .bottom,
+      "topleft": [.left, .top], "topright": [.right, .top], "bottomleft": [.left, .bottom], "bottomright": [.right, .bottom],
+    ]
+    guard let grab = names[r.string("grab") ?? "move"] else { return .failure("grab: one of \(names.keys.sorted())") }
+    let events = max(1, Int(r.number("events") ?? 480))
+    guard let t = await model.cropDrag(grab, by: CGVector(dx: r.number("dx") ?? 0, dy: r.number("dy") ?? 0), events: events,
+                                       shift: r.bool("shift") ?? false, option: r.bool("option") ?? false)
+    else { return .failure("the crop box is not on the canvas yet") }
+    var answer = gestureAnswer(t)
+    answer["crop"] = cropState()
+    return .success(answer)
+  }
+
   private func cropState() -> JSONValue {
     var c: [String: JSONValue] = ["mode": .bool(model.cropping), "canCrop": .bool(model.canCrop)]
     func rect(_ r: CGRect) -> JSONValue { .array([r.minX, r.minY, r.width, r.height].map { .number(($0 * 10).rounded() / 10) }) }
@@ -709,7 +729,13 @@ final class Automation {
     } else {
       c["canvas"] = .object(["uncropped": .bool(false)])
     }
+    // the box the canvas draws, which leads the frames while it is dragged
+    if let box = model.shownCropBox { c["shown"] = rect(box) }
+    // where the canvas lies on screen, top-left origin as CGEvents take
+    // points, for a real-mouse check of the box
+    if let r = model.canvasOnScreen { c["canvasScreen"] = rect(r) }
     if let m = model.cropModule {
+      c["resetEnabled"] = .bool(!m.atDefaults)
       c["params"] = .object(m.values.filter { CropAspect.boxFields.contains($0.key) || $0.key.hasPrefix("ratio") }
         .mapValues { .number($0) })
       c["enabled"] = .bool(m.enabled)

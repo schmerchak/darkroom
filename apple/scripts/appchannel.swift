@@ -372,6 +372,18 @@ case "crop":
   if let after { c["after"] = after }
   report(request(c), what: "crop \(args.first ?? "")")
 
+case "cropdrag":
+  // cropdrag <grab> <dx> <dy> [events] [--shift] [--option]
+  let shift = flag("--shift"), option = flag("--option")
+  guard args.count >= 3, let dx = Double(args[1]), let dy = Double(args[2]) else {
+    die(2, "usage: appstate cropdrag <move|left|top|right|bottom|topleft|...> <dx> <dy> [events] [--shift] [--option]")
+  }
+  var c: [String: Any] = ["cmd": "cropdrag", "grab": args[0], "dx": dx, "dy": dy]
+  if args.count >= 4, let events = Int(args[3]) { c["events"] = events }
+  if shift { c["shift"] = true }
+  if option { c["option"] = true }
+  report(request(c), what: "cropdrag \(args[0])")
+
 case "pinch":
   // pinch to <scale> | by <factor> [events]
   guard args.count >= 2, ["to", "by"].contains(args[0]), let value = Double(args[1]) else {

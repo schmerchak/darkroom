@@ -359,6 +359,8 @@ final class EditorModel {
     view.onPickWhole = { [weak self] in self?.pickWholeImage() }
     view.onEscape = { [weak self] in self?.escapeInterface() ?? false }
     view.onEndCrop = { [weak self] done in self?.endCrop(done: done) }
+    view.onCropBox = { [weak self] box in self?.commitCropBox(box) }
+    view.cropRatio = { [weak self] size in self?.cropRatio(for: size) }
     view.onZoomState = { [weak self] state in
       if self?.zoomState != state { self?.zoomState = state }
     }
@@ -845,12 +847,59 @@ final class EditorModel {
   /// it entered: one sharp frame
   func endCrop(done: Bool) {
     guard cropping, let session else { return }
+    if done, let pending = cropCommit {
+      Task {
+        await pending.value
+        endCrop(done: true)
+      }
+      return
+    }
     if done { undo?.endTask("Crop") } else { undo?.cancelTask() }
     session.setCropEditing(false)
     cropping = false
     view?.cropping = false
     loop?.renderSharpNext()
   }
+
+  /// the width over the height crop's aspect holds the box to, on an
+  /// image of `size`; nil for freehand
+  func cropRatio(for size: CGSize) -> Double? {
+    guard let crop = cropModule else { return nil }
+    return CropAspect.ratio(d: crop.field(named: "ratio_d")?.value ?? 0, n: crop.field(named: "ratio_n")?.value ?? 0,
+                            input: (size.width, size.height))
+  }
+
+  /// the box drawn on the canvas becomes crop's params, as darktable's
+  /// crop GUI commits it when a drag ends (crop.c _commit_box): one step
+  /// inside crop mode's task. the params are worked out on a worker, as
+  /// they wait on the history lock; the canvas keeps the box it drew
+  /// until a frame with the params arrives
+  func commitCropBox(_ box: CGRect) {
+    guard cropping, let session, let crop = cropModule else {
+      view?.releaseCropHold(after: 0)
+      return
+    }
+    let d = crop.field(named: "ratio_d")?.value ?? 0, n = crop.field(named: "ratio_n")?.value ?? 0
+    // freehand, the original ratio (n is 0) and the default -1:-1 are not
+    // aligned (crop.c:364); -1:-1 would otherwise read as square
+    let held = CropAspect.preset(d: d, n: n) != CropAspect.freehand && n != 0
+    let ratio = held ? (d: Int(d), n: Int(n)) : (d: 0, n: 0)
+    let previous = cropCommit
+    cropCommits += 1
+    let id = cropCommits
+    cropCommit = Task {
+      await previous?.value
+      let params = await Task.detached(priority: .userInitiated) { session.cropParams(box: box, ratio: ratio) }.value
+      defer { if cropCommits == id { cropCommit = nil } }
+      guard session === self.session else { return }
+      if cropping, let params, let crop = cropModule { set(crop, params, action: crop.title) }
+      view?.releaseCropHold(after: session.generation)
+    }
+  }
+  /// a box on its way to crop's params: Done waits for it, so that a
+  /// Return right after a drag or the arrow keys keeps what they did
+  @ObservationIgnored private var cropCommit: Task<Void, Never>?
+  @ObservationIgnored private var cropCommits = 0
 
   /// the Crop pane's Reset: no crop and no aspect, as a new image has.
   /// orientation stays: it is not a crop
@@ -1446,6 +1495,15 @@ final class EditorModel {
   /// the frame on top was rendered in crop mode: the image uncropped, the
   /// crop's box in it
   var canvasCrop: CropFrame? { view?.shownCrop }
+  /// the crop box the canvas draws, in the image's pixels
+  var shownCropBox: CGRect? { view?.cropBox }
+  /// the canvas's frame on screen in points, top-left origin
+  var canvasOnScreen: CGRect? {
+    guard let view, let window = view.window, let screen = window.screen ?? NSScreen.screens.first else { return nil }
+    let r = window.convertToScreen(view.convert(view.bounds, to: nil))
+    let top = NSScreen.screens.first?.frame.maxY ?? screen.frame.maxY
+    return CGRect(x: r.minX, y: top - r.maxY, width: r.width, height: r.height)
+  }
 
   /// the canvas drawn into an image instead of the screen
   func canvasSnapshot() async -> CGImage? { await view?.snapshot() }
@@ -1716,6 +1774,26 @@ final class EditorModel {
       last = now
     }
     return t
+  }
+
+  /// a drag of the crop box in crop mode, as the mouse's would be: pressed
+  /// on what `grab` names (the middle, an edge's middle or a corner),
+  /// swung back and forth by up to `by` canvas points along a sine, ending
+  /// out at `by`, then released. nil when the box is not on the canvas
+  func cropDrag(_ grab: CropBox.Grab, by: CGVector, events: Int, shift: Bool, option: Bool) async -> GestureTiming? {
+    guard let view, let zoom = view.zoom, let box = view.cropBox else { return nil }
+    let x = grab.contains(.left) ? box.minX : grab.contains(.right) ? box.maxX : box.midX
+    let y = grab.contains(.top) ? box.minY : grab.contains(.bottom) ? box.maxY : box.midY
+    let start = zoom.canvasPoint(CGPoint(x: x, y: y))
+    let px = view.window?.backingScaleFactor ?? 2
+    guard view.beginCropDrag(at: start) else { return nil }
+    let timing = await gesture(events: events) { view, i in
+      let swing = sin(Double.pi * 2.5 * Double(i + 1) / Double(events))
+      view.moveCropDrag(to: CGPoint(x: start.x + by.dx * px * swing, y: start.y + by.dy * px * swing),
+                        shift: shift, option: option)
+    }
+    view.endCropDrag()
+    return timing
   }
 
   /// a pinch about the canvas's center that ends at exactly `scale`

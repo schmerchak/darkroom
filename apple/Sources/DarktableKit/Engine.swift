@@ -336,6 +336,19 @@ public final class EditSession: @unchecked Sendable {
   /// pass applies it. it never waits for a pass: any thread
   public func setCropEditing(_ on: Bool) { dte_session_set_crop_editing(handle, on ? 1 : 0) }
 
+  /// crop's params cx, cy, cw, ch for a box drawn in crop mode, in the
+  /// coordinates of CropFrame.box, as darktable's crop GUI makes them when
+  /// a drag ends (crop.c _commit_box): mapped back through the modules
+  /// after crop, held to the ratio d:n (0 and 0 for none) and aligned to
+  /// it. sets nothing. it takes the history lock: off the main thread
+  public func cropParams(box: CGRect, ratio: (d: Int, n: Int)) -> [String: Double]? {
+    let b = [Double(box.minX), Double(box.minY), Double(box.maxX), Double(box.maxY)]
+    var p = [Double](repeating: 0, count: 4)
+    guard dte_session_crop_params(handle, b, Int32(clamping: ratio.d), Int32(clamping: ratio.n), &p) != 0
+    else { return nil }
+    return ["cx": p[0], "cy": p[1], "cw": p[2], "ch": p[3]]
+  }
+
   public func render() -> Frame? {
     dte_session_render(handle).map(Frame.init)
   }

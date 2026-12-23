@@ -2109,6 +2109,80 @@ static gboolean _crop_frame(dte_session *s, dt_dev_pixelpipe_t *pipe, double box
   return TRUE;
 }
 
+// crop.c _reduce_aligners
+static gboolean _reduce_aligners(int *ialign_w, int *ialign_h)
+{
+  int align_w = MAX(1, abs(*ialign_w));
+  int align_h = MAX(1, abs(*ialign_h));
+  for(int i = 7; i > 1; i--)
+  {
+    while(align_w % i == 0 && align_h % i == 0)
+    {
+      align_w /= i;
+      align_h /= i;
+    }
+  }
+  *ialign_w = align_w;
+  *ialign_h = align_h;
+  return align_w <= 16 && align_h <= 16 && (align_w > 1 || align_h > 1);
+}
+
+int dte_session_crop_params(dte_session *s, const double box[4], const int ratio_d, const int ratio_n,
+                            double params[4])
+{
+  if(!s || !box || !params) return 0;
+  dt_develop_t *dev = &s->dev;
+  dt_iop_module_t *m = _module(s, "crop", 0);
+  if(!m) return 0;
+  dt_dev_pixelpipe_t *fpipe = dev->full.pipe;
+  // what follows is crop.c _commit_box, from the box in what the full
+  // pipe outputs back to crop's params
+  float points[4] = { box[0], box[1], box[2], box[3] };
+  if(!dt_dev_distort_backtransform_plus(dev, fpipe, m->iop_order, DT_DEV_TRANSFORM_DIR_FORW_EXCL,
+                                        points, 2))
+    return 0;
+  dt_pthread_mutex_lock(&dev->history_mutex);
+  const dt_dev_pixelpipe_iop_t *piece = dt_dev_distort_get_iop_pipe(dev, fpipe, m);
+  // in crop mode crop passes its input through on this pipe
+  // (_commit_crop), as it does in darktable while it has the focus: its
+  // output is its input
+  const int bw = piece ? piece->buf_out.width : 0;
+  const int bh = piece ? piece->buf_out.height : 0;
+  dt_pthread_mutex_unlock(&dev->history_mutex);
+  if(bw < 1 || bh < 1) return 0;
+
+  if(ratio_d != 0 && ratio_n != 0)
+  {
+    const gboolean landscape = bw >= bh;
+    const gboolean flipped = ratio_d < 0;
+    const float rd = MAX(1, abs(ratio_d));
+    const float rn = MAX(1, ratio_n);
+    const float aspect = flipped ? rn / rd : rd / rn;
+    float width = points[2] - points[0];
+    float height = points[3] - points[1];
+    if(width > height) height = landscape ? width / aspect : width * aspect;
+    else               width  = landscape ? height * aspect : height / aspect;
+
+    int align_w = flipped == landscape ? ratio_n : ratio_d;
+    int align_h = flipped == landscape ? ratio_d : ratio_n;
+    const gboolean exact = _reduce_aligners(&align_w, &align_h);
+    const int dw = exact ? (int)width % align_w : 0;
+    const int dh = exact ? (int)height % align_h : 0;
+    points[0] += (float)dw / 2.0f;
+    points[1] += (float)dh / 2.0f;
+    points[2] = points[0] + width - dw;
+    points[3] = points[1] + height - dh;
+  }
+
+  // crop.c MIN_CROP_SIZE
+  const float min_size = 0.01f;
+  params[0] = CLAMPF(points[0] / (float)bw, 0.0f, 1.0f - min_size);
+  params[1] = CLAMPF(points[1] / (float)bh, 0.0f, 1.0f - min_size);
+  params[2] = CLAMPF(points[2] / (float)bw, min_size, 1.0f);
+  params[3] = CLAMPF(points[3] / (float)bh, min_size, 1.0f);
+  return 1;
+}
+
 void dte_session_cache_bytes(dte_session *s, uint64_t *full, uint64_t *draft)
 {
   *full = *draft = 0;

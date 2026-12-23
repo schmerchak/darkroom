@@ -514,6 +514,16 @@ int dte_frame_orientation(const dte_frame *frame);
    GUI maps them (crop.c _set_max_clip). with crop off, box is bounds.
    0 for a frame rendered outside crop mode, 1 otherwise */
 int dte_frame_crop(const dte_frame *frame, double box[4], double bounds[4]);
+/* crop mode: a box drawn on the canvas, in the image coordinates of
+   dte_frame_crop()'s box (left, top, right, bottom), taken back to crop's
+   params cx, cy, cw, ch, as darktable's crop GUI does when a drag ends
+   (crop.c _commit_box): mapped back through the modules after crop, held
+   to the ratio ratio_d:ratio_n (crop's params; 0 for none) and aligned to
+   it, kept inside the image. it sets nothing. it takes the history lock,
+   which a pass takes briefly: call it off the main thread. 1 on success,
+   0 before the full pipe has rendered or without crop */
+int dte_session_crop_params(dte_session *session, const double box[4], int ratio_d, int ratio_n,
+                            double params[4]);
 void dte_frame_release(dte_frame *frame);
 
 #ifdef __cplusplus

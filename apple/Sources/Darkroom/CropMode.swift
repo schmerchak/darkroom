@@ -94,7 +94,10 @@ struct CropPane: View {
           VStack(alignment: .leading, spacing: 8) {
             CropAspectControls(model: model, module: crop)
             LabeledContent("Rotate & Flip") { OrientationControls(model: model) }
+            // nothing to take back: dimmed, as a button with nothing to
+            // do is (HIG, buttons)
             Button("Reset") { model.resetCrop() }
+              .disabled(crop.atDefaults)
               .help("Take the crop and its aspect away; the orientation stays")
           }
           .readableLabel()
