@@ -337,9 +337,10 @@ final class EditorModel {
   private(set) var gpu: Bool?
   /// what the Adjust panel shows, apart from the settings it is worked out
   /// from (AdjustPanel.swift). made in start(): made while a view is drawn,
-  /// the view would watch those settings itself. ~0.25 ms an edit, out of
-  /// sight too: Adjust is then as it should be when it is switched to
-  @ObservationIgnored private(set) lazy var adjustLayout = Derived { [weak self] in
+  /// the view would watch those settings itself. it follows out of sight
+  /// too: Adjust is then as it should be when it is switched to. working it
+  /// out takes 0.8 ms, too much of a display frame for each tick of a drag
+  @ObservationIgnored private(set) lazy var adjustLayout = Derived(every: .milliseconds(50)) { [weak self] in
     self?.adjustEntries() ?? [:]
   }
 

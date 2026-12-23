@@ -75,4 +75,28 @@ struct DerivedTests {
     await settle { d.value == 10 }
     #expect(d.value == 10)
   }
+
+  // a drag's edits, one a display frame, do not each compute it again
+  @Test func editsCloseTogetherAreComputedTogether() async {
+    let s = Source()
+    var computed = 0
+    let d = Derived(every: .milliseconds(200)) { computed += 1; return s.a }
+    let before = computed
+    try? await Task.sleep(for: .milliseconds(250))
+    // the first after a rest at once
+    s.a = 2
+    await settle { d.value == 2 }
+    #expect(computed == before + 1)
+    let start = ContinuousClock.now
+    for v in 3...12 {
+      s.a = v
+      try? await Task.sleep(for: .milliseconds(2))
+    }
+    // the last of them is not lost
+    while d.value != 12, ContinuousClock.now - start < .seconds(5) {
+      try? await Task.sleep(for: .milliseconds(5))
+    }
+    #expect(d.value == 12)
+    #expect(computed < before + 11)
+  }
 }

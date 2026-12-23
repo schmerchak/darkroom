@@ -11,14 +11,19 @@ public final class Derived<Value: Equatable> {
   public private(set) var value: Value
   @ObservationIgnored private let compute: @MainActor () -> Value
   @ObservationIgnored private let active: @MainActor () -> Bool
+  @ObservationIgnored private let every: Duration
+  @ObservationIgnored private var computedAt: ContinuousClock.Instant?
 
   /// `while`: whether anyone needs the value now. while not, it keeps the
   /// last one and watches only this, so that edits cost nothing; it
-  /// catches up when it is needed again
-  public init(while active: @escaping @MainActor () -> Bool = { true },
+  /// catches up when it is needed again.
+  /// `every`: a change sooner than this after the last computation waits
+  /// for it to pass, together with those that follow
+  public init(while active: @escaping @MainActor () -> Bool = { true }, every: Duration = .zero,
               _ compute: @escaping @MainActor () -> Value) {
     self.compute = compute
     self.active = active
+    self.every = every
     value = compute()
     watch()
   }
@@ -28,8 +33,14 @@ public final class Derived<Value: Equatable> {
   /// is announced before it is made
   private func watch() {
     let new = withObservationTracking { active() ? compute() : nil } onChange: { [weak self] in
-      Task { @MainActor in self?.watch() }
+      Task { @MainActor in
+        if let self, let last = self.computedAt, last.duration(to: .now) < self.every {
+          try? await Task.sleep(until: last + self.every)
+        }
+        self?.watch()
+      }
     }
+    computedAt = .now
     if let new, new != value { value = new }
   }
 }
