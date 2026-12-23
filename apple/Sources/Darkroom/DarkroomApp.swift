@@ -82,6 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   // the session is never released at quit, so its own save on close would
   // not run: edits were lost
   func applicationWillTerminate(_ notification: Notification) {
+    model.saveChrome()
     model.save()
   }
 }
@@ -433,7 +434,7 @@ final class EditorModel {
     change(&c)
     guard c != chrome else { return }
     chrome = c
-    c.save()
+    saveChromeLater()
     let interface = interfaceHidden != c.allHidden
     if interface { withAnimation { showInterface(!c.allHidden) } }
     guard inspectorPresented != c.inspectorPresented else { return }
@@ -448,6 +449,27 @@ final class EditorModel {
       guard inspectorPresented != chrome.inspectorPresented else { return }
       withAnimation { inspectorPresented = chrome.inspectorPresented }
     }
+  }
+
+  /// the inspector's preference, stored once the inspector has slid and
+  /// its rows are in: UserDefaults tells every view that reads a default,
+  /// about 7 ms more of the frame that shows it
+  @ObservationIgnored private var chromeSave: Task<Void, Never>?
+
+  private func saveChromeLater() {
+    chromeSave?.cancel()
+    chromeSave = Task {
+      try? await Task.sleep(for: .seconds(1))
+      if !Task.isCancelled { saveChrome() }
+    }
+  }
+
+  /// stores it now if it is still to be stored, as when the app quits
+  func saveChrome() {
+    guard let pending = chromeSave else { return }
+    pending.cancel()
+    chromeSave = nil
+    chrome.save()
   }
 
   private func showInterface(_ shown: Bool) {
