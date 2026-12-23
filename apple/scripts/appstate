@@ -123,7 +123,8 @@
 #                                window stays inactive, so only views that
 #                                take a first click (text fields) get it
 #   appstate key esc|return|tab|delete|left|right|up|down|space|<text> [cmd]   keys to our window's
-#                                first responder, the same way
+#                                first responder, the same way, or to the
+#                                sheet's when one is up
 #   appstate json '{"cmd":"keyloop"}'   the window's key view loop as Tab
 #                                walks it from the focus (class, frame in
 #                                points from the content's top left); the

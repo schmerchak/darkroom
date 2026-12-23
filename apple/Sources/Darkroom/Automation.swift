@@ -1564,7 +1564,9 @@ final class Automation {
   /// responder, within this app: esc, return, tab,
   /// delete, or text (one key per character). "command" adds ⌘
   private func key(_ r: AutomationRequest) -> AutomationResponse {
-    guard let window = model.window else { return .failure("no window yet") }
+    // to the sheet when one is up, as the user's keys go: Esc sent to the
+    // window behind it closed nothing, and beeped
+    guard let window = model.window?.attachedSheet ?? model.window else { return .failure("no window yet") }
     guard let name = r.string("key"), !name.isEmpty else { return .failure("key needs \"key\"") }
     let named: [String: (UInt16, String)] = [
       "esc": (53, "\u{1b}"), "return": (36, "\r"), "tab": (48, "\t"), "delete": (51, "\u{7f}"),
