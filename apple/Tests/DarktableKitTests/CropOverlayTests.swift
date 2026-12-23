@@ -26,17 +26,20 @@ struct CropOverlayTests {
     #expect(dragged.count == still.count + 4)
   }
 
-  /// inside the box, so they show where it meets the canvas's edge
-  @Test func handlesSitInsideTheBoxAtItsCornersAndEdges() {
+  /// across the box's line, half in and half out, as Lightroom's
+  @Test func handlesSitOnTheBoxsLineAtItsCornersAndEdges() {
     let h = CropOverlay.handles(box, point: 2)
     #expect(h.count == 12)
-    for r in h { #expect(box.insetBy(dx: -1e-9, dy: -1e-9).contains(r)) }
-    // the top-left L in the corner
-    #expect(h[0].origin == box.origin && h[0].height == 6 && h[1].minX == box.minX && h[1].minY == box.minY + 6)
+    // within half their thickness of the box
+    for r in h { #expect(box.insetBy(dx: -3 - 1e-9, dy: -3 - 1e-9).contains(r)) }
+    // the top-left L straddles the corner
+    #expect(h[0].origin == CGPoint(x: box.minX - 3, y: box.minY - 3) && h[0].height == 6)
+    #expect(h[1].minX == box.minX - 3 && h[1].minY == box.minY + 3 && abs(h[1].maxY - (box.minY + 40)) < 1e-9)
     // the bottom-right one
-    #expect(abs(h[6].maxX - box.maxX) < 1e-9 && abs(h[6].maxY - box.maxY) < 1e-9)
-    // the top edge's bar is centered
-    #expect(abs(h[8].midX - box.midX) < 1e-9)
+    #expect(abs(h[6].maxX - (box.maxX + 3)) < 1e-9 && abs(h[6].maxY - (box.maxY + 3)) < 1e-9)
+    // the edges' bars are centered on the line and along it
+    #expect(abs(h[8].midX - box.midX) < 1e-9 && abs(h[8].midY - box.minY) < 1e-9)
+    #expect(abs(h[11].midX - box.maxX) < 1e-9 && abs(h[11].midY - box.midY) < 1e-9)
     // a small box gets short handles
     let small = CropOverlay.handles(CGRect(x: 0, y: 0, width: 30, height: 60), point: 2)
     #expect(small[8].width == 10)

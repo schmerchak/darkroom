@@ -874,6 +874,11 @@ final class EditorModel {
     loop?.renderSharpNext()
   }
 
+  /// crop mode's prompt is this tall over the canvas's bottom, in points
+  func cropPromptHeight(_ height: CGFloat) {
+    if view?.cropPromptHeight != height { view?.cropPromptHeight = height }
+  }
+
   /// the width over the height crop's aspect holds the box to, on an
   /// image of `size`; nil for freehand
   func cropRatio(for size: CGSize) -> Double? {
@@ -1693,6 +1698,10 @@ final class EditorModel {
   var canvasCrop: CropFrame? { view?.shownCrop }
   /// the crop box the canvas draws, in the image's pixels
   var shownCropBox: CGRect? { view?.cropBox }
+  /// the view as the canvas draws it now, an animation's frame included
+  var drawnZoom: CanvasZoom? { view?.drawnZoom }
+  var canvasAnimating: Bool { view?.animating ?? false }
+  var cropPromptHeightShown: CGFloat? { view?.cropPromptHeight }
   /// the canvas's frame on screen in points, top-left origin
   var canvasOnScreen: CGRect? {
     guard let view, let window = view.window, let screen = window.screen ?? NSScreen.screens.first else { return nil }

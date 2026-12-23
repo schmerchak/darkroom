@@ -778,6 +778,17 @@ final class Automation {
     }
     c["angle"] = .number((model.cropAngle * 1000).rounded() / 1000)
     c["straightenTool"] = .bool(model.straightening)
+    // where the image is drawn on the canvas, in points, and the room crop
+    // mode keeps around it (F81)
+    if let z = model.drawnZoom {
+      let px = model.window?.backingScaleFactor ?? 2
+      let r = z.canvasRect(CGRect(origin: .zero, size: z.image))
+      c["drawn"] = .object(["image": rect(CGRect(x: r.minX / px, y: r.minY / px, width: r.width / px, height: r.height / px)),
+                            "canvas": rect(CGRect(origin: .zero, size: CGSize(width: z.canvas.width / px, height: z.canvas.height / px))),
+                            "insets": .array([z.insets.top, z.insets.left, z.insets.bottom, z.insets.right].map { .number($0 / px) }),
+                            "animating": .bool(model.canvasAnimating)])
+    }
+    if let h = model.cropPromptHeightShown { c["promptHeight"] = .number(Double(h)) }
     if let a = model.ashiftModule {
       c["ashift"] = .object(["enabled": .bool(a.enabled),
                              "rotation": .number(a.field(named: Straighten.field)?.value ?? .nan),

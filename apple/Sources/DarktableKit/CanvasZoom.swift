@@ -71,6 +71,19 @@ public struct CanvasZoom: Equatable, Sendable {
   public private(set) var center: CGPoint
   /// the whole image is shown, and stays so when the canvas resizes
   public private(set) var fitting: Bool
+  /// room kept clear around the image at fit, in canvas pixels: crop mode
+  /// shrinks the image, as Lightroom's crop tool does, so the box's
+  /// handles fit around it and its prompt covers none of it
+  public private(set) var insets = Insets.zero
+
+  /// room on each side of the canvas, in canvas pixels
+  public struct Insets: Equatable, Sendable {
+    public var top, left, bottom, right: Double
+    public init(top: Double, left: Double, bottom: Double, right: Double) {
+      (self.top, self.left, self.bottom, self.right) = (top, left, bottom, right)
+    }
+    public static let zero = Insets(top: 0, left: 0, bottom: 0, right: 0)
+  }
 
   public init(canvas: CGSize, image: CGSize) {
     self.canvas = canvas
@@ -83,7 +96,10 @@ public struct CanvasZoom: Equatable, Sendable {
 
   public var fitScale: Double {
     guard image.width > 0, image.height > 0, canvas.width > 0, canvas.height > 0 else { return 1 }
-    return min(canvas.width / image.width, canvas.height / image.height)
+    let w = canvas.width - insets.left - insets.right, h = canvas.height - insets.top - insets.bottom
+    // insets that leave no room are ignored
+    guard w > 0, h > 0 else { return min(canvas.width / image.width, canvas.height / image.height) }
+    return min(w / image.width, h / image.height)
   }
 
   public var maxScale: Double { max(Self.maximum, fitScale) }
@@ -106,7 +122,10 @@ public struct CanvasZoom: Equatable, Sendable {
 
   public mutating func fit() {
     scale = fitScale
-    center = CGPoint(x: image.width / 2, y: image.height / 2)
+    // the image's middle at the middle of the room the insets leave
+    let fits = canvas.width - insets.left - insets.right > 0 && canvas.height - insets.top - insets.bottom > 0
+    let dx = fits ? (insets.left - insets.right) / 2 : 0, dy = fits ? (insets.top - insets.bottom) / 2 : 0
+    center = CGPoint(x: image.width / 2 - dx / scale, y: image.height / 2 - dy / scale)
     fitting = true
   }
 
@@ -120,7 +139,9 @@ public struct CanvasZoom: Equatable, Sendable {
       fit()
       return
     }
-    var margin = fitting ? .zero : marginShown
+    // fitted with insets, the image is off the canvas's middle by as
+    // much: kept as a margin, so zooming in from fit does not jump
+    var margin = marginShown
     if s < scale {
       let left = (s - fitScale) / (scale - fitScale)
       margin = CGVector(dx: margin.dx * left, dy: margin.dy * left)
@@ -220,6 +241,48 @@ public struct CanvasZoom: Equatable, Sendable {
       center = CGPoint(x: fraction.x * image.width, y: fraction.y * image.height)
       clamp()
     }
+  }
+
+  /// the image became `size` by a crop shown or taken away: the part of
+  /// it at `shift` in the new image is what was at the old one's origin.
+  /// a fitted view fits the new image within `insets`; a zoomed one keeps
+  /// its scale on the same part of the picture
+  public mutating func recrop(image size: CGSize, shift: CGVector, insets: Insets) {
+    self.insets = insets
+    image = size
+    if fitting || scale <= fitScale {
+      fit()
+    } else {
+      center = CGPoint(x: center.x + shift.dx, y: center.y + shift.dy)
+      clamp()
+    }
+  }
+
+  /// the room kept at fit changed: a fitted view fits again
+  public mutating func setInsets(_ insets: Insets) {
+    guard insets != self.insets else { return }
+    self.insets = insets
+    if fitting || scale <= fitScale { fit() }
+  }
+
+  /// the view drawn at another scale and origin, as an animation's frame
+  /// is: what it asks of the engine stays this one's
+  public func showing(scale s: Double, origin o: CGPoint) -> CanvasZoom {
+    guard s > 0 else { return self }
+    var z = self
+    z.scale = s
+    z.center = CGPoint(x: (canvas.width / 2 - o.x) / s, y: (canvas.height / 2 - o.y) / s)
+    return z
+  }
+
+  /// a frame of an animation from `from`, the same image drawn elsewhere,
+  /// to this view: the image's place on the canvas moved a fraction `t`
+  /// of the way, its corners along straight lines
+  public func moving(from: CanvasZoom, _ t: Double) -> CanvasZoom {
+    let t = min(max(t, 0), 1)
+    let a = from.origin, b = origin
+    return showing(scale: from.scale + (scale - from.scale) * t,
+                   origin: CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
   }
 
   // the center that keeps the canvas on the image where the image is

@@ -347,4 +347,73 @@ struct CanvasZoomTests {
     let thinArea: CGFloat = thin.map { max($0.width, 0) * max($0.height, 0) }.reduce(0, +)
     #expect(thinArea <= 3)
   }
+
+  // MARK: crop mode's fit (F81)
+
+  private static let cropInsets = CanvasZoom.Insets(top: 50, left: 50, bottom: 150, right: 50)
+
+  /// crop mode fits the image in the room its insets leave, centered there
+  @Test func insetsShrinkTheFit() {
+    var z = CanvasZoom(canvas: canvas, image: image)
+    z.setInsets(Self.cropInsets)
+    #expect(z.fitting && z.request == .fit)
+    // 1700x1000 of room: 0.25, 1500x1000, centered in it
+    #expect(abs(z.scale - 0.25) < 1e-12)
+    let r = z.canvasRect(CGRect(origin: .zero, size: image))
+    #expect(close(r.origin, CGPoint(x: 150, y: 50), 1e-9) && abs(r.width - 1500) < 1e-9)
+    // a canvas resize fits again, in the same room
+    z.resize(canvas: CGSize(width: 1800, height: 1400))
+    #expect(abs(z.scale - 0.2833333333) < 1e-6)
+    z.setInsets(.zero)
+    #expect(z.canvasRect(CGRect(origin: .zero, size: image)).minY == 100)
+  }
+
+  /// zooming in from the inset fit starts where the image was: no jump
+  @Test func zoomingInFromAnInsetFitKeepsThePointUnderThePointer() {
+    var z = CanvasZoom(canvas: canvas, image: image)
+    z.setInsets(Self.cropInsets)
+    let pointer = CGPoint(x: 900, y: 500)
+    let under = z.imagePoint(pointer)
+    z.zoom(by: 1.05, about: pointer)
+    #expect(!z.fitting)
+    #expect(close(z.imagePoint(pointer), under, 1e-6))
+    z.zoomOut()
+    #expect(z.fitting && abs(z.scale - 0.25) < 1e-12)
+  }
+
+  /// the crop's box, which filled the canvas as the cropped image, starts
+  /// the animation where it was, and ends fitted in the insets
+  @Test func aRecropStartsWhereTheCroppedImageWas() {
+    let before = CanvasZoom(canvas: canvas, image: CGSize(width: 3000, height: 2000))
+    #expect(before.scale == 0.6)
+    var after = before
+    let shift = CGVector(dx: 1000, dy: 1000)
+    after.recrop(image: image, shift: shift, insets: Self.cropInsets)
+    #expect(after.fitting && abs(after.scale - 0.25) < 1e-12)
+    let start = after.showing(scale: before.scale, origin: CGPoint(x: before.origin.x - shift.dx * before.scale,
+                                                                    y: before.origin.y - shift.dy * before.scale))
+    let box = CGRect(x: 1000, y: 1000, width: 3000, height: 2000)
+    let r0 = after.moving(from: start, 0).canvasRect(box)
+    #expect(close(r0.origin, .zero, 1e-9) && abs(r0.width - 1800) < 1e-9 && abs(r0.height - 1200) < 1e-9)
+    let r1 = after.moving(from: start, 1).canvasRect(CGRect(origin: .zero, size: image))
+    #expect(r1 == after.canvasRect(CGRect(origin: .zero, size: image)))
+    // halfway: the image's corner halfway along its path, its size too
+    let a = start.canvasRect(CGRect(origin: .zero, size: image)), b = r1
+    let half = after.moving(from: start, 0.5).canvasRect(CGRect(origin: .zero, size: image))
+    #expect(close(half.origin, CGPoint(x: (a.minX + b.minX) / 2, y: (a.minY + b.minY) / 2), 1e-6))
+    #expect(abs(half.width - (a.width + b.width) / 2) < 1e-6)
+    // an animation frame asks the engine for nothing else
+    #expect(after.moving(from: start, 0.5).request == after.request)
+  }
+
+  /// zoomed in, a recrop keeps the scale on the same part of the picture
+  @Test func aZoomedRecropKeepsThePicturePut() {
+    var z = CanvasZoom(canvas: canvas, image: CGSize(width: 3000, height: 2000))
+    z.actualSize()
+    let mid = CGPoint(x: 900, y: 600)
+    let under = z.imagePoint(mid)
+    z.recrop(image: image, shift: CGVector(dx: 1000, dy: 1000), insets: Self.cropInsets)
+    #expect(!z.fitting && z.scale == 1)
+    #expect(close(z.imagePoint(mid), CGPoint(x: under.x + 1000, y: under.y + 1000), 1e-9))
+  }
 }

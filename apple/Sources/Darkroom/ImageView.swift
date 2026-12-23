@@ -593,6 +593,7 @@ final class MetalImageView: NSView {
   }
 
   func show(_ frame: UploadedFrame) {
+    let previous = detail ?? whole
     framesShown += 1
     if !frame.region.isWhole { regionsShown += 1 }
     if frame.region.isWhole {
@@ -608,13 +609,17 @@ final class MetalImageView: NSView {
     let size = frame.region.imageSize
     if size.width > 0, size.height > 0 {
       if var z = zoom {
-        if z.image != size, frame.orientation == orientation {
+        if let previous, (previous.crop == nil) != (frame.crop == nil),
+           previous.orientation == orientation, frame.orientation == orientation {
+          recrop(&z, image: size, from: previous.crop, to: frame.crop)
+        } else if z.image != size, frame.orientation == orientation {
           z.resize(image: size)
           update(z)
         }
       } else {
         var z = CanvasZoom(canvas: canvas, image: size)
         z.turn(by: orientation.relative(to: frame.orientation))
+        if frame.crop != nil { z.setInsets(cropInsets) }
         update(z)
       }
     }
@@ -631,9 +636,71 @@ final class MetalImageView: NSView {
     setNeedsRedraw()
   }
 
+  // MARK: crop mode's fit
+
+  /// how tall crop mode's Done and Cancel prompt is over the canvas's
+  /// bottom, in points: the image fits above it
+  var cropPromptHeight: CGFloat = 60 {
+    didSet {
+      guard cropPromptHeight != oldValue, var z = zoom, (detail ?? whole)?.crop != nil else { return }
+      z.setInsets(cropInsets)
+      update(z)
+    }
+  }
+
+  /// the room around the image at fit while it is shown uncropped, in
+  /// device pixels: room for the handles across the box's line, and the
+  /// prompt below, as Lightroom's crop tool shrinks the image
+  private var cropInsets: CanvasZoom.Insets {
+    let point = metalLayer.contentsScale
+    let side = 24 * point
+    return CanvasZoom.Insets(top: side, left: side, bottom: (cropPromptHeight + 12) * point, right: side)
+  }
+
+  /// an animation of the image's place on the canvas: drawn from `from`
+  /// to the view, over `duration` seconds from `start`
+  private var transition: (from: CanvasZoom, start: CFTimeInterval)?
+  private static let transitionDuration = 0.25
+
+  /// the view as drawn now: the view itself, or a frame of the animation
+  /// to it
+  private var shownZoom: CanvasZoom? {
+    guard let zoom, let t = transition else { return zoom }
+    let p = min(max((CACurrentMediaTime() - t.start) / Self.transitionDuration, 0), 1)
+    // eased out, as the window's own animations are
+    return zoom.moving(from: t.from, 1 - pow(1 - p, 3))
+  }
+
+  private var transitioning: Bool {
+    guard let t = transition else { return false }
+    return CACurrentMediaTime() - t.start < Self.transitionDuration
+  }
+
+  /// crop mode's frames arrived, or the cropped image's after it: the
+  /// image becomes the uncropped one (or back), shifted by where the box
+  /// lies in it, and fits with the room crop mode keeps (or without). it
+  /// moves there from where it was drawn, so the box's part of the
+  /// picture never jumps
+  private func recrop(_ z: inout CanvasZoom, image size: CGSize, from old: CropFrame?, to new: CropFrame?) {
+    let shift = new.map { CGVector(dx: $0.box.minX, dy: $0.box.minY) }
+      ?? old.map { CGVector(dx: -$0.box.minX, dy: -$0.box.minY) } ?? .zero
+    let drawn = shownZoom ?? z
+    z.recrop(image: size, shift: shift, insets: new != nil ? cropInsets : .zero)
+    let start = z.showing(scale: drawn.scale, origin: CGPoint(x: drawn.origin.x - shift.dx * drawn.scale,
+                                                              y: drawn.origin.y - shift.dy * drawn.scale))
+    update(z)
+    transition = (start, CACurrentMediaTime())
+    setNeedsRedraw()
+  }
+
+  /// for test scripts: the view as drawn, and whether it is still moving
+  var drawnZoom: CanvasZoom? { shownZoom }
+  var animating: Bool { transitioning }
+
   /// a new image: it opens fitted, and nothing of the last one is shown
   /// zoomed
   func reset() {
+    transition = nil
     zoom = nil
     detail = nil
     rawMask = nil
@@ -659,6 +726,11 @@ final class MetalImageView: NSView {
 
   private func change(_ body: (inout CanvasZoom) -> Void) {
     guard var z = zoom else { return }
+    // a gesture takes the view from wherever the animation is
+    if transition != nil {
+      transition = nil
+      setNeedsRedraw()
+    }
     body(&z)
     update(z)
   }
@@ -713,6 +785,11 @@ final class MetalImageView: NSView {
     // a click on the image leaves the search or a number field, so that
     // keys reach the canvas's shortcuts (J, ⇧J) again
     if !picking, !interfaceHidden, !cropping { window?.makeFirstResponder(nil) }
+    // a press lands where the image is meant to be, not on the animation
+    if transition != nil {
+      transition = nil
+      setNeedsRedraw()
+    }
     if picking, let zoom {
       pickFrom = zoom.imagePoint(canvasPoint(event))
       pickTo = pickFrom
@@ -807,11 +884,15 @@ final class MetalImageView: NSView {
   }
 
   @objc private func refresh(_ link: CADisplayLink) {
-    guard needsRedraw else {
+    guard needsRedraw || transition != nil else {
       link.isPaused = true
       return
     }
     needsRedraw = false
+    // the animation's last frame lands where the view is, then it ends
+    if transition != nil, !transitioning {
+      transition = nil
+    }
     draw()
   }
 
@@ -957,7 +1038,7 @@ final class MetalImageView: NSView {
     pass.colorAttachments[0].clearColor = MTLClearColor(red: gray, green: gray, blue: gray, alpha: 1)
     pass.colorAttachments[0].storeAction = .store
     let enc = cmd.makeRenderCommandEncoder(descriptor: pass)!
-    if let zoom {
+    if let zoom = shownZoom {
       p.image.draw(enc, canvas: canvas, zoom: zoom, orientation: orientation,
                    whole: whole?.canvasFrame, detail: detail?.canvasFrame,
                    overlay: CanvasOverlay(clipping: showClipping), backdrop: background.rgba)

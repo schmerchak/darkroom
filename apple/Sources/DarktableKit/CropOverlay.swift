@@ -58,9 +58,10 @@ public enum CropOverlay {
       for x in xs { out.append(Element(CGRect(x: x - w / 2, y: box.minY, width: w, height: box.height), color: color)) }
       for y in ys { out.append(Element(CGRect(x: box.minX, y: y - w / 2, width: box.width, height: w), color: color)) }
     }
-    // the outline and handles lie just inside the box: outside it they
-    // fell off the canvas where the box meets an image that fills it. a
-    // darker line around them shows them on white
+    // the outline lies just inside the box and the handles across its
+    // line: crop mode fits the image with room around it (CanvasZoom
+    // insets), so they stay on the canvas. a darker line around them
+    // shows them on white
     let pieces = PickOutline.bars(box, width: point) + handles(box, point: point)
     for r in pieces { out.append(Element(r.insetBy(dx: -point, dy: -point), hole: r, color: shadow)) }
     for r in pieces { out.append(Element(r, color: light)) }
@@ -131,22 +132,24 @@ public enum CropOverlay {
   }
 
   /// Lightroom's handles: an L in each corner and a bar in the middle of
-  /// each edge, 3 points thick, inside the box. shorter on a small box
+  /// each edge, 3 points thick, centered on the box's line. shorter on a
+  /// small box
   public static func handles(_ box: CGRect, point: CGFloat) -> [CGRect] {
     let t = min(3 * point, box.width / 4, box.height / 4)
     let l = min(20 * point, box.width / 3, box.height / 3)
+    let h = t / 2
     let (x0, y0, x1, y1) = (box.minX, box.minY, box.maxX, box.maxY)
     return [
       // corners: the bar along the top or bottom covers the corner
-      CGRect(x: x0, y: y0, width: l, height: t), CGRect(x: x0, y: y0 + t, width: t, height: l - t),
-      CGRect(x: x1 - l, y: y0, width: l, height: t), CGRect(x: x1 - t, y: y0 + t, width: t, height: l - t),
-      CGRect(x: x0, y: y1 - t, width: l, height: t), CGRect(x: x0, y: y1 - l, width: t, height: l - t),
-      CGRect(x: x1 - l, y: y1 - t, width: l, height: t), CGRect(x: x1 - t, y: y1 - l, width: t, height: l - t),
+      CGRect(x: x0 - h, y: y0 - h, width: l + h, height: t), CGRect(x: x0 - h, y: y0 + h, width: t, height: l - h),
+      CGRect(x: x1 - l, y: y0 - h, width: l + h, height: t), CGRect(x: x1 - h, y: y0 + h, width: t, height: l - h),
+      CGRect(x: x0 - h, y: y1 - h, width: l + h, height: t), CGRect(x: x0 - h, y: y1 - l, width: t, height: l - h),
+      CGRect(x: x1 - l, y: y1 - h, width: l + h, height: t), CGRect(x: x1 - h, y: y1 - l, width: t, height: l - h),
       // edges
-      CGRect(x: box.midX - l / 2, y: y0, width: l, height: t),
-      CGRect(x: box.midX - l / 2, y: y1 - t, width: l, height: t),
-      CGRect(x: x0, y: box.midY - l / 2, width: t, height: l),
-      CGRect(x: x1 - t, y: box.midY - l / 2, width: t, height: l),
+      CGRect(x: box.midX - l / 2, y: y0 - h, width: l, height: t),
+      CGRect(x: box.midX - l / 2, y: y1 - h, width: l, height: t),
+      CGRect(x: x0 - h, y: box.midY - l / 2, width: t, height: l),
+      CGRect(x: x1 - h, y: box.midY - l / 2, width: t, height: l),
     ]
   }
 
