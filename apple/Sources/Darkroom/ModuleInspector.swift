@@ -1155,14 +1155,18 @@ struct SlotHighlight<Content: View>: View {
 /// whether the pointer is over a module header's row, for its chevron
 /// and reset. kept here, not in the module's view, so that a change
 /// redraws those alone and not the module's settings
-private struct HeaderHover: ViewModifier {
+struct HeaderHover: ViewModifier {
   @State private var hovered = false
+  /// the headers made so far, as the pointer reaches them, for a
+  /// measurement that has none (ScrollMeasure). nil: nobody asked
+  @MainActor static var made: [(Bool) -> Void]?
 
   func body(content: Content) -> some View {
     content
       .contentShape(.rect)
       .onHover { hovered = $0 }
       .environment(\.headerHovered, hovered)
+      .onAppear { Self.made?.append { hovered = $0 } }
   }
 }
 

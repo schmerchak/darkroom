@@ -106,6 +106,12 @@
 #                                canvas's center, as trackpad events at 120 Hz
 #   appstate pan <dx> <dy> [events]   a two-finger scroll moving the image
 #                                by dx, dy canvas pixels, events at 120 Hz
+#   appstate scroll <speed> [events] [--pointer]   the inspector's shown
+#                                pane scrolled down and back up, speed
+#                                points a display frame (480 events = 4 s at
+#                                120 Hz): frames late, and the main thread's
+#                                work in each. --pointer: as with the
+#                                pointer resting on it (scripts/scroll-check)
 #   appstate menu <Menu> [Item] [--stall] [--after s]  list a menu (-
 #                                disabled, ✓ checked), or perform an item as
 #                                a click on it would; --stall as chrome

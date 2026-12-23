@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""scroll-check <image> [apple dir ...]: how the Modules pane scrolls, through
+the app's automation channel, in the background, in about a minute an app.
+
+Launches the built app (.build/Darkroom.app of this tree, or of each apple/
+directory given: two trees compare two commits), every group open and every
+module closed, then with five modules open. Scrolls down and back up at 10 and
+30 points a display frame, without and with the pointer resting on the rows
+(simulated: see SimulatedPointer), twice each, and prints the medians: frames
+later than 12.5 ms at 120 Hz, and the main thread's work per frame in ms.
+
+Before each scroll it waits until fewer than 3 processor cores are busy, and it
+says when that never came. Compare runs of one session only: the figures are a
+background window's, which macOS clocks lower than one the user works in.
+ROUNDS=<n> repeats all of it, alternating the apps. Build first (apple/run.sh)."""
+import json, os, re, shutil, statistics, subprocess, sys, tempfile, time
+
+if len(sys.argv) < 2 or not os.path.isfile(sys.argv[1]):
+    sys.exit(__doc__)
+here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+apps = [os.path.abspath(a) for a in sys.argv[2:]] or [here]
+OPEN = ["exposure", "sigmoid", "colorbalancergb", "toneequal", "diffuse"]
+work = tempfile.mkdtemp(prefix="scroll-check-")
+copy = shutil.copy(sys.argv[1], work)
+socket = os.path.join(tempfile.gettempdir(), "darkroom-automation", "sock")
+results = {}
+
+
+def busy_cores():
+    out = subprocess.run(["top", "-l", "2", "-n", "0", "-s", "1"], capture_output=True, text=True).stdout
+    return (100 - float(re.findall(r"([\d.]+)% idle", out)[-1])) / 100 * os.cpu_count()
+
+
+def quiet():
+    for _ in range(60):
+        if busy_cores() < 3:
+            return
+        time.sleep(2)
+    print("the computer stayed busy: these figures may be off", file=sys.stderr)
+
+
+def check(app):
+    appstate = os.path.join(app, "scripts", "appstate")
+    exe = os.path.join(app, ".build", "Darkroom.app")
+
+    def run(*args):
+        r = subprocess.run([appstate, *args], capture_output=True, text=True)
+        if r.returncode:
+            sys.exit(f"STOPPED at {' '.join(args)}: {r.stdout}{r.stderr}")
+        return r.stdout
+
+    def scroll(state, speed, pointer):
+        quiet()
+        for _ in range(2):
+            d = json.loads(run("json", json.dumps({"cmd": "scroll", "speed": speed, "pointer": pointer})))
+            w = d["workMs"]
+            results.setdefault((state, speed, pointer), {}).setdefault(app, []).append(
+                (d["lateFrames"], w["p50"], w["p95"], w["worst"]))
+
+    subprocess.run([appstate, "kill"], capture_output=True)
+    if os.path.exists(copy + ".xmp"):
+        os.remove(copy + ".xmp")
+    subprocess.run(["open", "-g", "-a", exe, "--env", f"DARKROOM_OPEN={copy}", "--env",
+                    f"DARKROOM_AUTOMATION={socket}", "--args", "-ApplePersistenceIgnoreState", "YES"], check=True)
+    try:
+        for _ in range(200):
+            if subprocess.run([appstate, "ping"], capture_output=True).returncode == 0:
+                break
+            time.sleep(0.1)
+        run("wait", "settled", "--timeout", "60")
+        run("mode", "modules")
+        time.sleep(1)
+        for group in ["favorites", "modules"]:
+            run("section", group, "open")
+        run("pipeline", "open")
+        run("expand", "exposure", "off", "all")
+        time.sleep(1.5)
+        for speed in (10, 30):
+            for pointer in (False, True):
+                scroll("closed", speed, pointer)
+        for m in OPEN:
+            run("expand", m, "on")
+            time.sleep(0.4)
+        time.sleep(1)
+        scroll("five open", 10, True)
+    finally:
+        subprocess.run([appstate, "kill"], capture_output=True)
+
+
+try:
+    for _ in range(int(os.environ.get("ROUNDS", 1))):
+        for app in apps:
+            check(app)
+finally:
+    shutil.rmtree(work, ignore_errors=True)
+for app in apps:
+    if len(apps) > 1:
+        print(app)
+    print(f"{'modules':10} {'pt/frame':>8} {'pointer':>8} {'late':>8} {'p50':>6} {'p95':>6} {'worst':>6}")
+    for (state, speed, pointer), by in results.items():
+        late, p50, p95, worst = (statistics.median(x) for x in zip(*by[app]))
+        print(f"{state:10} {speed:8} {'on it' if pointer else 'away':>8} {late:8.0f} {p50:6.1f} {p95:6.1f} {worst:6.1f}")

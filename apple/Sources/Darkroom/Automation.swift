@@ -68,7 +68,7 @@ final class Automation {
     rotate left|right|flipH|flipV | zoom in|out|fit|actual | menu <path...> [stall] [after] |
     mode [adjust|crop|modules|preview] [stall] [after] | chrome [inspector|interface|esc] [stall] [after] | crop [enter|done|cancel|toggle|reset] [stall] [after] |
     cropangle set|drag|line|tool [angle] [events] [x0 y0 x1 y1] [on] |
-    pinch to <scale> | by <factor> [events] | pan <dx> <dy> [events] |
+    pinch to <scale> | by <factor> [events] | pan <dx> <dy> [events] | scroll <speed> [events] [pointer] |
     snapshot <path> | draft hold|release | window minimized|onscreen|behind | appearance light|dark|system |
     pick filmBase|autoAdjust [area x y w h | whole | cancel] | film missing|read |
     profile input|work|export [name] | tint [text <signed> | reset] | choices <module> <field> | instance rename <module> <name> | click <x> <y> [count] | key <esc|return|tab|delete|text> [cmd] |
@@ -108,6 +108,7 @@ final class Automation {
     case "cropangle": return await cropAngle(r)
     case "pinch": return await pinch(r)
     case "pan": return await pan(r)
+    case "scroll": return await scroll(r)
     case "menu": return await menu(r)
     case "snapshot": return await snapshot(r)
     case "draft": return draft(r)
@@ -960,6 +961,32 @@ final class Automation {
     let step = CGVector(dx: dx / Double(events), dy: dy / Double(events))
     let timing = await model.gesture(events: events) { view, _ in view.pan(by: step) }
     return .success(gestureAnswer(timing))
+  }
+
+  /// the inspector's shown pane scrolled down and back up, `speed` points a
+  /// display frame, and what each frame cost the main thread. "pointer":
+  /// with the pointer resting on it
+  private func scroll(_ r: AutomationRequest) async -> AutomationResponse {
+    guard let window = model.window else { return .failure("no window yet") }
+    guard let pane = ScrollMeasure.pane(in: window) else { return .failure("no pane shows more than fits it") }
+    guard let speed = r.number("speed"), speed > 0 else { return .failure("scroll needs \"speed\" in points a frame") }
+    let pointer = r.bool("pointer") == true ? SimulatedPointer() : nil
+    let measure = ScrollMeasure(pane, speed: speed, events: r.count("events", default: 480, limit: Self.events)) {
+      pointer?.moved(to: pane.contentView.bounds.minY)
+    }
+    await measure.run()
+    pointer?.end()
+    let work = measure.work.sorted()
+    func at(_ part: Double) -> JSONValue {
+      .number(work.isEmpty ? 0 : (work[min(work.count - 1, Int(Double(work.count) * part))] * 100).rounded() / 100)
+    }
+    return .success([
+      "frames": .number(Double(work.count)),
+      "lateFrames": .number(Double(measure.length.filter { $0 > ScrollMeasure.late }.count)),
+      "workMs": .object(["p50": at(0.5), "p95": at(0.95), "worst": at(1)]),
+      "points": .number(measure.distance.rounded()),
+      "visible": .bool(window.occlusionState.contains(.visible)),
+    ])
   }
 
   private func gestureAnswer(_ t: EditorModel.GestureTiming) -> [String: JSONValue] {

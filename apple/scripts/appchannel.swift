@@ -435,6 +435,13 @@ case "pan":
   if args.count > 2, let n = Int(args[2]) { c["events"] = n }
   report(request(c), what: "pan \(args.joined(separator: " "))")
 
+case "scroll":
+  let pointer = flag("--pointer")
+  guard let speed = args.first.flatMap(Double.init) else { die(2, "usage: appstate scroll <speed> [events] [--pointer]") }
+  var c: [String: Any] = ["cmd": "scroll", "speed": speed, "pointer": pointer]
+  if args.count > 1, let n = Int(args[1]) { c["events"] = n }
+  report(request(c), what: "scroll \(args.joined(separator: " "))")
+
 case "menu":
   // menu <Menu> [Item] [--stall] [--after s]
   let stall = flag("--stall")
