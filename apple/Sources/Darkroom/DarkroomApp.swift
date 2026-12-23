@@ -187,6 +187,8 @@ struct EditorSnapshot {
   /// per image, the view transforms spektrafilm replaced
   var replaced: [String: [String]] = [:]
   var negativeBase: Negadoctor.FilmBase.Source?
+  /// FilmLevels' curve was being made, and `modules` lacks it
+  var makingFilmLevels = false
 }
 
 enum NegativePick: Hashable {
@@ -717,6 +719,7 @@ final class EditorModel {
     opened += 1
     nameInstances()
     changingInstances = false
+    filmLevelsMade = nil
     inputProfiles = inputs
     whiteBalance = wb
     lastTemperature = nil
@@ -941,11 +944,12 @@ final class EditorModel {
       switch owned {
       case .module: scopes[i].whole = true
       case .fields(let names): scopes[i].fields += names.filter { !scopes[i].fields.contains($0) }
-      case .nothing: break
+      case .filmLevel, .nothing: break
       }
     }
+    let levels = group == .light && mapper == .film && !filmLevels.isZero
     let changed = step("Reset \(group.title)") {
-      var changed = false
+      var changed = levels && write(.init())
       for (module, whole, fields) in scopes {
         let editable = module.editable
         let values = Dictionary(editable.map { ($0.info.name, $0.value) }, uniquingKeysWith: { a, _ in a })
@@ -1584,11 +1588,30 @@ final class EditorModel {
     guard let engine = await engine?.value,
           modules.contains(where: { $0.info.op == "spektrafilm" }) else { return }
     let hashes = filmHashes
-    film = await Task.detached(priority: .utility) {
+    var pack = await Task.detached(priority: .utility) {
       engine.spektrafilmPack(pack: hashes.pack, table: hashes.table, upsampling: hashes.upsampling)
     }.value
+    if let directory = pack?.directory, let tones = filmTones[directory] { pack?.tones = tones }
+    film = pack
     if film?.usable == true, filmSwitchWaiting { filmArrived() }
+    await readFilmTones(engine)
   }
+
+  /// the pack's tones, once for each: they take longer than the pack, and
+  /// only Whites and Blacks need them (FilmLevels)
+  private func readFilmTones(_ engine: Engine) async {
+    guard let pack = film, pack.usable, pack.tones.isEmpty else { return }
+    let hashes = filmHashes
+    let read = await Task.detached(priority: .utility) { () -> [UInt32: StockTones] in
+      engine.spektrafilmTones(pack: hashes.pack, table: hashes.table, upsampling: hashes.upsampling)
+    }.value
+    guard film?.directory == pack.directory else { return }
+    filmTones[pack.directory] = read
+    film?.tones = read
+  }
+
+  /// each pack's tones, by its folder
+  @ObservationIgnored private var filmTones: [String: [UInt32: StockTones]] = [:]
 
   /// spektrafilm's data is there now: the switch from the view transforms
   /// that waited for it happens, as its own step of undo
@@ -1608,7 +1631,10 @@ final class EditorModel {
         m.enabled = state
         any = true
       }
-      if any { replacedTransforms[path] = result.remembered }
+      if any {
+        replacedTransforms[path] = result.remembered
+        followFilm(on: true)
+      }
       return any
     }
     if changed { edited() }
@@ -1755,6 +1781,105 @@ final class EditorModel {
       if let path { replacedTransforms[path] = nil }
       return true
     }
+  }
+
+  /// Whites and Blacks with film on: FilmLevels' curve, if there is one
+  var filmLevelsModule: ModuleState? {
+    modules.last { $0.info.op == FilmLevels.op && $0.info.multiNameHandEdited && $0.info.multiName == FilmLevels.name }
+  }
+
+  /// where the two sliders were put while the curve is being made
+  private var filmLevelsMade: FilmLevels.Positions?
+
+  /// the tones the film and paper chosen now can have
+  private var stockTones: StockTones {
+    guard let film, let module = modules.first(where: { $0.info.id == "spektrafilm#0" }) else { return .typical }
+    return film.tones(module.values)
+  }
+
+  private func curveValues(_ module: ModuleState) -> [String: Double] {
+    module.arrays.reduce(into: [:]) { $0[$1.info.name] = $1.value }
+  }
+
+  /// Whites and Blacks as they stand; 0 while the curve is switched off
+  var filmLevels: FilmLevels.Positions {
+    if let filmLevelsMade { return filmLevelsMade }
+    guard let module = filmLevelsModule, module.enabled else { return .init() }
+    return FilmLevels.positions(curveValues(module), tones: stockTones)
+  }
+
+  /// move Whites or Blacks to `position`, -1...1, with film on
+  func setFilmLevel(_ control: Adjust.Control, _ position: Double) {
+    var levels = filmLevels
+    guard levels[control] != position else { return }
+    levels[control] = min(max(position, -1), 1)
+    if step(control.undoName, { write(levels) }) { edited() }
+  }
+
+  /// the curve at `levels`, in the caller's batch: on while either is off
+  /// 0, and made the first time one is. false if nothing could be set
+  private func write(_ levels: FilmLevels.Positions, enabled: Bool = true) -> Bool {
+    guard let session else { return false }
+    let tones = stockTones
+    let on = enabled && !levels.isZero
+    if let module = filmLevelsModule {
+      for (name, value) in FilmLevels.setting(levels, values: curveValues(module), tones: tones) {
+        guard let field = module.field(named: name),
+              let stored = session.store(op: FilmLevels.op, instance: module.info.instance, field: name, value: value)
+        else { continue }
+        field.value = stored
+      }
+      // the engine switched it on with the change
+      _ = session.setEnabled(op: FilmLevels.op, instance: module.info.instance, on)
+      module.enabled = on
+      return true
+    }
+    if filmLevelsMade == nil {
+      // right after the last tone curve, one of the user's perhaps
+      guard !levels.isZero, !changingInstances, let after = modules.last(where: { $0.info.op == FilmLevels.op }),
+            session.newInstance(op: FilmLevels.op, instance: after.info.instance, duplicate: false) else { return false }
+      session.renameInstance(op: FilmLevels.op, instance: EditSession.newest, name: FilmLevels.name)
+      changingInstances = true
+      readFilmLevels()
+    }
+    // the engine has it, or will once a pass applied it, before the module
+    // list shows it: a drag goes on meanwhile
+    filmLevelsMade = levels
+    for (name, value) in FilmLevels.curve(levels, tones: tones) {
+      session.set(op: FilmLevels.op, instance: EditSession.newest, field: name, value: value)
+    }
+    return true
+  }
+
+  /// the modules with FilmLevels' new curve, once the engine has made it
+  private func readFilmLevels() {
+    guard let session else { return }
+    Task {
+      let infos = await Task.detached(priority: .userInitiated) { () -> [ModuleInfo] in
+        session.sync()
+        return session.modules()
+      }.value
+      guard session === self.session else { return }
+      changingInstances = false
+      let levels = filmLevelsMade
+      filmLevelsMade = nil
+      showInstances(infos, renumbered: false)
+      // what the sliders moved to since belongs to the step that made the
+      // curve. an undo since took the curve away
+      if let levels, filmLevelsModule != nil, filmLevels != levels {
+        _ = session.batch { write(levels) }
+      }
+      edited()
+    }
+  }
+
+  /// film went on or off: its Whites and Blacks with it, in the caller's
+  /// batch. their curve keeps where they were
+  private func followFilm(on: Bool) {
+    guard let session, let module = filmLevelsModule else { return }
+    let on = on && !FilmLevels.positions(curveValues(module), tones: stockTones).isZero
+    guard module.enabled != on, session.setEnabled(op: FilmLevels.op, instance: module.info.instance, on) else { return }
+    module.enabled = on
   }
 
   /// queue a change to the instances, as one step of undo named `name`,
@@ -1904,6 +2029,11 @@ final class EditorModel {
       else { continue }
       m.enabled = state
     }
+    if op == ViewTransforms.film {
+      followFilm(on: on && usable)
+    } else if result.others[ViewTransforms.film] == false {
+      followFilm(on: false)
+    }
   }
 
   /// the orientation the camera recorded, which the orientation module
@@ -1963,6 +2093,18 @@ final class EditorModel {
   /// one edit, one step of undo named `name`, if `body` changed something.
   /// its changes are queued as one batch
   private func step(_ name: String, _ body: () -> Bool) -> Bool {
+    let body = {
+      let tones = self.stockTones, curve = self.filmLevelsModule.map(self.curveValues)
+      let changed = body()
+      // another film or paper: Whites and Blacks keep their places, measured
+      // from its white and black
+      if changed, let curve, self.stockTones != tones, let module = self.filmLevelsModule,
+         self.curveValues(module) == curve {
+        let levels = FilmLevels.positions(curve, tones: tones)
+        if !levels.isZero { _ = self.write(levels, enabled: module.enabled) }
+      }
+      return changed
+    }
     if let undo { return undo.edit(name, body) }
     return session?.batch(body) ?? false
   }
@@ -1987,7 +2129,7 @@ final class EditorModel {
         .init(state: $0, info: $0.info, enabled: $0.enabled, fields: $0.fields.map(\.value),
               arrays: $0.arrays.map(\.value), texts: $0.texts)
       },
-      replaced: replacedTransforms, negativeBase: negativeBase)
+      replaced: replacedTransforms, negativeBase: negativeBase, makingFilmLevels: filmLevelsMade != nil)
   }
 
   /// show the values a snapshot kept: undo or redo restored the engine's
@@ -2010,6 +2152,11 @@ final class EditorModel {
     }
     replacedTransforms = snapshot.replaced
     if negativeBase != snapshot.negativeBase { negativeBase = snapshot.negativeBase }
+    filmLevelsMade = nil
+    if snapshot.makingFilmLevels {
+      changingInstances = true
+      readFilmLevels()
+    }
     edited()
   }
 

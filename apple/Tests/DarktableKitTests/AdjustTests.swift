@@ -142,7 +142,8 @@ struct AdjustTests {
     #expect(field(.whites, .filmicrgb) == "filmicrgb.white_point_source")
     #expect(field(.blacks, .agx) == "agx.range_black_relative_ev")
     #expect(field(.whites, .agx) == "agx.range_white_relative_ev")
-    #expect(field(.whites, .film) == nil && field(.blacks, .film) == nil)
+    #expect(A.backing(of: .whites, toneMapper: .film) == .init(op: "tonecurve", binding: .filmLevel))
+    #expect(A.backing(of: .blacks, toneMapper: .film) == .init(op: "tonecurve", binding: .filmLevel))
     #expect(field(.whites, nil) == nil && field(.blacks, nil) == nil)
     // nothing else depends on the tone mapper
     #expect(field(.contrast, .film) == "colorbalancergb.contrast")
@@ -244,7 +245,7 @@ struct AdjustTests {
     A.visibility(of: c, in: modules, image: image, film: film, highlightsShadows: highlightsShadows)
   }
 
-  @Test func blacksOnlyUnderSigmoidBothUnderFilmicAndAgxNeitherUnderFilm() {
+  @Test func blacksOnlyUnderSigmoidBothUnderFilmicAgxAndFilm() {
     let sigmoid = Self.pipe([Self.sigmoid()])
     #expect(visibility(.blacks, sigmoid) == .shown)
     #expect(visibility(.whites, sigmoid) == .hidden(because: "Sigmoid's white target only dims the image."))
@@ -253,8 +254,17 @@ struct AdjustTests {
       #expect(visibility(.blacks, Self.pipe([mapper])) == .shown)
     }
     let film = Self.pipe([Self.sigmoid(on: false)], film: Self.spektrafilm())
-    #expect(visibility(.whites, film) == .hidden(because: "Applies without film emulation."))
-    #expect(visibility(.blacks, film) == .hidden(because: "Applies without film emulation."))
+    // shown before the curve after film is made (FilmLevels)
+    let own = Self.module("tonecurve", enabled: true)
+    for c in [A.Control.whites, .blacks] {
+      #expect(visibility(c, film) == .hidden(because: "Needs the tone curve module."))
+      #expect(visibility(c, film + [own]) == .shown)
+      // a curve of the user's is not the sliders'
+      #expect(A.module(for: c, in: film + [own], film: Self.pack) == nil)
+      let made = film + [own, Self.module("tonecurve", instance: 1, multiName: FilmLevels.name)]
+      #expect(A.module(for: c, in: made, film: Self.pack)?.id == "tonecurve#1")
+      #expect(A.owned(by: c, toneMapper: .film) == .filmLevel)
+    }
     let none = Self.pipe([Self.sigmoid(on: false)])
     #expect(visibility(.blacks, none) == .hidden(because: "Needs a tone mapper: sigmoid, filmic rgb or AgX."))
   }

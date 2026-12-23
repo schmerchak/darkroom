@@ -151,6 +151,8 @@ public enum Adjust {
     case whiteBalance(WhiteBalanceAxis)
     /// the module's on switch
     case enabled
+    /// an end of the curve after film (FilmLevels), a position -1...1
+    case filmLevel
   }
 
   public struct Backing: Sendable, Equatable {
@@ -176,7 +178,7 @@ public enum Adjust {
     public var field: String? {
       switch binding {
       case .number(let f, _, _), .toggle(let f), .menu(let f): f
-      case .whiteBalance, .enabled: nil
+      case .whiteBalance, .enabled, .filmLevel: nil
       }
     }
   }
@@ -184,7 +186,8 @@ public enum Adjust {
   private static let percent = Transform(scale: 100)
 
   /// the setting behind a control. Whites and Blacks belong to the tone
-  /// mapper, and have none under film or without a tone mapper
+  /// mapper, under film to a curve of their own after it (FilmLevels), and
+  /// have none without a tone mapper
   public static func backing(of control: Control, toneMapper: ToneMapper?,
                              highlightsShadows: HighlightsShadows = highlightsShadows) -> Backing? {
     func number(_ op: String, _ field: String, _ t: Transform, _ unit: String) -> Backing {
@@ -230,7 +233,8 @@ public enum Adjust {
       case .agx:
         return number("agx", whites ? "range_white_relative_ev" : "range_black_relative_ev",
                       Transform(scale: -1, fromDefault: true), " EV")
-      case .film, nil: return nil
+      case .film: return Backing(op: FilmLevels.op, binding: .filmLevel)
+      case nil: return nil
       }
     // colorbalancergb.c:98 (:1832) and :82 (:1871)
     case .vibrance: return number("colorbalancergb", "vibrance", percent, "%")
@@ -276,13 +280,13 @@ public enum Adjust {
   }
 
   /// the module instance a control reads and writes; for Whites and
-  /// Blacks, the tone mapper that is on
+  /// Blacks, the tone mapper that is on, or under film the curve after it,
+  /// which is made when one of them first leaves 0
   public static func module(for control: Control, in modules: [ModuleInfo], film: SpektrafilmPack? = nil,
                             highlightsShadows: HighlightsShadows = highlightsShadows) -> ModuleInfo? {
     if control == .whites || control == .blacks {
-      guard let mapper = toneMapperModule(in: modules, film: film), mapper.op != ToneMapper.film.op
-      else { return nil }
-      return mapper
+      guard let mapper = toneMapperModule(in: modules, film: film) else { return nil }
+      return mapper.op == ToneMapper.film.op ? FilmLevels.instance(in: modules) : mapper
     }
     guard let backing = backing(of: control, toneMapper: nil, highlightsShadows: highlightsShadows) else { return nil }
     return instance(of: backing.op, in: modules)
@@ -312,7 +316,7 @@ public enum Adjust {
   /// darktable's names for the modules Adjust uses (each module's name())
   private static let moduleNames = [
     "temperature": "white balance", "exposure": "exposure", "colorbalancergb": "color balance rgb",
-    "contrastntexture": "contrast & texture", "spektrafilm": "spektrafilm",
+    "contrastntexture": "contrast & texture", "spektrafilm": "spektrafilm", "tonecurve": "tone curve",
   ]
 
   /// the stock rules for film's menus, which the module's own pickers
@@ -339,7 +343,7 @@ public enum Adjust {
   /// off stays (touching it turns the module on); one whose module is
   /// missing, not built or deprecated, is hidden. Whites and Blacks
   /// follow the tone mapper (decision 2): Blacks only under sigmoid, both
-  /// under filmic and AgX, neither under film. Film's settings show while
+  /// under filmic, AgX and film. Film's settings show while
   /// spektrafilm is on and has its data. the backing module's own rules
   /// (ParamRules) still apply
   public static func visibility(of control: Control, in modules: [ModuleInfo], image: ImageTraits,
@@ -348,7 +352,9 @@ public enum Adjust {
     if control == .whites || control == .blacks {
       switch toneMapper(in: modules, film: film) {
       case nil: return .hidden(because: "Needs a tone mapper: sigmoid, filmic rgb or AgX.")
-      case .film: return .hidden(because: "Applies without film emulation.")
+      case .film:
+        // shown before its curve is made
+        return ParamRules.when(instance(of: FilmLevels.op, in: modules) != nil, "Needs the tone curve module.")
       // a white target below 100% dims the whole image rather than
       // setting a clipping point (design-adjust.md 2b)
       case .sigmoid where control == .whites: return .hidden(because: "Sigmoid's white target only dims the image.")
@@ -579,6 +585,8 @@ extension Adjust {
     /// every setting of the module
     case module
     case fields([String])
+    /// the control's end of the curve after film (FilmLevels)
+    case filmLevel
     case nothing
   }
 
@@ -593,6 +601,7 @@ extension Adjust {
     switch control {
     case .whiteBalancePreset, .temperature, .tint: return .module
     case .film: return .nothing
+    case .whites where toneMapper == .film, .blacks where toneMapper == .film: return .filmLevel
     case .filmStock:
       return .fields(["film_hash", "development_min", "scan_film", "scan_black_correction", "scan_white_correction",
                       "print_development_min"])

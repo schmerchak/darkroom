@@ -142,16 +142,15 @@ public enum FilmLevels {
   }
 
   /// what moving to `p` sets: the first and last node, and nothing else,
-  /// so that nodes added to our curve in the module stay. `values` are the
-  /// module's now
+  /// so that nodes added to our curve in the module stay; the whole curve
+  /// if none is left between them, as after the module's reset. `values`
+  /// are the module's now
   public static func setting(_ p: Positions, values: [String: Double], tones: StockTones) -> [String: Double] {
     let last = Int(values[count] ?? 0) - 1
-    guard last >= 1 else { return curve(p, tones: tones) }
+    guard last >= 2 else { return curve(p, tones: tones) }
     var (black, white) = ends(p, tones)
-    if last > 1 {
-      black.x = min(black.x, (values[node(1).x] ?? 1) - Curve.minimumGap)
-      white.x = max(white.x, (values[node(last - 1).x] ?? 0) + Curve.minimumGap)
-    }
+    black.x = min(black.x, (values[node(1).x] ?? 1) - Curve.minimumGap)
+    white.x = max(white.x, (values[node(last - 1).x] ?? 0) + Curve.minimumGap)
     return [node(0).x: max(black.x, 0), node(0).y: black.y, node(last).x: min(white.x, 1), node(last).y: white.y]
   }
 

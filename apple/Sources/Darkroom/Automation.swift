@@ -1479,10 +1479,16 @@ final class Automation {
     func describe(_ control: Adjust.Control) -> [String: JSONValue] {
       var o: [String: JSONValue] = ["control": .string(control.rawValue), "label": .string(control.label)]
       if case .hidden(let why) = model.adjustVisibility(control, in: modules) { o["hidden"] = .string(why) }
+      let mapper = Adjust.toneMapper(in: modules, film: model.film)
+      // Whites and Blacks after film, their curve made or not
+      if Adjust.backing(of: control, toneMapper: mapper)?.binding == .filmLevel {
+        let position = model.filmLevels[control]
+        o["position"] = .number(position)
+        o["shown"] = .string("\((position * 100).rounded().formatted())%")
+      }
       guard let m = model.adjustModule(control, in: modules) else { return o }
       o["module"] = .string(m.id)
       o["enabled"] = .bool(m.enabled)
-      let mapper = Adjust.toneMapper(in: modules, film: model.film)
       if let backing = Adjust.backing(of: control, toneMapper: mapper),
          let name = backing.field, let field = m.field(named: name) {
         o["field"] = .string(name)
@@ -1555,6 +1561,8 @@ final class Automation {
         }),
       ])
     }
+    // a slider's drag: the values set until its end are one step of undo
+    if let drag = r.bool("drag") { model.dragging(drag) }
     guard let control = Adjust.Control.named(name), Adjust.inPanel.contains(control) else {
       return .failure("no Adjust control \"\(name)\": \(Adjust.inPanel.map(\.rawValue).joined(separator: ", "))")
     }

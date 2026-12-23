@@ -57,8 +57,13 @@ extension EditorModel {
   @discardableResult
   func setAdjust(_ control: Adjust.Control, value: Double) -> Bool {
     let infos = adjustModules(live: true)
-    guard let backing = Adjust.backing(of: control, toneMapper: Adjust.toneMapper(in: infos, film: film)),
-          let name = backing.rowField,
+    let backing = Adjust.backing(of: control, toneMapper: Adjust.toneMapper(in: infos, film: film))
+    // Whites and Blacks after film: a position, as AgX's
+    if backing?.binding == .filmLevel {
+      setFilmLevel(control, value)
+      return true
+    }
+    guard let backing, let name = backing.rowField,
           let module = adjustModule(control, in: infos), let field = module.field(named: name) else { return false }
     // AgX's Whites and Blacks: a position, -1...1, as the slider sets it
     if let end = agxEnd(control, module) {
@@ -97,6 +102,7 @@ extension EditorModel {
     case .module: !module.atDefaults
     case .fields(let names):
       names.contains { name in module.field(named: name).map { $0.value != module.startingValue(of: $0) } ?? false }
+    case .filmLevel: filmLevels[control] != 0
     case .nothing: false
     }
   }
@@ -115,6 +121,8 @@ struct AdjustEntry: Equatable {
   var range: SliderRange?
   /// the stored value the slider is centered on (Adjust.sliderCenter)
   var center: Double?
+  /// an end of the curve after film (FilmLevels), there or not yet
+  var filmLevel = false
   let visibility: ParamRules.Visibility
   /// off its default: its sub-group can be reset
   var modified = false
@@ -134,6 +142,7 @@ extension EditorModel {
       if let instance, let state = modules.first(where: { $0.id == instance.id }) {
         entry.modified = adjustModified(control, toneMapper: mapper, in: state)
       }
+      entry.filmLevel = Adjust.backing(of: control, toneMapper: mapper)?.binding == .filmLevel
       if let instance, let name = Adjust.backing(of: control, toneMapper: mapper)?.rowField,
          let field = instance.fields.first(where: { $0.name == name }) {
         let values = Dictionary(instance.fields.map { ($0.name, $0.value) }, uniquingKeysWith: { a, _ in a })
@@ -276,7 +285,9 @@ struct AdjustRows: View {
         let entry = entries[control]
         let why: String? = if case .hidden(let why) = entry?.visibility { why } else { nil }
         Group {
-          if let entry, let module = module(entry.module), let end = model.agxEnd(control, module) {
+          if entry?.filmLevel == true, why == nil {
+            FilmLevelControl(model: model, control: control)
+          } else if let entry, let module = module(entry.module), let end = model.agxEnd(control, module) {
             let row = AgxEndControl(model: model, module: module, control: control, end: end)
             if let why { grayed(row.disabled(true), why) } else { row }
           } else if control == .grain, let entry, let module = module(entry.module),
@@ -366,6 +377,29 @@ private struct AgxEndControl: View {
                                          unit: "%", fractionLength: 0),
                    range: Self.range) {
         model.set(module, end.setting($0, values: module.values), action: control.undoName, focus: false)
+      }
+    }
+  }
+}
+
+/// Whites or Blacks with film on: -100..+100%, the ends of the curve after
+/// it (FilmLevels). it reads that curve and the film and paper, so it alone
+/// redraws when they change
+private struct FilmLevelControl: View {
+  let model: EditorModel
+  let control: Adjust.Control
+  private static let range = SliderRange(everyday: -1...1, limits: -1...1)
+
+  var body: some View {
+    // any number of the module's: the display says all that shows
+    if let field = model.modules.first(where: { $0.info.op == FilmLevels.op })?.arrays.first {
+      let shown = FieldState(field.info)
+      let _ = shown.value = model.filmLevels[control]
+      FieldControl(field: shown, choices: [], label: control.label,
+                   display: FieldDisplay(label: control.label, range: -1...1, defaultValue: 0, scale: 100,
+                                         unit: "%", fractionLength: 0),
+                   range: Self.range) {
+        model.setFilmLevel(control, $0)
       }
     }
   }

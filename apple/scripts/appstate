@@ -58,10 +58,13 @@
 #                                filmFormat, filmExposure, grain), set as
 #                                its control sets it: the parameter's value,
 #                                kelvin, the signed tint, on|off, minutes,
-#                                a format's long edge in mm, AgX's whites
-#                                and blacks a position -1..1,
+#                                a format's long edge in mm, AgX's and
+#                                film's whites and blacks a position -1..1,
 #                                or a stock by name (paper also automatic,
 #                                scan)
+#   appstate json '{"cmd":"adjust","control":"whites","value":0.5,"drag":true}'
+#                                a drag begins with that value; "drag":false
+#                                ends it with one: one step of undo
 #   appstate adjust reset <group>   a sub-group's reset (whiteBalance, light,
 #                                color, film), as its header's button
 #   appstate json '{"cmd":"histogram"}'   Adjust's histogram: whether and how
