@@ -447,7 +447,7 @@ final class EditorModel {
   }
   /// each edit of the open image as a step of undo
   @ObservationIgnored private var undo: EditUndo<EditorSnapshot>?
-  private weak var view: MetalImageView?
+  private(set) weak var view: MetalImageView?
   // when each queued generation was asked for, to measure edit-to-photon
   private var edits: [(generation: UInt64, at: ContinuousClock.Instant)] = []
 
@@ -486,6 +486,11 @@ final class EditorModel {
     }
     view.onStraightenDone = { [weak self] in
       if self?.straightening == true { self?.straightening = false }
+    }
+    // from the first drawing of a test run on: Automation, placements
+    if getenv("DARKROOM_AUTOMATION") != nil {
+      view.placements = []
+      view.photo = { [weak self] in self?.photo }
     }
     view.onFirstDraw = { [weak self] isPreview in self?.note(isPreview ? \.preview : \.sharp) }
     view.onZoomState = { [weak self] state in

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""switch-check <image> [modules] [modes] [marks] [before]: all of it, or the parts
+"""switch-check <image> [modules] [modes] [marks] [before] [steady]: all of it, or the parts
 named, each under a minute, through the app's automation channel, in the
 background.
 modules: what a module header's switch does to the inspector. On opens the
@@ -15,11 +15,15 @@ before: the photo before the edit, by its button, key and menu item, told by
 Adjust's histogram, zoomed and in crop mode; what ends it, and that a killed
 app keeps the edit; the bottom bar's zoom.
 Works on a copy of the image. The preferences it needs or changes are put back.
-Prints only what is wrong, then one line."""
+Prints only what is wrong, then one line.
+steady: from a photo's first drawing on, whether it is a preview or a render,
+no edge of it moves by more than a pixel: at launch, from photo to photo, both
+ways, cropped and turned, with the inspector and without.
+"""
 import json, os, re, shutil, subprocess, sys, tempfile, time
 
 appstate = os.path.join(os.path.dirname(os.path.abspath(__file__)), "appstate")
-PARTS = ["modules", "modes", "marks", "before"]
+PARTS = ["modules", "modes", "marks", "before", "steady"]
 parts = sys.argv[2:] or PARTS
 if len(sys.argv) < 2 or not os.path.isfile(sys.argv[1]) or not set(parts) <= set(PARTS):
     sys.exit(f"usage: {sys.argv[0]} <image> [{'] ['.join(PARTS)}]")
@@ -322,6 +326,56 @@ try:
         marks_now = channel("marks")["marks"]
         if value["fields"]["exposure"] != 2 or (marks_now["stars"], marks_now["flag"]) != (4, "pick"):
             failures.append(f"after a crash: {value}, {marks_now}")
+    if "steady" in parts:
+        def steady(what, *act):
+            """does `act`, then looks at every drawing since"""
+            global checks
+            checks += 1
+            if act:
+                channel("placements", start=True)
+                channel(act[0], **act[1])
+            run("wait", "settled", "--timeout", "30")
+            time.sleep(1)
+            photo = channel("placements", start=True)["drawn"]
+            drawn = [d for d in photo if not d["waits"]]
+            if not drawn:
+                return failures.append(f"{what}: nothing was drawn")
+            end = drawn[-1]
+            for d in drawn:
+                # a test run gives its window a size after the launch
+                if d["canvas"] != end["canvas"]:
+                    continue
+                if d["drawable"] != [round(v) for v in d["canvas"][2:]]:
+                    return failures.append(f"{what}: a drawable of {d['drawable']} for {d['canvas']}")
+                for f in d["frames"]:
+                    off = max(abs(a - b) for a, b in zip(f["edges"], end["frames"][-1]["edges"]))
+                    if off > 1 or f["texture"] != f["region"][2:]:
+                        return failures.append(f"{what}: {off:.1f} px off after {d['ms']} ms: {f}, "
+                                               f"then {end['frames'][-1]}")
+
+        kind = os.path.splitext(copy)[1]
+        three = [shutil.copy(copy, os.path.join(work, f"{n}{kind}")) for n in ("a", "b", "c")]
+        steady("the launch")
+        for path in three:
+            steady("opened by path", "open", {"path": path})
+            if path == three[1]:
+                for field, value in (("cx", 0.2), ("cw", 0.8), ("cy", 0.1)):
+                    channel("set", module="crop#0", field=field, value=value)
+            elif path == three[2]:
+                run("rotate", "left")
+            run("wait", "settled", "--timeout", "30")
+        channel("photos", folder=os.path.basename(work))
+        for by in (-1, -1, 1, 1, -2, 2):
+            steady(f"{by} on", "photo", {"by": by})
+        run("mode", "adjust")
+        time.sleep(1.5)
+        steady("with the inspector", "photo", {"by": -1})
+        steady("with the inspector, back", "photo", {"by": 1})
+        # the large previews are there now
+        run("mode", "preview")
+        time.sleep(4)
+        channel("previews", forget=True)
+        steady("from the disk", "photo", {"by": -1})
     beeps = channel("state")["beeps"]
     if beeps:
         failures.append(f"{beeps} alert sounds, swallowed")

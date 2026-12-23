@@ -1,4 +1,5 @@
 import CoreGraphics
+import Metal
 import Testing
 @testable import DarktableKit
 
@@ -497,5 +498,26 @@ struct ZoomStateTests {
 
   @Test func titles() {
     #expect(CanvasZoom.stops.map(ZoomState.title) == ["13%", "17%", "25%", "33%", "50%", "67%", "100%", "200%", "300%", "400%"])
+  }
+
+  // how large the photo is in full is a guess until its render: placed by it,
+  // the preview changed its size while the render faded in over it
+  @Test func aPreviewIsWhereThePhotoIs() throws {
+    let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: 30, height: 20, mipmapped: false)
+    let texture = try #require(MTLCreateSystemDefaultDevice()?.makeTexture(descriptor: d))
+    let photo = CGSize(width: 7032, height: 4688)
+    for guess in [1.0, 0.0042, 0.002] {
+      let region = FrameRegion(x: 0, y: 0, width: 30, height: 20, scale: guess, imageWidth: Int(30 / guess), imageHeight: Int(20 / guess))
+      for turn in Orientation.all {
+        var zoom = CanvasZoom(canvas: CGSize(width: 1800, height: 1118), image: photo)
+        zoom.turn(by: turn)
+        let preview = CanvasFrame(texture: texture, region: region, orientation: .none, fillsImage: true)
+        let render = FrameRegion(x: 0, y: 0, width: 7032, height: 4688, scale: 1, imageWidth: 7032, imageHeight: 4688)
+        let a = CanvasLayout.placement(preview, shown: turn, zoom)
+        let b = CanvasLayout.placement(render, rendered: .none, shown: turn, zoom)
+        #expect(a.turn == b.turn && abs(a.rect.minX - b.rect.minX) < 0.01 && abs(a.rect.minY - b.rect.minY) < 0.01
+          && abs(a.rect.maxX - b.rect.maxX) < 0.01 && abs(a.rect.maxY - b.rect.maxY) < 0.01)
+      }
+    }
   }
 }

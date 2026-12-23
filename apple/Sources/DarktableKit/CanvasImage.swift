@@ -9,12 +9,16 @@ public struct CanvasFrame {
   public var orientation: Orientation
   /// mipmap levels the canvas may read: 1 until they have been made
   public var levels: Int
+  /// stands for the photo until its render: how large that is in full is not
+  /// known yet, so it goes wherever the photo is
+  public var fillsImage: Bool
 
-  public init(texture: MTLTexture, region: FrameRegion, orientation: Orientation, levels: Int = 1) {
+  public init(texture: MTLTexture, region: FrameRegion, orientation: Orientation, levels: Int = 1, fillsImage: Bool = false) {
     self.texture = texture
     self.region = region
     self.orientation = orientation
     self.levels = levels
+    self.fillsImage = fillsImage
   }
 }
 
@@ -26,6 +30,11 @@ public enum CanvasLayout {
   /// at its rounded size, a draft's 4 image pixels apart
   public static func outline(_ z: CanvasZoom) -> CGRect {
     z.canvasRect(CGRect(origin: .zero, size: z.image))
+  }
+
+  public static func placement(_ f: CanvasFrame, shown: Orientation, _ z: CanvasZoom) -> (rect: CGRect, turn: Orientation) {
+    guard !f.fillsImage else { return (outline(z), shown.relative(to: f.orientation)) }
+    return placement(f.region, rendered: f.orientation, shown: shown, z)
   }
 
   /// where a frame lies on the canvas, and how it is turned there: by the
@@ -126,7 +135,7 @@ public final class CanvasImageRenderer {
     u.outline = SIMD4(Float(o.minX), Float(o.minY), Float(o.maxX), Float(o.maxY))
     u.backdrop = backdrop
     func map(_ f: CanvasFrame) -> CanvasFrameMap {
-      let (rect, turn) = CanvasLayout.placement(f.region, rendered: f.orientation, shown: orientation, z)
+      let (rect, turn) = CanvasLayout.placement(f, shown: orientation, z)
       var m = CanvasLayout.map(rect: rect, turn: turn,
                                size: CGSize(width: f.texture.width, height: f.texture.height))
       m.levels = UInt32(max(1, min(f.levels, f.texture.mipmapLevelCount)))

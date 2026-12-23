@@ -61,7 +61,7 @@ final class Automation {
   static let commands = """
     ping | state | modules | get <module> [field] | set <module> <field> <value> |
     enable <module> on|off [stall] | toggle <module> | expand <module> on|off [all] [stall] | instance new|duplicate|delete|up|down <module> |
-    open <path> [stall] | photos [folder] | photo <id> | photo by <n> | switches [count] [by] [every] | previews [make] [forget] | wait <what> [timeout] |
+    open <path> [stall] | photos [folder] | photo <id> | photo by <n> | switches [count] [by] [every] | previews [make] [forget] | placements [start] | wait <what> [timeout] |
     search <text> | results | listed | select <id|index|title> | undo | redo | instance hide|show|favorite|unfavorite <module> |
     favorites [move <module> <index>] | pipeline open|close | section favorites|modules|adjust.<group> [open|close] |
     adjust [<control> [value]] | adjust reset <group> | info |
@@ -94,6 +94,7 @@ final class Automation {
     case "photo": return photo(r)
     case "switches": return await switches(r)
     case "previews": return previews(r)
+    case "placements": return placements(r)
     case "wait": return await wait(r)
     case "search": return search(r)
     case "results": return .success(results())
@@ -630,6 +631,28 @@ final class Automation {
     if r.bool("make") == true { previews.make(model.photos.map(\.id)) }
     if r.bool("forget") == true { previews.forgetAll() }
     return .success(["idle": .bool(previews.isIdle), "remaining": .number(Double(previews.remaining))])
+  }
+
+  /// where the canvas has put the photo in each drawing since the last call
+  /// with `start`, or since the launch. "waits": the last photo, still
+  private func placements(_ r: AutomationRequest) -> AutomationResponse {
+    guard let view = model.view else { return .failure("no canvas") }
+    let noted = view.placements ?? []
+    view.placements = r.bool("start") == true ? [] : nil
+    guard let first = noted.first?.at else { return .success(["drawn": .array([])]) }
+    func numbers(_ v: Double...) -> JSONValue { .array(v.map { .number($0) }) }
+    return .success(["drawn": .array(noted.map { p in
+      .object(["ms": .number(milliseconds(p.at - first)), "photo": p.photo.map { .number(Double($0)) } ?? .null,
+               "fade": .number(p.fade), "waits": .bool(p.isWaiting),
+               "canvas": numbers(p.canvas.minX, p.canvas.minY, p.canvas.width, p.canvas.height),
+               "drawable": numbers(p.drawable.width, p.drawable.height),
+               "frames": .array(p.frames.map { f in
+                 .object(["source": .string(f.source), "edges": numbers(f.rect.minX, f.rect.minY, f.rect.maxX, f.rect.maxY),
+                          "texture": numbers(f.texture.width, f.texture.height),
+                          "region": numbers(Double(f.region.x), Double(f.region.y), Double(f.region.width), Double(f.region.height)),
+                          "scale": .number(f.region.scale), "image": numbers(f.region.imageSize.width, f.region.imageSize.height)])
+               })])
+    })])
   }
 
   /// typed into the search field, which is in Modules

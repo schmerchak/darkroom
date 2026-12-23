@@ -132,7 +132,7 @@ struct UploadedFrame: @unchecked Sendable {
 
   var canvasFrame: CanvasFrame {
     CanvasFrame(texture: texture, region: region, orientation: orientation,
-                levels: mipmaps.done.isSet ? texture.mipmapLevelCount : 1)
+                levels: mipmaps.done.isSet ? texture.mipmapLevelCount : 1, fillsImage: isPreview)
   }
 }
 
@@ -966,9 +966,21 @@ final class MetalImageView: NSView {
     draw()
   }
 
+  /// some cameras' pictures are cut to another shape: such a one goes at once,
+  /// as it would be stretched while it fades
+  private func isSameShape(_ a: CGSize, _ turnA: Orientation, _ b: CGSize, _ turnB: Orientation) -> Bool {
+    guard a.width > 0, a.height > 0, b.width > 0, b.height > 0 else { return false }
+    let x = turnA.swapsAxes ? a.height / a.width : a.width / a.height, y = turnB.swapsAxes ? b.height / b.width : b.width / b.height
+    return abs(x / y - 1) < 0.01
+  }
+
   func show(_ frame: UploadedFrame) {
     startNextPhoto()
-    if let whole, whole.isPreview, detail == nil { fading = (whole, CACurrentMediaTime()) }
+    if let whole, whole.isPreview, detail == nil, frame.crop == nil,
+       isSameShape(whole.region.imageSize, orientation.relative(to: whole.orientation), frame.region.imageSize,
+                   orientation.relative(to: frame.orientation)) {
+      fading = (whole, CACurrentMediaTime())
+    }
     let previous = detail ?? whole
     framesShown += 1
     if !frame.region.isWhole { regionsShown += 1 }
@@ -1356,6 +1368,7 @@ final class MetalImageView: NSView {
     Self.worstDrawableWait = max(Self.worstDrawableWait, .now - t0)
     guard let drawable = d,
           let cmd = queue.makeCommandBuffer() else { return }
+    recordPlacement(drawable.texture)
     encode(cmd, into: drawable.texture, pipelines)
     let generation = textureGeneration
     cmd.addScheduledHandler { [weak self] _ in
@@ -1423,6 +1436,60 @@ final class MetalImageView: NSView {
     return ctx.makeImage()
   }
 
+  /// for test scripts: where each drawing put what it showed
+  struct Placement {
+    struct Shown {
+      /// "preview", "draft" or "full"
+      let source: String
+      /// the whole photo's, from the window's top left in pixels, as this
+      /// frame has it
+      let rect: CGRect
+      let texture: CGSize
+      let region: FrameRegion
+    }
+    let at: ContinuousClock.Instant
+    let photo: Int?
+    /// the last of them lies over the first
+    let frames: [Shown]
+    /// how much of it shows
+    let fade: Double
+    /// the canvas in the window, and its drawable's size
+    let canvas: CGRect
+    let drawable: CGSize
+    /// nothing of the next photo is there yet: the last one, still
+    let isWaiting: Bool
+  }
+  /// noted while not nil, up to a number of them
+  var placements: [Placement]?
+
+  /// the frames drawn, the lower first, and how much the upper one shows
+  private var layers: (under: UploadedFrame?, over: UploadedFrame?, fade: Double) {
+    let fade = fading.map { min(max((CACurrentMediaTime() - $0.start) / Self.fadeDuration, 0), 1) } ?? 1
+    return (fading?.preview ?? whole, fading == nil ? detail : detail ?? whole, fade)
+  }
+
+  private func recordPlacement(_ drawable: MTLTexture) {
+    guard let noted = placements, noted.count < 2000, let zoom = shownZoom else { return }
+    let scale = metalLayer.contentsScale, frame = convert(bounds, to: nil), layers = layers
+    let canvas = CGRect(x: frame.minX * scale, y: ((window?.contentView?.bounds.height ?? 0) - frame.maxY) * scale,
+                        width: frame.width * scale, height: frame.height * scale)
+    let frames = [layers.under, layers.over].compactMap { $0 }.map { f in
+      // of the whole photo, for a frame of a part of it too
+      let image = f.region.imageSize
+      var whole = f.canvasFrame
+      whole.region = FrameRegion(x: 0, y: 0, width: Int(image.width), height: Int(image.height), scale: 1,
+                                 imageWidth: Int(image.width), imageHeight: Int(image.height))
+      let rect = CanvasLayout.placement(whole, shown: orientation, zoom).rect
+      return Placement.Shown(source: f.isPreview ? "preview" : f.region.scale >= zoom.scale * 0.99 ? "full" : "draft",
+                             rect: rect.offsetBy(dx: canvas.minX, dy: canvas.minY),
+                             texture: CGSize(width: f.texture.width, height: f.texture.height), region: f.region)
+    }
+    placements!.append(Placement(at: .now, photo: photo?(), frames: frames, fade: layers.fade, canvas: canvas,
+                                 drawable: CGSize(width: drawable.width, height: drawable.height), isWaiting: isNextPhoto))
+  }
+  /// the photo in the window, for the above
+  var photo: (() -> Int?)?
+
   /// what the canvas shows, drawn into `target`
   private func encode(_ cmd: MTLCommandBuffer, into target: MTLTexture, _ p: CanvasPipelines) {
     let pass = MTLRenderPassDescriptor()
@@ -1433,8 +1500,7 @@ final class MetalImageView: NSView {
     pass.colorAttachments[0].storeAction = .store
     let enc = cmd.makeRenderCommandEncoder(descriptor: pass)!
     if let zoom = shownZoom {
-      let fade = fading.map { min(max((CACurrentMediaTime() - $0.start) / Self.fadeDuration, 0), 1) } ?? 1
-      let under = fading?.preview ?? whole, over = fading == nil ? detail : detail ?? whole
+      let (under, over, fade) = layers
       p.image.draw(enc, canvas: canvas, zoom: zoom, orientation: orientation,
                    whole: under?.canvasFrame, detail: over?.canvasFrame, fade: fade,
                    overlay: CanvasOverlay(marking: markedClipping), backdrop: background.rgba)
