@@ -500,36 +500,72 @@ final class MetalImageView: NSView {
   /// a layer over the Metal layer rather than text drawn by a shader:
   /// AppKit lays the text out, and only when it changes
   private lazy var readoutLayer: (pill: CALayer, text: CATextLayer) = {
+    // no implicit animations: it jumps where it is put
+    let still: [String: CAAction] = ["position": NSNull(), "bounds": NSNull(), "frame": NSNull(),
+                                      "hidden": NSNull(), "contents": NSNull()]
     let pill = CALayer()
+    pill.actions = still
     pill.backgroundColor = CGColor(gray: 0, alpha: 0.6)
     pill.cornerRadius = 6
     pill.isHidden = true
     let text = CATextLayer()
+    text.actions = still
     text.foregroundColor = CGColor(gray: 1, alpha: 0.95)
+    text.font = Self.readoutFont
+    text.fontSize = Self.readoutFont.pointSize
     text.alignmentMode = .center
     pill.addSublayer(text)
     metalLayer.addSublayer(pill)
     return (pill, text)
   }()
   private static let readoutFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+  /// the readout's text size by its shape: its digits are all one width,
+  /// so "6210 × 4140" is measured once for every size of four digits by
+  /// four. measuring each drag event's text took 1-4 ms
+  private var readoutSizes: [String: CGSize] = [:]
 
+  private func readoutSize(_ text: String) -> CGSize {
+    let shape = String(text.map { $0.isNumber ? "0" : $0 })
+    if let size = readoutSizes[shape] { return size }
+    let size = NSAttributedString(string: shape, attributes: [.font: Self.readoutFont]).size()
+    readoutSizes[shape] = size
+    return size
+  }
+
+  /// the text drawn last, and when: a drag changes it every event, and
+  /// drawing it each time cost 1-8 ms on the main thread, so it is drawn
+  /// at most 30 times a second, and once more when it stops changing
+  private var readoutDrawnAt: CFTimeInterval = 0
+  private var readoutRedraw: DispatchWorkItem?
+
+  // no transaction of its own: one committed here flushed the layer tree,
+  // text drawing included, inside the drag's event. the run loop's commits
+  // it with the frame
   private func placeReadout() {
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    defer { CATransaction.commit() }
     guard let readout, let zoom = shownZoom else {
-      if !readoutLayer.pill.isHidden { readoutLayer.pill.isHidden = true }
+      readoutRedraw?.cancel()
+      if !readoutLayer.pill.isHidden {
+        readoutLayer.pill.isHidden = true
+        readoutLayer.text.string = nil
+      }
       return
     }
     let (pill, layer) = readoutLayer
     let scale = metalLayer.contentsScale
-    if (layer.string as? NSAttributedString)?.string != readout.text {
-      layer.string = NSAttributedString(string: readout.text, attributes: [
-        .font: Self.readoutFont, .foregroundColor: NSColor.white.withAlphaComponent(0.95),
-      ])
-      layer.contentsScale = scale
+    let now = CACurrentMediaTime()
+    if layer.string as? String != readout.text {
+      readoutRedraw?.cancel()
+      if now - readoutDrawnAt >= 1.0 / 30 || layer.string == nil {
+        layer.string = readout.text
+        readoutDrawnAt = now
+        if layer.contentsScale != scale { layer.contentsScale = scale }
+      } else {
+        let redraw = DispatchWorkItem { [weak self] in self?.placeReadout() }
+        readoutRedraw = redraw
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 30, execute: redraw)
+      }
     }
-    let size = (layer.string as? NSAttributedString)?.size() ?? .zero
+    let size = readoutSize(readout.text)
     let w = ceil(size.width) + 16, h = ceil(size.height) + 6
     // in points, from the canvas's top left
     var at: CGPoint
