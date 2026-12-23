@@ -2256,7 +2256,11 @@ struct CanvasArea: View {
     ImageView(model: model, showClipping: showClipping, showRawClipping: showRawClipping,
               background: model.imageOpen ? background : .standard)
       .ignoresSafeArea(.container, edges: model.interfaceHidden ? .top : [])
-      .overlay(alignment: .topLeading) { if showStats, !model.interfaceHidden { StatsView(model: model) } }
+      // not in crop mode: over the room crop mode keeps around the image,
+      // it covered the box's top-left handle
+      .overlay(alignment: .topLeading) {
+        if showStats, !model.interfaceHidden, !model.cropping { StatsView(model: model) }
+      }
       .overlay(alignment: .bottom) {
         if let pick = model.picking {
           PickPrompt(model: model, pick: pick)
