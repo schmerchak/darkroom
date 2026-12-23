@@ -203,8 +203,7 @@ struct ChromeVisibilityTests {
   // in every mode as they were left; hidden with everything else, and back
   @Test func theSidebarAndTheFilmstrip() {
     var c = ChromeVisibility()
-    #expect(c.sidebarPresented && !c.filmstripShown)
-    c.setFilmstrip(true)
+    #expect(c.sidebarPresented && c.filmstripShown)
     for mode in Mode.allCases {
       c.press(mode)
       #expect(c.sidebarPresented && c.filmstripShown)
@@ -222,7 +221,6 @@ struct ChromeVisibilityTests {
     let defaults = UserDefaults(suiteName: "chrome-\(UUID().uuidString)")!
     var c = ChromeVisibility.load(from: defaults)
     c.setSidebar(false)
-    c.setFilmstrip(true)
     // hidden with the interface is not closed
     c.toggleAll()
     c.save(to: defaults)

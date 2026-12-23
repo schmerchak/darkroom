@@ -379,7 +379,7 @@ case "mode":
   report(request(c), what: "mode \(args.first ?? "")")
 
 case "chrome":
-  // chrome [inspector|sidebar|interface|esc] [--stall] [--after s]
+  // chrome [inspector|sidebar|filmstrip|interface|esc] [--stall] [--after s]
   let stall = flag("--stall")
   let after = option("--after").flatMap(Double.init)
   var c: [String: Any] = ["cmd": "chrome", "action": args.first ?? ""]

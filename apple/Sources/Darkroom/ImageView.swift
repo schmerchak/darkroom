@@ -3,6 +3,7 @@ import DarktableKit
 import Metal
 import QuartzCore
 import SwiftUI
+import Synchronization
 
 /// makes textures from frames on the render thread, and from raw clipping
 /// masks on a worker
@@ -962,7 +963,9 @@ final class MetalImageView: NSView {
       z.resize(canvas: size)
       update(z)
     }
-    draw(withLayout: true)
+    // a panel's slide ends in many steps of less than a pixel: drawn, they
+    // left no drawable for the next that is one
+    if size != drawnSize { draw(withLayout: true) }
   }
 
   // MARK: from one photo to the next
@@ -1428,7 +1431,11 @@ final class MetalImageView: NSView {
   /// drawables handed out and not yet presented. the layer has three;
   /// asking for one more blocks until one comes back, which takes a
   /// refresh or longer while darktable's OpenCL pass has the GPU
-  private var drawablesOut = 0
+  /// counted down where it is told: the main thread, busy with a panel's
+  /// slide, came to it so late that steps went undrawn
+  private let drawablesOut = DrawablesOut()
+  /// the canvas as it was drawn last
+  private var drawnSize = CGSize.zero
 
   /// for test scripts: how often a new size waited for a refresh, the last
   /// picture stretched to it meanwhile
@@ -1440,7 +1447,7 @@ final class MetalImageView: NSView {
     // drawn again when they are ready
     guard let pipelines else { return }
     // no drawable to spare: draw at the next refresh instead of waiting
-    guard drawablesOut < metalLayer.maximumDrawableCount - 1 else {
+    guard drawablesOut.count < metalLayer.maximumDrawableCount - 1 else {
       if withLayout { layoutsUndrawn += 1 }
       setNeedsRedraw()
       return
@@ -1457,10 +1464,9 @@ final class MetalImageView: NSView {
     cmd.addScheduledHandler { [weak self] _ in
       DispatchQueue.main.async { self?.onPresented?(generation) }
     }
-    drawablesOut += 1
-    drawable.addPresentedHandler { [weak self] _ in
-      DispatchQueue.main.async { self?.drawablesOut -= 1 }
-    }
+    drawnSize = CGSize(width: drawable.texture.width, height: drawable.texture.height)
+    drawablesOut.add(1)
+    drawable.addPresentedHandler { [drawablesOut] _ in drawablesOut.add(-1) }
     if withLayout {
       cmd.commit()
       cmd.waitUntilScheduled()
@@ -1613,6 +1619,13 @@ final class MetalImageView: NSView {
     }
     enc.endEncoding()
   }
+}
+
+/// drawables given to the display and not on it yet
+private final class DrawablesOut: Sendable {
+  private let out = Mutex(0)
+  var count: Int { out.withLock { $0 } }
+  func add(_ n: Int) { out.withLock { $0 += n } }
 }
 
 /// after the window in the responder chain: gets the keys nothing took. the

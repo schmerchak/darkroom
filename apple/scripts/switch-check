@@ -22,7 +22,8 @@ ways, cropped and turned, with the inspector and without.
 library: the sidebar and what it lists: folders of one name, one that is gone,
 which photo the arrow keys go to from where, that nothing sounds the alert,
 that a photo leaving the list stays in the window, one render after the
-sidebar has slid with the photo centered at each step, and a relaunch.
+sidebar or the filmstrip has slid with the photo centered at each step, and a
+relaunch. the filmstrip: marks and edits on its cells, clicks, its edge.
 """
 import json, os, re, shutil, subprocess, sys, tempfile, time
 
@@ -73,10 +74,12 @@ def check(what, on, opened, focus, undo=None):
 # with the modes
 DOMAIN = "local.darktable.darkroom"
 found = {k: subprocess.run(["defaults", "read", DOMAIN, k], capture_output=True, text=True)
-         for k in ("favoritesOpen", "modulesOpen", "showSidebar", "inspectorPanel", "librarySelection")}
+         for k in ("favoritesOpen", "modulesOpen", "showSidebar", "showFilmstrip", "filmstripHeight", "inspectorPanel",
+                   "librarySelection")}
 for k in ("favoritesOpen", "modulesOpen"):
     subprocess.run(["defaults", "write", DOMAIN, k, "-bool", "true"], check=True)
-subprocess.run(["defaults", "write", DOMAIN, "showSidebar", "-bool", "false"], check=True)
+for k in ("showSidebar", "showFilmstrip"):
+    subprocess.run(["defaults", "write", DOMAIN, k, "-bool", "false"], check=True)
 try:
     run("launch", copy)
     if "modules" in parts:
@@ -385,6 +388,11 @@ try:
         time.sleep(4)
         channel("previews", forget=True)
         steady("from the disk", "photo", {"by": -1})
+        for panel in ("sidebar", "filmstrip"):
+            run("chrome", panel)
+            time.sleep(1.5)
+        steady("with the sidebar and the filmstrip", "photo", {"by": 1})
+        steady("with them, back", "photo", {"by": -1})
     if "library" in parts:
         kind = os.path.splitext(copy)[1]
         folders = [os.path.join(work, d) for d in ("shoot 1/img", "shoot 2/img", "gone")]
@@ -428,7 +436,7 @@ try:
                 failures.append(f"{what}: {title}, not {name}{kind}")
 
         run("launch", copy)
-        channel("photos", folder="shoot 1/img")
+        channel("library", choose="shoot 1/img")
         rows = {f["path"].removeprefix(work + "/"): f for f in listed("a folder", "shoot 1/img", "abc")["folders"]}
         for path, detail, state, count in [("shoot 1/img", "shoot 1", "present", 3), ("shoot 2/img", "shoot 2", "present", 2),
                                            ("gone", "", "missing", 1)]:
@@ -436,6 +444,8 @@ try:
             if (row["detail"], row["state"], row["count"]) != (detail, state, count):
                 failures.append(f"the row of {path}: {row}")
         shown("choosing a folder", os.path.splitext(os.path.basename(copy))[0])
+        if not channel("strip")["shown"]:
+            failures.append("choosing a folder did not open the filmstrip")
         # the photo in the window is of another folder: the first, then to the
         # end and past it
         channel("focus", on="photo")
@@ -479,6 +489,53 @@ try:
         run("key", "right")
         shown("the one after it", "c")
 
+        def cells(what, names, current, **of_current):
+            """what the filmstrip draws, at once"""
+            global checks
+            checks += 1
+            c = channel("strip")["cells"]
+            got = ("".join(x["name"][0] for x in c), "".join(x["name"][0] for x in c if x["current"]))
+            mine = next((x for x in c if x["current"]), {})
+            if got != (names, current) or any(mine.get(k) != v for k, v in of_current.items()):
+                failures.append(f"{what}: want {(names, current, of_current)}, got {got}, {mine}")
+            return {x["name"][0]: x for x in c}
+
+        channel("library", choose="shoot 1/img")
+        listed("chosen again", "shoot 1/img", "abc")
+        channel("focus", on="filmstrip")
+        run("key", "left")
+        run("key", "up")
+        shown("the left arrow in the filmstrip", "b")
+        run("key", "3")
+        cells("a rating", "abc", "b", stars=3, flag="none", dimmed=False)
+        run("key", "x")
+        cells("a reject", "abc", "b", stars=3, flag="reject", dimmed=True)
+        run("key", "u")
+        before = cells("no reject", "abc", "b", flag="none", dimmed=False)
+        channel("strip", click=before["a"]["id"])
+        cells("a click", "abc", "a")
+        shown("a click", "a")
+        # an edit shows once it is saved and rendered
+        channel("set", module="exposure#0", field="exposure", value=2)
+        run("wait", "settled", "--timeout", "30")
+        run("key", "right")
+        for _ in range(200):
+            if channel("strip")["cells"][0]["made"] != before["a"]["made"]:
+                break
+            time.sleep(0.05)
+        else:
+            failures.append("the edited photo's cell is as it was")
+        run("wait", "settled", "--timeout", "30")
+        run("crop", "enter")
+        time.sleep(1)
+        if not channel("strip")["shown"]:
+            failures.append("crop mode hides the filmstrip")
+        clicked = subprocess.run([appstate, "json", json.dumps({"cmd": "strip", "click": before["a"]["id"]})], capture_output=True)
+        if not clicked.returncode:
+            failures.append("crop mode's filmstrip takes a click")
+        run("crop", "cancel")
+        time.sleep(1)
+
         def slides(what, *act):
             """the photo is in the canvas's middle all the way, and renders once"""
             global checks
@@ -486,9 +543,14 @@ try:
             run("wait", "settled", "--timeout", "30")
             before = channel("state")["framesArrived"]
             channel("placements", start=True)
-            run(*act)
+            undrawn = channel("chrome")["chrome"]["undrawn"]
+            if act[0] == "strip":
+                channel(act[0], **act[1])
+            else:
+                run(*act)
             time.sleep(1.5)
             run("wait", "settled", "--timeout", "30")
+            undrawn = channel("chrome")["chrome"]["undrawn"] - undrawn
             drawn = channel("placements", start=True)["drawn"]
             renders = channel("state")["framesArrived"] - before
             sizes = {tuple(d["canvas"][2:]) for d in drawn}
@@ -500,11 +562,36 @@ try:
                 for f in d["frames"]:
                     l, t, r, b = f["edges"]
                     off = max(off, abs(l + r - 2 * x - w) / 2, abs(t + b - 2 * y - h) / 2)
-            if renders != 1 or off > 1 or len(sizes) < 4:
-                failures.append(f"{what}: {renders} renders, {off:.1f} px off the middle, {len(sizes)} sizes")
+            if renders != 1 or off > 1 or len(sizes) < 4 or undrawn:
+                failures.append(f"{what}: {renders} renders, {off:.1f} px off the middle, {len(sizes)} sizes, "
+                                f"{undrawn} not drawn")
+
+        # as long as its cells, and the photo in sight in a window made
+        # narrow while the inspector slides
+        frame = [100, 100, 1120, 748]
+        channel("library", choose="all")
+        time.sleep(1)
+        run("mode", "adjust")
+        channel("window", frame=frame[:2] + [300, 500])
+        time.sleep(1.5)
+        got = channel("strip")
+        if got["length"] < 7 * got["cells"][0]["width"] or not any(
+                c["current"] and 0 <= c["x"] < 354 - c["width"] for c in got["cells"]):
+            failures.append(f"a narrow window: {got}")
+        run("mode", "preview")
+        channel("window", frame=frame)
+        time.sleep(1.5)
 
         slides("the sidebar opens", "chrome", "sidebar")
         slides("the sidebar closes", "chrome", "sidebar")
+        slides("the filmstrip closes", "chrome", "filmstrip")
+        slides("the filmstrip opens", "chrome", "filmstrip")
+        slides("the filmstrip's edge", "strip", {"drag": 50, "events": 60})
+        slides("the edge dragged far down", "strip", {"drag": -140, "events": 60})
+        if (got := channel("strip"))["shown"]:
+            failures.append(f"dragged down, the filmstrip is open, {got['height']} high")
+        slides("opened again", "chrome", "filmstrip")
+        slides("dragged to a height", "strip", {"drag": 60, "events": 60})
         # over a relaunch: the row and the sidebar, and a folder that went
         run("chrome", "sidebar")
         channel("library", choose="shoot 2/img")
@@ -516,6 +603,8 @@ try:
         listed("after a relaunch", "shoot 2/img", "de")
         if not channel("chrome")["chrome"]["sidebar"]:
             failures.append("the sidebar closed over a relaunch")
+        if (got := channel("strip"))["height"] != 120 or not got["shown"]:
+            failures.append(f"the filmstrip after a relaunch: {got['height']} high, shown {got['shown']}")
         run("kill")
         subprocess.run(["defaults", "write", DOMAIN, "librarySelection", "-string", "folder:/not/there"], check=True)
         run("launch", copy)

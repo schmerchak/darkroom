@@ -26,10 +26,12 @@ struct BottomBar: View {
           HStack(spacing: 8) {
             ZoomControl(model: model)
             BeforeButton(model: model)
+            FilmstripButton(model: model)
           }
           HStack(spacing: 8) {
             ZoomMenu(model: model, symbol: "ellipsis", title: "More")
             BeforeButton(model: model)
+            FilmstripButton(model: model)
           }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -209,6 +211,21 @@ private struct BeforeButton: View {
   }
 }
 
+private struct FilmstripButton: View {
+  let model: EditorModel
+
+  var body: some View {
+    let on = model.filmstripShown
+    Button { model.toggleFilmstrip() } label: {
+      TwoSymbols(on: on, "inset.filled.bottomthird.rectangle", "rectangle")
+    }
+    .buttonStyle(SlotButtonStyle())
+    .help("\(on ? "Hide" : "Show") Filmstrip (/)")
+    .accessibilityLabel("Filmstrip")
+    .accessibilityAddTraits(on ? .isSelected : [])
+  }
+}
+
 /// in the Image menu: the flags, Rating and Color Label. their plain keys do
 /// not reach the menu while a text field is being typed in. a view of its
 /// own, so that a mark updates these and not every command
@@ -287,7 +304,7 @@ struct MarkBadge: View {
   }
 }
 
-private extension PhotoMarks {
+extension PhotoMarks {
   static func title(stars: Int) -> String {
     switch stars {
     case 0: "No Stars"
@@ -297,13 +314,13 @@ private extension PhotoMarks {
   }
 }
 
-private extension PhotoFlag {
+extension PhotoFlag {
   func symbol(on: Bool) -> String {
     (self == .reject ? "flag.slash" : "flag") + (on ? ".fill" : "")
   }
 }
 
-private extension ColorLabel {
+extension ColorLabel {
   var nsColor: NSColor {
     switch self {
     case .red: .systemRed

@@ -105,11 +105,16 @@
 #                                all, picked, rejected, recentlyAdded or the
 #                                end of a folder's path
 #   appstate json '{"cmd":"focus","on":"photo"}'   the keyboard focus, as a
-#                                click there gives it: photo or sidebar
-#   appstate chrome [inspector|sidebar|interface|esc] [--stall] [--after s]
+#                                click there gives it: photo, sidebar or
+#                                filmstrip
+#   appstate json '{"cmd":"strip"}'   the filmstrip: height, scroll, the cells
+#                                in sight as drawn; "click": a photo's id,
+#                                "scroll": to a place, "drag": its edge up by
+#                                so many points in "events" steps
+#   appstate chrome [inspector|sidebar|filmstrip|interface|esc] [--stall] [--after s]
 #                                View > Hide/Show Inspector, Sidebar, Hide/Show
 #                                Interface, or Esc to the canvas; the
-#                                inspector, sidebar, interface and view before and
+#                                inspector, panels, interface and view before and
 #                                after; --stall: the main thread's worst
 #                                stall until s (default 1) past the action
 #   appstate crop [enter|done|cancel|toggle|reset] [--stall] [--after s]

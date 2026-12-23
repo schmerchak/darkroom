@@ -66,7 +66,7 @@ public struct ChromeVisibility: Equatable, Sendable {
   public private(set) var sidebar: Bool
   public private(set) var filmstrip: Bool
 
-  public init(panel: InspectorMode = .adjust, sidebar: Bool = true, filmstrip: Bool = false) {
+  public init(panel: InspectorMode = .adjust, sidebar: Bool = true, filmstrip: Bool = true) {
     self.panel = panel == .crop ? .adjust : panel
     pane = self.panel
     (self.sidebar, self.filmstrip) = (sidebar, filmstrip)
@@ -153,7 +153,7 @@ public struct ChromeVisibility: Equatable, Sendable {
 
   public static func load(from defaults: UserDefaults = .standard) -> ChromeVisibility {
     ChromeVisibility(panel: defaults.string(forKey: panelKey).flatMap(InspectorMode.init) ?? .adjust,
-                     sidebar: defaults.object(forKey: sidebarKey) as? Bool ?? true, filmstrip: defaults.bool(forKey: filmstripKey))
+                     sidebar: defaults.object(forKey: sidebarKey) as? Bool ?? true, filmstrip: defaults.object(forKey: filmstripKey) as? Bool ?? true)
   }
 
   public func save(to defaults: UserDefaults = .standard) {

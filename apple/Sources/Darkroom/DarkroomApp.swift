@@ -345,6 +345,10 @@ final class EditorModel {
   /// updated when another changes
   private(set) var inspectorPresented = false
   private(set) var sidebarPresented = ChromeVisibility.load().sidebarPresented
+  private(set) var filmstripShown = ChromeVisibility.load().filmstripShown
+  private(set) var filmstripHeight = FilmstripLayout(height: UserDefaults.standard.object(forKey: FilmstripLayout.heightKey) as? Double
+                                                       ?? FilmstripLayout.standard).height
+  @ObservationIgnored weak var filmstrip: FilmstripView?
   private(set) var pane = ChromeVisibility.load().pane
   private(set) var interfaceHidden = false
   private(set) var barShown = true
@@ -569,6 +573,36 @@ final class EditorModel {
     return true
   }
 
+  func toggleFilmstrip() { changeChrome { $0.setFilmstrip(!$0.filmstripShown) } }
+
+  private func slideFilmstrip() {
+    guard filmstripShown != chrome.filmstripShown else { return }
+    filmstripShown = chrome.filmstripShown
+    if filmstripShown { filmstrip?.willShow() } else { filmstrip?.hidden() }
+  }
+
+  enum StripDrag { case began, moved(up: Double), ended }
+  @ObservationIgnored private var stripDrag: Double?
+
+  /// the filmstrip's edge dragged: well past its smallest height it closes,
+  /// and opens again on the way back
+  func filmstripDrag(_ drag: StripDrag) {
+    switch drag {
+    case .began:
+      stripDrag = filmstripHeight
+      view?.holdsSize = true
+    case .moved(let up):
+      guard let from = stripDrag else { return }
+      let (height, isShown) = FilmstripLayout.dragged(from: from, up: up)
+      if filmstripHeight != height { filmstripHeight = height }
+      if chrome.filmstrip != isShown { changeChrome { $0.setFilmstrip(isShown) } }
+    case .ended:
+      stripDrag = nil
+      view?.holdsSize = false
+      UserDefaults.standard.set(filmstripHeight, forKey: FilmstripLayout.heightKey)
+    }
+  }
+
   func toggleSidebar() { changeChrome { $0.setSidebar(!$0.sidebarPresented) } }
   @ObservationIgnored private var sidebarSlide = InspectorSlide()
 
@@ -651,6 +685,7 @@ final class EditorModel {
       swap()
     }
     saveChromeLater()
+    if !interface, filmstripShown != c.filmstripShown { withAnimation { slideFilmstrip() } }
     if interface { withAnimation { showInterface(!c.allHidden) } }
     if !c.inspectorPresented { findWhenShown = false }
     guard interface || entersCrop else {
@@ -689,6 +724,7 @@ final class EditorModel {
 
   private func showInterface(_ shown: Bool) {
     interfaceHidden = !shown
+    slideFilmstrip()
     barShown = chrome.barShown
     marks.tellsChanges = !shown
     view?.interfaceHidden = !shown
@@ -766,7 +802,9 @@ final class EditorModel {
   let library = LibraryBrowser()
   /// the photo in the window, from the moment it is asked for: its session
   /// comes later
-  private(set) var photo: Int?
+  private(set) var photo: Int? {
+    didSet { filmstrip?.photoChanged() }
+  }
   /// why it cannot be opened; .present for a file that is no photo
   private(set) var problem: FileState?
 
@@ -774,6 +812,7 @@ final class EditorModel {
     let queue = ThumbnailQueue(directory: Paths.support.appending(path: "thumbnails"))
     queue.onReady = { [weak self] photo in
       if photo == self?.photo { self?.showPreview() }
+      self?.filmstrip?.refresh(photo)
     }
     return queue
   }()
@@ -835,6 +874,7 @@ final class EditorModel {
     library.marksWritten = { [weak self] in await self?.marks.flushed() }
     library.onChange = { [weak self] change in
       guard let self else { return }
+      filmstrip?.listChanged(change)
       if case .marks = change {} else { wantThumbnails() }
     }
     marks.onChange = { [weak self] marks, photo in self?.library.gave(marks, to: photo) }
@@ -850,9 +890,10 @@ final class EditorModel {
     Task { await library.load() }
   }
 
-  /// a row of the sidebar: its photos are listed, and the photo in the
-  /// window stays
+  /// a row of the sidebar: its photos are listed in the filmstrip, and the
+  /// photo in the window stays
   func choose(_ source: PhotoSource) {
+    if !chrome.filmstripShown { changeChrome { $0.setFilmstrip(true) } }
     Task { await library.choose(source) }
   }
 
@@ -3228,6 +3269,7 @@ struct CanvasArea: View {
   var body: some View {
     VStack(spacing: 0) {
       canvas
+      FilmstripPanel(model: model)
       // the marks are the library's: a photo whose file is gone has them too
       if model.barShown, model.imageOpen || model.problem != nil { BottomBar(model: model) }
     }
@@ -3511,6 +3553,8 @@ struct ChromeCommands: Commands {
       // in the background, as the inspector's does
       Button(model.chrome.sidebarTitle) { model.toggleSidebar() }
         .keyboardShortcut("s", modifiers: [.command, .control])
+      Button(model.chrome.filmstripTitle) { model.toggleFilmstrip() }
+        .keyboardShortcut("/", modifiers: [])
       Button(model.chrome.inspectorTitle) { model.toggleInspector() }
         .keyboardShortcut("i", modifiers: [.command, .option])
       Button(model.chrome.allTitle) { model.toggleInterface() }

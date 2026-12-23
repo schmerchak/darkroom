@@ -66,7 +66,7 @@ final class Automation {
     favorites [move <module> <index>] | pipeline open|close | section favorites|modules|adjust.<group> [open|close] |
     adjust [<control> [value]] | adjust reset <group> | info |
     rotate left|right|flipH|flipV | zoom in|out|fit|actual|<percent>% | before [on|off] | menu <path...> [stall] [after] |
-    mode [adjust|crop|modules|info|preview] [stall] [after] | chrome [inspector|sidebar|interface|esc] [stall] [after] | crop [enter|done|cancel|toggle|reset] [stall] [after] |
+    mode [adjust|crop|modules|info|preview] [stall] [after] | focus photo|sidebar|filmstrip | strip [click <photo>] [scroll <x>] [drag <up> [events] [stall]] | chrome [inspector|sidebar|filmstrip|interface|esc] [stall] [after] | crop [enter|done|cancel|toggle|reset] [stall] [after] |
     cropangle set|drag|line|tool [angle] [events] [x0 y0 x1 y1] [on] |
     pinch to <scale> | by <factor> [events] | pan <dx> <dy> [events] | scroll <speed> [events] [pointer] |
     snapshot <path> | draft hold|release | window minimized|onscreen|behind | appearance light|dark|system |
@@ -134,6 +134,7 @@ final class Automation {
     case "key": return key(r)
     case "keyloop": return keyLoop()
     case "focus": return focus(r)
+    case "strip": return await strip(r)
     case "bench": return await bench(r)
     case "dismiss": return dismiss()
     case "export": return await export(r)
@@ -894,10 +895,12 @@ final class Automation {
     ]
     c["toolbar"] = .bool(model.chrome.toolbarShown)
     c["sidebar"] = .bool(model.sidebarPresented)
-    // the sidebar, the inspector: as asked for, and in the window
-    c["asked"] = .array([.bool(model.chrome.sidebarPresented), .bool(model.chrome.inspectorPresented)])
+    c["filmstrip"] = .bool(model.filmstripShown)
+    // the sidebar, the inspector, the filmstrip: as asked for, and in the window
+    c["asked"] = .array([.bool(model.chrome.sidebarPresented), .bool(model.chrome.inspectorPresented), .bool(model.chrome.filmstripShown)])
     if let canvas = model.view.map({ $0.convert($0.bounds, to: nil) }), let width = model.window?.contentView?.bounds.width {
-      c["visible"] = .array([.bool(canvas.minX > 100), .bool(canvas.maxX < width - 100)])
+      c["visible"] = .array([.bool(canvas.minX > 100), .bool(canvas.maxX < width - 100),
+                             .bool(canvas.minY > 60)])
     }
     c["sliding"] = .bool(model.view?.isResizing ?? false)
     c["undrawn"] = .number(Double(model.view?.layoutsUndrawn ?? 0))
@@ -937,6 +940,7 @@ final class Automation {
     switch r.string("action") ?? "" {
     case "inspector": act = { self.model.toggleInspector() }
     case "sidebar": act = { self.model.toggleSidebar() }
+    case "filmstrip": act = { self.model.toggleFilmstrip() }
     case "interface":
       guard model.imageOpen || model.chrome.allHidden else { return .failure("Hide Interface is disabled: no image") }
       act = { self.model.toggleInterface() }
@@ -952,7 +956,7 @@ final class Automation {
         window.sendEvent(e)
       }
     case "": return .success(["chrome": before])
-    default: return .failure("chrome needs \"action\": inspector, interface or esc")
+    default: return .failure("chrome needs \"action\": inspector, sidebar, filmstrip, interface or esc")
     }
     guard r.bool("stall") == true else {
       act()
@@ -2019,10 +2023,62 @@ final class Automation {
         stack.append(contentsOf: view.subviews)
       }
       if to == nil || !model.sidebarPresented { return .failure("no sidebar") }
-    default: return .failure("focus \"on\": photo or sidebar")
+    case "filmstrip":
+      guard model.filmstripShown, let strip = model.filmstrip?.strip else { return .failure("no filmstrip") }
+      to = strip
+    default: return .failure("focus \"on\": photo, sidebar or filmstrip")
     }
     guard window.makeFirstResponder(to), to == nil || window.firstResponder === to else { return .failure("it takes no focus") }
     return .success(["focused": .string(window.firstResponder.map { String(describing: type(of: $0)) } ?? "-")])
+  }
+
+  /// the filmstrip: its height, where it is scrolled to and the cells in
+  /// sight as drawn. "click" a photo's id among them, "scroll" to a place,
+  /// "drag" its edge up by so many points in "events" steps at 120 Hz
+  private func strip(_ r: AutomationRequest) async -> AutomationResponse {
+    guard let strip = model.filmstrip else { return .failure("the filmstrip was not shown yet") }
+    var answer: [String: JSONValue] = [:]
+    if let id = r.number("click") {
+      guard let cell = strip.cells.first(where: { $0.photo.id == Int(id) })?.cell.view else { return .failure("not in sight") }
+      let at = cell.convert(NSPoint(x: cell.bounds.midX, y: cell.bounds.midY), to: nil)
+      // where the click lands, as the window finds it
+      let hit = strip.window?.contentView?.superview.flatMap { $0.hitTest($0.convert(at, from: nil)) }
+      guard let hit, hit.isDescendant(of: strip), let event = NSEvent.mouseEvent(
+        with: .leftMouseDown, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+        windowNumber: strip.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+      else { return .failure("the click goes to \(String(describing: hit))") }
+      hit.mouseDown(with: event)
+    }
+    if let x = r.number("scroll") { strip.scrolledTo = x }
+    if let up = r.number("drag") {
+      let events = max(r.index("events") ?? 30, 1)
+      answer = await measuringStall(after: Double(events) / 120 + 1) {
+        self.model.filmstripDrag(.began)
+        Task {
+          for i in 1...events {
+            try? await Task.sleep(for: .milliseconds(1000 / 120))
+            self.model.filmstripDrag(.moved(up: up * Double(i) / Double(events)))
+          }
+          self.model.filmstripDrag(.ended)
+        }
+      }
+    }
+    answer["height"] = .number(model.filmstripHeight)
+    answer["shown"] = .bool(model.filmstripShown)
+    answer["scrolled"] = .number(strip.scrolledTo)
+    // as wide as its cells, or nobody could scroll to the last
+    answer["length"] = .number(strip.strip.frame.width)
+    answer["cells"] = .array(strip.cells.map { photo, cell in
+      let d = cell.drawn
+      return .object(["id": .number(Double(photo.id)), "name": .string(photo.name), "stars": .number(Double(d?.marks.stars ?? -1)),
+                      "flag": .string(d.map { String(describing: $0.marks.flag) } ?? "-"), "label": .string(d?.marks.label?.title ?? ""),
+                      "current": .bool(d?.isCurrent ?? false), "dimmed": .bool(d?.isDimmed ?? false),
+                      "image": .array([.number(Double(d?.image?.width ?? 0)), .number(Double(d?.image?.height ?? 0))]),
+                      // another one, once it was made again
+                      "made": .string(d?.image.map { String(UInt(bitPattern: Unmanaged.passUnretained($0).toOpaque()), radix: 16) } ?? ""),
+                      "x": .number(cell.view.convert(cell.view.bounds, to: strip).minX), "width": .number(cell.view.bounds.width)])
+    })
+    return .success(answer)
   }
 
   /// whether the window's first responder, or a button with the key, takes
