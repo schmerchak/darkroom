@@ -32,28 +32,31 @@ struct NegadoctorControls: View {
 
     filmBase(stock)
 
-    HStack {
-      pickButton("Sample Film Base", .filmBase,
-                 help: "Measure the film base: drag over clear film on the image, such as the rebate between frames, or measure the whole image.")
-      pickButton("Auto Adjust", .autoAdjust,
-                 help: stock == .blackAndWhite
-                   ? "Measure the film base, then set the density range, scan exposure bias, paper black and print exposure from the area you drag over on the image, or the whole image, and take out the scan's color cast."
-                   : "Measure the film base, then set the density range, scan exposure bias, paper black and print exposure from the area you drag over on the image, or the whole image.")
-      if model.measuringNegative {
-        ProgressView().controlSize(.small)
+    VStack(alignment: .leading, spacing: 6) {
+      HStack {
+        pickButton("Sample Film Base", .filmBase,
+                   help: "Measure the film base: drag over clear film on the image, such as the rebate between frames, or measure the whole image.")
+        pickButton("Auto Adjust", .autoAdjust,
+                   help: stock == .blackAndWhite
+                     ? "Measure the film base, then set the density range, scan exposure bias, paper black and print exposure from the area you drag over on the image, or the whole image, and take out the scan's color cast."
+                     : "Measure the film base, then set the density range, scan exposure bias, paper black and print exposure from the area you drag over on the image, or the whole image.")
+        if model.measuringNegative {
+          ProgressView().controlSize(.small)
+        }
       }
-    }
-    .disabled(model.measuringNegative)
-    if model.negativeBase == .shadows {
-      // not a Label: in the inspector's list it kept to one line
-      HStack(alignment: .firstTextBaseline, spacing: 4) {
-        Image(systemName: "exclamationmark.triangle")
-        Text("No film rebate was found, so the film base is an estimate from the thinnest shadows. For an exact base, use Sample Film Base and drag over clear film.")
-          .lineLimit(nil)
-          .fixedSize(horizontal: false, vertical: true)
+      .disabled(model.measuringNegative)
+      // the buttons' result, in their row
+      if model.negativeBase == .shadows {
+        // not a Label: in the inspector's list it kept to one line
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+          Image(systemName: "exclamationmark.triangle")
+          Text("No film rebate was found, so the film base is an estimate from the thinnest shadows. For an exact base, use Sample Film Base and drag over clear film.")
+            .lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.caption)
+        .foregroundStyle(.readableSecondary)
       }
-      .font(.caption)
-      .foregroundStyle(.readableSecondary)
     }
 
     control("D_max", "Density range",

@@ -92,7 +92,8 @@ struct FocusedHeader: ViewModifier {
       .background {
         if module.focused {
           RoundedRectangle(cornerRadius: ButtonHighlight.cornerRadius)
-            .fill((colorScheme == .dark ? Color.white : .black).opacity(ModuleHeader.focusedAlpha))
+            .fill((colorScheme == .dark ? Color.white : .black)
+              .opacity(ModuleHeader.focusedAlpha(dark: colorScheme == .dark)))
             // to the outer edge of the chevron's slot, and as far on the
             // other side
             .padding(.horizontal, -ModuleHeader.trailingOverhang)

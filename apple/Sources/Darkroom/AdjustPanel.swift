@@ -215,8 +215,10 @@ struct AdjustRows: View {
                filmPickers: module.enabled && model.film?.usable == true)
         }
       } else {
-        SettingsDisclosure(title: group.group.title, isExpanded: open, reset: reset, modified: modified,
-                           highlighted: mark != nil && mark?.control == nil) {
+        TitledPanel(isExpanded: group.open) {
+          DisclosureTitle(title: group.group.title, isExpanded: open, reset: reset, modified: modified,
+                          highlighted: mark != nil && mark?.control == nil) {}
+        } content: {
           rows(group, entries, showing: showing, highlighted: mark?.control, filling: filling)
         }
       }
@@ -270,7 +272,7 @@ struct AdjustRows: View {
       // its menus are SpektrafilmControls'. otherwise they are grayed here
       // with the rest
       let generic = group.controls.filter { $0 != .film && !($0.ownControl && filmPickers) }
-      ForEach(generic.map { (id: "\(group.group.id)/\($0.rawValue)", control: $0) }, id: \.id) { _, control in
+      ForEach(generic.map { (id: "\(group.group.id)/\($0.rawValue)", control: $0) }, id: \.id) { id, control in
         let entry = entries[control]
         let why: String? = if case .hidden(let why) = entry?.visibility { why } else { nil }
         Group {
@@ -300,6 +302,7 @@ struct AdjustRows: View {
           }
         }
         .modifier(SettingHighlight(on: highlighted == control))
+        .containerValue(\.settingID, id)
       }
     }
   }
@@ -387,16 +390,18 @@ private struct FilmGroup<Rows: View>: View {
   var body: some View {
     let on = module.enabled
     // grayed rows under Show Hidden Settings still disclose
-    SettingsDisclosure(title: group.group.title, isExpanded: $isExpanded,
-                       expandable: on || group.controls.contains { $0 != .film }, reset: reset, modified: modified,
-                       highlighted: highlighted != nil && highlighted?.control == nil) {
-      Toggle(Adjust.Control.film.label, isOn: Binding(
-        get: { module.enabled },
-        set: { model.setEnabled(module, $0, action: Adjust.Control.film.undoName) }))
-      .toggleStyle(.checkbox)
-      .labelsHidden()
-      .tint(.neutralControl)
-      .help("Turn film emulation on or off")
+    let expandable = on || group.controls.contains { $0 != .film }
+    TitledPanel(isExpanded: expandable && isExpanded) {
+      DisclosureTitle(title: group.group.title, isExpanded: $isExpanded, expandable: expandable, reset: reset,
+                      modified: modified, highlighted: highlighted != nil && highlighted?.control == nil) {
+        Toggle(Adjust.Control.film.label, isOn: Binding(
+          get: { module.enabled },
+          set: { model.setEnabled(module, $0, action: Adjust.Control.film.undoName) }))
+        .toggleStyle(.checkbox)
+        .labelsHidden()
+        .tint(.neutralControl)
+        .help("Turn film emulation on or off")
+      }
     } content: {
       if on {
         SpektrafilmControls(model: model, module: module, showHidden: showHidden, adjust: true,

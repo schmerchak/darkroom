@@ -31,14 +31,6 @@ struct ModuleHeaderTests {
             == ["exposure#0", "sigmoid#0"])
   }
 
-  // an open module's settings start where its name does, past the
-  // switch and the gap after it; a disclosure inside indents one step more
-  @Test func settingsStartAtTheName() {
-    #expect(ModuleHeader.switchWidth == 16)
-    #expect(ModuleHeader.settingsIndent == ModuleHeader.switchWidth + ModuleHeader.nameSpacing)
-    #expect(ModuleHeader.settingsIndent == 22)
-  }
-
   // each trailing control has a slot of its own, in a fixed order, so
   // none moves when another shows or hides: reset, then the disclosure on
   // the trailing edge, as a Mac sidebar has it. the instance menu has no

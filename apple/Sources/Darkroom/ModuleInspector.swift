@@ -789,16 +789,7 @@ struct ModuleSection: View {
     // them either: an empty section header still added 13 pt per module
     Group {
       header
-      // each settings row starts at the name, so that it is clear whose
-      // they are. the trailing edge stays on the margin. a sidebar keeps
-      // its rows' text to one line: at the narrowest inspector the indent
-      // cut long names and reasons short, so they wrap instead
-      if isExpanded {
-        Group { settings }
-          .settingRowSize()
-          .padding(.leading, ModuleHeader.settingsIndent)
-          .lineLimit(nil)
-      }
+      if isExpanded { SettingsPanel { settings } }
     }
   }
 
@@ -846,6 +837,7 @@ struct ModuleSection: View {
         }
       }
       .modifier(SettingHighlight(on: highlighted == id))
+      .containerValue(\.settingID, id)
     }
     if settingsLimit == nil, module.withoutControls > 0 {
       Text("\(module.withoutControls) more settings without controls yet")
@@ -924,13 +916,10 @@ struct ModuleSection: View {
     .modifier(HeaderHover())
     .modifier(SettingHighlight(on: highlighted == "\(module.id)/", vertical: 0))
     .modifier(FocusedHeader(model: model, module: module))
-    // about a section's gap above. a row is at least 32 pt, 4 pt of it
-    // the list's own inset each side: without the bottom 4 pt, the gap
-    // above came out of the room below. 3 pt of each now lie in the
-    // slots, which are 22 pt to the header's 16: the button must not
-    // reach past its row's layout, or its edges take no clicks
-    .padding(.top, afterOpen ? 14 - Self.slotOverhang : 0)
-    .padding(.bottom, afterOpen ? 4 - Self.slotOverhang : 0)
+    // with the list's own inset of 4 pt each side, a row of 32 pt
+    .frame(minHeight: 24)
+    // the panel above ends before it
+    .padding(.top, afterOpen ? 4 : 0)
     .contextMenu { ModuleCommandItems(model: model, module: module, menu: .context) }
     // VoiceOver reaches each control in the row; the header's actions
     // are offered on each of them too
@@ -1006,10 +995,6 @@ struct ModuleSection: View {
       CurveControls(model: model, module: module, layout: layout)
     }
   }
-
-  /// how far the square slots reach above and below the 16 pt the rest
-  /// of the header is tall
-  private static let slotOverhang = (ModuleHeader.slotWidth - 16) / 2
 
   /// nil to leave the field out, "" to show it, otherwise why it is
   /// hidden: shown that way with Show Hidden Settings, or opened from the search
@@ -1183,10 +1168,10 @@ private struct HeaderHover: ViewModifier {
 
 /// a module or setting the search opened, hidden or not, for a moment,
 /// behind its row. on the row's content, not the list row's background,
-/// so that a setting's starts at its indent, as the setting does. it
-/// reaches 3 pt past the content on every side, as a module header's
-/// 22 pt slots stand above and below its 16 pt checkbox and name, so that
-/// it touches no text or control and the two highlights look alike
+/// so that a setting's stays inside its panel. it reaches 3 pt past the
+/// content on every side, as a module header's 22 pt slots stand above and
+/// below its 16 pt checkbox and name, so that it touches no text or
+/// control and the two highlights look alike
 struct SettingHighlight: ViewModifier {
   let on: Bool
   /// how far it reaches above and below the content: a module header's
@@ -1207,16 +1192,14 @@ struct SettingHighlight: ViewModifier {
   }
 }
 
-/// a group of settings in a module that opens and closes, with the
-/// module headers' chevron. not a DisclosureGroup: one in the list gave
-/// the outline room for disclosure triangles, and from then on every row
-/// sat 9 pt further right
-struct SettingsDisclosure<Leading: View, Content: View>: View {
+/// the title of a group of settings that opens and closes it, with the
+/// module headers' chevron: over a panel of its own (Adjust's sub-groups,
+/// TitledPanel), or as a row of a module's panel (SettingsDisclosure)
+struct DisclosureTitle<Leading: View>: View {
   let title: String
   var help = ""
   @Binding var isExpanded: Bool
-  /// false: the header alone, without a chevron, as when there is nothing
-  /// to disclose
+  /// false: without a chevron, as when there is nothing to disclose
   var expandable = true
   /// a reset for what the group shows, in a module header's reset slot and
   /// shown as that is: on hover, while something is off its default. the
@@ -1226,41 +1209,16 @@ struct SettingsDisclosure<Leading: View, Content: View>: View {
   /// opened from the search a moment ago
   var highlighted = false
   /// before the title, as a module header's switch
-  let leading: Leading
-  @ViewBuilder let content: Content
+  @ViewBuilder var leading: Leading
   @Environment(\.isEnabled) private var isEnabled
 
-  init(title: String, help: String = "", isExpanded: Binding<Bool>, expandable: Bool = true,
-       reset: (() -> Void)? = nil, modified: Bool = false, highlighted: Bool = false,
-       @ViewBuilder leading: () -> Leading, @ViewBuilder content: () -> Content) {
-    self.title = title
-    self.help = help
-    _isExpanded = isExpanded
-    self.expandable = expandable
-    self.reset = reset
-    self.modified = modified
-    self.highlighted = highlighted
-    self.leading = leading()
-    self.content = content()
-  }
-
   var body: some View {
-    Group {
-      if reset != nil {
-        // hovering anywhere on the row shows the reset, as on a module's
-        // header
-        header.modifier(HeaderHover())
-      } else {
-        header
-      }
-      // wrapping, as a module's settings do (ModuleSection): a sidebar
-      // keeps its rows' text to one line
-      if expandable, isExpanded {
-        Group { content }
-          .settingRowSize()
-          .padding(.leading, ModuleHeader.settingsIndent)
-          .lineLimit(nil)
-      }
+    if reset != nil {
+      // hovering anywhere on the row shows the reset, as on a module's
+      // header
+      header.modifier(HeaderHover())
+    } else {
+      header
     }
   }
 
@@ -1273,10 +1231,9 @@ struct SettingsDisclosure<Leading: View, Content: View>: View {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
           // in the setting names' colors (ReadableLabeledContentStyle): left
           // to the list, it faded to 3:1 while the window was inactive.
-          // with a module header's slots (Adjust's sub-groups), in a module
-          // name's font too: the list's 13 pt stood out beside them
+          // over a panel in a module name's font, in one in a setting's
           Text(title)
-            .font(reset != nil ? .subheadline.bold() : nil)
+            .font(reset != nil ? .subheadline.bold() : .subheadline)
             .foregroundStyle(isEnabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.readableTertiary))
             .accessibilityLabel(ModuleHeader.spokenName(title, modified: reset != nil && modified))
           if reset != nil, modified { ModifiedDot() }
@@ -1326,11 +1283,20 @@ struct SettingsDisclosure<Leading: View, Content: View>: View {
     .foregroundStyle(.readableSecondary)
   }
 }
-extension SettingsDisclosure where Leading == EmptyView {
-  init(title: String, help: String = "", isExpanded: Binding<Bool>, reset: (() -> Void)? = nil,
-       modified: Bool = false, highlighted: Bool = false, @ViewBuilder content: () -> Content) {
-    self.init(title: title, help: help, isExpanded: isExpanded, reset: reset, modified: modified,
-              highlighted: highlighted, leading: { EmptyView() }, content: content)
+
+/// a group of settings in a module's panel that opens and closes: its title
+/// is a row of the panel, and its settings the rows after it. not a
+/// DisclosureGroup: one in the list gave the outline room for disclosure
+/// triangles, and from then on every row sat 9 pt further right
+struct SettingsDisclosure<Content: View>: View {
+  let title: String
+  var help = ""
+  @Binding var isExpanded: Bool
+  @ViewBuilder let content: Content
+
+  var body: some View {
+    DisclosureTitle(title: title, help: help, isExpanded: $isExpanded) {}
+    if isExpanded { content }
   }
 }
 

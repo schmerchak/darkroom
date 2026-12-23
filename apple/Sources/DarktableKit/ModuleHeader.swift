@@ -25,16 +25,15 @@ public enum ModuleHeader {
   /// and the name
   public static let switchWidth = 16.0
   public static let nameSpacing = 6.0
-  /// how far an open module's settings are indented, as an outline
-  /// indents its children: they start at the module's name. a disclosure
-  /// among them indents its own by the same step again
-  public static let settingsIndent = switchWidth + nameSpacing
 
   /// the focused module's header (ModuleFocus): a gray fill, black in the
   /// light appearance and white in the dark, as an unemphasized selected
   /// row's but fainter, so that the slots' hover fill still shows on it
   /// and the readable secondary color keeps its 4.5:1 (ReadableColors)
-  public static let focusedAlpha = 0.05
+  ///
+  /// stronger in the dark, where the panel below an open module is as
+  /// light as 0.05 (PanelStyle): the header read as the panel's first row
+  public static func focusedAlpha(dark: Bool) -> Double { dark ? 0.08 : 0.05 }
 
   /// the disclosure shows while the pointer is over the header's row, as a
   /// Mac sidebar's section chevrons do, and while it has the keyboard

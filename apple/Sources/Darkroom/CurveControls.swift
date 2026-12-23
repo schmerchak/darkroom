@@ -31,30 +31,45 @@ struct CurveControls: View {
       }
       .readableLabel()
     }
-    if channels.count > 1 {
-      Picker("Curve", selection: Binding(get: { shown }, set: { channel = $0 })) {
-        ForEach(channels, id: \.self) { Text(layout.channels[$0]).tag($0) }
+    // the curve, which channel's it is and its reset are one setting
+    VStack(alignment: .leading, spacing: 8) {
+      if channels.count > 1 {
+        Picker("Curve", selection: Binding(get: { shown }, set: { channel = $0 })) {
+          ForEach(channels, id: \.self) { Text(layout.channels[$0]).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .tint(.neutralSelection)
       }
-      .pickerStyle(.segmented)
-      .tint(.neutralSelection)
+      CurveGraph(
+        curve: layout.curve(shown, value),
+        // darktable draws it only while the module is on (rgbcurve.c:891,
+        // tonecurve.c:1509); the engine has none then
+        histogram: module.enabled ? model.curveHistograms[module.id] : nil,
+        shape: layout.histogram(channel: shown, independent: channels.count > 1),
+        others: channels.filter { $0 != shown }.map { layout.curve($0, value) },
+        label: "\(DisplayText.sentence(module.info.name))\(channels.count > 1 ? ", \(layout.channels[shown])" : "")",
+        begin: { model.dragging(true) },
+        change: { curve in
+          let values = layout.changes(shown, to: curve, value)
+          if !values.isEmpty { model.set(module, values, action: module.title) }
+        },
+        end: { model.dragging(false) },
+        cancel: { model.cancelDragging() })
+        .aspectRatio(1, contentMode: .fit)
+        // the graph's edges on the panel's margins, its points past them
+        .padding(-CurveGraphView.inset)
+        .help("Click to add a point and drag it. Drag a point off the graph, double-click it or press Delete to remove it.")
+      HStack {
+        Spacer()
+        Button(channels.count > 1 ? "Reset \(layout.channels[shown])" : "Reset Curve") {
+          let values = layout.reset(shown, current: value) { name in
+            module.field(named: name)?.info.defaultValue
+          }
+          if !values.isEmpty { model.set(module, values, action: "Reset Curve") }
+        }
+        .disabled(layout.reset(shown, current: value) { module.field(named: $0)?.info.defaultValue }.isEmpty)
+      }
     }
-    CurveGraph(
-      curve: layout.curve(shown, value),
-      // darktable draws it only while the module is on (rgbcurve.c:891,
-      // tonecurve.c:1509); the engine has none then
-      histogram: module.enabled ? model.curveHistograms[module.id] : nil,
-      shape: layout.histogram(channel: shown, independent: channels.count > 1),
-      others: channels.filter { $0 != shown }.map { layout.curve($0, value) },
-      label: "\(DisplayText.sentence(module.info.name))\(channels.count > 1 ? ", \(layout.channels[shown])" : "")",
-      begin: { model.dragging(true) },
-      change: { curve in
-        let values = layout.changes(shown, to: curve, value)
-        if !values.isEmpty { model.set(module, values, action: module.title) }
-      },
-      end: { model.dragging(false) },
-      cancel: { model.cancelDragging() })
-      .aspectRatio(1, contentMode: .fit)
-      .help("Click to add a point and drag it. Drag a point off the graph, double-click it or press Delete to remove it.")
 
     let type = layout.curve(shown, value).interpolation
     Picker("Interpolation", selection: Binding(
@@ -67,16 +82,6 @@ struct CurveControls: View {
     }
     .help("How the curve runs between its points, for every channel. Monotonic never overshoots.")
     .readableLabel()
-    HStack {
-      Spacer()
-      Button(channels.count > 1 ? "Reset \(layout.channels[shown])" : "Reset Curve") {
-        let values = layout.reset(shown, current: value) { name in
-          module.field(named: name)?.info.defaultValue
-        }
-        if !values.isEmpty { model.set(module, values, action: "Reset Curve") }
-      }
-      .disabled(layout.reset(shown, current: value) { module.field(named: $0)?.info.defaultValue }.isEmpty)
-    }
     if let compensate = module.field(named: "compensate_middle_grey") {
       Toggle("Compensate middle gray", isOn: Binding(
         get: { compensate.value != 0 },
@@ -166,7 +171,7 @@ final class CurveGraphView: NSView {
   private var dragged: Curve?
 
   /// room around the graph for the points on its edges
-  private let inset: CGFloat = 6
+  static let inset: CGFloat = 6
   /// how near a point a click must be to take it, in points
   private let reach: CGFloat = 7
   /// how far past the graph a point must be dragged to be removed
@@ -183,7 +188,7 @@ final class CurveGraphView: NSView {
   override var acceptsFirstResponder: Bool { true }
   override var isFlipped: Bool { false }
 
-  private var graph: CGRect { bounds.insetBy(dx: inset, dy: inset) }
+  private var graph: CGRect { bounds.insetBy(dx: Self.inset, dy: Self.inset) }
 
   private func point(_ p: CGPoint) -> CurvePoint {
     CurvePoint(x: Double((p.x - graph.minX) / graph.width), y: Double((p.y - graph.minY) / graph.height))

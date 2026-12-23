@@ -185,8 +185,6 @@ struct AdjustPane: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        // the numbers without a bezel, as a sidebar's list shows them
-        .textFieldStyle(.plain)
       }
       .environment(\.sliderEditing) { [model] in model.dragging($0) }
       .onChange(of: model.inspector.highlighted) { reveal(proxy) }

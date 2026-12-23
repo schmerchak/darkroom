@@ -56,9 +56,10 @@ struct AnchorHueControl: View {
       let usable = max(geo.size.width - Self.knob, 1)
       let x = Self.knob / 2 + degrees / AnchorHue.range.upperBound * usable
       ZStack(alignment: .leading) {
-        HueTrack()
+        // to the margins, as a slider's track, with each hue where the
+        // knob stands for it
+        HueTrack(inset: Self.knob / 2 / max(geo.size.width, 1))
           .frame(height: 6)
-          .padding(.horizontal, Self.knob / 2)
         let c = AnchorHue.color(stored: value)
         Circle()
           .fill(Color(.sRGB, red: c.r, green: c.g, blue: c.b))
@@ -87,6 +88,8 @@ struct AnchorHueControl: View {
 /// the hues of the RYB wheel as color harmonizer paints them, one stop a
 /// degree. no state: it draws once
 private struct HueTrack: View, Equatable {
+  /// how far in the first and last degree are, as a part of the width
+  let inset: Double
   private static let gradient = Gradient(stops: AnchorHue.track.enumerated().map { d, c in
     .init(color: Color(.sRGB, red: c.r, green: c.g, blue: c.b),
           location: Double(d) / AnchorHue.range.upperBound)
@@ -94,7 +97,8 @@ private struct HueTrack: View, Equatable {
 
   var body: some View {
     Capsule()
-      .fill(LinearGradient(gradient: Self.gradient, startPoint: .leading, endPoint: .trailing))
+      .fill(LinearGradient(gradient: Self.gradient, startPoint: UnitPoint(x: inset, y: 0.5),
+                           endPoint: UnitPoint(x: 1 - inset, y: 0.5)))
       .overlay(Capsule().strokeBorder(.black.opacity(0.35), lineWidth: 0.5))
   }
 }
