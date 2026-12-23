@@ -16,6 +16,9 @@ struct WindowToolbar: ToolbarContent {
       Button("Inspector", systemImage: "sidebar.trailing") { model.toggleInspector() }
         .help(model.inspectorPresented ? "Hide the inspector" : "Show the inspector")
     }
+    // a group of its own (F85, user): an editing tool, not one of the
+    // window's. a fixed spacer splits the shared glass capsule in two
+    ToolbarSpacer(.fixed)
     // in crop mode as Image > Crop is: it leaves, keeping the crop
     ToolbarItem {
       Button("Crop", systemImage: "crop") { model.toggleCrop() }
