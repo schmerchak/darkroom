@@ -1421,19 +1421,42 @@ final class Automation {
     return .success(o)
   }
 
-  /// what the Info pane shows, top down
+  /// what the Info pane shows, top down. "focus" with a field's name puts
+  /// the keyboard there, as a click does
   private func info(_ r: AutomationRequest) -> AutomationResponse {
     guard model.imageOpen else { return .failure("no image is open") }
-    let p = model.photo
+    if let name = r.string("focus") {
+      guard model.pane == .info, model.inspectorPresented, let window = model.window, let content = window.contentView
+      else { return .failure("Info is not on") }
+      // SwiftUI's fields do not tell their names to AppKit: by their order
+      var stack = [content]
+      var found: [NSTextField] = []
+      while let view = stack.popLast() {
+        if view is NSTableView { continue }
+        if let field = view as? NSTextField, field.isEditable, !(field is PanelSearchField),
+           field.convert(field.bounds, to: nil).minX < content.bounds.maxX { found.append(field) }
+        stack.append(contentsOf: view.subviews)
+      }
+      found.sort { $0.convert($0.bounds, to: nil).midY > $1.convert($1.bounds, to: nil).midY }
+      let names = PhotoInfo.Field.allCases.map { $0.name.lowercased() }
+      guard let i = names.firstIndex(of: name), i < found.count, window.makeFirstResponder(found[i])
+      else { return .failure("no field \"\(name)\" among \(found.count)") }
+    }
+    let p = model.details.photo
     func rows(_ rows: [PhotoInfo.Row]) -> JSONValue {
       .array(rows.map { .array([.string($0.label), .string($0.value)]) })
+    }
+    func texts(_ of: (PhotoInfo.Field) -> String) -> JSONValue {
+      .object(Dictionary(uniqueKeysWithValues: PhotoInfo.Field.allCases.map { ($0.name.lowercased(), .string(of($0))) }))
     }
     var o: [String: JSONValue] = [
       "shown": .bool(model.inspectorPresented && model.pane == .info),
       "summary": rows(p.summary), "file": rows(p.file()), "more": rows(p.more()),
       "tags": .array(p.tags.map { .string($0) }),
-      "fields": .object(Dictionary(uniqueKeysWithValues: PhotoInfo.Field.allCases.map { ($0.name.lowercased(), .string(p[$0])) })),
+      // as the fields show them, and "stored" what the photo has
+      "fields": texts { model.details.text($0) }, "stored": texts { p[$0] },
     ]
+    if let editor = model.window?.firstResponder as? NSText { o["editing"] = .string(editor.string) }
     for (key, value) in ["camera": p.camera, "lens": p.lens, "pixels": p.pixels, "size": p.fileSize, "type": p.fileType] {
       if let value { o[key] = .string(value) }
     }
@@ -1679,7 +1702,7 @@ final class Automation {
   }
 
   /// a key typed, within this app: esc, return, tab, delete, or text (one
-  /// key per character). "command" adds ⌘. it goes where AppKit takes it:
+  /// key per character). "command" adds ⌘, "option" ⌥. it goes where AppKit takes it:
   /// the menu bar's item with that key, or the window's first responder.
   /// one that nothing would take is refused, not sent: AppKit plays the
   /// alert sound for it
@@ -1694,14 +1717,21 @@ final class Automation {
       "space": (49, " "),
     ]
     let keys: [(UInt16, String)] = named[name].map { [$0] } ?? name.map { (0, String($0)) }
-    let flags: NSEvent.ModifierFlags = r.bool("command") == true ? .command : []
+    let flags: NSEvent.ModifierFlags = r.bool("command") == true ? .command : r.bool("option") == true ? .option : []
     for (code, chars) in keys {
       let text = window.firstResponder as? NSText
-      if code == 48 {
-        // what Tab does, in a field or not
+      if code == 48, text == nil {
+        // what Tab does outside a field, whose editor takes it itself
         let focus = window.firstResponder
         window.selectNextKeyView(nil)
         guard window.firstResponder !== focus else { return .failure("Tab has nowhere to go") }
+        continue
+      }
+      // Edit > Undo goes to the field, whose editor keeps the typing's undo
+      // to itself. in the background the menu item is off
+      if let text, flags == .command, chars == "z" {
+        guard text.undoManager?.canUndo == true else { return .failure("no typing to undo") }
+        guard text.tryToPerform(Selector(("undo:")), with: nil) else { return .failure("the field takes no undo") }
         continue
       }
       // a field takes plain keys before the menus do. the app updates them

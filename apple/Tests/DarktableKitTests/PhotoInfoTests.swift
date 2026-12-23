@@ -62,6 +62,7 @@ struct PhotoInfoTests {
   @Test func onlyACaptionKeepsLineBreaks() {
     #expect(PhotoInfo.Field.caption.cleaned(" a\r\nb\n") == "a\nb")
     #expect(PhotoInfo.Field.title.cleaned(" a\r\nb\n") == "a b")
+    #expect(PhotoInfo.Field.caption.cleaned("a\u{2028}b\u{1}\n\nc\td 👩‍👩‍👧") == "a\nb\n\nc\td 👩‍👩‍👧")
   }
 
   @Test func typedTags() {
@@ -242,3 +243,77 @@ struct MetadataTests {
 }
 
 private func dte_set(_ s: EditSession, _ key: String) -> Int32 { dte_session_set_text_field(s.handle, key, "x") }
+
+/// what is typed in the Info pane, and where it goes
+@MainActor struct PhotoDetailsTests {
+  final class Written: @unchecked Sendable { var changes: [MetadataChange] = [] }
+  let details = PhotoDetails()
+  let written = Written()
+  let writer: MetadataWriter
+  let undo = UndoManager()
+
+  init() {
+    writer = MetadataWriter { [written] in written.changes.append($0); return true }
+    undo.groupsByEvent = false
+    details.undoManager = undo
+    _ = details.open(PhotoInfo(), writer: writer)
+  }
+
+  var changes: [MetadataChange] { writer.flush(); return written.changes }
+
+  @Test func aTextIsWrittenOnceItIsDone() {
+    details.type("a", in: .title)
+    details.type("ab ", in: .title)
+    #expect(details.text(.title) == "ab " && changes.isEmpty)
+    details.commit(.title)
+    #expect(details.photo[.title] == "ab" && details.text(.title) == "ab")
+    details.commit(.title)
+    #expect(changes == [.text(.title, "ab")])
+  }
+
+  @Test func anUntouchedOrRestoredTextIsNotWritten() {
+    details.type("", in: .title)
+    details.commit(.title)
+    details.type("a", in: .title)
+    details.revert(.title)
+    details.commit(.title)
+    details.type("a", in: .title)
+    details.type("", in: .title)
+    details.commit(.title)
+    #expect(changes.isEmpty && !undo.canUndo)
+  }
+
+  // typed for one photo, and another opened: it is the first one's
+  @Test func aHalfTypedTextGoesToItsOwnPhoto() {
+    details.type("a", in: .title)
+    let other = Written()
+    let old = details.open(PhotoInfo(), writer: MetadataWriter { other.changes.append($0); return true })
+    #expect(old === writer && changes == [.text(.title, "a")])
+    #expect(details.text(.title).isEmpty && other.changes.isEmpty && !undo.canUndo)
+  }
+
+  // as the app is left: written, but still being typed
+  @Test func whatIsBeingTypedIsWrittenAhead() {
+    details.type("a", in: .title)
+    details.saveDrafts()
+    #expect(changes == [.text(.title, "a")] && !undo.canUndo)
+    #expect(details.text(.title) == "a" && details.photo[.title].isEmpty)
+    details.revert(.title)
+    #expect(changes == [.text(.title, "a"), .text(.title, "")])
+  }
+
+  @Test func eachTextIsAStepOfUndo() {
+    for text in ["a", "b"] {
+      details.type(text, in: .caption)
+      details.commit(.caption)
+    }
+    #expect(undo.undoActionName == "Caption")
+    undo.undo()
+    #expect(details.photo[.caption] == "a")
+    undo.undo()
+    #expect(details.photo[.caption].isEmpty && !undo.canUndo)
+    undo.redo()
+    #expect(details.text(.caption) == "a")
+    #expect(changes == ["a", "b", "a", "", "a"].map { .text(.caption, $0) })
+  }
+}

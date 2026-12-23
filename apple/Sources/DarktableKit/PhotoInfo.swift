@@ -46,12 +46,14 @@ public struct PhotoInfo: Equatable, Sendable {
       }
     }
 
-    /// a text as the field keeps it: no space around it, and in all but a
-    /// caption no line breaks
+    /// a text as the field keeps it: no space around it, in all but a
+    /// caption no line breaks, and no control characters, which pasted text
+    /// may have and XML cannot hold
     public func cleaned(_ text: String) -> String {
-      let lines = text.replacing("\r\n", with: "\n").replacing("\r", with: "\n")
-      let one = self == .caption ? lines : lines.split(whereSeparator: \.isNewline).joined(separator: " ")
-      return one.trimmingCharacters(in: .whitespacesAndNewlines)
+      let lines = text.split(omittingEmptySubsequences: self != .caption, whereSeparator: \.isNewline)
+      let one = lines.joined(separator: self == .caption ? "\n" : " ")
+      let kept = one.unicodeScalars.filter { $0 == "\n" || $0 == "\t" || $0.properties.generalCategory != .control }
+      return String(String.UnicodeScalarView(kept)).trimmingCharacters(in: .whitespacesAndNewlines)
     }
   }
 

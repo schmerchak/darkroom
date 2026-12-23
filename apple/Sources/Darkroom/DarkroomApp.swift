@@ -139,6 +139,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 private final class Retired: @unchecked Sendable {
   private var loop: RenderLoop?
   private var session: EditSession?
+  /// its last texts and tags are written first
+  var writer: MetadataWriter?
 
   init(loop: RenderLoop?, session: EditSession?) {
     self.loop = loop
@@ -146,6 +148,8 @@ private final class Retired: @unchecked Sendable {
   }
 
   func release() {
+    writer?.flush()
+    writer = nil
     loop = nil
     session = nil
   }
@@ -304,8 +308,8 @@ final class EditorModel {
   /// Adjust's histogram, and the line under it
   let histogram = HistogramModel()
   private(set) var exposure = ExposureInfo()
-  /// what the Info pane shows of the open image
-  private(set) var photo = PhotoInfo()
+  /// what the Info pane shows of the open image, and edits
+  let details = PhotoDetails()
 
   func showHistogram(_ shown: Bool) {
     // the frames on the canvas are the last image's until its first
@@ -410,7 +414,10 @@ final class EditorModel {
   private var loop: RenderLoop?
   /// the window's, for Edit > Undo and Redo
   @ObservationIgnored weak var undoManager: UndoManager? {
-    didSet { undo?.undoManager = undoManager }
+    didSet {
+      undo?.undoManager = undoManager
+      details.undoManager = undoManager
+    }
   }
   /// each edit of the open image as a step of undo
   @ObservationIgnored private var undo: EditUndo<EditorSnapshot>?
@@ -527,6 +534,7 @@ final class EditorModel {
       if pane != c.pane {
         // typing goes on in no field that is out of sight
         if window?.firstResponder is NSText { window?.makeFirstResponder(nil) }
+        details.commit()
         pane = c.pane
         paneMoved()
       }
@@ -661,6 +669,7 @@ final class EditorModel {
     let retired = Retired(loop: loop, session: self.session)
     let lastAutosave = autosave
     loop?.stop()
+    endTyping()
     // undo is per image: the steps hold the last image's session. crop
     // mode ends with it, its changes kept, as Done keeps them: they are in
     // that session's history already
@@ -722,7 +731,8 @@ final class EditorModel {
     pipe = PipeOrder(infos)
     image = session.image
     exposure = session.exposure
-    photo = info
+    endTyping()
+    retired.writer = details.open(info, writer: MetadataWriter(session: session))
     cameraOrientation = session.imageOrientation
     view?.orientation = shownOrientation
     let undo = EditUndo(session: session, capture: { [weak self] in self?.snapshot() ?? EditorSnapshot() },
@@ -1646,6 +1656,7 @@ final class EditorModel {
   /// write the edit to the library and the image's sidecar. it waits for
   /// a render pass in progress, up to a few hundred ms
   func save() {
+    details.finish()
     session?.save()
   }
 
@@ -1653,7 +1664,16 @@ final class EditorModel {
   @ObservationIgnored private var autosave: Autosave?
 
   /// save what is not saved yet now, on a worker
-  func autosaveNow() { autosave?.now() }
+  func autosaveNow() {
+    details.saveDrafts()
+    autosave?.now()
+  }
+
+  /// what is typed in the Info pane is done, and stored for this photo
+  private func endTyping() {
+    if pane == .info, window?.firstResponder is NSText { window?.makeFirstResponder(nil) }
+    details.commit()
+  }
 
   /// the live settings of the modules a module's rules read. a view that
   /// calls this redraws when they change, so it asks for those only
