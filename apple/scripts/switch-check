@@ -1,17 +1,25 @@
 #!/usr/bin/env python3
-"""switch-check <image>: what a module header's switch does to the inspector,
-through the app's automation channel, in the background. On opens the module and
-off closes it, with the module focus; undo, redo, Reset All Settings, Adjust's
-film switch and a module replaced by another leave what is open alone. Then
-the inspector's modes: each to and from the others and Preview, Find, Show
+"""switch-check <image> [modules] [modes] [marks]: all of it, or the parts
+named, each under a minute, through the app's automation channel, in the
+background.
+modules: what a module header's switch does to the inspector. On opens the
+module and off closes it, with the module focus; undo, redo, Reset All
+Settings, Adjust's film switch and a module replaced by another leave what is
+open alone. needs film's data pack.
+modes: the inspector's, each to and from the others and Preview, Find, Show
 Inspector, a search result, and which module commands the menu bar offers.
+marks: the photo's stars, flag and label: their keys in each mode, over the
+hidden interface, in crop mode and in a text field, a click in the bottom bar,
+and undo.
 Works on a copy of the image. The preferences it needs or changes are put back.
 Prints only what is wrong, then one line."""
-import json, os, shutil, subprocess, sys, tempfile, time
+import json, os, re, shutil, subprocess, sys, tempfile, time
 
 appstate = os.path.join(os.path.dirname(os.path.abspath(__file__)), "appstate")
-if len(sys.argv) != 2 or not os.path.isfile(sys.argv[1]):
-    sys.exit(f"usage: {sys.argv[0]} <image>")
+PARTS = ["modules", "modes", "marks"]
+parts = sys.argv[2:] or PARTS
+if len(sys.argv) < 2 or not os.path.isfile(sys.argv[1]) or not set(parts) <= set(PARTS):
+    sys.exit(f"usage: {sys.argv[0]} <image> [{'] ['.join(PARTS)}]")
 work = tempfile.mkdtemp(prefix="switch-check-")
 copy = shutil.copy(sys.argv[1], work)
 failures, checks = [], 0
@@ -55,35 +63,36 @@ for k in ("favoritesOpen", "modulesOpen"):
     subprocess.run(["defaults", "write", DOMAIN, k, "-bool", "true"], check=True)
 try:
     run("launch", copy)
-    check("opened", {"exposure": True, "sigmoid": True, "spektrafilm": False}, ["exposure"], "exposure")
-    run("enable", "exposure", "off")
-    check("off closes", {"exposure": False}, [], None, "Turn Off Exposure")
-    run("undo")
-    check("undoing it leaves it closed", {"exposure": True}, [], None)
-    assert not channel("state")["undo"]["canUndo"], "the switch was more than one step of undo"
-    run("redo")
-    check("redo too", {"exposure": False}, [], None)
-    run("enable", "exposure", "on")
-    check("on opens", {"exposure": True}, ["exposure"], "exposure", "Turn On Exposure")
-    run("undo")
-    check("undoing it leaves it open", {"exposure": False}, ["exposure"], "exposure")
-    run("expand", "sigmoid", "on")
-    run("enable", "exposure", "on")
-    check("one already open stays open", {"exposure": True}, ["exposure", "sigmoid"], "exposure")
-    run("enable", "sigmoid", "off")
-    check("another one's focus stays", {"sigmoid": False}, ["exposure"], "exposure")
-    run("enable", "sigmoid", "on")
-    run("expand", "exposure", "on")
-    run("adjust", "film", "on")
-    check("film from Adjust", {"spektrafilm": True, "sigmoid": False}, ["exposure", "sigmoid"], "exposure")
-    run("adjust", "film", "off")
-    check("film off from Adjust", {"spektrafilm": False, "sigmoid": True}, ["exposure", "sigmoid"], "exposure")
-    run("enable", "spektrafilm", "on")
-    check("film replaces sigmoid", {"spektrafilm": True, "sigmoid": False},
-          ["exposure", "sigmoid", "spektrafilm"], "spektrafilm")
-    run("menu", "Image", "Reset All Settings")
-    check("Reset All", {"spektrafilm": False, "sigmoid": True},
-          ["exposure", "sigmoid", "spektrafilm"], "spektrafilm")
+    if "modules" in parts:
+        check("opened", {"exposure": True, "sigmoid": True, "spektrafilm": False}, ["exposure"], "exposure")
+        run("enable", "exposure", "off")
+        check("off closes", {"exposure": False}, [], None, "Turn Off Exposure")
+        run("undo")
+        check("undoing it leaves it closed", {"exposure": True}, [], None)
+        assert not channel("state")["undo"]["canUndo"], "the switch was more than one step of undo"
+        run("redo")
+        check("redo too", {"exposure": False}, [], None)
+        run("enable", "exposure", "on")
+        check("on opens", {"exposure": True}, ["exposure"], "exposure", "Turn On Exposure")
+        run("undo")
+        check("undoing it leaves it open", {"exposure": False}, ["exposure"], "exposure")
+        run("expand", "sigmoid", "on")
+        run("enable", "exposure", "on")
+        check("one already open stays open", {"exposure": True}, ["exposure", "sigmoid"], "exposure")
+        run("enable", "sigmoid", "off")
+        check("another one's focus stays", {"sigmoid": False}, ["exposure"], "exposure")
+        run("enable", "sigmoid", "on")
+        run("expand", "exposure", "on")
+        run("adjust", "film", "on")
+        check("film from Adjust", {"spektrafilm": True, "sigmoid": False}, ["exposure", "sigmoid"], "exposure")
+        run("adjust", "film", "off")
+        check("film off from Adjust", {"spektrafilm": False, "sigmoid": True}, ["exposure", "sigmoid"], "exposure")
+        run("enable", "spektrafilm", "on")
+        check("film replaces sigmoid", {"spektrafilm": True, "sigmoid": False},
+              ["exposure", "sigmoid", "spektrafilm"], "spektrafilm")
+        run("menu", "Image", "Reset All Settings")
+        check("Reset All", {"spektrafilm": False, "sigmoid": True},
+              ["exposure", "sigmoid", "spektrafilm"], "spektrafilm")
 
     def mode(what, want, commands=None):
         """the mode, that the inspector shows it, and the canvas beside it"""
@@ -100,54 +109,129 @@ try:
             if any(items.values()) != commands:
                 failures.append(f"{what}: module commands {'missing' if commands else 'offered'}")
 
-    # which module has the focus was tested above; the menu needs one
-    run("expand", "exposure", "on")
-    names = ["adjust", "crop", "modules", "info"]
-    mode("a launch", "preview", commands=False)
-    for a in names:
-        run("mode", a)
-        mode(f"preview to {a}", a, commands=a == "modules")
-        for b in names:
-            if b != a:
-                run("mode", b)
-                mode(f"{a} to {b}", b)
-                run("mode", a)
-                mode(f"{b} to {a}", a)
-        run("mode", a, "--press")
-        mode(f"{a} pressed again", "preview", commands=False)
-    for start in ["preview", "adjust", "modules", "info"]:
-        for leave in ["done", "cancel"]:
+    if "modes" in parts:
+        # which module has the focus was tested above; the menu needs one
+        run("expand", "exposure", "on")
+        names = ["adjust", "crop", "modules", "info"]
+        mode("a launch", "preview", commands=False)
+        for a in names:
+            run("mode", a)
+            mode(f"preview to {a}", a, commands=a == "modules")
+            for b in names:
+                if b != a:
+                    run("mode", b)
+                    mode(f"{a} to {b}", b)
+                    run("mode", a)
+                    mode(f"{b} to {a}", a)
+            run("mode", a, "--press")
+            mode(f"{a} pressed again", "preview", commands=False)
+        for start in ["preview", "adjust", "modules", "info"]:
+            for leave in ["done", "cancel"]:
+                run("mode", start)
+                run("mode", "crop")
+                run("crop", leave)
+                mode(f"crop from {start}, {leave}", start)
+        run("chrome", "inspector")
+        mode("Hide Inspector", "preview")
+        run("chrome", "inspector")
+        mode("Show Inspector", "info")
+        run("chrome", "inspector")
+        for start in ["preview", *names]:
             run("mode", start)
-            run("mode", "crop")
-            run("crop", leave)
-            mode(f"crop from {start}, {leave}", start)
-    run("chrome", "inspector")
-    mode("Hide Inspector", "preview")
-    run("chrome", "inspector")
-    mode("Show Inspector", "info")
-    run("chrome", "inspector")
-    for start in ["preview", *names]:
-        run("mode", start)
+            time.sleep(0.6)
+            run("menu", "Edit", "Find…")
+            mode(f"Find from {start}", "modules")
+            focus = channel("state")["window"]["focusedView"] or {"class": "nothing"}
+            if focus["class"] != "PanelSearchField":
+                failures.append(f"Find from {start}: the focus is on {focus['class']}")
+        run("key", "vib")
+        run("key", "esc")
+        mode("Esc clears the search", "modules")
+        if channel("state")["search"]["text"]:
+            failures.append("Esc did not clear the search")
+        run("key", "esc")
+        mode("Esc leaves the field", "modules")
+        run("search", "vibrance")
+        run("select", "0")
+        mode("a result of Adjust", "adjust")
+        for key, want in [("e", "preview"), ("m", "modules"), ("r", "crop"), ("esc", "modules"), ("r", "crop"),
+                          ("r", "preview"), ("i", "info"), ("i", "preview"), ("i", "info"), ("e", "adjust")]:
+            run("key", key)
+            mode(f"the key {key}", want)
+
+    def marks(what, stars, flag, label=None, bar=True, badge=None):
+        """the photo's marks, whether the bar shows them, and what a badge tells"""
+        global checks
+        checks += 1
+        m = channel("marks")["marks"]
+        got = (int(m["stars"]), m["flag"], m["label"], m["bar"], m["badge"] and re.sub(r"DarktableKit\.\w+\.", "", m["badge"]))
+        if got != (stars, flag, label, bar, badge):
+            failures.append(f"{what}: want {(stars, flag, label, bar, badge)}, got {got}")
+
+    def ignored(key):
+        """a key that has no use now: its menu item may be off, or not yet"""
+        subprocess.run([appstate, "key", key], capture_output=True)
+        marks(f"{key} in crop mode", 5, "reject", bar=False)
+
+    if "marks" in parts:
+        marks("a new photo", 0, "none")
+        for m in ["preview", "adjust", "modules", "info"]:
+            run("mode", m)
+            time.sleep(0.6)
+            run("key", "0")
+            run("key", "u")
+            marks(f"{m}: 0 and U", 0, "none")
+            for key, stars, flag in [("4", 4, "none"), ("z", 4, "pick"), ("x", 4, "reject"), ("z", 4, "pick"), ("2", 2, "pick"),
+                                     ("x", 2, "reject"), ("5", 5, "none"), ("u", 5, "none"), ("x", 5, "reject")]:
+                run("key", key)
+                marks(f"{m}: the key {key}", stars, flag)
+        # the focus is in a text field: the keys are typed
+        channel("info", focus="title")
+        run("key", "z3xu0")
+        marks("typed in a field", 5, "reject")
+        run("key", "esc")
+        run("mode", "crop")
         time.sleep(0.6)
-        run("menu", "Edit", "Find…")
-        mode(f"Find from {start}", "modules")
-        focus = channel("state")["window"]["focusedView"] or {"class": "nothing"}
-        if focus["class"] != "PanelSearchField":
-            failures.append(f"Find from {start}: the focus is on {focus['class']}")
-    run("key", "vib")
-    run("key", "esc")
-    mode("Esc clears the search", "modules")
-    if channel("state")["search"]["text"]:
-        failures.append("Esc did not clear the search")
-    run("key", "esc")
-    mode("Esc leaves the field", "modules")
-    run("search", "vibrance")
-    run("select", "0")
-    mode("a result of Adjust", "adjust")
-    for key, want in [("e", "preview"), ("m", "modules"), ("r", "crop"), ("esc", "modules"), ("r", "crop"),
-                      ("r", "preview"), ("i", "info"), ("i", "preview"), ("i", "info"), ("e", "adjust")]:
-        run("key", key)
-        mode(f"the key {key}", want)
+        marks("in crop mode", 5, "reject", bar=False)
+        for key in ["z", "u", "0", "3"]:
+            ignored(key)
+        ignored("x")  # freehand: nothing to turn
+        run("aspect", "5:4")
+        before = channel("state")["crop"]["params"]
+        run("key", "x")
+        after = channel("state")["crop"]["params"]
+        if (before["ratio_n"], before["ratio_d"]) == (after["ratio_n"], after["ratio_d"]):
+            failures.append(f"X did not turn the crop: {after}")
+        marks("X in crop mode", 5, "reject", bar=False)
+        run("crop", "cancel")
+        time.sleep(0.6)
+        run("key", "x")
+        run("key", "z")
+        marks("after crop mode", 5, "pick")
+        run("chrome", "interface")
+        time.sleep(0.6)
+        run("key", "x")
+        marks("X over the hidden interface", 5, "reject", bar=False, badge="flag(reject)")
+        run("key", "3")
+        marks("3 over the hidden interface", 3, "none", bar=False, badge="stars(3)")
+        run("undo")
+        marks("undone over the hidden interface", 5, "reject", bar=False, badge="stars(5)")
+        time.sleep(1.8)
+        marks("a second later", 5, "reject", bar=False)
+        run("chrome", "interface")
+        time.sleep(0.6)
+        channel("marks", star=5)
+        marks("the fifth star clicked on a reject", 5, "none")
+        channel("marks", star=5)
+        marks("clicked again", 0, "none")
+        channel("marks", flag="pick")
+        channel("marks", label="green")
+        marks("Pick and a label clicked", 0, "pick", "green")
+        run("undo")
+        run("undo")
+        marks("both undone", 0, "none")
+        run("menu", "Image", "Reject")
+        marks("Image > Reject", 0, "reject")
     beeps = channel("state")["beeps"]
     if beeps:
         failures.append(f"{beeps} alert sounds, swallowed")

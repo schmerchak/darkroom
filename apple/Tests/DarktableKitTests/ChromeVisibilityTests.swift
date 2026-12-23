@@ -152,6 +152,18 @@ struct ChromeVisibilityTests {
     #expect(!c.allHidden && c.mode == .modules && c.pane == .modules && c.panel == .modules)
   }
 
+  @Test func theBarIsThereButInCropAndWithEverythingHidden() {
+    var c = chrome(nil)
+    #expect(c.barShown)
+    for mode in Mode.allCases {
+      c.reveal(mode)
+      #expect(c.barShown == (mode != .crop))
+    }
+    c.endCrop()
+    c.toggleAll()
+    #expect(!c.barShown)
+  }
+
   // a search result opens the mode that holds it
   @Test func aResultOpensItsMode() {
     #expect(Mode.holding(module: "adjust.light", setting: nil) == .adjust)

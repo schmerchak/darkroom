@@ -77,6 +77,17 @@ struct PhotoMarksTests {
 
   var changes: [PhotoMarks] { writer.flush(); return written.changes.map(\.marks) }
 
+  @Test func aClickOnAFlagThePhotoHasTakesItOff() {
+    let c = CurrentMarks(writer: LibraryWriter { _ in true })
+    c.show(PhotoMarks(stars: 2, flag: .none, labels: []), of: 1)
+    c.click(flag: .pick)
+    #expect(c.marks.flag == .pick)
+    c.click(flag: .reject)
+    #expect(c.marks.flag == .reject)
+    c.click(flag: .reject)
+    #expect(c.marks == PhotoMarks(stars: 2, flag: .none, labels: []))
+  }
+
   @Test func eachChangeIsWrittenAndAStepOfUndo() {
     current.rate(3)
     current.set(.reject)

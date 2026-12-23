@@ -161,6 +161,9 @@ public final class CurrentMarks {
     rate(to.stars)
   }
 
+  /// a flag's button: a click on the one the photo has takes it off
+  public func click(flag: PhotoFlag) { set(marks.flag == flag ? PhotoFlag.none : flag) }
+
   public func set(_ flag: PhotoFlag) {
     change(flag.title, .flag(flag)) { $0.set(flag) }
   }

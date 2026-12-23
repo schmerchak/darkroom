@@ -75,6 +75,11 @@
 #                                "caption", "copyright", "creator" or "tags": a
 #                                click in that field, for `key` to type in;
 #                                "remove":<tag>: its button
+#   appstate json '{"cmd":"marks"}'   the photo's stars, flag and label, and
+#                                whether the bottom bar or a badge shows them
+#                                (in the state too); "star":1-5, "flag":
+#                                "pick"|"reject", "label":<color>|"none": a
+#                                click in the bar
 #   appstate profile input|work|export [name]  a profile menu's choices
 #                                (✓ selected), or pick one by its name
 #   appstate search <text> | results | select <index|id|title>   the search

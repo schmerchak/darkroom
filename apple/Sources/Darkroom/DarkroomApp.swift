@@ -85,24 +85,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   /// SwiftUI brings its menu items up to date as their menu opens. until
   /// then R, disabled at launch with no image open, still was with one, and
   /// AppKit played the alert sound for it. only the menus with such an
-  /// item: all of them took up to 25 ms
+  /// item: all of them took up to 25 ms. X moves from one item to another as
+  /// crop mode starts and ends (ImageCommands)
   static func updateMenus(for key: String) {
     let key = key.lowercased()
-    for menu in menus where menu.items.contains(where: { !$0.isEnabled && !key.isEmpty && $0.keyEquivalent.lowercased() == key }) {
-      menu.delegate?.menuNeedsUpdate?(menu)
+    guard !key.isEmpty else { return }
+    let moves = key == String(PhotoFlag.reject.key)
+    for menu in NSApp.mainMenu?.items.compactMap(\.submenu) ?? []
+    where withSubmenus(menu).contains(where: { $0.items.contains { (moves || !$0.isEnabled) && $0.keyEquivalent.lowercased() == key } }) {
+      update(menu)
     }
   }
 
-  /// the menu bar's menus, and theirs
-  static var menus: [NSMenu] {
-    var all = NSApp.mainMenu?.items.compactMap(\.submenu) ?? []
-    var i = 0
-    while i < all.count {
-      all += all[i].items.compactMap(\.submenu)
-      i += 1
-    }
-    return all
+  /// a submenu's items follow only once the menu it is in has been updated:
+  /// by itself, Rating stayed as at launch, off, and its digits beeped
+  private static func update(_ menu: NSMenu) {
+    menu.delegate?.menuNeedsUpdate?(menu)
+    for submenu in menu.items.compactMap(\.submenu) { update(submenu) }
   }
+
+  private static func withSubmenus(_ menu: NSMenu) -> [NSMenu] {
+    [menu] + menu.items.compactMap(\.submenu).flatMap(withSubmenus)
+  }
+
+  /// the menu bar's menus, and theirs
+  static var menus: [NSMenu] { (NSApp.mainMenu?.items.compactMap(\.submenu) ?? []).flatMap(withSubmenus) }
 
   // the edit is safe once the user turns away from it
   func applicationDidResignActive(_ notification: Notification) { model.autosaveNow() }
@@ -312,6 +319,12 @@ final class EditorModel {
   private(set) var exposure = ExposureInfo()
   /// what the Info pane shows of the open image, and edits
   let details = PhotoDetails()
+  /// its stars, flag and color label
+  let marks = CurrentMarks()
+  /// the marks can be changed now: not in crop mode, where X is the crop's
+  var canMark: Bool { marks.image != nil && !cropping }
+  /// from a menu item, which may not be up to date (updateMenus)
+  func mark(_ change: (CurrentMarks) -> Void) { if canMark { change(marks) } }
 
   func showHistogram(_ shown: Bool) {
     // the frames on the canvas are the last image's until its first
@@ -326,6 +339,7 @@ final class EditorModel {
   private(set) var inspectorPresented = false
   private(set) var pane = ChromeVisibility.load().pane
   private(set) var interfaceHidden = false
+  private(set) var barShown = true
   /// File > Export, and an export running
   let export = ExportModel()
   /// darktable is starting on a worker. the window is up meanwhile, and
@@ -419,6 +433,7 @@ final class EditorModel {
     didSet {
       undo?.undoManager = undoManager
       details.undoManager = undoManager
+      marks.undoManager = undoManager
     }
   }
   /// each edit of the open image as a step of undo
@@ -531,6 +546,7 @@ final class EditorModel {
     let interface = interfaceHidden != c.allHidden
     func swap() {
       chrome = c
+      if barShown != c.barShown, !interface { barShown = c.barShown }
       if c.mode == .crop, !cropping { beginCrop() }
       if c.mode != .crop, cropping { leaveCrop(done: keepCrop) }
       if pane != c.pane {
@@ -586,6 +602,8 @@ final class EditorModel {
 
   private func showInterface(_ shown: Bool) {
     interfaceHidden = !shown
+    barShown = chrome.barShown
+    marks.tellsChanges = !shown
     view?.interfaceHidden = !shown
     showTitleBar(shown)
   }
@@ -650,9 +668,11 @@ final class EditorModel {
       return
     }
     await waitUntilClosed()
+    await marks.flushed()
     // asked for since: this one is not wanted any more
     guard latest() else { return }
     let made = await engine.openAsync(path: url.path)
+    let itsMarks = await Task.detached { made.flatMap { PhotoMarks.read(image: $0.libraryID) } }.value ?? PhotoMarks()
     guard latest() else {
       // closing saves its sidecar: on a worker, as a shown one's is
       close(Retired(loop: nil, session: made))
@@ -668,6 +688,7 @@ final class EditorModel {
     error = nil
     imageOpen = true
     title = url.lastPathComponent
+    marks.show(itsMarks, of: session.libraryID)
     let retired = Retired(loop: loop, session: self.session)
     let lastAutosave = autosave
     loop?.stop()
@@ -1685,6 +1706,7 @@ final class EditorModel {
   /// a render pass in progress, up to a few hundred ms
   func save() {
     details.finish()
+    marks.flush()
     session?.save()
   }
 
@@ -2694,9 +2716,10 @@ final class EditorModel {
   }
 }
 
-/// the image, and what floats over it. a view of its own, apart from the
-/// window's root: hiding the interface changes it alone, where read by
-/// the root it updated the inspector's List as well, a 20-60 ms stall
+/// the image, what floats over it, and the bar below. a view of its own,
+/// apart from the window's root: hiding the interface changes it alone,
+/// where read by the root it updated the inspector's List as well, a
+/// 20-60 ms stall
 struct CanvasArea: View {
   let model: EditorModel
   @AppStorage(ZoomCommands.highlightClippingKey) private var showHighlights = false
@@ -2706,6 +2729,13 @@ struct CanvasArea: View {
   @AppStorage(ZoomCommands.backgroundKey) private var background = CanvasBackground.standard
 
   var body: some View {
+    VStack(spacing: 0) {
+      canvas
+      if model.barShown, model.imageOpen { BottomBar(model: model) }
+    }
+  }
+
+  @ViewBuilder private var canvas: some View {
     // with no image the canvas keeps its default gray: the empty state's
     // text is drawn for it, and would vanish on white or black
     let marked = (showHighlights ? ClippingEnds.highlights : []).union(showShadows ? .shadows : [])
@@ -2721,6 +2751,7 @@ struct CanvasArea: View {
         if let pick = model.picking { PickPrompt(model: model, pick: pick) }
       }
       .overlay(alignment: .bottom) { CropPrompt(model: model) }
+      .overlay(alignment: .bottom) { MarkBadge(current: model.marks) }
       .overlay(alignment: .bottomTrailing) { if !model.interfaceHidden { ExportProgress(export: model.export) } }
       .overlay {
         if let busy = model.busy {

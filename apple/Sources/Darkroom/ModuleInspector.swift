@@ -1964,8 +1964,12 @@ struct ImageCommands: Commands {
           .disabled(!model.cropping)
       }
       Button("Swap Crop Orientation") { model.swapCropOrientation() }
-        .keyboardShortcut("x", modifiers: [])
+        // in crop mode only: X is Reject's elsewhere, and of two items with
+        // one key AppKit takes the first, even disabled, and sounds the alert
+        .keyboardShortcut(model.cropping ? KeyboardShortcut("x", modifiers: []) : nil)
         .disabled(!model.canSwapCropOrientation)
+      Divider()
+      MarkCommandItems(model: model)
       Divider()
       // Lightroom Classic's name and key; ⌘R alone turns the image. grayed
       // while cropping: crop mode's Cancel takes back its own changes

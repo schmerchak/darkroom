@@ -68,6 +68,8 @@ public struct ChromeVisibility: Equatable, Sendable {
 
   public var inspectorPresented: Bool { mode != nil && !allHidden }
   public var toolbarShown: Bool { !allHidden }
+  /// the bar under the canvas. crop mode has its own prompt there
+  public var barShown: Bool { mode != .crop && !allHidden }
   /// the render stats and the export's progress
   public var overlaysShown: Bool { !allHidden }
 

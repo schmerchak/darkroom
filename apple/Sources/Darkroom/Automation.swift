@@ -121,6 +121,7 @@ final class Automation {
     case "adjust": return adjust(r)
     case "histogram": return histogram(r)
     case "info": return info(r)
+    case "marks": return marks(r)
     case "choices": return choices(r)
     case "click": return click(r)
     case "key": return key(r)
@@ -207,11 +208,46 @@ final class Automation {
     s["export"] = exportState()
     s["chrome"] = chromeState()
     s["crop"] = cropState()
+    s["marks"] = marksState()
     if let u = model.undoManager {
       s["undo"] = .object(["canUndo": .bool(u.canUndo), "undoName": .string(u.undoActionName),
                            "canRedo": .bool(u.canRedo), "redoName": .string(u.redoActionName)])
     }
     return s
+  }
+
+  /// a click in the bottom bar: "star" 1 to 5, "flag" pick or reject, or
+  /// "label" by its name or none
+  private func marks(_ r: AutomationRequest) -> AutomationResponse {
+    let marks = model.marks
+    let star = r.arguments["star"]?.number.map(Int.init), flag = r.string("flag"), label = r.string("label")
+    if star != nil || flag != nil || label != nil {
+      guard model.barShown, marks.image != nil else { return .failure("the bottom bar is not there") }
+    }
+    if let star {
+      guard PhotoMarks.ratings.dropFirst().contains(star) else { return .failure("star: 1 to 5") }
+      marks.click(star: star)
+    }
+    if let flag {
+      guard let f = [PhotoFlag.pick, .reject].first(where: { String(describing: $0) == flag }) else { return .failure("flag: pick or reject") }
+      marks.click(flag: f)
+    }
+    if let label {
+      let l = ColorLabel.allCases.first { String(describing: $0) == label }
+      guard l != nil || label == "none" else { return .failure("no label \"\(label)\"") }
+      marks.set(l)
+    }
+    return .success(["marks": marksState()])
+  }
+
+  /// the photo's marks as the bottom bar and the menus have them, and what
+  /// is told of a change where the bar is hidden
+  private func marksState() -> JSONValue {
+    let m = model.marks.marks
+    return .object(["stars": .number(Double(m.stars)), "flag": .string(String(describing: m.flag)),
+                    "label": m.label.map { .string(String(describing: $0)) } ?? .null,
+                    "bar": .bool(model.barShown && model.imageOpen),
+                    "badge": model.marks.badge.map { .string(String(describing: $0.content)) } ?? .null])
   }
 
   /// the app's error alert, or any sheet or modal window, with its text
