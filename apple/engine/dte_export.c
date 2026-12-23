@@ -10,6 +10,7 @@
 */
 
 #include "dtengine.h"
+#include "dte_library.h"
 
 #include "common/colorspaces.h"
 #include "common/darktable.h"
@@ -236,9 +237,11 @@ static dt_imgid_t _image(const char *path)
   dt_film_t film;
   dt_film_init(&film);
   gchar *directory = g_path_get_dirname(path);
+  g_mutex_lock(&dte_library_write_lock);
   const dt_filmid_t filmid = dt_film_new(&film, directory);
   g_free(directory);
   const dt_imgid_t imgid = dt_image_import(filmid, path, TRUE, FALSE);
+  g_mutex_unlock(&dte_library_write_lock);
   dt_film_cleanup(&film);
   return imgid;
 }

@@ -1,4 +1,5 @@
 #include "dtengine.h"
+#include "dte_library.h"
 
 #include "common/colorspaces.h"
 // the camera matrices colorin offers: static tables, included as colorin.c
@@ -181,15 +182,8 @@ struct dte_session
   // guarded by render_lock
   uint64_t change, last_change;
   // the change the library and the sidecar hold, _UNSAVED if neither
-  // does. written with library_lock held
+  // does. guarded by dte_library_write_lock
   uint64_t saved;
-  // serializes _save(). the locks are taken in the order save_lock,
-  // render_lock, library_lock
-  GMutex save_lock;
-  // held while the image's history in the library is written: by _save()
-  // after it let go of render_lock, and by _discard_history(), which reads
-  // it back
-  GMutex library_lock;
 
   // serializes dte_session_render() itself
   GMutex render_lock;
@@ -199,6 +193,8 @@ struct dte_session
 };
 
 #define _UNSAVED UINT64_MAX
+
+GMutex dte_library_write_lock;
 
 static gboolean _initialized = FALSE;
 
@@ -444,14 +440,15 @@ int dte_session_at_defaults(dte_session *s)
 
 static dte_session *_open(const char *path)
 {
-
   // dt_film_new() needs a zeroed film: it holds a mutex
   dt_film_t film;
   dt_film_init(&film);
   gchar *directory = g_path_get_dirname(path);
+  g_mutex_lock(&dte_library_write_lock);
   const dt_filmid_t filmid = dt_film_new(&film, directory);
   g_free(directory);
   const dt_imgid_t imgid = dt_image_import(filmid, path, TRUE, FALSE);
+  g_mutex_unlock(&dte_library_write_lock);
   dt_film_cleanup(&film);
   if(!dt_is_valid_imgid(imgid)) return NULL;
 
@@ -471,14 +468,15 @@ static dte_session *_open(const char *path)
   g_mutex_init(&s->lock);
   g_mutex_init(&s->render_lock);
   g_mutex_init(&s->hist_lock);
-  g_mutex_init(&s->save_lock);
-  g_mutex_init(&s->library_lock);
 
   // as dt_dev_image() does: the pipes exist, but nothing signals a GUI
   dt_develop_t *dev = &s->dev;
   dt_dev_init(dev, TRUE);
   dev->gui_attached = FALSE;
+  // it writes the history it reads: the presets applied to a new image
+  g_mutex_lock(&dte_library_write_lock);
   dt_dev_load_image(dev, imgid);
+  g_mutex_unlock(&dte_library_write_lock);
   // dt_dev_load_image() reads the history without replaying it into the
   // modules' params
   dt_dev_pop_history_items_ext(dev, dev->history_end);
@@ -656,9 +654,18 @@ static gboolean _write_sidecar(const dt_imgid_t imgid)
 // 20 for a history of 300 items
 static int _save(dte_session *s, const uint64_t checkpoint)
 {
-  g_mutex_lock(&s->save_lock);
   g_mutex_lock(&s->render_lock);
   _apply_queued(s);
+  // another write is under way, maybe another image's: wait for it without
+  // the render lock, then start over, as the edit may have moved on
+  while(!g_mutex_trylock(&dte_library_write_lock))
+  {
+    g_mutex_unlock(&s->render_lock);
+    g_mutex_lock(&dte_library_write_lock);
+    g_mutex_unlock(&dte_library_write_lock);
+    g_mutex_lock(&s->render_lock);
+    _apply_queued(s);
+  }
   // what dt_dev_write_history() reads of a develop
   dt_develop_t *copy = NULL;
   uint64_t change = s->saved;
@@ -678,8 +685,6 @@ static int _save(dte_session *s, const uint64_t checkpoint)
   }
   g_mutex_unlock(&s->lock);
   dt_pthread_mutex_unlock(&s->dev.history_mutex);
-  // free: only another _save() holds it for long
-  g_mutex_lock(&s->library_lock);
   g_mutex_unlock(&s->render_lock);
 
   int failed = 0;
@@ -703,8 +708,7 @@ static int _save(dte_session *s, const uint64_t checkpoint)
     g_list_free_full(copy->iop_order_list, free);
     free(copy);
   }
-  g_mutex_unlock(&s->library_lock);
-  g_mutex_unlock(&s->save_lock);
+  g_mutex_unlock(&dte_library_write_lock);
   return failed;
 }
 
@@ -741,8 +745,6 @@ void dte_session_close(dte_session *s)
   g_hash_table_destroy(s->histograms);
   g_mutex_clear(&s->lock);
   g_mutex_clear(&s->render_lock);
-  g_mutex_clear(&s->save_lock);
-  g_mutex_clear(&s->library_lock);
   g_mutex_unlock(&s->hist_lock);
   g_mutex_clear(&s->hist_lock);
   free(s);
@@ -2966,10 +2968,10 @@ static void _write_pending(dte_session *s, GList *pending)
       else if(p->discard)
       {
         // it writes the library too: not beside a save, which it waits for
-        g_mutex_lock(&s->library_lock);
+        g_mutex_lock(&dte_library_write_lock);
         _discard_history(s);
         s->saved = _UNSAVED;
-        g_mutex_unlock(&s->library_lock);
+        g_mutex_unlock(&dte_library_write_lock);
         s->change = ++s->last_change;
       }
       else if(p->forget)

@@ -169,4 +169,34 @@ struct SaveTests {
     let reopened = try #require(Fixture.engine.open(path: path))
     #expect(reopened.get(op: "exposure", field: "exposure").map { abs($0 - 1.99) < 1e-6 } == true)
   }
+
+  // an edit, then another image at once: the first one's autosave and
+  // close write on workers while the second is imported, edited and saved,
+  // all through darktable's one connection to the library
+  @Test func aSwitchRightAfterAnEditKeepsBothImagesEdits() async throws {
+    let engine = Fixture.engine
+    for round in 1...8 {
+      let paths = (Fixture.raw, Fixture.raw)
+      let value = Double(round) / 4
+      var first = engine.open(path: paths.0)
+      // a longer history: the write takes longer
+      for _ in 0..<40 { _ = first?.newInstance(op: "exposure", duplicate: false) }
+      #expect(first?.set(op: "exposure", field: "exposure", value: value) == true)
+      let writing = Task.detached { [first] in
+        for i in 0..<4 {
+          #expect(first?.set(op: "exposure", field: "black", value: Double(i) / 1000) == true)
+          #expect(first?.save() == true)
+        }
+      }
+      first = nil
+      let second = try #require(await Task.detached { engine.open(path: paths.1) }.value)
+      for i in 0..<4 {
+        #expect(second.set(op: "exposure", field: "exposure", value: value + Double(i)))
+        #expect(await Task.detached { second.save() }.value)
+      }
+      await writing.value
+      #expect(try #require(engine.open(path: paths.0)).get(op: "exposure", field: "exposure") == value)
+      #expect(try #require(engine.open(path: paths.1)).get(op: "exposure", field: "exposure") == value + 3)
+    }
+  }
 }
