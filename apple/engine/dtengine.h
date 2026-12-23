@@ -157,6 +157,11 @@ void dte_session_forget(dte_session *session, uint64_t checkpoint);
    applied in line with other changes; a checkpoint taken before it brings
    the edit back. 0 if queued */
 int dte_session_discard_history(dte_session *session);
+/* 1 while the edit leaves the image as it starts: as it opened, if the
+   library held no edit of it, or as dte_session_discard_history() left
+   it. it follows the changes applied so far (dte_session_sync()). any
+   thread */
+int dte_session_at_defaults(dte_session *session);
 /* the history as applied, up to its end, oldest first: a JSON array of
    { op, instance, enabled, hash }, hash being of the item's params and
    blending, in hex. release with dte_free(). for tests */

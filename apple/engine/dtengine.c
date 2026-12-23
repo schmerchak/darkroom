@@ -147,6 +147,10 @@ struct dte_session
   int held;
   // the generation of the changes the last pass applied
   uint64_t applied;
+  // _edit_hash() as the changes applied last left it, and as the image
+  // starts: known when it opened unedited or was reset since
+  uint64_t edit_hash, start_hash;
+  gboolean start_known;
   // dte_session_set_crop_editing(), and whether it changed since a pass
   // last took it
   gboolean crop_editing, crop_editing_changed;
@@ -365,6 +369,51 @@ void dte_shutdown(void)
   _initialized = FALSE;
 }
 
+// what the image looks like as the edit stands: each switched-on
+// module's place, params and blending. the modules' state, not the
+// history's, which darktable's library hashes (_history_hash_compute_from_db,
+// common/history.c): a setting moved and moved back leaves the image as
+// it was. call with the history mutex held
+static uint64_t _edit_hash(const dte_session *s)
+{
+  dt_hash_t hash = DT_INITHASH;
+  for(const GList *l = s->dev.iop; l; l = g_list_next(l))
+  {
+    const dt_iop_module_t *m = l->data;
+    if(!m->enabled) continue;
+    hash = dt_hash(hash, m->op, strlen(m->op));
+    hash = dt_hash(hash, &m->multi_priority, sizeof(m->multi_priority));
+    hash = dt_hash(hash, &m->iop_order, sizeof(m->iop_order));
+    hash = dt_hash(hash, m->params, m->params_size);
+    if(m->blend_params) hash = dt_hash(hash, m->blend_params, sizeof(dt_develop_blend_params_t));
+  }
+  return hash;
+}
+
+// _edit_hash() stored for dte_session_at_defaults(); `start`: the edit
+// is the image's start. call with the history mutex held
+static void _note_edit(dte_session *s, const gboolean start)
+{
+  const uint64_t hash = _edit_hash(s);
+  g_mutex_lock(&s->lock);
+  s->edit_hash = hash;
+  if(start)
+  {
+    s->start_hash = hash;
+    s->start_known = TRUE;
+  }
+  g_mutex_unlock(&s->lock);
+}
+
+int dte_session_at_defaults(dte_session *s)
+{
+  if(!s) return 0;
+  g_mutex_lock(&s->lock);
+  const gboolean at = s->start_known && s->edit_hash == s->start_hash;
+  g_mutex_unlock(&s->lock);
+  return at;
+}
+
 dte_session *dte_session_open(const char *path)
 {
   if(!_initialized || !path || !g_file_test(path, G_FILE_TEST_IS_REGULAR))
@@ -442,6 +491,11 @@ dte_session *dte_session_open(const char *path)
   s->checkpoints = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, _checkpoint_free);
   s->next_checkpoint = 1;
   s->histograms = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+  // an image the library holds no edit of (dt_image_altered(), as the
+  // lighttable marks one) starts where it opened
+  dt_pthread_mutex_lock(&dev->history_mutex);
+  _note_edit(s, !dt_image_altered(imgid));
+  dt_pthread_mutex_unlock(&dev->history_mutex);
   return s;
 }
 
@@ -1285,6 +1339,7 @@ static void _discard_history(dte_session *s)
   dev->full.pipe->changed |= _same_modules(before, dev->iop) ? DT_DEV_PIPE_SYNCH : DT_DEV_PIPE_REMOVE;
   g_list_free(before);
   s->edited = NULL;
+  _note_edit(s, TRUE);
 }
 
 int dte_session_get_enabled(dte_session *s, const char *op, const int instance, int *enabled)
@@ -2784,6 +2839,7 @@ static void _write_pending(dte_session *s, GList *pending)
   dev->full.pipe->changed = held | added;
   s->draft_port.pipe->changed |= added;
   dev->preview_pipe->changed |= added;
+  if(pending) _note_edit(s, FALSE);
   dt_pthread_mutex_unlock(&dev->history_mutex);
   g_list_free_full(pending, _pending_free);
 }

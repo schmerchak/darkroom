@@ -162,6 +162,9 @@ final class EditorModel {
   var showingError = false
   /// an image is open in the engine
   private(set) var imageOpen = false
+  /// the edit leaves the image as it starts (EditSession.atDefaults), as
+  /// of the last frame: Reset All Settings has nothing to do
+  private(set) var atDefaults = false
   /// counts the images opened: the inspector fills its list anew for each
   private(set) var opened = 0
   /// what an export can be converted to, from darktable's list
@@ -535,6 +538,7 @@ final class EditorModel {
     latency = nil
     framesArrived = 0
     lastFrameGeneration = 0
+    atDefaults = session.atDefaults
     curveHistograms = [:]
     histogramSerial = 0
     // describing every module takes milliseconds: more than a frame
@@ -581,7 +585,9 @@ final class EditorModel {
       let uploaded_at = clock.now
       // a counter read without a lock: drafts leave it where it was
       let histograms = session.histogramSerial
+      let atDefaults = session.atDefaults
       Task { @MainActor in
+        if self?.atDefaults != atDefaults { self?.atDefaults = atDefaults }
         self?.readHistograms(at: histograms)
         self?.view?.show(uploaded)
         self?.framesArrived += 1
@@ -1521,8 +1527,9 @@ final class EditorModel {
   /// the inspector clears once it opened it
   var openedInstance: String?
 
-  /// Image > Reset All Settings can take the edit back to the image's start
-  var canResetAll: Bool { imageOpen && !cropping && !changingInstances }
+  /// Image > Reset All Settings can take the edit back to the image's
+  /// start, and the edit is not there already
+  var canResetAll: Bool { imageOpen && !cropping && !changingInstances && !atDefaults }
 
   /// Image > Reset All Settings, as Lightroom's Reset: every module back to
   /// what the image starts with, the presets darktable applies by itself

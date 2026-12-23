@@ -257,6 +257,10 @@ public final class EditSession: @unchecked Sendable {
     dte_session_discard_history(handle) == 0
   }
 
+  /// the edit leaves the image as it starts: as it opened unedited, or as
+  /// discardHistory() left it. it follows what is applied (sync())
+  public var atDefaults: Bool { dte_session_at_defaults(handle) != 0 }
+
   /// the history as applied, oldest first, up to its end: for tests
   public var history: [HistoryItem] {
     guard let json = dte_session_history_json(handle) else { return [] }

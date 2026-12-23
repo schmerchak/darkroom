@@ -179,6 +179,37 @@ struct DiscardHistoryTests {
     let reopened = try #require(Fixture.engine.open(path: path))
     #expect(reopened.history == history)
   }
+
+  // Reset All Settings is grayed while the edit is the image's start: an
+  // image never edited opens there, an edit leaves it and undo comes back.
+  // an edited image's start is known once it was reset
+  @Test func atDefaultsFollowsTheEdit() throws {
+    let path = Fixture.raw
+    let session = try #require(Fixture.engine.open(path: path))
+    #expect(session.atDefaults)
+    let ev = try #require(session.get(op: "exposure", field: "exposure"))
+    let before = session.checkpoint()
+    session.set(op: "exposure", field: "exposure", value: ev + 1)
+    session.sync()
+    #expect(!session.atDefaults)
+    // the same value again, though the history has an item more
+    session.set(op: "exposure", field: "exposure", value: ev)
+    session.sync()
+    #expect(session.atDefaults)
+    session.set(op: "exposure", field: "exposure", value: ev + 1)
+    session.restore(before)
+    session.sync()
+    #expect(session.atDefaults)
+
+    session.set(op: "exposure", field: "exposure", value: ev + 1)
+    session.sync()
+    #expect(session.save())
+    let reopened = try #require(Fixture.engine.open(path: path))
+    #expect(!reopened.atDefaults)
+    #expect(reopened.discardHistory())
+    reopened.sync()
+    #expect(reopened.atDefaults)
+  }
 }
 
 /// what the app keeps of an edit for undo, in tests: a module's values
