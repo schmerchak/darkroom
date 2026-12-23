@@ -116,6 +116,7 @@ final class Automation {
     case "choices": return choices(r)
     case "click": return click(r)
     case "key": return key(r)
+    case "keyloop": return keyLoop()
     case "bench": return await bench(r)
     case "dismiss": return dismiss()
     case "export": return await export(r)
@@ -179,6 +180,7 @@ final class Automation {
         "number": .number(Double(window.windowNumber)),
         "minimized": .bool(window.isMiniaturized),
         "focused": .string(window.firstResponder.map { String(describing: type(of: $0)) } ?? "-"),
+        "focusedView": focusedView(in: window),
       ])
     }
     let inspector = model.inspector
@@ -511,6 +513,48 @@ final class Automation {
       "showHiddenModules": .bool(showHiddenModules),
       "view": .string(model.inspector.showAll ? "all" : "active"),
     ])
+  }
+
+  /// the window's key view loop as Tab walks it from the first responder
+  /// (nextValidKeyView), once round: each view's class, frame and whether
+  /// it lies in the inspector's list (a table) or is its search field
+  private func keyLoop() -> AutomationResponse {
+    guard let window = model.window else { return .failure("no window yet") }
+    var view = (window.firstResponder as? NSView) ?? window.contentView
+    if let editor = view as? NSTextView, editor.isFieldEditor, let owner = editor.delegate as? NSView { view = owner }
+    var seen = Set<ObjectIdentifier>()
+    var loop: [JSONValue] = []
+    while let v = view?.nextValidKeyView, seen.insert(ObjectIdentifier(v)).inserted, loop.count < 500 {
+      var o = describe(v, in: window)
+      var a = v.superview
+      while let s = a, !(s is NSTableView) { a = s.superview }
+      if a != nil { o["inList"] = true }
+      if v is PanelSearchField { o["searchField"] = true }
+      loop.append(.object(o))
+      view = v
+    }
+    return .success(["loop": .array(loop)])
+  }
+
+  private func describe(_ view: NSView, in window: NSWindow) -> [String: JSONValue] {
+    let frame = view.convert(view.bounds, to: nil)
+    let height = window.contentView?.bounds.height ?? 0
+    var o: [String: JSONValue] = [
+      "class": .string(String(describing: type(of: view))),
+      "frame": .array([frame.minX, height - frame.maxY, frame.width, frame.height].map { .number($0.rounded()) }),
+    ]
+    if let control = view as? NSControl { o["enabled"] = .bool(control.isEnabled) }
+    return o
+  }
+
+  /// where the keyboard focus is: the view's frame in the window's
+  /// content (points from its top left), the control a field editor edits
+  /// for it, and whether it is enabled. tells a crop pane control from one
+  /// of the panel under it
+  private func focusedView(in window: NSWindow) -> JSONValue {
+    guard var view = window.firstResponder as? NSView else { return .null }
+    if let editor = view as? NSTextView, editor.isFieldEditor, let owner = editor.delegate as? NSView { view = owner }
+    return .object(describe(view, in: window))
   }
 
   /// the favorite ops in order; "move" puts one at an index, as a drag

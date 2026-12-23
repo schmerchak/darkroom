@@ -124,6 +124,10 @@
 #                                take a first click (text fields) get it
 #   appstate key esc|return|tab|delete|left|right|up|down|space|<text> [cmd]   keys to our window's
 #                                first responder, the same way
+#   appstate json '{"cmd":"keyloop"}'   the window's key view loop as Tab
+#                                walks it from the focus (class, frame in
+#                                points from the content's top left); the
+#                                state's window.focusedView is the focus
 #   appstate film missing|read   spektrafilm's data pack: act as if none
 #                                were installed (the installed one is left
 #                                alone), or read it again as a download does
