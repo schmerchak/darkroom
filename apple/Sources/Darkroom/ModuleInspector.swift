@@ -126,6 +126,9 @@ final class ModuleState: Identifiable {
 final class FieldState: Identifiable {
   let info: ParamField
   var value: Double
+  /// what the value was when the slider drag under way began; nil while
+  /// none is
+  var slidFrom: Double?
   nonisolated var id: String { info.name }
 
   init(_ info: ParamField) {
@@ -1525,6 +1528,8 @@ struct FieldControl: View {
           FieldSlider(field: field, label: label, range: range, display: display, center: center,
                       dragSpan: dragSpan, set: set, drag: drag)
           .labelsHidden()
+          // gone in the middle of a drag, it never hears the end of it
+          .onDisappear { if field.slidFrom != nil { field.slidFrom = nil } }
           // not on the pop-ups: tinted, their text looked disabled
           .tint(.neutralControl)
           // disabled, it loses its fill but keeps a bright knob that reads
@@ -1564,6 +1569,7 @@ struct FieldControl: View {
 
   private func drag(_ started: Bool, _ span: ClosedRange<Double>) {
     dragSpan = started ? span : nil
+    field.slidFrom = started ? field.value : nil
     editing(started)
   }
   private func shown(_ value: Double) -> Double { display?.shown(value) ?? value }
@@ -1589,7 +1595,10 @@ struct FieldControl: View {
 // the parts of a FieldControl that read the value, each a view of its own:
 // during a drag only they update, not the row around them
 
-/// the number field, in the units shown; commits the stored value
+/// the number field, in the units shown; commits the stored value. while
+/// the slider is dragged a plain text over it follows the value in its
+/// place: a text field's new text cost the main thread half a display
+/// frame each tick. the field itself stays, with its focus and its typing
 private struct FieldValue: View {
   let field: FieldState
   let label: String
@@ -1598,9 +1607,44 @@ private struct FieldValue: View {
   let commit: (Double) -> Void
 
   var body: some View {
-    ValueField(label: label, value: display?.shown(field.value) ?? field.value, format: format) {
+    let value = field.slidFrom ?? field.value
+    ValueField(label: label, value: display?.shown(value) ?? value, format: format) {
       commit(display?.stored($0) ?? $0)
     }
+    .opacity(field.slidFrom == nil ? 1 : 0)
+    .overlay(alignment: .trailing) {
+      if field.slidFrom != nil { SlidingValue(field: field, format: format, display: display) }
+    }
+  }
+}
+
+/// the number while the slider is dragged, in AppKit's own field as the
+/// TextField is: a Text came out darker than it while the window was
+/// inactive. its size is given, so that new text lays nothing out
+private struct SlidingValue: NSViewRepresentable {
+  let field: FieldState
+  let format: ValueFormat
+  let display: FieldDisplay?
+
+  func makeNSView(context: Context) -> NSTextField {
+    let view = NSTextField(labelWithString: "")
+    let size: NSControl.ControlSize = switch context.environment.controlSize {
+    case .mini: .mini
+    case .small: .small
+    default: .regular
+    }
+    view.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize(for: size), weight: .regular)
+    view.alignment = .right
+    view.setAccessibilityElement(false)
+    return view
+  }
+
+  func updateNSView(_ view: NSTextField, context: Context) {
+    view.stringValue = format.format(display?.shown(field.value) ?? field.value)
+  }
+
+  func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSTextField, context: Context) -> CGSize? {
+    proposal.replacingUnspecifiedDimensions(by: nsView.intrinsicContentSize)
   }
 }
 

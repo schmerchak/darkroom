@@ -2093,7 +2093,12 @@ final class EditorModel {
     let start = clock.now
     // as a slider drag is: one step of undo
     dragging(true)
-    defer { dragging(false) }
+    let slid = tone != nil ? nil : dragged?.field ?? ev
+    slid?.slidFrom = slid?.value
+    defer {
+      slid?.slidFrom = nil
+      dragging(false)
+    }
     for i in 0..<ticks {
       let phase = Double(i) / Double(ticks) * 2 * .pi * 2
       if let tone {
