@@ -5,85 +5,14 @@
       "layers" : [
         {
           "blend-mode" : "normal",
-          "fill" : "system-light",
-          "glass" : true,
-          "image-name" : "el1.svg",
-          "name" : "element 1",
+          "glass" : false,
+          "image-name" : "lens.png",
+          "name" : "lens",
           "position" : {
             "scale" : 1,
             "translation-in-points" : [
               0,
-              -10
-            ]
-          }
-        },
-        {
-          "blend-mode" : "normal",
-          "fill" : "system-light",
-          "glass" : true,
-          "image-name" : "el2.svg",
-          "name" : "element 2",
-          "position" : {
-            "scale" : 1,
-            "translation-in-points" : [
-              0,
-              -23.989815021509173
-            ]
-          }
-        },
-        {
-          "blend-mode" : "normal",
-          "fill" : "system-light",
-          "glass" : true,
-          "image-name" : "el3.svg",
-          "name" : "element 3",
-          "position" : {
-            "scale" : 1,
-            "translation-in-points" : [
-              0,
-              -23.805564407791735
-            ]
-          }
-        },
-        {
-          "blend-mode" : "normal",
-          "fill" : "system-light",
-          "glass" : true,
-          "image-name" : "el4.svg",
-          "name" : "element 4",
-          "position" : {
-            "scale" : 1,
-            "translation-in-points" : [
-              0,
-              -4.711501907791785
-            ]
-          }
-        },
-        {
-          "blend-mode" : "normal",
-          "fill" : "system-light",
-          "glass" : true,
-          "image-name" : "el5.svg",
-          "name" : "element 5",
-          "position" : {
-            "scale" : 1,
-            "translation-in-points" : [
-              0,
-              7.741935592208279
-            ]
-          }
-        },
-        {
-          "blend-mode" : "normal",
-          "fill" : "system-light",
-          "glass" : true,
-          "image-name" : "el6.svg",
-          "name" : "element 6",
-          "position" : {
-            "scale" : 1,
-            "translation-in-points" : [
-              0,
-              10
+              0
             ]
           }
         }
@@ -93,7 +22,7 @@
         "opacity" : 0.5
       },
       "translucency" : {
-        "enabled" : true,
+        "enabled" : false,
         "value" : 0.3
       }
     }
