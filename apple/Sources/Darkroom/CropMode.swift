@@ -164,7 +164,7 @@ final class AwayPane {
 /// does not evaluate the panel's body again
 struct CropPaneSwap: ViewModifier {
   let model: EditorModel
-  /// the inspector's list has filled for the open image, or is hidden
+  /// the inspector's list has filled for the open image
   let listed: Bool
 
   func body(content: Content) -> some View {
@@ -225,31 +225,39 @@ final class CoveredPanel {
 struct CropPane: View {
   let model: EditorModel
   let listed: Bool
-  /// its rows let in so far. they go in one a frame once the inspector's
-  /// list has filled: made in the frame the modules arrived, they were
-  /// sized along with the whole inspector, 25-55 ms more of the launch's
-  /// worst stall, and going in while the list filled they added to its
-  /// frames. they stay for later images
+  /// what is let in so far: the scroll view, then its rows. they go in one
+  /// a frame once the inspector's list has filled: made in the frame the
+  /// modules arrived, they were sized along with the whole inspector,
+  /// 25-55 ms more of the launch's worst stall, and going in while the list
+  /// filled they added to its frames. they stay for later images
   @State private var shown = 0
-  private static let rows = 4
+  private static let steps = 5
 
   var body: some View {
+    ZStack {
+      // in crop mode before it is all in: everything at once
+      if model.cropping || shown > 0 { pane(model.cropping ? Self.steps : shown) }
+    }
+    .task(id: listed && model.cropModule != nil) { await fill() }
+    // a control let in out of sight is kept out of Tab's way too
+    .onChange(of: [shown, model.ashiftModule == nil ? 0 : 1]) { model.paneMoved() }
+  }
+
+  private func pane(_ shown: Int) -> some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 7) {
         Text("Crop")
           .font(.subheadline.weight(.semibold))
           .foregroundStyle(.readableSecondary)
         if let crop = model.cropModule {
-          // in crop mode before they are all in: every one at once
-          let shown = model.cropping ? Self.rows : shown
           VStack(alignment: .leading, spacing: 8) {
-            if shown > 0 { CropAspectControls(model: model, module: crop) }
+            if shown > 1 { CropAspectControls(model: model, module: crop) }
             // rotation is ashift's: without the module, no angle
-            if shown > 1, model.ashiftModule != nil { CropAngleControls(model: model) }
-            if shown > 2 { LabeledContent("Rotate & Flip") { OrientationControls(model: model) } }
+            if shown > 2, model.ashiftModule != nil { CropAngleControls(model: model) }
+            if shown > 3 { LabeledContent("Rotate & Flip") { OrientationControls(model: model) } }
             // nothing to take back: dimmed, as a button with nothing to
             // do is (HIG, buttons)
-            if shown > 3 {
+            if shown > 4 {
               Button("Reset") { model.resetCrop() }
                 .disabled(model.cropAtDefaults)
                 .help("Take the crop, its aspect and its angle away; the orientation stays")
@@ -266,14 +274,11 @@ struct CropPane: View {
       .padding(.top, 12.5)
       .frame(maxWidth: .infinity, alignment: .leading)
     }
-    .task(id: listed && model.cropModule != nil) { await fill() }
-    // a control let in out of sight is kept out of Tab's way too
-    .onChange(of: [shown, model.ashiftModule == nil ? 0 : 1]) { model.paneMoved() }
   }
 
   private func fill() async {
     guard listed, model.cropModule != nil else { return }
-    while shown < Self.rows {
+    while shown < Self.steps {
       try? await Task.sleep(for: .milliseconds(16))
       guard !Task.isCancelled else { return }
       shown += 1
