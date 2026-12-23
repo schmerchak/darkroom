@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-<path d="M 285.6 355.12 A 399.24 399.24 0 0 1 738.4 355.12 L 738.4 412.72 A 1464.96 1464.96 0 0 0 285.6 412.72 Z" fill="none" stroke="#ffffff" stroke-width="16" stroke-linejoin="miter" stroke-miterlimit="4"/>
+<path d="M 285.6 355.12 A 399.24 399.24 0 0 1 738.4 355.12 L 738.4 412.72 A 1464.96 1464.96 0 0 0 285.6 412.72 Z" fill="#ffffff" stroke="none" stroke-width="16" stroke-linejoin="miter" stroke-miterlimit="4"/>
 </svg>
