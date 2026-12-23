@@ -56,7 +56,7 @@ final class Automation {
 
   static let commands = """
     ping | state | modules | get <module> [field] | set <module> <field> <value> |
-    enable <module> on|off | toggle <module> | instance new|duplicate|delete|up|down <module> |
+    enable <module> on|off [stall] | toggle <module> | expand <module> on|off [all] [stall] | instance new|duplicate|delete|up|down <module> |
     open <path> [stall] | wait <what> [timeout] |
     search <text> | results | listed | select <id|index|title> | undo | redo | instance hide|show|favorite|unfavorite <module> |
     favorites [move <module> <index>] | pipeline open|close | section favorites|modules|adjust[.<group>] [open|close] |
@@ -82,8 +82,8 @@ final class Automation {
     case "type": return typeIn(r)
     case "reset": return reset(r)
     case "aspect": return aspect(r)
-    case "enable", "toggle": return enable(r)
-    case "expand": return expand(r)
+    case "enable", "toggle": return await enable(r)
+    case "expand": return await expand(r)
     case "instance": return instance(r)
     case "open": return r.bool("stall") == true ? await openMeasuringStall(r) : open(r)
     case "wait": return await wait(r)
@@ -238,11 +238,15 @@ final class Automation {
   }
 
   /// what a module header's disclosure does: open or close the module,
-  /// or with "all" every module listed, as an Option-click
-  private func expand(_ r: AutomationRequest) -> AutomationResponse {
+  /// or with "all" every module listed, as an Option-click. "stall" as chrome
+  private func expand(_ r: AutomationRequest) async -> AutomationResponse {
     guard let m = module(r.string("module")) else { return noModule(r) }
-    model.disclose(m, open: r.bool("on") ?? true, all: r.bool("all") == true, listed: listed().map(\.id))
-    return .success(["expanded": .array(model.inspector.expanded.sorted().map { .string($0) })])
+    let ids = listed().map(\.id)
+    var answer = await measuringStall(r) {
+      model.disclose(m, open: r.bool("on") ?? true, all: r.bool("all") == true, listed: ids)
+    }
+    answer["expanded"] = .array(model.inspector.expanded.sorted().map { .string($0) })
+    return .success(answer)
   }
 
   private func get(_ r: AutomationRequest) -> AutomationResponse {
@@ -374,12 +378,14 @@ final class Automation {
                      "enabled": .bool(m.enabled)])
   }
 
-  /// a module's switch in its header
-  private func enable(_ r: AutomationRequest) -> AutomationResponse {
+  /// a module's switch in its header. "stall" as chrome
+  private func enable(_ r: AutomationRequest) async -> AutomationResponse {
     guard let m = module(r.string("module")) else { return noModule(r) }
     let on = r.command == "toggle" ? !m.enabled : (r.bool("on") ?? true)
-    model.setEnabled(m, on)
-    return .success(["module": .string(m.id), "enabled": .bool(m.enabled)])
+    var answer = await measuringStall(r) { model.switchFromHeader(m, on: on) }
+    answer["module"] = .string(m.id)
+    answer["enabled"] = .bool(m.enabled)
+    return .success(answer)
   }
 
   /// a module header's instance menu: what the engine makes of it shows
@@ -860,6 +866,15 @@ final class Automation {
       c["enabled"] = .bool(m.enabled)
     }
     return .object(c)
+  }
+
+  /// `act`, measured if the request has "stall"
+  private func measuringStall(_ r: AutomationRequest, _ act: () -> Void) async -> [String: JSONValue] {
+    guard r.bool("stall") == true else {
+      act()
+      return [:]
+    }
+    return await measuringStall(after: r.seconds("after", default: 1), act)
   }
 
   /// the main thread's worst stall while `act` runs and until `after`

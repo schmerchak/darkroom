@@ -290,15 +290,19 @@ case "aspect":
   report(request(["cmd": "aspect", "aspect": args.joined(separator: " ")]), what: "aspect \(choice)")
 
 case "expand":
-  // expand <module> on|off [all]
-  guard let module = args.first else { die(2, "usage: appstate expand <module> on|off [all]") }
+  // expand <module> on|off [all] [--stall]
+  let stall = flag("--stall")
+  guard let module = args.first else { die(2, "usage: appstate expand <module> on|off [all] [--stall]") }
   var c: [String: Any] = ["cmd": "expand", "module": module, "on": args.count < 2 || args[1] == "on"]
   if args.dropFirst(2).contains("all") { c["all"] = true }
+  if stall { c["stall"] = true }
   report(request(c), what: "expand \(args.joined(separator: " "))")
 case "enable", "toggle":
+  let stall = flag("--stall")
   guard let module = args.first else { die(2, "usage: appstate enable <module> on|off | toggle <module>") }
   var c: [String: Any] = ["cmd": cmd, "module": module]
   if cmd == "enable" { c["on"] = args.count < 2 || args[1] == "on" }
+  if stall { c["stall"] = true }
   report(request(c), what: "\(cmd) \(args.joined(separator: " "))")
 
 case "instance":

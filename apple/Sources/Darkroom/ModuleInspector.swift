@@ -958,7 +958,7 @@ struct ModuleSection: View {
       if !switchless {
         Toggle(name, isOn: Binding(
           get: { module.enabled },
-          set: { model.setEnabled(module, $0) }))
+          set: { model.switchFromHeader(module, on: $0) }))
         .toggleStyle(.checkbox)
         .labelsHidden()
         .frame(width: ModuleHeader.switchWidth)
@@ -1065,7 +1065,7 @@ struct ModuleSection: View {
   }
 
   private func disclose(_ open: Bool, all: Bool) {
-    withAnimation(.easeInOut(duration: 0.2)) { expand(open, all) }
+    expand(open, all)
   }
 
   /// as the header shows it: read from the layout, not from every setting

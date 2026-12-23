@@ -28,9 +28,11 @@
 #                                or the module's reset button
 #   appstate aspect <name|start of one|turn>   crop's aspect menu, or its
 #                                landscape/portrait switch
-#   appstate enable <module> on|off | toggle <module>     its switch
-#   appstate expand <module> on|off [all]      its header's disclosure;
-#                                all: every listed module, as Option-click
+#   appstate enable <module> on|off | toggle <module> [--stall]   its
+#                                header's switch, which opens and closes it
+#   appstate expand <module> on|off [all] [--stall]   its header's
+#                                disclosure; all: every listed module, as
+#                                Option-click; --stall as chrome
 #   appstate instance new|duplicate|delete|up|down <module>   its header's
 #                                instance menu; `modules` lists the result
 #   appstate instance rename <module> [name]   the Rename… sheet's name
