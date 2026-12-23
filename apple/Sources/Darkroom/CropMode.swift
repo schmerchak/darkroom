@@ -53,11 +53,15 @@ struct CropPrompt: View {
 }
 
 /// crop mode's pane in place of the inspector's panel. both are always
-/// there, with every control in them: one slides out of view and the other
-/// in, a frame's move. the panel's field and picker taken away resized its
-/// list and re-laid out every row (40-60 ms); either one at opacity 0 had
-/// its AppKit controls taken out of the window and put back when shown
-/// again, 40-60 ms more. a modifier of its own, so that the mode changing
+/// there, with every control in them: the pane slides into view over the
+/// panel, which stays where it is, all but transparent. the panel's field
+/// and picker taken away resized its list and re-laid out every row
+/// (40-60 ms); either one at opacity 0 had its AppKit controls taken out of
+/// the window and put back when shown again, 40-60 ms more. the panel moved
+/// out of view instead, its list dropped its rows when a module came or
+/// went meanwhile (crop's own switch, on the first edit), and made every
+/// one again on the way back: Done stalled 145-175 ms. the pane takes the
+/// clicks over the panel. a modifier of its own, so that the mode changing
 /// does not evaluate the panel's body again
 struct CropPaneSwap: ViewModifier {
   let model: EditorModel
@@ -69,9 +73,10 @@ struct CropPaneSwap: ViewModifier {
       let away = proxy.size.width + 100
       ZStack {
         content
-          .offset(x: model.cropping ? away : 0)
+          .opacity(model.cropping ? 0.001 : 1)
           .accessibilityHidden(model.cropping)
         CropPane(model: model, listed: listed)
+          .background { Color.clear.contentShape(.rect) }
           .offset(x: model.cropping ? 0 : away)
           .accessibilityHidden(!model.cropping)
       }

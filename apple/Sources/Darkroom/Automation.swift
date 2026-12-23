@@ -719,6 +719,8 @@ final class Automation {
                                        hold: r.number("hold") ?? 0)
     else { return .failure("the crop box is not on the canvas yet") }
     var answer = gestureAnswer(t)
+    // the release's commit: the params set, and what they change on screen
+    if r.bool("stall") == true { answer["released"] = .object(await measuringStall(after: r.number("after") ?? 1) {}) }
     answer["crop"] = cropState()
     return .success(answer)
   }

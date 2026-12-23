@@ -79,12 +79,15 @@
 #                                Image > Crop, the pane's Reset; no action:
 #                                the mode, whether the canvas shows the image
 #                                uncropped, crop's params; --stall as chrome
-#   appstate cropdrag <grab> <dx> <dy> [events] [--shift] [--option]
+#   appstate cropdrag <grab> <dx> <dy> [events] [--shift] [--option] [--stall] [--after s]
 #                                crop mode: the box dragged as the mouse
 #                                drags it, at 120 Hz (480 events = 4 s), by
 #                                what grab names (move, left, ..., topleft,
 #                                ...), swung up to dx, dy points and ending
-#                                there; late ticks, then the crop state
+#                                there; late ticks, then the crop state;
+#                                --stall: also the main thread's worst stall
+#                                from the release until s (default 1) past
+#                                it, the box's commit included
 #   appstate cropangle set <deg> | drag <deg> [events] | line <x0> <y0> <x1> <y1>
 #               | tool [on|off]   crop mode's angle: typed, the slider
 #                                dragged at 120 Hz out to deg and back (late
