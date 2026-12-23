@@ -186,6 +186,8 @@ extension EditorModel {
 /// search the way typing in it and picking a result do
 @MainActor @Observable
 final class InspectorState {
+  /// the module list's scrolling
+  let scrollPause = ScrollPause()
   /// the search field's text
   var filter = "" {
     didSet { if filter != oldValue { selection = nil } }
@@ -598,6 +600,8 @@ struct ModuleList: View {
         }
       }
       .listStyle(.sidebar)
+      .environment(\.scrollPause, state.scrollPause)
+      .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { [pause = state.scrollPause] _, _ in pause.moved() }
       .environment(\.sliderEditing) { [model] in model.dragging($0) }
       .onChange(of: state.highlighted) {
         guard let id = state.highlighted, let r = state.revealed, r.id == id else { return }
@@ -1155,8 +1159,14 @@ struct SlotHighlight<Content: View>: View {
 /// whether the pointer is over a module header's row, for its chevron
 /// and reset. kept here, not in the module's view, so that a change
 /// redraws those alone and not the module's settings
+///
+/// while the list scrolls the rows pass under a resting pointer, and each
+/// showed its buttons for a moment and hid them again: it waits until the
+/// list rests (ScrollPause)
 struct HeaderHover: ViewModifier {
   @State private var hovered = false
+  @State private var pointer = Pointer()
+  @Environment(\.scrollPause) private var pause
   /// the headers made so far, as the pointer reaches them, for a
   /// measurement that has none (ScrollMeasure). nil: nobody asked
   @MainActor static var made: [(Bool) -> Void]?
@@ -1164,9 +1174,18 @@ struct HeaderHover: ViewModifier {
   func body(content: Content) -> some View {
     content
       .contentShape(.rect)
-      .onHover { hovered = $0 }
+      .onHover(perform: hover)
       .environment(\.headerHovered, hovered)
-      .onAppear { Self.made?.append { hovered = $0 } }
+      .onAppear { Self.made?.append(hover) }
+  }
+
+  /// the wait of a row the pointer came over during a scroll
+  private final class Pointer { var wait: Task<Void, Never>? }
+
+  private func hover(_ over: Bool) {
+    pointer.wait?.cancel()
+    guard over, let pause, pause.moving else { return hovered = over }
+    pointer.wait = Task { if await pause.rested() { hovered = true } }
   }
 }
 
@@ -1848,6 +1867,8 @@ struct HiddenSettingsCommands: Commands {
 }
 
 extension EnvironmentValues {
+  /// the scrolling of the list a row is in
+  @Entry var scrollPause: ScrollPause? = nil
   /// a slider's drag starts (true) or ends: what it changes in between is
   /// one step of undo
   @Entry var sliderEditing: (Bool) -> Void = { _ in }
