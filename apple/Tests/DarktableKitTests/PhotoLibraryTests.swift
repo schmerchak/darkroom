@@ -55,6 +55,17 @@ struct PhotoLibraryTests {
     #expect(await PhotoLibrary.states(of: mine).values.allSatisfy { $0 == .missing })
   }
 
+  @Test func countsAreTheListsLengths() async {
+    for source in [PhotoSource.all, .picked, .rejected, .recentlyAdded, .folder(Self.first)] {
+      // other tests add photos to the library meanwhile
+      var counts = (counted: -1, listed: 0)
+      for _ in 0..<1000 where counts.counted != counts.listed {
+        counts = await (PhotoLibrary.count(of: source, now: Self.now), PhotoLibrary.photos(in: source, now: Self.now).count)
+      }
+      #expect(counts.counted == counts.listed)
+    }
+  }
+
   @Test func sources() async {
     #expect(await photos(.all).count == Self.count + 2)
     let picked = await photos(.picked), rejected = await photos(.rejected)

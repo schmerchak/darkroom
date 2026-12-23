@@ -54,43 +54,69 @@ void dte_folders_free(dte_folder *folders, const int count)
   g_free(folders);
 }
 
+// what a photo has to be, of its row and `picked`; ?1 is the source's value
+static const char *const _wheres[] = {
+  [DTE_PHOTOS_ALL] = "?1 = ?1",
+  [DTE_PHOTOS_PICKED] = "picked AND flags & 8 = 0 AND ?1 = ?1",
+  [DTE_PHOTOS_REJECTED] = "flags & 8 = 8 AND ?1 = ?1",
+  [DTE_PHOTOS_ADDED_SINCE] = "import_timestamp >= ?1",
+  [DTE_PHOTOS_FOLDER] = "film_id = ?1",
+};
+
+#define _PICKED_COLUMN                                                                                       \
+  "EXISTS (SELECT 1 FROM main.tagged_images AS t JOIN data.tags AS g ON g.id = t.tagid"                      \
+  "        WHERE t.imgid = i.id AND g.name = '" DTE_PICKED "') AS picked"
+
+static void _bind_value(sqlite3_stmt *stmt, const int source, const int64_t value)
+{
+  sqlite3_bind_int64(stmt, 1, source == DTE_PHOTOS_ADDED_SINCE
+                                ? (sqlite3_int64)((value + _UNIX_EPOCH_SECONDS) * 1e6) : value);
+}
+
+int dte_library_count(const int source, const int64_t value)
+{
+  if(!darktable.db || source < 0 || source >= G_N_ELEMENTS(_wheres)) return -1;
+  gchar *query = g_strdup_printf("SELECT COUNT(*) FROM (SELECT flags, film_id, import_timestamp, " _PICKED_COLUMN
+                                 " FROM main.images AS i) WHERE %s", _wheres[source]);
+  g_mutex_lock(&dte_library_write_lock);
+  sqlite3_stmt *stmt;
+  DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db), query, -1, &stmt, NULL);
+  _bind_value(stmt, source, value);
+  const int count = sqlite3_step(stmt) == SQLITE_ROW ? sqlite3_column_int(stmt, 0) : -1;
+  sqlite3_finalize(stmt);
+  g_mutex_unlock(&dte_library_write_lock);
+  g_free(query);
+  return count;
+}
+
 dte_photo *dte_library_photos(const int source, const int64_t value, const int sort, const int descending, int *count)
 {
   *count = 0;
-  static const char *const wheres[] = {
-    [DTE_PHOTOS_ALL] = "?1 = ?1",
-    [DTE_PHOTOS_PICKED] = "picked AND flags & 8 = 0 AND ?1 = ?1",
-    [DTE_PHOTOS_REJECTED] = "flags & 8 = 8 AND ?1 = ?1",
-    [DTE_PHOTOS_ADDED_SINCE] = "import_timestamp >= ?1",
-    [DTE_PHOTOS_FOLDER] = "film_id = ?1",
-  };
   static const char *const sorts[] = {
     [DTE_SORT_CAPTURED] = "datetime_taken",
     [DTE_SORT_NAME] = "filename",
     [DTE_SORT_ADDED] = "import_timestamp",
     [DTE_SORT_STARS] = "CASE WHEN flags & 8 = 8 THEN -1 ELSE flags & 7 END",
   };
-  if(!darktable.db || source < 0 || source >= G_N_ELEMENTS(wheres) || sort < 0 || sort >= G_N_ELEMENTS(sorts))
+  if(!darktable.db || source < 0 || source >= G_N_ELEMENTS(_wheres) || sort < 0 || sort >= G_N_ELEMENTS(sorts))
     return NULL;
   const char *way = descending ? " DESC" : "";
   // edited: as dt_history_hash_get_status() tells it for one photo.
   // the id settles two photos of one name in different folders
   gchar *query = g_strdup_printf(
       "SELECT i.id, film_id, version, flags, datetime_taken, import_timestamp, filename,"
-      "       EXISTS (SELECT 1 FROM main.tagged_images AS t JOIN data.tags AS g ON g.id = t.tagid"
-      "               WHERE t.imgid = i.id AND g.name = '" DTE_PICKED "') AS picked,"
+      "       " _PICKED_COLUMN ","
       "       (SELECT SUM(1 << color) FROM main.color_labels WHERE imgid = i.id),"
       "       h.current_hash IS NOT NULL AND h.current_hash IS NOT h.basic_hash"
       "         AND h.current_hash IS NOT h.auto_hash"
       " FROM main.images AS i LEFT JOIN main.history_hash AS h ON h.imgid = i.id"
-      " WHERE %s ORDER BY %s%s, filename%s, version, i.id", wheres[source], sorts[sort], way, way);
+      " WHERE %s ORDER BY %s%s, filename%s, version, i.id", _wheres[source], sorts[sort], way, way);
 
   GArray *photos = g_array_new(FALSE, TRUE, sizeof(dte_photo));
   g_mutex_lock(&dte_library_write_lock);
   sqlite3_stmt *stmt;
   DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db), query, -1, &stmt, NULL);
-  sqlite3_bind_int64(stmt, 1, source == DTE_PHOTOS_ADDED_SINCE
-                                ? (sqlite3_int64)((value + _UNIX_EPOCH_SECONDS) * 1e6) : value);
+  _bind_value(stmt, source, value);
   while(sqlite3_step(stmt) == SQLITE_ROW)
   {
     const int flags = sqlite3_column_int(stmt, 3);

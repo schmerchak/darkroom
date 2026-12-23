@@ -130,6 +130,8 @@ public final class CurrentMarks {
   public private(set) var badge: Badge?
   /// the bar is out of sight, and a change has to be told
   @ObservationIgnored public var tellsChanges = false
+  /// a photo's marks are others: given here, or read from the library
+  @ObservationIgnored public var onChange: ((PhotoMarks, Int) -> Void)?
   /// the window's
   @ObservationIgnored public weak var undoManager: UndoManager?
   @ObservationIgnored private let writer: LibraryWriter<MarksChange>
@@ -195,6 +197,7 @@ public final class CurrentMarks {
     // no such photo any more
     guard let found else { return show(PhotoMarks(), of: nil) }
     var marks = found
+    if known[image] != found { onChange?(found, image) }
     known[image] = found
     if early.isEmpty { return self.marks = found }
     for e in early {
@@ -210,6 +213,7 @@ public final class CurrentMarks {
     var marks = found
     for e in early { e.change(&marks) }
     known[image] = marks
+    onChange?(marks, image)
     if marks != found { writer.set(MarksChange(image: image, marks: marks)) }
   }
 
@@ -265,6 +269,7 @@ public final class CurrentMarks {
     if reading[image] != nil {
       reading[image]!.append(Early(name: name, told: told, change: change))
       marks = to
+      onChange?(to, image)
     } else if to != marks {
       go(from: marks, to: to, name, told)
     }
@@ -278,6 +283,7 @@ public final class CurrentMarks {
     guard let image else { return }
     marks = to
     known[image] = to
+    onChange?(to, image)
     writer.set(MarksChange(image: image, marks: to))
     guard let undoManager else { return }
     // as EditUndo's steps

@@ -703,6 +703,8 @@ typedef struct dte_photo
    NULL for no such source or sort. release with dte_photos_free() */
 dte_photo *dte_library_photos(int source, int64_t value, int sort, int descending, int *count);
 void dte_photos_free(dte_photo *photos, int count);
+/* how many photos a source has; -1 for no such source */
+int dte_library_count(int source, int64_t value);
 
 /* for tests: change the library with SQL. 0 on success. only one in memory,
    never a user's, which has a file */

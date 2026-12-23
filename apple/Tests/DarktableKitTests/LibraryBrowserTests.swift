@@ -1,0 +1,224 @@
+import Foundation
+import Synchronization
+import Testing
+@testable import DarktableKit
+
+private func made(_ id: Int, folder: Int = 1, flag: PhotoFlag = .none) -> LibraryPhoto {
+  LibraryPhoto(id: id, folder: folder, name: "P\(id).ARW", version: 0, marks: PhotoMarks(stars: 0, flag: flag, labels: []),
+               isEdited: false, captured: nil, added: nil)
+}
+
+private extension PhotoList {
+  init(ids: [Int]) { self.init(ids.map { made($0) }) }
+  init(ids: [Int], after last: PhotoList, shown: Int?) { self.init(ids.map { made($0) }, after: last, shown: shown) }
+}
+
+struct PhotoListTests {
+  @Test func stepsEndAtTheEnds() {
+    let list = PhotoList(ids: [3, 1, 2])
+    #expect(list.photo(from: 3, by: 1)?.id == 1)
+    #expect(list.photo(from: 3, by: -1) == nil)
+    #expect(list.photo(from: 2, by: 1) == nil)
+    #expect(list.photo(from: 2, by: -2)?.id == 3)
+    #expect(PhotoList().photo(from: 3, by: 1) == nil)
+  }
+
+  // with no photo open, or one of another folder
+  @Test(arguments: [nil, 9]) func fromOutsideTheFirstOrTheLast(from: Int?) {
+    let list = PhotoList(ids: [3, 1, 2])
+    #expect(list.photo(from: from, by: 1)?.id == 3)
+    #expect(list.photo(from: from, by: -1)?.id == 2)
+    #expect(PhotoList().photo(from: from, by: -1) == nil)
+  }
+
+  // unflagged while Picked is shown: the next is the one after it, as if it
+  // was still there, and none is skipped
+  @Test func aPhotoThatLeftKeepsItsPlace() {
+    var list = PhotoList(ids: [1, 2, 3, 4, 5])
+    list = PhotoList(ids: [1, 2, 4, 5], after: list, shown: 3)
+    #expect(list.photo(from: 3, by: 1)?.id == 4)
+    #expect(list.photo(from: 3, by: -1)?.id == 2)
+    #expect(list.photo(from: 3, by: 2)?.id == 5)
+    // others go too
+    list = PhotoList(ids: [1, 5], after: list, shown: 3)
+    #expect(list.photo(from: 3, by: 1)?.id == 5)
+    #expect(list.photo(from: 3, by: -1)?.id == 1)
+    // and it comes back
+    list = PhotoList(ids: [1, 3, 5], after: list, shown: 3)
+    #expect(list.photo(from: 3, by: 1)?.id == 5)
+    #expect(list.place(of: 3) == 1)
+  }
+
+  @Test func theFirstOrTheLastLeft() {
+    let list = PhotoList(ids: [1, 2, 3])
+    let noFirst = PhotoList(ids: [2, 3], after: list, shown: 1)
+    #expect(noFirst.photo(from: 1, by: 1)?.id == 2)
+    #expect(noFirst.photo(from: 1, by: -1) == nil)
+    let noLast = PhotoList(ids: [1, 2], after: list, shown: 3)
+    #expect(noLast.photo(from: 3, by: 1) == nil)
+    #expect(noLast.photo(from: 3, by: -1)?.id == 2)
+    #expect(PhotoList(ids: [], after: list, shown: 3).photo(from: 3, by: -1) == nil)
+  }
+}
+
+struct FolderNamesTests {
+  @Test func onlyThoseAlikeAreToldApart() {
+    #expect(FolderNames.details(of: ["/a/f1/img", "/a/f2/img", "/a/shoot"]) == ["/a/f1/img": "f1", "/a/f2/img": "f2"])
+  }
+
+  @Test func asManyAboveAsItTakes() {
+    #expect(FolderNames.details(of: ["/a/f1/x/img", "/a/f2/x/img", "/b/img", "/img"])
+            == ["/a/f1/x/img": "f1/x", "/a/f2/x/img": "f2/x", "/b/img": "b", "/img": "/"])
+  }
+}
+
+@MainActor struct LibraryBrowserTests {
+  /// a library in memory: folder 1 has photos 1-3, folder 2 4-5
+  final class Library: Sendable {
+    struct Content {
+      var folders = [LibraryFolder(id: 1, path: "/p/one", count: 3), LibraryFolder(id: 2, path: "/p/two", count: 2)]
+      var photos = (1...5).map { made($0, folder: $0 < 4 ? 1 : 2) }
+      /// a list is read, and then waits this long
+      var delay: [PhotoSource: Duration] = [:]
+    }
+    let content = Mutex(Content())
+
+    func give(_ flag: PhotoFlag, to id: Int) {
+      content.withLock { $0.photos[$0.photos.firstIndex { $0.id == id }!].marks.set(flag) }
+    }
+    func list(_ source: PhotoSource) -> [LibraryPhoto] {
+      content.withLock {
+        $0.photos.filter { p in
+          switch source {
+          case .all, .recentlyAdded: true
+          case .picked: p.marks.flag == .pick
+          case .rejected: p.marks.flag == .reject
+          case .folder(let id): p.folder == id
+          }
+        }
+      }
+    }
+    var reader: LibraryBrowser.Reader {
+      .init(folders: { self.content.withLock(\.folders) },
+            states: { Dictionary(uniqueKeysWithValues: $0.map { ($0.id, $0.id == 2 ? .missing : .present) }) },
+            photos: { source, _ in
+              let list = self.list(source)
+              if let delay = self.content.withLock({ $0.delay[source] }) { try? await Task.sleep(for: delay) }
+              return list
+            },
+            count: { self.list($0).count })
+    }
+  }
+
+  let library = Library()
+  let defaults = UserDefaults(suiteName: "library-browser-\(UUID().uuidString)")!
+
+  func browser() -> LibraryBrowser { LibraryBrowser(reader: library.reader, defaults: defaults, pause: .milliseconds(1)) }
+  func ids(_ b: LibraryBrowser) -> [Int] { b.list.photos.map(\.id) }
+  /// waits for a condition, long enough for a busy machine
+  func until(_ what: () -> Bool) async {
+    for _ in 0..<3000 where !what() { try? await Task.sleep(for: .milliseconds(10)) }
+    #expect(what())
+  }
+
+  @Test func aFirstLaunchShowsAllPhotos() async {
+    let b = browser()
+    await b.load()
+    #expect(b.isLoaded && b.selection == .all && ids(b) == [1, 2, 3, 4, 5])
+    #expect(b.counts == [.all: 5, .picked: 0, .rejected: 0, .recentlyAdded: 5])
+    #expect(b.states == [1: .present, 2: .missing])
+  }
+
+  @Test(arguments: [PhotoSource.picked, .rejected, .recentlyAdded, .folder(2), .all])
+  func theSelectionIsKeptOverALaunch(source: PhotoSource) async {
+    let before = browser()
+    await before.load()
+    await before.choose(source)
+    let after = browser()
+    await after.load()
+    #expect(after.selection == source)
+    #expect(ids(after) == library.list(source).map(\.id))
+  }
+
+  // by its path: its id may be another folder's in another library
+  @Test func aFolderIsKeptByItsPath() async {
+    let before = browser()
+    await before.load()
+    await before.choose(.folder(2))
+    library.content.withLock {
+      $0.folders = [LibraryFolder(id: 2, path: "/p/one", count: 2), LibraryFolder(id: 1, path: "/p/two", count: 3)]
+    }
+    let after = browser()
+    await after.load()
+    #expect(after.selection == .folder(1))
+  }
+
+  @Test func aFolderGoneFromTheLibraryGivesAllPhotos() async {
+    let b = browser()
+    await b.load()
+    await b.choose(.folder(2))
+    library.content.withLock { $0.folders.removeLast(); $0.photos.removeLast(2) }
+    let after = browser()
+    await after.load()
+    #expect(after.selection == .all && ids(after) == [1, 2, 3])
+    // and while the app runs
+    await b.load()
+    #expect(b.selection == .all && ids(b) == [1, 2, 3])
+  }
+
+  @Test func theLastChosenIsTheOneListed() async {
+    let b = browser()
+    await b.load()
+    library.content.withLock { $0.delay[.folder(1)] = .milliseconds(300) }
+    async let slow: Void = b.choose(.folder(1))
+    try? await Task.sleep(for: .milliseconds(20))
+    async let quick: Void = b.choose(.folder(2))
+    _ = await (slow, quick)
+    #expect(b.selection == .folder(2) && ids(b) == [4, 5])
+  }
+
+  @Test func aMarkShowsAtOnceAndTheListFollows() async {
+    for id in 1...3 { library.give(.pick, to: id) }
+    let b = browser()
+    var changes: [LibraryBrowser.Change] = []
+    b.onChange = { changes.append($0) }
+    b.shown = { 2 }
+    b.marksWritten = { [library] in library.give(.none, to: 2) }
+    await b.load()
+    await b.choose(.picked)
+    #expect(changes == [.source, .source])
+    b.gave(PhotoMarks(), to: 2)
+    #expect(b.list.photos[1].marks.flag == .none)
+    #expect(changes.last == .marks([2]))
+    await until { b.counts[.picked] == 2 }
+    #expect(ids(b) == [1, 3] && changes.last == .photos)
+    // the photo in the window has its place still
+    #expect(b.list.photo(from: 2, by: 1)?.id == 3 && b.list.photo(from: 2, by: -1)?.id == 1)
+  }
+
+  // the list was read before the mark was written
+  @Test func aListReadTooEarlyDoesNotTakeAMarkBack() async {
+    let b = browser()
+    await b.load()
+    b.marksWritten = { try? await Task.sleep(for: .seconds(60)) }
+    library.content.withLock { $0.delay[.all] = .milliseconds(100) }
+    async let read: Void = b.choose(.all)
+    try? await Task.sleep(for: .milliseconds(20))
+    var marks = PhotoMarks()
+    marks.rate(4)
+    b.gave(marks, to: 3)
+    await read
+    #expect(b.list.photos[2].marks.stars == 4)
+    await b.choose(.folder(1))
+    #expect(b.list.photos[2].marks.stars == 4)
+  }
+
+  @Test func readAgainWithNothingNewItTellsNothing() async {
+    let b = browser()
+    await b.load()
+    var told = 0
+    b.onChange = { _ in told += 1 }
+    await b.load()
+    #expect(told == 0)
+  }
+}

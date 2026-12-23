@@ -1,0 +1,198 @@
+import Foundation
+import Observation
+
+/// what the sidebar lists and which of it is chosen, and the photos that
+/// has. the library is read on a worker: the main thread gets lists ready to
+/// show, and the last one stays until then
+@MainActor @Observable
+public final class LibraryBrowser {
+  /// where it reads from: the library, but in tests
+  struct Reader: Sendable {
+    var folders: @Sendable () async -> [LibraryFolder]
+    var states: @Sendable ([LibraryFolder]) async -> [LibraryFolder.ID: FileState]
+    var photos: @Sendable (PhotoSource, PhotoOrder) async -> [LibraryPhoto]
+    var count: @Sendable (PhotoSource) async -> Int
+
+    static let library = Reader(folders: { await PhotoLibrary.folders() }, states: { await PhotoLibrary.states(of: $0) },
+                                photos: { await PhotoLibrary.photos(in: $0, by: $1) },
+                                count: { await PhotoLibrary.count(of: $0) })
+  }
+
+  /// the sidebar's row, by name in the user's defaults: a folder by its path,
+  /// as another library has other ids
+  public static let selectionKey = "librarySelection"
+
+  public private(set) var folders: [LibraryFolder] = []
+  /// of folders with the same name, by path (FolderNames)
+  public private(set) var details: [String: String] = [:]
+  /// whether a folder can be read now, once its disk has told
+  public private(set) var states: [LibraryFolder.ID: FileState] = [:]
+  /// of the sources that are no folder
+  public private(set) var counts: [PhotoSource: Int] = [:]
+  public private(set) var selection = PhotoSource.all
+  /// the library was read
+  public private(set) var isLoaded = false
+  public private(set) var list = PhotoList()
+
+  /// the list is another, or has photos more or less; or only the marks of
+  /// these are other
+  public enum Change: Equatable, Sendable {
+    case source, photos
+    case marks([Int])
+  }
+  @ObservationIgnored public var onChange: ((Change) -> Void)?
+  /// the photo in the window
+  @ObservationIgnored public var shown: () -> Int? = { nil }
+  /// returns once the marks given so far are written
+  @ObservationIgnored public var marksWritten: () async -> Void = {}
+
+  @ObservationIgnored private var order = PhotoOrder()
+  @ObservationIgnored private let reader: Reader
+  @ObservationIgnored private let defaults: UserDefaults
+  /// culling fast, the library is read again once it pauses
+  @ObservationIgnored private let pause: Duration
+  /// counts the lists asked for: a later one makes those before it void
+  @ObservationIgnored private var asked = 0
+  /// what the last list shown was of
+  @ObservationIgnored private var listed: PhotoSource?
+  @ObservationIgnored private var waiting: Task<Void, Never>?
+  /// marks given since the library was last read, by photo, with the number of
+  /// the change: a list read before they were written does not have them
+  @ObservationIgnored private var given: [Int: (marks: PhotoMarks, serial: Int)] = [:]
+  @ObservationIgnored private var serial = 0
+
+  public convenience init() { self.init(reader: .library) }
+
+  init(reader: Reader, defaults: UserDefaults = .standard, pause: Duration = .milliseconds(200)) {
+    (self.reader, self.defaults, self.pause) = (reader, defaults, pause)
+  }
+
+  /// a row of the sidebar was chosen. returns once its photos are listed, or
+  /// another was chosen
+  public func choose(_ source: PhotoSource, by order: PhotoOrder? = nil) async {
+    if let order { self.order = order }
+    if selection != source {
+      selection = source
+      store()
+    }
+    await readPhotos()
+  }
+
+  private func store() {
+    let name = switch selection {
+    case .all: "all"
+    case .picked: "picked"
+    case .rejected: "rejected"
+    case .recentlyAdded: "recentlyAdded"
+    case .folder(let id): folders.first { $0.id == id }.map { "folder:\($0.path)" } ?? "all"
+    }
+    defaults.set(name, forKey: Self.selectionKey)
+  }
+
+  private func stored(_ folders: [LibraryFolder]) -> PhotoSource {
+    switch defaults.string(forKey: Self.selectionKey) {
+    case "picked": .picked
+    case "rejected": .rejected
+    case "recentlyAdded": .recentlyAdded
+    case let name? where name.hasPrefix("folder:"):
+      folders.first { $0.path == name.dropFirst(7) }.map { .folder($0.id) } ?? .all
+    default: .all
+    }
+  }
+
+  /// reads the library, at a launch and when something was added to it
+  public func load() async {
+    let (folders, details) = await Self.named(reader.folders)
+    if !isLoaded {
+      selection = stored(folders)
+      isLoaded = true
+    } else if case .folder(let id) = selection, !folders.contains(where: { $0.id == id }) {
+      // it is gone from the library
+      selection = .all
+      store()
+    }
+    if self.folders != folders { self.folders = folders }
+    if self.details != details { self.details = details }
+    await readPhotos()
+    await count()
+    await readStates()
+  }
+
+  private nonisolated static func named(_ read: @Sendable () async -> [LibraryFolder]) async -> ([LibraryFolder], [String: String]) {
+    let folders = await read()
+    return (folders, FolderNames.details(of: folders.map(\.path)))
+  }
+
+  /// whether the folders can be read, again: a disk was connected or taken
+  /// off. a disk that does not answer holds up only this
+  public func readStates() async {
+    let states = await reader.states(folders)
+    if self.states != states { self.states = states }
+  }
+
+  private func count() async {
+    var counts: [PhotoSource: Int] = [:]
+    for source in [PhotoSource.all, .picked, .rejected, .recentlyAdded] { counts[source] = await reader.count(source) }
+    if self.counts != counts { self.counts = counts }
+  }
+
+  private func readPhotos() async {
+    asked += 1
+    let mine = asked, source = selection, order = order, since = serial
+    let (last, shown) = (list, shown())
+    let isSame = listed == source
+    let given = given.mapValues(\.marks)
+    let (made, change) = await Self.made(reader, source, order, after: isSame ? last : nil, shown: shown, given: given)
+    guard mine == asked else { return }
+    // what was given meanwhile is not in it
+    var list = made, late: [Int] = []
+    for (photo, g) in self.given {
+      if g.serial > since { if list.set(g.marks, of: photo) { late.append(photo) } }
+    }
+    listed = source
+    // left the list, or was opened, while it was read
+    if self.shown() != shown, isSame { list = PhotoList(list.photos, after: last, shown: self.shown()) }
+    guard list != self.list || !isSame else { return }
+    self.list = list
+    switch change {
+    case .marks(let photos)?: onChange?(.marks(photos + late))
+    case let change?: onChange?(change)
+    case nil: if !late.isEmpty { onChange?(.marks(late)) }
+    }
+  }
+
+  /// off the main thread: a list can hold tens of thousands. no change: nil
+  private nonisolated static func made(_ reader: Reader, _ source: PhotoSource, _ order: PhotoOrder, after last: PhotoList?,
+                                       shown: Int?, given: [Int: PhotoMarks]) async -> (PhotoList, Change?) {
+    let photos = await reader.photos(source, order)
+    guard let last else {
+      var list = PhotoList(photos)
+      for (photo, marks) in given { list.set(marks, of: photo) }
+      return (list, .source)
+    }
+    var list = PhotoList(photos, after: last, shown: shown)
+    for (photo, marks) in given { list.set(marks, of: photo) }
+    guard list.photos.elementsEqual(last.photos, by: { $0.id == $1.id }) else { return (list, .photos) }
+    let other = zip(list.photos, last.photos).filter { $0.marks != $1.marks }.map(\.0.id)
+    return (list, other.isEmpty ? nil : .marks(other))
+  }
+
+  /// a photo was given marks: they show at once, and once they are written the
+  /// library is read again, as the photo may have left the list, or come back
+  public func gave(_ marks: PhotoMarks, to photo: Int) {
+    serial += 1
+    given[photo] = (marks, serial)
+    if list.set(marks, of: photo) { onChange?(.marks([photo])) }
+    waiting?.cancel()
+    waiting = Task {
+      try? await Task.sleep(for: pause)
+      guard !Task.isCancelled else { return }
+      let written = serial
+      await marksWritten()
+      guard !Task.isCancelled else { return }
+      given = given.filter { $0.value.serial > written }
+      await readPhotos()
+      await count()
+    }
+  }
+}

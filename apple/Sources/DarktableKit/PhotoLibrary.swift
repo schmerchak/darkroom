@@ -19,7 +19,7 @@ public struct LibraryPhoto: Identifiable, Equatable, Sendable {
   public let name: String
   /// 0, or a duplicate's number
   public let version: Int
-  public let marks: PhotoMarks
+  public internal(set) var marks: PhotoMarks
   public let isEdited: Bool
   /// what the camera's clock showed, to be formatted as GMT: it tells no
   /// time zone
@@ -84,17 +84,28 @@ public enum PhotoLibrary {
     }
   }
 
+  /// how many photos a source has
+  public static func count(of source: PhotoSource, now: Date = .now) async -> Int {
+    await run(on: queue) {
+      let (kind, value) = query(source, now)
+      return max(Int(dte_library_count(kind, value)), 0)
+    }
+  }
+
+  private static func query(_ source: PhotoSource, _ now: Date) -> (Int32, Int64) {
+    switch source {
+    case .all: (Int32(DTE_PHOTOS_ALL), 0)
+    case .picked: (Int32(DTE_PHOTOS_PICKED), 0)
+    case .rejected: (Int32(DTE_PHOTOS_REJECTED), 0)
+    case .recentlyAdded: (Int32(DTE_PHOTOS_ADDED_SINCE), Int64(now.timeIntervalSince1970 - PhotoSource.recentDays * 86400))
+    case .folder(let id): (Int32(DTE_PHOTOS_FOLDER), Int64(id))
+    }
+  }
+
   public static func photos(in source: PhotoSource, by order: PhotoOrder = PhotoOrder(),
                             now: Date = .now) async -> [LibraryPhoto] {
     await run(on: queue) {
-      let (kind, value): (Int, Int64) = switch source {
-      case .all: (DTE_PHOTOS_ALL, 0)
-      case .picked: (DTE_PHOTOS_PICKED, 0)
-      case .rejected: (DTE_PHOTOS_REJECTED, 0)
-      case .recentlyAdded: (DTE_PHOTOS_ADDED_SINCE,
-                            Int64(now.timeIntervalSince1970 - PhotoSource.recentDays * 86400))
-      case .folder(let id): (DTE_PHOTOS_FOLDER, Int64(id))
-      }
+      let (kind, value) = query(source, now)
       let sort = switch order.key {
       case .captured: DTE_SORT_CAPTURED
       case .name: DTE_SORT_NAME
@@ -102,7 +113,7 @@ public enum PhotoLibrary {
       case .stars: DTE_SORT_STARS
       }
       var count: Int32 = 0
-      guard let list = dte_library_photos(Int32(kind), value, Int32(sort), order.descending ? 1 : 0, &count)
+      guard let list = dte_library_photos(kind, value, Int32(sort), order.descending ? 1 : 0, &count)
       else { return [] }
       defer { dte_photos_free(list, count) }
       func date(_ seconds: Double) -> Date? {
