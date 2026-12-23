@@ -875,12 +875,17 @@ final class EditorModel {
   @ObservationIgnored private let awayPane = AwayPane()
 
   /// the crop pane slid in or out, or let in a control: out of sight, its
-  /// controls refuse the focus. once the frame is drawn: only its layout
-  /// puts the pane's views where they go
+  /// controls refuse the focus. only a later layout puts the pane's views
+  /// where they go, and no one callback came after it every time (a
+  /// transaction's completion missed it at times), so the views are
+  /// looked for again a few times; a look costs about 0.05 ms
   func paneMoved() {
     if cropping { return awayPane.away(false, in: view?.window) }
-    CATransaction.setCompletionBlock { [self] in
-      if !cropping { awayPane.away(true, in: view?.window) }
+    Task { [self] in
+      for wait in [0, 50, 250] {
+        try? await Task.sleep(for: .milliseconds(wait))
+        if !cropping { awayPane.away(true, in: view?.window) }
+      }
     }
   }
 

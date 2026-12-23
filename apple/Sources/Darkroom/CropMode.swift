@@ -73,16 +73,24 @@ struct CropPrompt: View {
 final class AwayPane {
   /// the controls taken out, to be put back as they were
   private let controls = NSHashTable<NSControl>.weakObjects()
+  private var isAway = false
+  /// the window's focus, watched while the pane is away
+  private var watch: NSKeyValueObservation?
+  private weak var watched: NSWindow?
+  /// steps on in a row, bounded in case nothing in sight takes the focus
+  private var bounces = 0
 
   func away(_ away: Bool, in window: NSWindow?) {
+    isAway = away
+    if away, let window, window !== watched { watchFocus(in: window) }
     if !away {
       for control in controls.allObjects { control.refusesFirstResponder = false }
       controls.removeAllObjects()
       return
     }
     guard let window, let content = window.contentView else { return }
-    // the focus left in the pane at Done goes back to the window, where
-    // it is outside crop mode when no field has it
+    // the focus left in the pane at Done, or that went there, goes back
+    // to the window, where it is outside crop mode when no field has it
     var focus = window.firstResponder as? NSView
     if let editor = focus as? NSTextView, editor.isFieldEditor { focus = editor.delegate as? NSView }
     var stack = [content]
@@ -93,9 +101,46 @@ final class AwayPane {
          !control.convert(control.bounds, to: nil).intersects(content.bounds) {
         control.refusesFirstResponder = true
         controls.add(control)
-        if control === focus { window.makeFirstResponder(nil) }
       }
       stack.append(contentsOf: view.subviews)
+    }
+    if let focus, Self.outOfSight(focus, in: window) { window.makeFirstResponder(nil) }
+  }
+
+  private static func outOfSight(_ view: NSView, in window: NSWindow) -> Bool {
+    guard let content = window.contentView else { return false }
+    return !view.convert(view.bounds, to: nil).intersects(content.bounds)
+  }
+
+  /// the pane's SwiftUI controls (its aspect menu, the angle slider) take
+  /// the focus through views SwiftUI makes as Tab goes (KeyViewProxy),
+  /// which refuse nothing: Tab reached them beside the window. one that
+  /// takes it while the pane is away passes it on, the way Tab went.
+  /// disabling those controls instead cost entry and Done ~10 ms each
+  private func watchFocus(in window: NSWindow) {
+    watched = window
+    watch = window.observe(\.firstResponder, options: [.new]) { [weak self] window, _ in
+      MainActor.assumeIsolated { self?.focusChanged(in: window) }
+    }
+  }
+
+  private func focusChanged(in window: NSWindow) {
+    guard isAway, var view = window.firstResponder as? NSView else { bounces = 0; return }
+    if let editor = view as? NSTextView, editor.isFieldEditor, let owner = editor.delegate as? NSView { view = owner }
+    guard Self.outOfSight(view, in: window) else { bounces = 0; return }
+    bounces += 1
+    let back = NSApp.currentEvent?.modifierFlags.contains(.shift) == true
+    // not from inside the change of focus
+    DispatchQueue.main.async { [self] in
+      guard window.firstResponder === view || (window.firstResponder as? NSTextView)?.delegate === view else { return }
+      if bounces > 20 {
+        bounces = 0
+        window.makeFirstResponder(nil)
+      } else if back {
+        window.selectKeyView(preceding: view)
+      } else {
+        window.selectKeyView(following: view)
+      }
     }
   }
 }
