@@ -84,6 +84,18 @@ public final class EditSession: @unchecked Sendable {
     checkpoint.session === self && dte_session_save_checkpoint(handle, checkpoint.id) == 0
   }
 
+  /// the photo without the user's edit, cropped and turned as this one is:
+  /// to render beside it and look at only. nothing of it is ever saved.
+  /// from a worker: it takes some 100 ms
+  public func before() -> EditSession? { dte_session_before(handle).map(EditSession.init) }
+
+  /// for a before(): crop and turn it as `session` stands now. true if that
+  /// changed it. it waits for a pass of either
+  @discardableResult
+  public func followGeometry(of session: EditSession) -> Bool {
+    dte_session_follow_geometry(handle, session.handle) != 0
+  }
+
   public func setViewport(width: Int, height: Int) {
     dte_session_set_viewport(handle, Int32(width), Int32(height))
   }

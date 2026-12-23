@@ -36,6 +36,18 @@ void dte_release_decoded(dt_mipmap_buffer_t *buf);
 /* it is decoded, or being decoded */
 gboolean dte_has_decoded(dt_imgid_t imgid);
 
+/* a photo's edit as the library has it, its history replayed, into a develop
+   made by dt_dev_init(); or with `starting`, what the photo starts with: its
+   defaults and presets, in darktable's order. nothing is written to the
+   library or beside the photo. FALSE if it cannot be decoded. it takes the
+   write lock for a moment */
+gboolean dte_load_edit(struct dt_develop_t *dev, dt_imgid_t imgid, gboolean starting);
+/* the order darktable starts such a photo's modules in */
+GList *dte_starting_order(const struct dt_image_t *img);
+/* give the develop's history another order; dt_dev_pop_history_items_ext()
+   then gives it to the modules. it takes the list */
+void dte_order_modules(struct dt_develop_t *dev, GList *order);
+
 typedef gboolean (*dte_write)(dt_imgid_t imgid, gconstpointer data);
 
 /* change what the library holds of an image beside its history, all or

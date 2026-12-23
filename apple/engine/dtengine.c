@@ -197,6 +197,12 @@ struct dte_session
   // does. guarded by dte_library_write_lock
   uint64_t saved;
 
+  // dte_session_before(): never saved. how many items of its history are
+  // the start's, and the geometry it follows (_follow_geometry)
+  gboolean before;
+  int start_items;
+  uint64_t followed;
+
   // serializes dte_session_render() itself
   GMutex render_lock;
   // serializes dte_session_render_histograms(), which does not take the
@@ -217,6 +223,8 @@ static gboolean _initialized = FALSE;
 // (1440x900 at most) takes 20-40 MB, so it keeps a few: a pass mostly
 // starts over, beside the render thread, as darktable's preview does
 #define _PREVIEW_CACHE_MB 64
+// what a "before" session's full pipe may hold
+#define _BEFORE_CACHE_MB 256
 
 static GList *_take_pending(dte_session *s);
 static void _apply_pending(dte_session *s, GList *pending);
@@ -516,6 +524,62 @@ static void _remove_sidecar(const char *path)
   g_free(sidecar);
 }
 
+static dte_session *_new_session(const dt_imgid_t imgid)
+{
+  dte_session *s = calloc(1, sizeof(dte_session));
+  s->imgid = imgid;
+  g_mutex_init(&s->lock);
+  g_mutex_init(&s->render_lock);
+  g_mutex_init(&s->hist_lock);
+
+  // as dt_dev_image() does: the pipes exist, but nothing signals a GUI
+  dt_dev_init(&s->dev, TRUE);
+  s->dev.gui_attached = FALSE;
+  return s;
+}
+
+// once its history has been read: what rendering needs
+static void _ready(dte_session *s)
+{
+  dt_develop_t *dev = &s->dev;
+  dev->full.zoom = DT_ZOOM_FIT;
+  dev->full.ppd = 1.0;
+  dev->full.dpi = 72.0;
+  dev->full.dpi_factor = 1.0;
+  dev->full.color_assessment = FALSE;
+
+  // as dt_dev_init() makes dev->full's: the same kind of pipe, so that
+  // modules render a draft as they render the full view, with a cache of
+  // its own. it builds its nodes at its first pass (dt_dev_process_image_job
+  // runs a loading pipe's dt_dev_pixelpipe_create_nodes), then takes every
+  // module's params from the history
+  s->draft_port = dev->full;
+  s->draft_port.pipe = malloc(sizeof(dt_dev_pixelpipe_t));
+  dt_dev_pixelpipe_init(s->draft_port.pipe);
+  s->draft_port.pipe->window = DT_COLORSPACE_DISPLAY;
+  // the cache trims its pipe to a fraction of the memory available
+  // (dt_dev_pixelpipe_cache_checkmem): an eighth, 1.5 GB here, which a
+  // drag fills with dozens of draft outputs no later pass reads. a few
+  // lines are all drafts use, the edited module's input among them
+  s->draft_port.pipe->cache.mem_fraction = MAX(1, dt_get_available_mem() / (_DRAFT_CACHE_MB * DT_MEGA));
+  s->draft_port.pipe->loading = TRUE;
+  s->draft_port.pipe->changed |= DT_DEV_PIPE_SYNCH;
+
+  // dt_dev_init() made the preview pipe; dt_dev_load_image() marked it
+  // loading. its cache, as the draft pipe's, keeps a few lines
+  dev->preview_pipe->cache.mem_fraction = MAX(1, dt_get_available_mem() / (_PREVIEW_CACHE_MB * DT_MEGA));
+
+  s->width = 1024;
+  s->height = 768;
+  s->viewport_changed = TRUE;
+  // fit, as dte_session_set_zoom() names it
+  s->zoom_x = s->zoom_y = 0.5f;
+  s->draft = 1.0f;
+  s->checkpoints = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, _checkpoint_free);
+  s->next_checkpoint = 1;
+  s->histograms = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+}
+
 dte_session *dte_session_open(const char *path)
 {
   if(!_initialized || !path || !g_file_test(path, G_FILE_TEST_IS_REGULAR))
@@ -554,16 +618,8 @@ dte_session *dte_session_open(const char *path)
     return NULL;
   }
 
-  dte_session *s = calloc(1, sizeof(dte_session));
-  s->imgid = imgid;
-  g_mutex_init(&s->lock);
-  g_mutex_init(&s->render_lock);
-  g_mutex_init(&s->hist_lock);
-
-  // as dt_dev_image() does: the pipes exist, but nothing signals a GUI
+  dte_session *s = _new_session(imgid);
   dt_develop_t *dev = &s->dev;
-  dt_dev_init(dev, TRUE);
-  dev->gui_attached = FALSE;
   // it writes the history it reads: the presets applied to a new image
   g_mutex_lock(&dte_library_write_lock);
   had = _has_sidecar(path);
@@ -575,42 +631,7 @@ dte_session *dte_session_open(const char *path)
   // modules' params
   dt_dev_pop_history_items_ext(dev, dev->history_end);
 
-  dev->full.zoom = DT_ZOOM_FIT;
-  dev->full.ppd = 1.0;
-  dev->full.dpi = 72.0;
-  dev->full.dpi_factor = 1.0;
-  dev->full.color_assessment = FALSE;
-
-  // as dt_dev_init() makes dev->full's: the same kind of pipe, so that
-  // modules render a draft as they render the full view, with a cache of
-  // its own. it builds its nodes at its first pass (dt_dev_process_image_job
-  // runs a loading pipe's dt_dev_pixelpipe_create_nodes), then takes every
-  // module's params from the history
-  s->draft_port = dev->full;
-  s->draft_port.pipe = malloc(sizeof(dt_dev_pixelpipe_t));
-  dt_dev_pixelpipe_init(s->draft_port.pipe);
-  s->draft_port.pipe->window = DT_COLORSPACE_DISPLAY;
-  // the cache trims its pipe to a fraction of the memory available
-  // (dt_dev_pixelpipe_cache_checkmem): an eighth, 1.5 GB here, which a
-  // drag fills with dozens of draft outputs no later pass reads. a few
-  // lines are all drafts use, the edited module's input among them
-  s->draft_port.pipe->cache.mem_fraction = MAX(1, dt_get_available_mem() / (_DRAFT_CACHE_MB * DT_MEGA));
-  s->draft_port.pipe->loading = TRUE;
-  s->draft_port.pipe->changed |= DT_DEV_PIPE_SYNCH;
-
-  // dt_dev_init() made the preview pipe; dt_dev_load_image() marked it
-  // loading. its cache, as the draft pipe's, keeps a few lines
-  dev->preview_pipe->cache.mem_fraction = MAX(1, dt_get_available_mem() / (_PREVIEW_CACHE_MB * DT_MEGA));
-
-  s->width = 1024;
-  s->height = 768;
-  s->viewport_changed = TRUE;
-  // fit, as dte_session_set_zoom() names it
-  s->zoom_x = s->zoom_y = 0.5f;
-  s->draft = 1.0f;
-  s->checkpoints = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, _checkpoint_free);
-  s->next_checkpoint = 1;
-  s->histograms = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+  _ready(s);
   // an image the library holds no edit of (dt_image_altered(), as the
   // lighttable marks one) starts where it opened
   dt_pthread_mutex_lock(&dev->history_mutex);
@@ -780,6 +801,7 @@ static gboolean _write_sidecar(const dt_imgid_t imgid)
 // 20 for a history of 300 items
 static int _save(dte_session *s, const uint64_t checkpoint)
 {
+  if(s->before) return 0;
   g_mutex_lock(&s->render_lock);
   _apply_queued(s);
   // another write is under way, maybe another image's: wait for it without
@@ -869,6 +891,7 @@ int dte_image_write(const dt_imgid_t imgid, const dte_write write, gconstpointer
 
 int dte_session_write(dte_session *s, const dte_write write, gconstpointer data)
 {
+  if(s->before) return 1;
   g_mutex_lock(&dte_library_write_lock);
   const int failed = dte_image_write(s->imgid, write, data);
   if(failed == 2) s->saved = _UNSAVED;
@@ -1633,7 +1656,7 @@ static void _restore(dte_session *s, const uint64_t id)
 
 int dte_session_discard_history(dte_session *s)
 {
-  if(!s) return 1;
+  if(!s || s->before) return 1;
   g_mutex_lock(&s->lock);
   _pending_t *p = g_new0(_pending_t, 1);
   p->discard = TRUE;
@@ -1705,6 +1728,140 @@ static void _discard_history(dte_session *s)
   g_list_free(before);
   s->edited = NULL;
   _note_edit(s, TRUE);
+}
+
+// the modules that say how a photo is cropped, turned and straightened
+static gboolean _is_geometry(const char *op)
+{
+  static const char *const ops[] = { "flip", "ashift", "crop", "clipping" };
+  for(size_t i = 0; i < G_N_ELEMENTS(ops); i++)
+    if(!strcmp(op, ops[i])) return TRUE;
+  return FALSE;
+}
+
+// a history item with a module's setting as it stands. history mutex held
+static dt_dev_history_item_t *_item_of(const dt_iop_module_t *m)
+{
+  dt_dev_history_item_t *h = calloc(1, sizeof(dt_dev_history_item_t));
+  g_strlcpy(h->op_name, m->op, sizeof(h->op_name));
+  g_strlcpy(h->multi_name, m->multi_name, sizeof(h->multi_name));
+  h->multi_name_hand_edited = m->multi_name_hand_edited;
+  h->multi_priority = m->multi_priority;
+  h->iop_order = m->iop_order;
+  h->enabled = m->enabled;
+  h->params = malloc(m->params_size);
+  memcpy(h->params, m->params, m->params_size);
+  h->blend_params = malloc(sizeof(dt_develop_blend_params_t));
+  memcpy(h->blend_params, m->blend_params, sizeof(dt_develop_blend_params_t));
+  return h;
+}
+
+int dte_session_follow_geometry(dte_session *b, dte_session *s)
+{
+  if(!b || !s || !b->before || b->imgid != s->imgid) return 0;
+  // one of these modules can be there twice
+  GList *items = NULL;
+  dt_hash_t hash = DT_INITHASH;
+  g_mutex_lock(&s->render_lock);
+  _apply_queued(s);
+  dt_pthread_mutex_lock(&s->dev.history_mutex);
+  GList *more = dt_ioppr_extract_multi_instances_list(s->dev.iop_order_list);
+  for(GList *l = s->dev.iop; l; l = g_list_next(l))
+  {
+    const dt_iop_module_t *m = l->data;
+    if(!_is_geometry(m->op) || (!m->enabled && m->multi_priority)) continue;
+    items = g_list_append(items, _item_of(m));
+    hash = dt_hash(hash, &m->multi_priority, sizeof(m->multi_priority));
+    hash = dt_hash(hash, &m->iop_order, sizeof(m->iop_order));
+    hash = dt_hash(hash, &m->enabled, sizeof(m->enabled));
+    hash = dt_hash(hash, m->params, m->params_size);
+  }
+  dt_pthread_mutex_unlock(&s->dev.history_mutex);
+  g_mutex_unlock(&s->render_lock);
+
+  g_mutex_lock(&b->render_lock);
+  const gboolean moved = hash != b->followed;
+  if(moved)
+  {
+    b->followed = hash;
+    dt_develop_t *dev = &b->dev;
+    dt_dev_pixelpipe_t *preview = dev->preview_pipe;
+    dt_pthread_mutex_lock(&preview->mutex);
+    dt_pthread_mutex_lock(&dev->history_mutex);
+    dt_dev_pop_history_items_ext(dev, b->start_items);
+    while((int)g_list_length(dev->history) > b->start_items)
+    {
+      GList *last = g_list_last(dev->history);
+      dt_dev_free_history_item(last->data);
+      dev->history = g_list_delete_link(dev->history, last);
+    }
+    dt_dev_pixelpipe_change_t change = DT_DEV_PIPE_SYNCH;
+    for(GList *l = items; l; l = g_list_next(l))
+    {
+      dt_dev_history_item_t *h = l->data;
+      dt_iop_module_t *m = _module(b, h->op_name, h->multi_priority);
+      if(!m)
+      {
+        // as dt_dev_read_history_ext() makes an instance
+        const dt_iop_module_t *base = _module(b, h->op_name, 0);
+        m = calloc(1, sizeof(dt_iop_module_t));
+        if(!base || dt_iop_load_module(m, base->so, dev))
+        {
+          free(m);
+          dt_dev_free_history_item(h);
+          continue;
+        }
+        dt_iop_update_multi_priority(m, h->multi_priority);
+        m->instance = base->instance;
+        dev->iop = g_list_append(dev->iop, m);
+        change = DT_DEV_PIPE_REMOVE;
+      }
+      h->module = m;
+      dev->history = g_list_append(dev->history, h);
+    }
+    dte_order_modules(dev, dt_ioppr_merge_multi_instance_iop_order_list(dte_starting_order(&dev->image_storage), more));
+    dt_dev_pop_history_items_ext(dev, g_list_length(dev->history));
+    b->change = ++b->last_change;
+    dt_dev_pixelpipe_t *pipes[] = { dev->full.pipe, b->draft_port.pipe, preview };
+    for(size_t i = 0; i < G_N_ELEMENTS(pipes); i++) pipes[i]->changed |= change;
+    dt_pthread_mutex_unlock(&dev->history_mutex);
+    dt_pthread_mutex_unlock(&preview->mutex);
+    g_list_free(items);
+    g_mutex_lock(&b->lock);
+    b->generation++;
+    g_mutex_unlock(&b->lock);
+  }
+  else
+    g_list_free_full(items, dt_dev_free_history_item);
+  g_mutex_unlock(&b->render_lock);
+  g_list_free_full(more, free);
+  return moved;
+}
+
+dte_session *dte_session_before(dte_session *s)
+{
+  if(!s || s->before) return NULL;
+  dte_session *b = _new_session(s->imgid);
+  b->before = TRUE;
+  dt_dev_pixelpipe_t *pipe = b->dev.full.pipe;
+  if(!dte_load_edit(&b->dev, s->imgid, TRUE))
+  {
+    _ready(b);
+    dte_session_close(b);
+    return NULL;
+  }
+  // as dt_dev_load_image() leaves them
+  pipe->loading = b->dev.preview_pipe->loading = b->dev.preview2.pipe->loading = TRUE;
+  pipe->status = b->dev.preview_pipe->status = b->dev.preview2.pipe->status = DT_DEV_PIXELPIPE_DIRTY;
+  // beside the edit's own pipe: it is looked at now and then
+  pipe->cache.mem_fraction = MAX(1, dt_get_available_mem() / (_BEFORE_CACHE_MB * DT_MEGA));
+  b->start_items = b->dev.history_end;
+  _ready(b);
+  dt_pthread_mutex_lock(&b->dev.history_mutex);
+  _note_edit(b, TRUE);
+  dt_pthread_mutex_unlock(&b->dev.history_mutex);
+  dte_session_follow_geometry(b, s);
+  return b;
 }
 
 int dte_session_get_enabled(dte_session *s, const char *op, const int instance, int *enabled)

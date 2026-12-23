@@ -57,6 +57,16 @@ int dte_session_image_id(const dte_session *session);
 /* save, then release the session */
 void dte_session_close(dte_session *session);
 
+/* the session's photo without the user's edit: as darktable starts it, but
+   cropped, turned and straightened as the session has it. it is a session of
+   its own to render, zoom and close, beside the other, and to look at only:
+   it never writes to the library or beside the photo. from a worker: it
+   takes some 100 ms. NULL on failure */
+dte_session *dte_session_before(dte_session *session);
+/* crop and turn a dte_session_before() as the session stands now. non-zero
+   if that changed it. it waits for a pass of either */
+int dte_session_follow_geometry(dte_session *before, dte_session *session);
+
 /* the size in points * scale the rendered image must fit into */
 void dte_session_set_viewport(dte_session *session, int width, int height);
 
