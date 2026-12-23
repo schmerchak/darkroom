@@ -113,7 +113,8 @@ final class ScrollMeasure: NSObject {
     }
     return views.lazy.compactMap { $0 as? NSScrollView }.first {
       let f = $0.convert($0.bounds, to: nil)
-      return f.height > 200 && content.bounds.contains(CGPoint(x: f.midX, y: f.midY))
+      // the sidebar is at the left
+      return f.height > 200 && f.midX > content.bounds.midX && content.bounds.contains(CGPoint(x: f.midX, y: f.midY))
         && ($0.documentView?.frame.height ?? 0) > f.height
     }
   }

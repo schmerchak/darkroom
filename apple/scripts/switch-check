@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""switch-check <image> [modules] [modes] [marks] [before] [steady]: all of it, or the parts
+"""switch-check <image> [modules] [modes] [marks] [before] [steady] [library]: all of it, or the parts
 named, each under a minute, through the app's automation channel, in the
 background.
 modules: what a module header's switch does to the inspector. On opens the
@@ -19,15 +19,22 @@ Prints only what is wrong, then one line.
 steady: from a photo's first drawing on, whether it is a preview or a render,
 no edge of it moves by more than a pixel: at launch, from photo to photo, both
 ways, cropped and turned, with the inspector and without.
+library: the sidebar and what it lists: folders of one name, one that is gone,
+which photo the arrow keys go to from where, that nothing sounds the alert,
+that a photo leaving the list stays in the window, one render after the
+sidebar has slid with the photo centered at each step, and a relaunch.
 """
 import json, os, re, shutil, subprocess, sys, tempfile, time
 
 appstate = os.path.join(os.path.dirname(os.path.abspath(__file__)), "appstate")
-PARTS = ["modules", "modes", "marks", "before", "steady"]
+PARTS = ["modules", "modes", "marks", "before", "steady", "library"]
 parts = sys.argv[2:] or PARTS
 if len(sys.argv) < 2 or not os.path.isfile(sys.argv[1]) or not set(parts) <= set(PARTS):
     sys.exit(f"usage: {sys.argv[0]} <image> [{'] ['.join(PARTS)}]")
 work = tempfile.mkdtemp(prefix="switch-check-")
+# a library of its own
+os.environ.setdefault("DARKROOM_HOME", os.path.join(work, "home"))
+os.makedirs(os.environ["DARKROOM_HOME"], exist_ok=True)
 copy = shutil.copy(sys.argv[1], work)
 failures, checks = [], 0
 
@@ -62,12 +69,14 @@ def check(what, on, opened, focus, undo=None):
 
 
 # a module in a closed group is not listed, and has no focus: the groups
-# start open. inspectorPanel changes with the modes
+# start open, and the canvas is as wide as the window. inspectorPanel changes
+# with the modes
 DOMAIN = "local.darktable.darkroom"
 found = {k: subprocess.run(["defaults", "read", DOMAIN, k], capture_output=True, text=True)
-         for k in ("favoritesOpen", "modulesOpen", "inspectorPanel")}
+         for k in ("favoritesOpen", "modulesOpen", "showSidebar", "inspectorPanel", "librarySelection")}
 for k in ("favoritesOpen", "modulesOpen"):
     subprocess.run(["defaults", "write", DOMAIN, k, "-bool", "true"], check=True)
+subprocess.run(["defaults", "write", DOMAIN, "showSidebar", "-bool", "false"], check=True)
 try:
     run("launch", copy)
     if "modules" in parts:
@@ -376,6 +385,141 @@ try:
         time.sleep(4)
         channel("previews", forget=True)
         steady("from the disk", "photo", {"by": -1})
+    if "library" in parts:
+        kind = os.path.splitext(copy)[1]
+        folders = [os.path.join(work, d) for d in ("shoot 1/img", "shoot 2/img", "gone")]
+        for folder, names in zip(folders, ["abc", "de", "f"]):
+            os.makedirs(folder)
+            for n in names:
+                run("open", shutil.copy(copy, os.path.join(folder, n + kind)))
+        shutil.rmtree(folders[2])
+
+        def listed(what, selection, photos):
+            """the sidebar's row, and its photos once they are listed"""
+            global checks
+            checks += 1
+            for _ in range(100):
+                s = channel("library")
+                got = (s["selection"].removeprefix(work + "/"), "".join(p["name"][0] for p in s["photos"]))
+                if got == (selection, photos):
+                    break
+                time.sleep(0.05)
+            else:
+                failures.append(f"{what}: want {(selection, photos)}, got {got}")
+            return s
+
+        def sidebar(on):
+            """opened or closed, and slid there"""
+            run("chrome", "sidebar")
+            for _ in range(100):
+                c = channel("chrome")["chrome"]
+                if c["visible"][0] == on and not c["sliding"]:
+                    return
+                time.sleep(0.05)
+            failures.append(f"the sidebar did not {'open' if on else 'close'}")
+
+        def shown(what, name):
+            global checks
+            checks += 1
+            run("wait", "settled", "--timeout", "30")
+            time.sleep(0.1)
+            title = channel("state")["title"]
+            if title != name + kind:
+                failures.append(f"{what}: {title}, not {name}{kind}")
+
+        run("launch", copy)
+        channel("photos", folder="shoot 1/img")
+        rows = {f["path"].removeprefix(work + "/"): f for f in listed("a folder", "shoot 1/img", "abc")["folders"]}
+        for path, detail, state, count in [("shoot 1/img", "shoot 1", "present", 3), ("shoot 2/img", "shoot 2", "present", 2),
+                                           ("gone", "", "missing", 1)]:
+            row = rows[path]
+            if (row["detail"], row["state"], row["count"]) != (detail, state, count):
+                failures.append(f"the row of {path}: {row}")
+        shown("choosing a folder", os.path.splitext(os.path.basename(copy))[0])
+        # the photo in the window is of another folder: the first, then to the
+        # end and past it
+        channel("focus", on="photo")
+        for key, name in [("right", "a"), ("right", "b"), ("up", "b"), ("down", "b"), ("right", "c"), ("right", "c"),
+                          ("left", "b")]:
+            run("key", key)
+            shown(f"the {key} arrow", name)
+        sidebar(True)
+        channel("focus", on="sidebar")
+        for key in ["right", "left"]:
+            run("key", key)
+            shown(f"the {key} arrow in the sidebar", "b")
+        run("key", "up")
+        listed("the up arrow in the sidebar", "gone", "f")
+        run("key", "down")
+        listed("the down arrow in the sidebar", "shoot 1/img", "abc")
+        sidebar(False)
+        run("key", "right")
+        shown("the sidebar closed with the focus in it", "c")
+        run("key", "left")
+        run("chrome", "interface")
+        time.sleep(1)
+        run("key", "right")
+        shown("the interface hidden", "c")
+        run("key", "esc")
+        time.sleep(1)
+        # b and c are picked; b leaves the list, and is still in the window
+        run("key", "z")
+        run("key", "left")
+        shown("back", "b")
+        run("key", "z")
+        channel("library", choose="picked")
+        listed("two picked", "picked", "bc")
+        run("key", "u")
+        listed("one unflagged", "picked", "c")
+        shown("it stays in the window", "b")
+        run("undo")
+        listed("undone", "picked", "bc")
+        run("key", "u")
+        listed("again", "picked", "c")
+        run("key", "right")
+        shown("the one after it", "c")
+
+        def slides(what, *act):
+            """the photo is in the canvas's middle all the way, and renders once"""
+            global checks
+            checks += 1
+            run("wait", "settled", "--timeout", "30")
+            before = channel("state")["framesArrived"]
+            channel("placements", start=True)
+            run(*act)
+            time.sleep(1.5)
+            run("wait", "settled", "--timeout", "30")
+            drawn = channel("placements", start=True)["drawn"]
+            renders = channel("state")["framesArrived"] - before
+            sizes = {tuple(d["canvas"][2:]) for d in drawn}
+            off = 0
+            for d in drawn:
+                x, y, w, h = d["canvas"]
+                if d["drawable"] != [round(w), round(h)]:
+                    failures.append(f"{what}: a drawable of {d['drawable']} for {d['canvas']}")
+                for f in d["frames"]:
+                    l, t, r, b = f["edges"]
+                    off = max(off, abs(l + r - 2 * x - w) / 2, abs(t + b - 2 * y - h) / 2)
+            if renders != 1 or off > 1 or len(sizes) < 4:
+                failures.append(f"{what}: {renders} renders, {off:.1f} px off the middle, {len(sizes)} sizes")
+
+        slides("the sidebar opens", "chrome", "sidebar")
+        slides("the sidebar closes", "chrome", "sidebar")
+        # over a relaunch: the row and the sidebar, and a folder that went
+        run("chrome", "sidebar")
+        channel("library", choose="shoot 2/img")
+        listed("chosen", "shoot 2/img", "de")
+        time.sleep(1.2)
+        run("quit")
+        time.sleep(1)
+        run("launch", copy)
+        listed("after a relaunch", "shoot 2/img", "de")
+        if not channel("chrome")["chrome"]["sidebar"]:
+            failures.append("the sidebar closed over a relaunch")
+        run("kill")
+        subprocess.run(["defaults", "write", DOMAIN, "librarySelection", "-string", "folder:/not/there"], check=True)
+        run("launch", copy)
+        listed("a folder the library has no more", "all", "".join(p["name"][0] for p in channel("library")["photos"]))
     beeps = channel("state")["beeps"]
     if beeps:
         failures.append(f"{beeps} alert sounds, swallowed")

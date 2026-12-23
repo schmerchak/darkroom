@@ -726,6 +726,10 @@ final class MetalImageView: NSView {
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
     _ = cropTracking
+    if let window, window.nextResponder !== leftoverKeys {
+      leftoverKeys.nextResponder = window.nextResponder
+      window.nextResponder = leftoverKeys
+    }
   }
 
   override func mouseMoved(with event: NSEvent) {
@@ -767,6 +771,35 @@ final class MetalImageView: NSView {
     } else if onEscape?() != true {
       super.cancelOperation(sender)
     }
+  }
+
+  /// the arrow keys that nothing in the window took: true for a left or right
+  /// one when the photo has the focus. it steps, or is at the list's end
+  var onArrow: ((Int) -> Void)?
+  private lazy var leftoverKeys = LeftoverKeys { [weak self] event in
+    guard let self, [123, 124, 125, 126].contains(event.keyCode),
+          event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]) else { return false }
+    if photoHasFocus, !picking, !cropping, event.keyCode <= 124 { onArrow?(event.keyCode == 123 ? -1 : 1) }
+    // taken all the same: AppKit plays the alert sound for one that is not
+    return true
+  }
+
+  /// nothing has the keyboard focus but the photo: or a button of the toolbar
+  /// or the bar under the photo, which has no use for the arrow keys. with
+  /// keyboard navigation on, a launch gives it to one
+  private var photoHasFocus: Bool {
+    guard let window, let view = window.firstResponder as? NSView, view !== self else { return true }
+    if view is NSTableView { return false }
+    let frame = view.convert(view.bounds, to: nil), canvas = convert(bounds, to: nil)
+    return frame.midY > window.contentLayoutRect.maxY || (canvas.minX...canvas.maxX).contains(frame.midX)
+  }
+
+  /// the sidebar goes: the arrow keys step through the photos again, rather
+  /// than its rows out of sight
+  func takeFocusFromSidebar() {
+    guard let window, let view = window.firstResponder as? NSView, view is NSTableView,
+          view.convert(view.bounds, to: nil).midX < convert(bounds, to: nil).minX else { return }
+    window.makeFirstResponder(nil)
   }
 
   /// whether keyDown has a use for a plain key now
@@ -814,8 +847,50 @@ final class MetalImageView: NSView {
   /// image pixels, so that a scroll during the drag keeps it on the image
   private var pickFrom: CGPoint?, pickTo: CGPoint?
 
-  /// the size in pixels the image should be rendered at
-  var onPixelSize: ((CGSize) -> Void)?
+  /// the size in pixels the image should be rendered at, and the view in it
+  var onPixelSize: ((CGSize, ZoomRequest?) -> Void)?
+  /// the last size told of, and one not told yet
+  private var toldSize = CGSize.zero
+  private var newSize: CGSize?
+  private var sizeRest: Task<Void, Never>?
+  /// the canvas is being resized: its picture is scaled, and rendered again
+  /// once that ends
+  var isResizing: Bool { newSize != nil }
+  /// the filmstrip's edge is held: the canvas may rest there, and go on
+  var holdsSize = false {
+    didSet { if !holdsSize, oldValue { restSize() } }
+  }
+  /// longer than a step of a panel's slide takes, on a busy machine too
+  private static let sizeRests = Duration.milliseconds(100)
+
+  private func resized(to size: CGSize) {
+    guard size != newSize ?? toldSize else { return }
+    // nothing to scale
+    guard hasTexture else { return tell(size) }
+    newSize = size
+    restSize()
+  }
+
+  private func restSize() {
+    sizeRest?.cancel()
+    guard newSize != nil, !holdsSize, !inLiveResize else { return }
+    sizeRest = Task { [weak self] in
+      try? await Task.sleep(for: Self.sizeRests)
+      guard !Task.isCancelled, let self, let size = newSize else { return }
+      tell(size)
+    }
+  }
+
+  private func tell(_ size: CGSize) {
+    newSize = nil
+    toldSize = size
+    onPixelSize?(size, zoom?.request)
+  }
+
+  override func viewDidEndLiveResize() {
+    super.viewDidEndLiveResize()
+    restSize()
+  }
   var onPresented: ((UInt64) -> Void)?
   /// the view changed: the engine should render this
   var onZoom: ((ZoomRequest) -> Void)?
@@ -882,12 +957,12 @@ final class MetalImageView: NSView {
     let size = CGSize(width: (bounds.width * scale).rounded(), height: (bounds.height * scale).rounded())
     guard size.width > 0, size.height > 0 else { return }
     metalLayer.drawableSize = size
-    onPixelSize?(size)
+    resized(to: size)
     if var z = zoom, z.canvas != size {
       z.resize(canvas: size)
       update(z)
     }
-    draw()
+    draw(withLayout: true)
   }
 
   // MARK: from one photo to the next
@@ -1093,7 +1168,7 @@ final class MetalImageView: NSView {
     let old = zoom
     zoom = z
     guard z != old else { return }
-    if old?.request != z.request { onZoom?(z.request) }
+    if old?.request != z.request, !isResizing { onZoom?(z.request) }
     if old?.fitting != z.fitting { window?.invalidateCursorRects(for: self) }
     onZoomState?(ZoomState(z))
     setNeedsRedraw()
@@ -1355,14 +1430,22 @@ final class MetalImageView: NSView {
   /// refresh or longer while darktable's OpenCL pass has the GPU
   private var drawablesOut = 0
 
-  private func draw() {
+  /// for test scripts: how often a new size waited for a refresh, the last
+  /// picture stretched to it meanwhile
+  private(set) var layoutsUndrawn = 0
+
+  /// `withLayout`: shown in the same frame as the layer's new size, as the
+  /// last picture stretched to that size otherwise shows for a frame
+  private func draw(withLayout: Bool = false) {
     // drawn again when they are ready
     guard let pipelines else { return }
     // no drawable to spare: draw at the next refresh instead of waiting
     guard drawablesOut < metalLayer.maximumDrawableCount - 1 else {
+      if withLayout { layoutsUndrawn += 1 }
       setNeedsRedraw()
       return
     }
+    if metalLayer.presentsWithTransaction != withLayout { metalLayer.presentsWithTransaction = withLayout }
     let t0 = ContinuousClock.now
     let d = metalLayer.nextDrawable()
     Self.worstDrawableWait = max(Self.worstDrawableWait, .now - t0)
@@ -1378,8 +1461,15 @@ final class MetalImageView: NSView {
     drawable.addPresentedHandler { [weak self] _ in
       DispatchQueue.main.async { self?.drawablesOut -= 1 }
     }
-    cmd.present(drawable)
-    cmd.commit()
+    if withLayout {
+      cmd.commit()
+      cmd.waitUntilScheduled()
+      drawable.present()
+      needsRedraw = false
+    } else {
+      cmd.present(drawable)
+      cmd.commit()
+    }
     guard !isNextPhoto, let top = detail ?? whole, !(top.isPreview ? drawnPreview : drawnRender) else { return }
     if top.isPreview { drawnPreview = true } else { drawnRender = true }
     onFirstDraw?(top.isPreview)
@@ -1523,6 +1613,22 @@ final class MetalImageView: NSView {
     }
     enc.endEncoding()
   }
+}
+
+/// after the window in the responder chain: gets the keys nothing took. the
+/// canvas itself takes the focus only in crop mode and the like: a view that
+/// had it all along would lose it to every field and slider
+final class LeftoverKeys: NSResponder {
+  private let take: (NSEvent) -> Bool
+
+  init(_ take: @escaping (NSEvent) -> Bool) {
+    self.take = take
+    super.init()
+  }
+
+  required init?(coder: NSCoder) { fatalError("not from a nib") }
+
+  override func keyDown(with event: NSEvent) { if !take(event) { super.keyDown(with: event) } }
 }
 
 struct ImageView: NSViewRepresentable {

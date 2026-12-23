@@ -199,4 +199,34 @@ struct ChromeVisibilityTests {
       #expect(ChromeVisibility.load(from: defaults) == ChromeVisibility())
     }
   }
+
+  // in every mode as they were left; hidden with everything else, and back
+  @Test func theSidebarAndTheFilmstrip() {
+    var c = ChromeVisibility()
+    #expect(c.sidebarPresented && !c.filmstripShown)
+    c.setFilmstrip(true)
+    for mode in Mode.allCases {
+      c.press(mode)
+      #expect(c.sidebarPresented && c.filmstripShown)
+    }
+    c.toggleAll()
+    #expect(!c.sidebarPresented && !c.filmstripShown && c.sidebarTitle == "Show Sidebar")
+    c.toggleAll()
+    #expect(c.sidebarPresented && c.filmstripShown && c.filmstripTitle == "Hide Filmstrip")
+    c.toggleAll()
+    c.setSidebar(true)
+    #expect(!c.allHidden && c.filmstripShown)
+  }
+
+  @Test func theyAreKeptOverALaunch() {
+    let defaults = UserDefaults(suiteName: "chrome-\(UUID().uuidString)")!
+    var c = ChromeVisibility.load(from: defaults)
+    c.setSidebar(false)
+    c.setFilmstrip(true)
+    // hidden with the interface is not closed
+    c.toggleAll()
+    c.save(to: defaults)
+    c = .load(from: defaults)
+    #expect(!c.sidebar && c.filmstrip && c.filmstripShown)
+  }
 }

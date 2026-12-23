@@ -11,13 +11,6 @@ struct WindowToolbar: ToolbarContent {
     // at the window's edge, whether the inspector is open or closed
     ToolbarSpacer(.flexible)
     ToolbarItem {
-      Button("Open", systemImage: "folder") { model.importing = true }
-        .help("Open an image")
-    }
-    // a group of its own (F85, user): editing tools, not the window's. a
-    // fixed spacer splits the shared glass capsule in two
-    ToolbarSpacer(.fixed)
-    ToolbarItem {
       ModeGroup(model: model)
     }
   }
@@ -244,7 +237,7 @@ struct CropPaneSwap: ViewModifier {
 /// pane covers it. all but transparent, it was still Tab's next stop from
 /// the canvas or the pane. the panel disabled instead reloaded every row:
 /// crop mode's entry and Done stalled 60-110 ms. the other panes have no
-/// table of their own
+/// table of their own; the sidebar, at the left, has one
 @MainActor
 final class CoveredPanel {
   /// the tables taken out, to be put back as they were
@@ -261,7 +254,7 @@ final class CoveredPanel {
     var stack = [content]
     while let view = stack.popLast() {
       if let table = view as? NSTableView {
-        if !table.refusesFirstResponder {
+        if !table.refusesFirstResponder, table.convert(table.bounds, to: nil).midX > content.bounds.midX {
           table.refusesFirstResponder = true
           tables.add(table)
         }

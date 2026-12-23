@@ -344,6 +344,7 @@ final class EditorModel {
   /// what the views read, apart: a view that reads only one is not
   /// updated when another changes
   private(set) var inspectorPresented = false
+  private(set) var sidebarPresented = ChromeVisibility.load().sidebarPresented
   private(set) var pane = ChromeVisibility.load().pane
   private(set) var interfaceHidden = false
   private(set) var barShown = true
@@ -405,6 +406,7 @@ final class EditorModel {
              "Check that darktable is built in \(Paths.repo.appending(path: "build").path).")
       }
       if let engine {
+        openLibrary()
         outputProfiles = engine.outputProfiles()
         Task { workProfiles = await Task.detached { engine.workProfiles() }.value }
         Task {
@@ -453,10 +455,16 @@ final class EditorModel {
 
   func attach(_ view: MetalImageView) {
     self.view = view
-    view.onPixelSize = { [weak self] size in
-      self?.session?.setViewport(width: Int(size.width), height: Int(size.height))
-      self?.kickShown { $0.setViewport(width: Int(size.width), height: Int(size.height)) }
+    view.onPixelSize = { [weak self] size, zoom in
+      let change: (EditSession) -> Void = { session in
+        session.setViewport(width: Int(size.width), height: Int(size.height))
+        if let zoom { session.setZoom(zoom) }
+      }
+      if let session = self?.session { change(session) }
+      // the picture on the canvas is sharper than a draft
+      self?.kickShown(sharp: true, change)
     }
+    view.onArrow = { [weak self] step in self?.step(by: step) }
     view.onPresented = { [weak self] generation in self?.presented(generation) }
     // only the latest view is rendered: a request replaces one the engine
     // has not started on
@@ -501,9 +509,9 @@ final class EditorModel {
   /// the canvas shows another part or size: what is on it renders again,
   /// the edit or the photo before it (`change`). the edit follows as it
   /// comes back
-  private func kickShown(_ change: (EditSession) -> Void) {
+  private func kickShown(sharp: Bool = false, _ change: (EditSession) -> Void) {
     if session != nil, !before.shown { setCanvasBusy(true) }
-    if before.shown { before.kick(change) } else { loop?.kick() }
+    if before.shown { before.kick(change) } else if sharp { loop?.renderSharpNext() } else { loop?.kick() }
   }
 
   /// what the bottom bar and View > Zoom In and the others show and can do
@@ -559,6 +567,29 @@ final class EditorModel {
     guard c.escape() else { return false }
     changeChrome { $0 = c }
     return true
+  }
+
+  func toggleSidebar() { changeChrome { $0.setSidebar(!$0.sidebarPresented) } }
+  @ObservationIgnored private var sidebarSlide = InspectorSlide()
+
+  /// as slideInspector(), and SwiftUI drops a change made during a slide of
+  /// this too
+  private func slideSidebar() {
+    guard sidebarPresented != chrome.sidebarPresented, sidebarSlide.start() else { return }
+    if !chrome.sidebarPresented { view?.takeFocusFromSidebar() }
+    withAnimation { sidebarPresented = chrome.sidebarPresented }
+  }
+
+  /// as setInspector(_:): by the toolbar's button, or its edge dragged
+  func setSidebar(_ shown: Bool) {
+    if sidebarSlide.ended(shown: shown, going: sidebarPresented) {
+      if shown != chrome.sidebarPresented { Task { slideSidebar() } }
+      return
+    }
+    guard shown != chrome.sidebarPresented else { return }
+    if !shown { view?.takeFocusFromSidebar() }
+    sidebarPresented = shown
+    changeChrome { $0.setSidebar(shown) }
   }
 
   @ObservationIgnored private var slide = InspectorSlide()
@@ -622,11 +653,15 @@ final class EditorModel {
     saveChromeLater()
     if interface { withAnimation { showInterface(!c.allHidden) } }
     if !c.inspectorPresented { findWhenShown = false }
-    guard interface || entersCrop else { return slideInspector() }
+    guard interface || entersCrop else {
+      slideSidebar()
+      return slideInspector()
+    }
     // a few frames after the rest: in one update the two stalled the main
     // thread 50-70 ms, each alone 30-45
     Task { @MainActor in
       try? await Task.sleep(for: .milliseconds(30))
+      slideSidebar()
       slideInspector()
     }
   }
@@ -726,9 +761,9 @@ final class EditorModel {
 
   // MARK: the library's photos
 
-  /// the ones the window steps through, in the order of the list shown
-  @ObservationIgnored private(set) var photos: [LibraryPhoto] = []
-  @ObservationIgnored private var places: [Int: Int] = [:]
+  /// the sidebar's lists and folders, and the photos of the one chosen: what
+  /// the filmstrip shows and the window steps through
+  let library = LibraryBrowser()
   /// the photo in the window, from the moment it is asked for: its session
   /// comes later
   private(set) var photo: Int?
@@ -794,18 +829,35 @@ final class EditorModel {
     switchTimes![switchTimes!.count - 1][keyPath: what] = .now - last.asked
   }
 
-  /// another list to step through. the photo in the window stays
-  func show(photos: [LibraryPhoto]) {
-    self.photos = photos
-    places = Dictionary(photos.enumerated().map { ($1.id, $0) }) { first, _ in first }
-    wantThumbnails()
+  /// once darktable has started
+  private func openLibrary() {
+    library.shown = { [weak self] in self?.photo }
+    library.marksWritten = { [weak self] in await self?.marks.flushed() }
+    library.onChange = { [weak self] change in
+      guard let self else { return }
+      if case .marks = change {} else { wantThumbnails() }
+    }
+    marks.onChange = { [weak self] marks, photo in self?.library.gave(marks, to: photo) }
+    // a folder's disk
+    for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
+      NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated {
+          self?.thumbnails.retryFailed()
+          Task { await self?.library.readStates() }
+        }
+      }
+    }
+    Task { await library.load() }
+  }
+
+  /// a row of the sidebar: its photos are listed, and the photo in the
+  /// window stays
+  func choose(_ source: PhotoSource) {
+    Task { await library.choose(source) }
   }
 
   /// the photo that many places on in the list; nil past its ends
-  func photo(by step: Int) -> LibraryPhoto? {
-    guard let photo, let place = places[photo], photos.indices.contains(place + step) else { return nil }
-    return photos[place + step]
-  }
+  func photo(by step: Int) -> LibraryPhoto? { library.list.photo(from: photo, by: step) }
 
   /// to the next photo or the one before. false at the list's end
   @discardableResult func step(by step: Int) -> Bool {
@@ -1116,6 +1168,8 @@ final class EditorModel {
     setCanvasBusy(true)
     take(made)
     wantThumbnails()
+    // it may be new to it
+    Task { await library.load() }
   }
 
   /// the photo in the window is open: its edit is shown and can be changed
@@ -2650,7 +2704,7 @@ final class EditorModel {
   /// every edit has rendered, and the canvas holds the full-resolution
   /// frame, not a draft
   var settled: Bool {
-    guard let session, let view else { return false }
+    guard let session, let view, !view.isResizing else { return false }
     if before.shown { return before.settled && view.showsFullResolution }
     return framesArrived > 0 && lastFrameGeneration >= session.generation && view.showsFullResolution
   }
@@ -3272,10 +3326,18 @@ struct ContentView: View {
   private var inspectorPresented: Binding<Bool> {
     Binding { model.inspectorPresented } set: { model.setInspector($0) }
   }
+  private var columns: Binding<NavigationSplitViewVisibility> {
+    Binding { model.sidebarPresented ? .all : .detailOnly } set: { model.setSidebar($0 != .detailOnly) }
+  }
   @Environment(\.undoManager) private var undoManager
 
   var body: some View {
-    CanvasArea(model: model)
+    NavigationSplitView(columnVisibility: columns) {
+      Sidebar(model: model)
+        .navigationSplitViewColumnWidth(min: 180, ideal: 220, max: 400)
+    } detail: {
+      CanvasArea(model: model)
+    }
       .inspector(isPresented: inspectorPresented) {
         InspectorRoot(model: model)
           .inspectorColumnWidth(min: 260, ideal: 320)
@@ -3445,6 +3507,10 @@ struct ChromeCommands: Commands {
           .disabled(mode == .crop && !model.canCrop)
       }
       Divider()
+      // the system's own key. its own item stays disabled while the window is
+      // in the background, as the inspector's does
+      Button(model.chrome.sidebarTitle) { model.toggleSidebar() }
+        .keyboardShortcut("s", modifiers: [.command, .control])
       Button(model.chrome.inspectorTitle) { model.toggleInspector() }
         .keyboardShortcut("i", modifiers: [.command, .option])
       Button(model.chrome.allTitle) { model.toggleInterface() }

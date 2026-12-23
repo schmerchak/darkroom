@@ -100,10 +100,16 @@
 #                                on (--press: also then, which switches it
 #                                off), for preview the one that is on;
 #                                --stall as chrome. a launch is in preview
-#   appstate chrome [inspector|interface|esc] [--stall] [--after s]
-#                                View > Hide/Show Inspector, Hide/Show
+#   appstate json '{"cmd":"library"}'   the sidebar: its rows, the one chosen
+#                                and its photos; "choose": a click on a row:
+#                                all, picked, rejected, recentlyAdded or the
+#                                end of a folder's path
+#   appstate json '{"cmd":"focus","on":"photo"}'   the keyboard focus, as a
+#                                click there gives it: photo or sidebar
+#   appstate chrome [inspector|sidebar|interface|esc] [--stall] [--after s]
+#                                View > Hide/Show Inspector, Sidebar, Hide/Show
 #                                Interface, or Esc to the canvas; the
-#                                inspector, interface and view before and
+#                                inspector, sidebar, interface and view before and
 #                                after; --stall: the main thread's worst
 #                                stall until s (default 1) past the action
 #   appstate crop [enter|done|cancel|toggle|reset] [--stall] [--after s]

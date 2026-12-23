@@ -41,8 +41,8 @@ public enum InspectorMode: String, CaseIterable, Sendable {
 
 /// what the window shows around the image: the inspector while a mode is
 /// on, and the interface as a whole, hidden for a while to see the image
-/// alone. a launch starts in Preview; only the last mode but crop is kept,
-/// for Show Inspector
+/// alone. a launch starts in Preview; the last mode but crop is kept, for
+/// Show Inspector, and whether the sidebar and the filmstrip were open
 public struct ChromeVisibility: Equatable, Sendable {
   /// the last mode but crop, by name in the user's defaults
   public static let panelKey = "inspectorPanel"
@@ -61,10 +61,21 @@ public struct ChromeVisibility: Equatable, Sendable {
   /// the toolbar, the inspector and what floats over the canvas are hidden
   public private(set) var allHidden = false
 
-  public init(panel: InspectorMode = .adjust) {
+  public static let sidebarKey = "showSidebar", filmstripKey = "showFilmstrip"
+  /// the library's sidebar and the filmstrip, in every mode as they were left
+  public private(set) var sidebar: Bool
+  public private(set) var filmstrip: Bool
+
+  public init(panel: InspectorMode = .adjust, sidebar: Bool = true, filmstrip: Bool = false) {
     self.panel = panel == .crop ? .adjust : panel
     pane = self.panel
+    (self.sidebar, self.filmstrip) = (sidebar, filmstrip)
   }
+
+  public var sidebarPresented: Bool { sidebar && !allHidden }
+  public var filmstripShown: Bool { filmstrip && !allHidden }
+  public var sidebarTitle: String { sidebarPresented ? "Hide Sidebar" : "Show Sidebar" }
+  public var filmstripTitle: String { filmstripShown ? "Hide Filmstrip" : "Show Filmstrip" }
 
   public var inspectorPresented: Bool { mode != nil && !allHidden }
   public var toolbarShown: Bool { !allHidden }
@@ -112,6 +123,17 @@ public struct ChromeVisibility: Equatable, Sendable {
 
   public mutating func toggleAll() { allHidden.toggle() }
 
+  /// with everything hidden, showing one brings the interface back, as the
+  /// inspector does
+  public mutating func setSidebar(_ shown: Bool) {
+    if shown { allHidden = false }
+    sidebar = shown
+  }
+  public mutating func setFilmstrip(_ shown: Bool) {
+    if shown { allHidden = false }
+    filmstrip = shown
+  }
+
   /// something in a mode's pane is asked for, as a search result
   public mutating func reveal(_ mode: InspectorMode) {
     allHidden = false
@@ -130,12 +152,15 @@ public struct ChromeVisibility: Equatable, Sendable {
   }
 
   public static func load(from defaults: UserDefaults = .standard) -> ChromeVisibility {
-    ChromeVisibility(panel: defaults.string(forKey: panelKey).flatMap(InspectorMode.init) ?? .adjust)
+    ChromeVisibility(panel: defaults.string(forKey: panelKey).flatMap(InspectorMode.init) ?? .adjust,
+                     sidebar: defaults.object(forKey: sidebarKey) as? Bool ?? true, filmstrip: defaults.bool(forKey: filmstripKey))
   }
 
   public func save(to defaults: UserDefaults = .standard) {
     // only a change: a default written tells every view that reads one
     if defaults.string(forKey: Self.panelKey) != panel.rawValue { defaults.set(panel.rawValue, forKey: Self.panelKey) }
+    for (key, shown) in [(Self.sidebarKey, sidebar), (Self.filmstripKey, filmstrip)]
+    where defaults.object(forKey: key) as? Bool != shown { defaults.set(shown, forKey: key) }
     if defaults.object(forKey: Self.formerKey) != nil { defaults.removeObject(forKey: Self.formerKey) }
   }
 }

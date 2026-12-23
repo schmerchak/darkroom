@@ -61,12 +61,12 @@ final class Automation {
   static let commands = """
     ping | state | modules | get <module> [field] | set <module> <field> <value> |
     enable <module> on|off [stall] | toggle <module> | expand <module> on|off [all] [stall] | instance new|duplicate|delete|up|down <module> |
-    open <path> [stall] | photos [folder] | photo <id> | photo by <n> | switches [count] [by] [every] | previews [make] [forget] | placements [start] | wait <what> [timeout] |
+    open <path> [stall] | library [choose] | photos [folder] | photo <id> | photo by <n> | switches [count] [by] [every] | previews [make] [forget] | placements [start] | wait <what> [timeout] |
     search <text> | results | listed | select <id|index|title> | undo | redo | instance hide|show|favorite|unfavorite <module> |
     favorites [move <module> <index>] | pipeline open|close | section favorites|modules|adjust.<group> [open|close] |
     adjust [<control> [value]] | adjust reset <group> | info |
     rotate left|right|flipH|flipV | zoom in|out|fit|actual|<percent>% | before [on|off] | menu <path...> [stall] [after] |
-    mode [adjust|crop|modules|info|preview] [stall] [after] | chrome [inspector|interface|esc] [stall] [after] | crop [enter|done|cancel|toggle|reset] [stall] [after] |
+    mode [adjust|crop|modules|info|preview] [stall] [after] | chrome [inspector|sidebar|interface|esc] [stall] [after] | crop [enter|done|cancel|toggle|reset] [stall] [after] |
     cropangle set|drag|line|tool [angle] [events] [x0 y0 x1 y1] [on] |
     pinch to <scale> | by <factor> [events] | pan <dx> <dy> [events] | scroll <speed> [events] [pointer] |
     snapshot <path> | draft hold|release | window minimized|onscreen|behind | appearance light|dark|system |
@@ -92,6 +92,7 @@ final class Automation {
     case "open": return r.bool("stall") == true ? await openMeasuringStall(r) : open(r)
     case "photos": return await photos(r)
     case "photo": return photo(r)
+    case "library": return library(r)
     case "switches": return await switches(r)
     case "previews": return previews(r)
     case "placements": return placements(r)
@@ -132,6 +133,7 @@ final class Automation {
     case "click": return click(r)
     case "key": return key(r)
     case "keyloop": return keyLoop()
+    case "focus": return focus(r)
     case "bench": return await bench(r)
     case "dismiss": return dismiss()
     case "export": return await export(r)
@@ -556,10 +558,38 @@ final class Automation {
       }
       source = .folder(folder.id)
     }
-    model.show(photos: await PhotoLibrary.photos(in: source, by: PhotoOrder(key: .name)))
-    return .success(["photos": .array(model.photos.map {
+    await model.library.choose(source, by: PhotoOrder(key: .name))
+    return .success(["photos": .array(model.library.list.photos.map {
       .object(["id": .number(Double($0.id)), "name": .string($0.name), "version": .number(Double($0.version))])
     })])
+  }
+
+  /// the sidebar: its rows and which is chosen, and the photos listed.
+  /// "choose": a click on a row: all, picked, rejected, recentlyAdded or the
+  /// end of a folder's path. it answers at once
+  private func library(_ r: AutomationRequest) -> AutomationResponse {
+    let library = model.library
+    let names: [(String, PhotoSource)] = [("all", .all), ("picked", .picked), ("rejected", .rejected), ("recentlyAdded", .recentlyAdded)]
+      + library.folders.map { ($0.path, .folder($0.id)) }
+    if let name = r.string("choose") {
+      guard let row = names.first(where: { $0.0 == name }) ?? names.dropFirst(4).first(where: { $0.0.hasSuffix(name) }) else {
+        return .failure("no row \(name)")
+      }
+      model.choose(row.1)
+    }
+    return .success([
+      "loaded": .bool(library.isLoaded),
+      "selection": .string(names.first { $0.1 == library.selection }?.0 ?? "-"),
+      "counts": .object(Dictionary(uniqueKeysWithValues: names.prefix(4).map { ($0.0, .number(Double(library.counts[$0.1] ?? -1))) })),
+      "folders": .array(library.folders.map {
+        .object(["path": .string($0.path), "count": .number(Double($0.count)), "detail": .string(library.details[$0.path] ?? ""),
+                 "state": .string(library.states[$0.id].map { String(describing: $0) } ?? "-")])
+      }),
+      "photos": .array(library.list.photos.map {
+        .object(["id": .number(Double($0.id)), "name": .string($0.name), "stars": .number(Double($0.marks.stars)),
+                 "flag": .string(String(describing: $0.marks.flag))])
+      }),
+    ])
   }
 
   /// to a photo of that list, by its id or so many places on. it answers at
@@ -568,7 +598,7 @@ final class Automation {
     if let by = r.number("by") {
       guard model.step(by: Int(by)) else { return .failure("the list ends here, or the photo is not in it") }
     } else {
-      guard let id = r.number("id"), let next = model.photos.first(where: { $0.id == Int(id) }) else {
+      guard let id = r.number("id"), let next = model.library.list.photos.first(where: { $0.id == Int(id) }) else {
         return .failure("id: one that `photos` lists")
       }
       model.open(next)
@@ -583,7 +613,7 @@ final class Automation {
   /// display, and the main thread's worst stall. `forget`: each photo's file
   /// is read anew. the list is walked back and forth
   private func switches(_ r: AutomationRequest) async -> AutomationResponse {
-    guard model.photos.count > 1, model.photo != nil else { return .failure("no list: `photos`, then `photo`") }
+    guard model.library.list.photos.count > 1, model.photo != nil else { return .failure("no list: `photos`, then `photo`") }
     let count = r.count("count", default: 20, limit: 500)
     var by = Int(r.number("by") ?? 1)
     var stalls: [JSONValue] = [], busy: [JSONValue] = [], spells: [JSONValue] = [], stuck = 0
@@ -628,7 +658,7 @@ final class Automation {
   /// drops those in memory. whether anything is left to be made
   private func previews(_ r: AutomationRequest) -> AutomationResponse {
     guard let previews = model.previews else { return .failure("no GPU, or no window") }
-    if r.bool("make") == true { previews.make(model.photos.map(\.id)) }
+    if r.bool("make") == true { previews.make(model.library.list.photos.map(\.id)) }
     if r.bool("forget") == true { previews.forgetAll() }
     return .success(["idle": .bool(previews.isIdle), "remaining": .number(Double(previews.remaining))])
   }
@@ -863,6 +893,14 @@ final class Automation {
       "pane": .string(model.pane.rawValue), "shown": .bool(model.inspectorPresented),
     ]
     c["toolbar"] = .bool(model.chrome.toolbarShown)
+    c["sidebar"] = .bool(model.sidebarPresented)
+    // the sidebar, the inspector: as asked for, and in the window
+    c["asked"] = .array([.bool(model.chrome.sidebarPresented), .bool(model.chrome.inspectorPresented)])
+    if let canvas = model.view.map({ $0.convert($0.bounds, to: nil) }), let width = model.window?.contentView?.bounds.width {
+      c["visible"] = .array([.bool(canvas.minX > 100), .bool(canvas.maxX < width - 100)])
+    }
+    c["sliding"] = .bool(model.view?.isResizing ?? false)
+    c["undrawn"] = .number(Double(model.view?.layoutsUndrawn ?? 0))
     if let z = model.canvasZoom {
       c["canvas"] = .array([.number(z.canvas.width), .number(z.canvas.height)])
       c["scale"] = .number(z.scale)
@@ -898,6 +936,7 @@ final class Automation {
     let act: () -> Void
     switch r.string("action") ?? "" {
     case "inspector": act = { self.model.toggleInspector() }
+    case "sidebar": act = { self.model.toggleSidebar() }
     case "interface":
       guard model.imageOpen || model.chrome.allHidden else { return .failure("Hide Interface is disabled: no image") }
       act = { self.model.toggleInterface() }
@@ -1965,11 +2004,34 @@ final class Automation {
     return .success(["typed": .string(name)])
   }
 
+  /// the keyboard focus "on" the photo, as a click on it gives it, or the
+  /// sidebar's list
+  private func focus(_ r: AutomationRequest) -> AutomationResponse {
+    guard let window = model.window, let canvas = model.view else { return .failure("no window yet") }
+    var to: NSView?
+    switch r.string("on") {
+    case "photo": break
+    case "sidebar":
+      let left = canvas.convert(canvas.bounds, to: nil).minX
+      var stack = window.contentView.map { [$0] } ?? []
+      while to == nil, let view = stack.popLast() {
+        if view is NSTableView, view.convert(view.bounds, to: nil).minX < left { to = view }
+        stack.append(contentsOf: view.subviews)
+      }
+      if to == nil || !model.sidebarPresented { return .failure("no sidebar") }
+    default: return .failure("focus \"on\": photo or sidebar")
+    }
+    guard window.makeFirstResponder(to), to == nil || window.firstResponder === to else { return .failure("it takes no focus") }
+    return .success(["focused": .string(window.firstResponder.map { String(describing: type(of: $0)) } ?? "-")])
+  }
+
   /// whether the window's first responder, or a button with the key, takes
   /// a plain key
   private func takes(_ code: UInt16, _ chars: String, in window: NSWindow) -> Bool {
     if let canvas = window.firstResponder as? MetalImageView, canvas.takes(code, chars) { return true }
     // space presses a focused button, switch or pop-up
+    // the ones nothing in the window takes end at the canvas's LeftoverKeys
+    if (123...126).contains(code) { return true }
     if code == 49, let control = window.firstResponder as? NSControl { return control.isEnabled }
     // Return and Esc: Done and Cancel, or a sheet's buttons
     guard code == 36 || code == 53, let content = window.contentView else { return false }
@@ -2007,7 +2069,7 @@ final class Automation {
     options.actualSize = r.bool("actual") ?? false
     options.drag = r.string("drag") ?? ""
     // all the list's thumbnails, over and over: as a grid that scrolls
-    let photos = model.photos.map(\.id), thumbnails = model.thumbnails
+    let photos = model.library.list.photos.map(\.id), thumbnails = model.thumbnails
     let load = r.bool("thumbnails") != true ? nil : Task {
       thumbnails.want("bench", visible: photos, pixels: 512)
       while !Task.isCancelled {
