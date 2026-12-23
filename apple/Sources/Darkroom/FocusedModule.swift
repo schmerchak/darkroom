@@ -1,0 +1,108 @@
+import DarktableKit
+import SwiftUI
+
+extension EditorModel {
+  /// the focused module, as the Module menu has it: nil once it has left
+  /// the list
+  var focusedModule: ModuleState? {
+    guard let id = focus.id, let module = modules.first(where: { $0.id == id }),
+          inspector.lists(module, in: self) else { return nil }
+    return module
+  }
+
+  /// what a module header's disclosure does: opens or closes the module,
+  /// with `all` every one `listed`, and moves the focus with it
+  func disclose(_ module: ModuleState, open: Bool, all: Bool, listed: [String]) {
+    inspector.expanded = ModuleHeader.expanded(inspector.expanded, setting: module.id, open: open, listed: listed,
+                                               all: all)
+    focus.disclosed(module.id, open: open, all: all)
+  }
+
+  /// a module opened other than by its header: a new instance, or one the
+  /// search found
+  func openModule(_ id: String) {
+    inspector.expanded.insert(id)
+    focus.disclosed(id, open: true)
+  }
+
+  /// one of the module's own controls was used. not in crop mode: its pane
+  /// sets crop's settings too
+  func focusEdited(_ module: ModuleState) {
+    guard !cropping, focus.id != module.id else { return }
+    focus.edited(module.id, expanded: inspector.expanded)
+  }
+
+  /// each module's own flag, which its header reads
+  func markFocused() {
+    for module in modules where module.focused != (module.id == focus.id) { module.focused.toggle() }
+  }
+}
+
+extension InspectorState {
+  /// whether the list shows the module: its group is open, and it is not
+  /// hidden
+  func lists(_ module: ModuleState, in model: EditorModel) -> Bool {
+    let info = module.info
+    let item = ModuleGroups.Item(id: module.id, op: info.op, enabled: module.enabled, canDisable: info.canDisable,
+                                 hidden: hiddenOps.contains(info.op), pinned: pinned.contains(module.id))
+    let showHiddenModules = UserDefaults.standard.bool(forKey: HiddenModules.showKey)
+    let group = ModuleGroups.partition([item], favorites: favorites, showHiddenModules: showHiddenModules)
+      .group(of: module.id)
+    switch group {
+    case nil: return false
+    case .pipeline:
+      return pipelineOpen(modified: model.modules.contains {
+        !$0.info.canDisable && $0.enabled && !favorites.contains($0.info.op) && !$0.layout(in: model).atDefaults
+      })
+    case let group?: return sectionOpen(group)
+    }
+  }
+}
+
+/// a header's part in the module focus: its tint, and the keyboard focus
+/// on its switch, reset or chevron granting it. a modifier of its own, so
+/// that a focus change redraws neither the header nor the module's rows
+struct FocusedHeader: ViewModifier {
+  let model: EditorModel
+  let module: ModuleState
+  @FocusState private var keyboard: Bool
+  @Environment(\.colorScheme) private var colorScheme
+
+  func body(content: Content) -> some View {
+    content
+      .focused($keyboard)
+      .onChange(of: keyboard) { model.focus.keyboard(module.id, keyboard) }
+      .background {
+        if module.focused {
+          RoundedRectangle(cornerRadius: ButtonHighlight.cornerRadius)
+            .fill((colorScheme == .dark ? Color.white : .black).opacity(ModuleHeader.focusedAlpha))
+            // to the outer edge of the chevron's slot, and as far on the
+            // other side
+            .padding(.horizontal, -ModuleHeader.trailingOverhang)
+        }
+      }
+  }
+}
+
+/// VoiceOver reads the focused module's name as selected
+struct FocusedTrait: ViewModifier {
+  let module: ModuleState
+
+  func body(content: Content) -> some View {
+    content.accessibilityAddTraits(module.focused ? .isSelected : [])
+  }
+}
+
+/// drops the focus when its module leaves the list: its group closes, or
+/// it is hidden, deleted or undone away
+struct FocusFollowsList: ViewModifier {
+  let model: EditorModel
+  @AppStorage(HiddenModules.showKey) private var showHiddenModules = false
+
+  func body(content: Content) -> some View {
+    let _ = showHiddenModules
+    content.onChange(of: model.focus.id != nil && !model.modules.isEmpty && model.focusedModule == nil) { _, gone in
+      if gone { model.focus.drop() }
+    }
+  }
+}

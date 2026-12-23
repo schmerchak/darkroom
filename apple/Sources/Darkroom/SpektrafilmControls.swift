@@ -57,7 +57,7 @@ private struct StockPickers: View {
       get: { film?.hash },
       set: { hash in
         guard let new = pack.stocks.first(where: { !$0.printing && $0.hash == hash }) else { return }
-        model.set(module, pack.choose(film: new, values), action: action(.filmStock))
+        model.set(module, pack.choose(film: new, values), action: action(.filmStock), focus: !adjust)
       })) {
       ForEach(pack.filmGroups) { group in
         Section(group.title) {
@@ -93,7 +93,7 @@ private struct StockPickers: View {
   private func paperPicker(film: SpektrafilmPack.Stock?, values: [String: Double]) -> some View {
     Picker(Adjust.Control.paper.label, selection: Binding(
       get: { pack.paperChoice(values) },
-      set: { model.set(module, pack.choose(paper: $0, values), action: action(.paper)) })) {
+      set: { model.set(module, pack.choose(paper: $0, values), action: action(.paper), focus: !adjust) })) {
       // the automatic choice names the paper it prints on
       Text(pack.autoPaper(for: film).map { "Automatic (\($0.name))" } ?? "Automatic")
         .tag(SpektrafilmPack.PaperChoice.automatic)
@@ -118,7 +118,7 @@ private struct StockPickers: View {
     if visibility == .shown, let stock {
       Picker(control.label, selection: Binding(
         get: { stock.development(at: values[name] ?? 0) },
-        set: { model.set(module, [name: $0], action: action(control)) })) {
+        set: { model.set(module, [name: $0], action: action(control), focus: !adjust) })) {
         ForEach(stock.developmentTimes, id: \.self) { Text(minutes($0)).tag($0) }
       }
       .help("Development time. \(stock.name) is characterized at these times.")
@@ -145,7 +145,7 @@ private struct StockPickers: View {
       get: { preset?.millimeters ?? -1 },
       set: { mm in
         customFormat = mm < 0
-        if mm > 0 { model.set(module, ["film_format_mm": mm], action: action(.filmFormat)) }
+        if mm > 0 { model.set(module, ["film_format_mm": mm], action: action(.filmFormat), focus: !adjust) }
       })) {
       Section("Still") { ForEach(FilmFormat.still) { Text($0.label).tag($0.millimeters) } }
       Section("Cine") { ForEach(FilmFormat.cine) { Text($0.label).tag($0.millimeters) } }
@@ -159,7 +159,7 @@ private struct StockPickers: View {
       FieldControl(field: field, choices: [],
                    display: ParamRules.display(of: field.info, op: module.info.op, values: values),
                    range: ParamRules.sliderRange(of: field.info, op: module.info.op, values: values)) {
-        model.set(module, field, value: $0, action: action(.filmFormat))
+        model.set(module, field, value: $0, action: action(.filmFormat), focus: !adjust)
       }
     }
   }

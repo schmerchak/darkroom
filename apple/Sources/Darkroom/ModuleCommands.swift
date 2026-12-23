@@ -35,9 +35,11 @@ extension EditorModel {
   }
 }
 
-/// a module's commands (ModuleCommand), in its header's context menu
+/// a module's commands (ModuleCommand), in its header's context menu and
+/// in the menu bar
 struct ModuleCommandItems: View {
   let model: EditorModel
+  /// nil: no module has the focus
   let module: ModuleState?
   let menu: ModuleCommand.Menu
 
@@ -49,14 +51,41 @@ struct ModuleCommandItems: View {
         Button(command.title(subject, in: menu)) {
           if let module { model.perform(command, on: module) }
         }
+        // Finder's, Keynote's and Photos' key for Duplicate
+        .keyboardShortcut(command == .duplicate && menu == .menuBar ? KeyboardShortcut("d") : nil)
         .disabled(!command.isEnabled(subject))
       }
     }
   }
 }
 
-/// the sheet that renames an instance. a sheet, not an alert: an alert's
-/// text field did not take the focus
+/// the Module menu, after Image: a module header's context menu for the
+/// focused module, as the HIG has every context menu command in the menu
+/// bar too
+struct ModuleCommands: Commands {
+  let model: EditorModel
+
+  var body: some Commands {
+    CommandMenu("Module") { FocusedModuleItems(model: model) }
+  }
+}
+
+/// a view of its own, so that a focus change updates this menu and not
+/// every command
+private struct FocusedModuleItems: View {
+  let model: EditorModel
+  // read for its changes: a hidden module leaves the list with it
+  @AppStorage(HiddenModules.showKey) private var showHiddenModules = false
+
+  var body: some View {
+    let _ = showHiddenModules
+    ModuleCommandItems(model: model, module: model.focusedModule, menu: .menuBar)
+  }
+}
+
+/// the sheet that renames an instance. on the window, not the inspector:
+/// the Module menu works while the inspector is hidden. a sheet, not an
+/// alert: an alert's text field did not take the focus
 struct RenameSheetHost: ViewModifier {
   @Bindable var model: EditorModel
 

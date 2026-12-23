@@ -191,6 +191,7 @@ final class Automation {
     }
     s["search"] = .object(search)
     s["expanded"] = .array(inspector.expanded.sorted().map { .string($0) })
+    s["focusedModule"] = model.focusedModule.map { .string($0.id) } ?? .null
     if let r = inspector.revealed { s["revealed"] = .string(r.id) }
     s["export"] = exportState()
     s["chrome"] = chromeState()
@@ -237,11 +238,8 @@ final class Automation {
   /// or with "all" every module listed, as an Option-click
   private func expand(_ r: AutomationRequest) -> AutomationResponse {
     guard let m = module(r.string("module")) else { return noModule(r) }
-    let inspector = model.inspector
-    inspector.expanded = ModuleHeader.expanded(
-      inspector.expanded, setting: m.id, open: r.bool("on") ?? true,
-      listed: listed().map(\.id), all: r.bool("all") == true)
-    return .success(["expanded": .array(inspector.expanded.sorted().map { .string($0) })])
+    model.disclose(m, open: r.bool("on") ?? true, all: r.bool("all") == true, listed: listed().map(\.id))
+    return .success(["expanded": .array(model.inspector.expanded.sorted().map { .string($0) })])
   }
 
   private func get(_ r: AutomationRequest) -> AutomationResponse {
@@ -1430,14 +1428,14 @@ final class Automation {
               let name = Adjust.backing(of: control, toneMapper: nil)?.field else { return .failure("no stock") }
         // as the menu offers them: the stock's times
         let time = stock.development(at: value)
-        model.set(m, [name: time], action: control.undoName)
+        model.set(m, [name: time], action: control.undoName, focus: false)
       case .filmFormat:
         // a preset's size, or any other, as the menu and its Custom size set it
         guard let m = model.adjustModule(control, in: modules), let field = m.field(named: "film_format_mm") else {
           return .failure("no spektrafilm module")
         }
         let held = min(max(value, field.info.min ?? value), field.info.max ?? value)
-        model.set(m, ["film_format_mm": held], action: control.undoName)
+        model.set(m, ["film_format_mm": held], action: control.undoName, focus: false)
       case .filmStock, .paper:
         return .failure("pick \(control.label.lowercased()) by name: adjust \(control.rawValue) <name>")
       case .temperature, .tint:
@@ -1448,8 +1446,8 @@ final class Automation {
         let (temperature, tint) = model.temperatureAndTint(
           of: wb.applied(preset: WhiteBalance.preset(m.field(named: "preset")?.value), stored: stored), in: wb)
         let done = control == .temperature
-          ? model.setWhiteBalance(m, wb, temperature: value, tint: tint, action: control.undoName)
-          : model.setTint(m, wb, temperature: temperature, signed: value)
+          ? model.setWhiteBalance(m, wb, temperature: value, tint: tint, action: control.undoName, focus: false)
+          : model.setTint(m, wb, temperature: temperature, signed: value, focus: false)
         guard done else { return .failure("the camera cannot represent that light") }
       case .whiteBalancePreset:
         return .failure("pick a white balance preset in the module; Adjust shows the same menu")
@@ -1484,7 +1482,7 @@ final class Automation {
     switch control {
     case .filmStock:
       guard let new = stock(printing: false) else { return "no film \"\(choice)\"" }
-      model.set(m, pack.choose(film: new, values), action: control.undoName)
+      model.set(m, pack.choose(film: new, values), action: control.undoName, focus: false)
     case .paper:
       let picked: SpektrafilmPack.PaperChoice
       switch choice.lowercased() {
@@ -1494,7 +1492,7 @@ final class Automation {
         guard let new = stock(printing: true) else { return "no paper \"\(choice)\"" }
         picked = .stock(new.hash)
       }
-      model.set(m, pack.choose(paper: picked, values), action: control.undoName)
+      model.set(m, pack.choose(paper: picked, values), action: control.undoName, focus: false)
     default:
       return "\(control.label) takes a number"
     }

@@ -47,6 +47,7 @@ struct DarkroomApp: App {
       HiddenSettingsCommands()
       ZoomCommands(model: model)
       ImageCommands(model: model)
+      ModuleCommands(model: model)
     }
   }
 }
@@ -148,7 +149,7 @@ enum NegativePick: Hashable {
 final class EditorModel {
   /// the pipe's modules, with the values the controls show. edits update
   /// them at once; the engine applies them at its next pass
-  private(set) var modules: [ModuleState] = []
+  private(set) var modules: [ModuleState] = [] { didSet { markFocused() } }
   /// what kind of image is open: some settings apply to some sensors only
   private(set) var image: ImageTraits = []
   /// the modules' order: some settings apply in some places only
@@ -241,6 +242,11 @@ final class EditorModel {
   }
   /// the inspector's search and open modules
   let inspector = InspectorState()
+  /// the focused module (FocusedModule.swift): at a launch the one that
+  /// starts open
+  var focus = ModuleFocus(id: "exposure#0") {
+    didSet { if focus.id != oldValue.id { markFocused() } }
+  }
   /// the instance being renamed, its sheet up, and the name typed so far
   var renaming: ModuleState?
   var newName = ""
@@ -551,6 +557,8 @@ final class EditorModel {
     modules = infos.map(ModuleState.init)
     renaming = nil
     inspector.imageOpened()
+    focus.imageOpened(infos.map { .init(id: $0.id, op: $0.op, instance: $0.instance, enabled: $0.enabled) },
+                      expanded: inspector.expanded)
     opened += 1
     nameInstances()
     changingInstances = false
@@ -685,8 +693,9 @@ final class EditorModel {
   }
 
   /// `action` names the undo step, the module's name if nil: an Adjust
-  /// control's name for it
-  func set(_ module: ModuleState, _ field: FieldState, value: Double, action: String? = nil) {
+  /// control's name for it. `focus` false: the Adjust panel's control for
+  /// the setting, which leaves the module focus where it is
+  func set(_ module: ModuleState, _ field: FieldState, value: Double, action: String? = nil, focus: Bool = true) {
     if module.info.op == LocalContrast.op, field.info.name == "mode", field.value != value {
       return setLocalContrastMode(module, value)
     }
@@ -694,13 +703,14 @@ final class EditorModel {
     // gui_changed, 1160-1181), named as a setting's step is
     if module.info.op == CropAspect.op, CropAspect.boxFields.contains(field.info.name), let cropInput,
        let moved = CropAspect.moving(field.info.name, to: value, values: module.values, input: cropInput) {
-      return set(module, moved)
+      return set(module, moved, focus: focus)
     }
     // an end of a tone mapper's range: what darktable moves with it
     if let moved = ToneRange.moving(field.info.name, of: module.info.op, to: value, values: module.values) {
-      return set(module, moved, action: action)
+      return set(module, moved, action: action, focus: focus)
     }
     guard let session, field.value != value || !module.enabled else { return }
+    if focus { focusEdited(module) }
     let fresh = module.untouched
     let changed = step(action ?? module.title) {
       // the value the engine keeps, held to the field's range: the model
@@ -809,6 +819,7 @@ final class EditorModel {
     guard let session, let type = module.fields.first(where: { $0.info.name == slot.typeField }),
           module.texts[slot.fileField] != profile.filename || type.value != Double(profile.type)
     else { return }
+    focusEdited(module)
     let changed = step(DisplayText.title(slot.label)) {
       guard session.setProfile(slot, profile) else { return false }
       module.texts[slot.fileField] = profile.filename
@@ -821,11 +832,12 @@ final class EditorModel {
 
   /// several settings of one module, set together: what one of the
   /// hand-made controls changes. `action` names the undo step, the
-  /// module's name if nil
-  func set(_ module: ModuleState, _ values: [String: Double], action: String? = nil) {
+  /// module's name if nil, `focus` as above
+  func set(_ module: ModuleState, _ values: [String: Double], action: String? = nil, focus: Bool = true) {
     guard let session,
           !module.enabled || values.contains(where: { module.field(named: $0.key)?.value != $0.value })
     else { return }
+    if focus { focusEdited(module) }
     let fresh = module.untouched
     let changed = step(action ?? module.title) {
       var changed = false
@@ -1307,6 +1319,7 @@ final class EditorModel {
   /// wait for an area to be drawn on the canvas for a negadoctor measure
   func arm(_ pick: NegativePick, _ module: ModuleState) {
     guard session != nil, !measuringNegative else { return }
+    focusEdited(module)
     picking = pick
     pickingModule = module
     view?.picking = true
@@ -1504,10 +1517,15 @@ final class EditorModel {
   }
 
   /// remove an instance; a module's only one stays. undo brings it back,
-  /// so nothing asks first
+  /// so nothing asks first. the next instance, or the last one before it,
+  /// opens with the focus, as in darktable (imageop.c:645-675)
   func deleteInstance(_ module: ModuleState) {
     let op = module.info.op, instance = module.info.instance
-    changeInstances("Delete \(module.title)") { $0.deleteInstance(op: op, instance: instance) }
+    let place = modules.filter { $0.info.op == op }.firstIndex { $0 === module } ?? 0
+    changeInstances("Delete \(module.title)", next: { infos in
+      let left = infos.filter { $0.op == op }
+      return left.isEmpty ? nil : left[min(place, left.count - 1)].id
+    }) { $0.deleteInstance(op: op, instance: instance) }
   }
 
   /// name an instance; an empty name gives back its number
@@ -1553,9 +1571,11 @@ final class EditorModel {
   /// queue a change to the instances, as one step of undo named `name`,
   /// then read the modules back once the engine has applied it: on a
   /// worker, as it waits for a pass in progress. `open` names the op whose
-  /// new instance the inspector opens. `values`: the change set values
-  /// too, which are read back with the modules
+  /// new instance the inspector opens, `next` picks one there was to open.
+  /// `values`: the change set values too, which are read back with the
+  /// modules
   private func changeInstances(_ name: String, open: String? = nil, values: Bool = false,
+                               next: (([ModuleInfo]) -> String?)? = nil,
                                _ queue: (EditSession) -> Bool) {
     guard let session, !changingInstances else { return }
     if picking != nil { cancelPick() }
@@ -1581,6 +1601,7 @@ final class EditorModel {
       if let open, let made = infos.first(where: { $0.op == open && !before.contains($0.id) }) {
         openedInstance = made.id
       }
+      if let id = next?(infos) { openModule(id) }
       if let undo, let pending { undo.commit(pending, name) }
       edited()
     }

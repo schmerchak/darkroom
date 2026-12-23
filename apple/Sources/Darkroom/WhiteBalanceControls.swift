@@ -140,7 +140,7 @@ struct WhiteBalanceControls: View {
     if current == .daylight, fromCamera {
       values["late_correction"] = ParamRules.colorCalibrationIsActive(image: model.image, others: others) ? 1 : 0
     }
-    model.set(module, values, action: "White Balance")
+    model.set(module, values, action: "White Balance", focus: !essentials)
   }
 
   // MARK: sliders
@@ -152,7 +152,7 @@ struct WhiteBalanceControls: View {
       guard let values = wb.values(for: .camera(position: camera.position, tuning: tuning), custom: []) else {
         return false
       }
-      model.set(module, values, action: "Fine-Tune")
+      model.set(module, values, action: "Fine-Tune", focus: !essentials)
       return true
     }
     return labeledSlider("Fine-tune", value: Double(tuning), format: ValueFormat(fractionLength: 0),
@@ -186,7 +186,7 @@ struct WhiteBalanceControls: View {
   // darktable's multiplier
   private func tintSlider(_ wb: WhiteBalance, temperature: Double, tint: Double) -> some View {
     let set = { (signed: Double) -> Bool in
-      model.setTint(module, wb, temperature: temperature, signed: signed)
+      model.setTint(module, wb, temperature: temperature, signed: signed, focus: !essentials)
     }
     let shown = WhiteBalance.signedTint(tint)
     let slider = WhiteBalance.signedTintSlider
@@ -207,7 +207,7 @@ struct WhiteBalanceControls: View {
   }
 
   private func setTemperature(_ wb: WhiteBalance, _ temperature: Double, _ tint: Double, action: String) -> Bool {
-    model.setWhiteBalance(module, wb, temperature: temperature, tint: tint, action: action)
+    model.setWhiteBalance(module, wb, temperature: temperature, tint: tint, action: action, focus: !essentials)
   }
 
   /// the multipliers themselves, under a disclosure: open while hidden
@@ -224,7 +224,7 @@ struct WhiteBalanceControls: View {
           var values = WhiteBalance.values(preset: WhiteBalance.Stored.user, applied)
           values[WhiteBalance.channels[c]] = value
           model.customWhiteBalance = WhiteBalance.channels.map { values[$0] ?? .nan }
-          model.set(module, values, action: "White Balance")
+          model.set(module, values, action: "White Balance", focus: !essentials)
         }
       }
     }
@@ -284,21 +284,22 @@ extension EditorModel {
   /// slider stops short of it
   @discardableResult
   func setWhiteBalance(_ module: ModuleState, _ wb: WhiteBalance, temperature: Double, tint: Double,
-                       action: String) -> Bool {
+                       action: String, focus: Bool = true) -> Bool {
     let values = wb.values(temperature: temperature, tint: tint)
     let coefficients = WhiteBalance.channels.map { values[$0] ?? .nan }
     guard WhiteBalance.storable(coefficients) else { return false }
     setTemperature(temperature, tint: tint, coefficients: coefficients)
-    set(module, values, action: action)
+    set(module, values, action: action, focus: focus)
     return true
   }
 
   /// the tint slider or its field set to a value on the signed scale,
   /// held to darktable's limits
   @discardableResult
-  func setTint(_ module: ModuleState, _ wb: WhiteBalance, temperature: Double, signed: Double) -> Bool {
+  func setTint(_ module: ModuleState, _ wb: WhiteBalance, temperature: Double, signed: Double,
+               focus: Bool = true) -> Bool {
     let tint = min(max(WhiteBalance.tint(signed: signed), WhiteBalance.tints.lowerBound),
                    WhiteBalance.tints.upperBound)
-    return setWhiteBalance(module, wb, temperature: temperature, tint: tint, action: "Tint")
+    return setWhiteBalance(module, wb, temperature: temperature, tint: tint, action: "Tint", focus: focus)
   }
 }

@@ -23,6 +23,9 @@ final class ModuleState: Identifiable {
   var label = InstanceNames.Label()
   /// how many instances its module has
   var instances = 1
+  /// it has the module focus (EditorModel.focus). one flag per module: a
+  /// focus change redraws the two headers it concerns, not every one
+  var focused = false
   /// local contrast: each mode's settings as they were when it was left
   @ObservationIgnored var localContrast = LocalContrast.Memory()
   /// made the first time its section is drawn
@@ -326,7 +329,7 @@ final class InspectorState {
       case let group: if !sectionOpen(group) { sectionOverride[group] = true }
       }
     }
-    if !r.module.hasPrefix("adjust.") { expanded.insert(r.module) }
+    if !r.module.hasPrefix("adjust.") { model.openModule(r.module) }
     revealed = r
     highlighted = r.id
     Task {
@@ -501,9 +504,10 @@ struct ModuleInspector: View {
     // a new instance opens, to be set up
     .onChange(of: model.openedInstance) {
       guard let id = model.openedInstance else { return }
-      state.expanded.insert(id)
+      model.openModule(id)
       model.openedInstance = nil
     }
+    .modifier(FocusFollowsList(model: model))
     .overlay {
       // in the readable colors: the system's own left the title at 3:1
       // and the search's description below 4.5:1
@@ -630,8 +634,7 @@ struct ModuleInspector: View {
                   highlighted: state.highlighted?.hasPrefix(module.id + "/") == true ? state.highlighted : nil,
                   isExpanded: state.expanded.contains(module.id),
                   expand: { open, all in
-                    state.expanded = ModuleHeader.expanded(state.expanded, setting: module.id, open: open,
-                                                           listed: visible.map(\.id), all: all)
+                    model.disclose(module, open: open, all: all, listed: visible.map(\.id))
                   })
   }
 
@@ -944,6 +947,7 @@ struct ModuleSection: View {
               .foregroundStyle(hiddenModule && grayed ? AnyShapeStyle(.readableTertiary)
                                : module.enabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.readableSecondary))
               .accessibilityLabel(ModuleHeader.spokenName(name, modified: !atDefaults))
+              .modifier(FocusedTrait(module: module))
             // a name given by hand stands for the module's: which one it is
             // follows, quieter
             if module.label.named {
@@ -983,6 +987,7 @@ struct ModuleSection: View {
     // the chevron and reset show while the pointer is anywhere on the row
     .modifier(HeaderHover())
     .modifier(SettingHighlight(on: highlighted == "\(module.id)/", vertical: 0))
+    .modifier(FocusedHeader(model: model, module: module))
     // about a section's gap above. a row is at least 32 pt, 4 pt of it
     // the list's own inset each side: without the bottom 4 pt, the gap
     // above came out of the room below. 3 pt of each now lie in the
@@ -1855,7 +1860,10 @@ struct OrientationControls: View {
   }
 
   private func button(_ turn: Orientation.Turn) -> some View {
-    Button(turn.title, systemImage: turn.symbol) { model.turn(turn) }
+    Button(turn.title, systemImage: turn.symbol) {
+      if let flip = model.modules.first(where: { $0.info.id == "flip#0" }) { model.focusEdited(flip) }
+      model.turn(turn)
+    }
       .labelStyle(.iconOnly)
       .help(turn.title)
   }

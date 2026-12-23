@@ -62,15 +62,15 @@ extension EditorModel {
           let module = adjustModule(control, in: infos), let field = module.field(named: name) else { return false }
     // AgX's Whites and Blacks: a position, -1...1, as the slider sets it
     if let end = agxEnd(control, module) {
-      set(module, end.setting(value, values: module.values), action: control.undoName)
+      set(module, end.setting(value, values: module.values), action: control.undoName, focus: false)
       return true
     }
     // held to the parameter's limits, as a slider or a typed value is
     let held = min(max(value, field.info.min ?? value), field.info.max ?? value)
     if control == .grain {
-      set(module, Adjust.grain(held), action: control.undoName)
+      set(module, Adjust.grain(held), action: control.undoName, focus: false)
     } else {
-      set(module, field, value: held, action: control.undoName)
+      set(module, field, value: held, action: control.undoName, focus: false)
     }
     return true
   }
@@ -288,7 +288,7 @@ struct AdjustRows: View {
             // it the whole list (F73)
             let row = FieldControl(field: field, choices: [], label: control.label, display: entry.display,
                                    range: entry.range, center: entry.center) {
-              model.set(module, field, value: $0, action: control.undoName)
+              model.set(module, field, value: $0, action: control.undoName, focus: false)
             }
             if let why {
               grayed(row.disabled(true), why)
@@ -335,7 +335,7 @@ private struct GrainControl: View {
     let _ = shown.value = Adjust.grainAmount(["grain_on": on.value, "grain_amount": amount.value])
     FieldControl(field: shown, choices: [], label: Adjust.Control.grain.label, display: entry.display,
                  range: entry.range) {
-      model.set(module, Adjust.grain($0), action: Adjust.Control.grain.undoName)
+      model.set(module, Adjust.grain($0), action: Adjust.Control.grain.undoName, focus: false)
     }
   }
 }
@@ -362,7 +362,7 @@ private struct AgxEndControl: View {
                    display: FieldDisplay(label: control.label, range: -1...1, defaultValue: 0, scale: 100,
                                          unit: "%", fractionLength: 0),
                    range: Self.range) {
-        model.set(module, end.setting($0, values: module.values), action: control.undoName)
+        model.set(module, end.setting($0, values: module.values), action: control.undoName, focus: false)
       }
     }
   }
