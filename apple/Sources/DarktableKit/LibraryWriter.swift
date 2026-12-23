@@ -1,0 +1,34 @@
+import Foundation
+
+/// something the library and a sidecar are to hold
+public protocol LibraryChange: Sendable {
+  /// written after `other`, it leaves nothing of it
+  func replaces(_ other: Self) -> Bool
+}
+
+/// writes changes to the library and the sidecars as they are made, in
+/// order and off the main thread. what could not be written stays, and is
+/// tried again with the next change and at flush()
+public final class LibraryWriter<Change: LibraryChange>: @unchecked Sendable {
+  private let write: @Sendable (Change) -> Bool
+  private let queue = DispatchQueue(label: "darkroom.library", qos: .userInitiated)
+  // the queue's
+  private var pending: [Change] = []
+
+  init(_ write: @escaping @Sendable (Change) -> Bool) { self.write = write }
+
+  /// `done`: on the queue, once it was tried
+  public func set(_ change: Change, done: (@Sendable () -> Void)? = nil) {
+    queue.async { [self] in
+      pending.removeAll { change.replaces($0) }
+      pending.append(change)
+      tryPending()
+      done?()
+    }
+  }
+
+  /// returns once everything set was tried
+  public func flush() { queue.sync { tryPending() } }
+
+  private func tryPending() { pending = pending.filter { !write($0) } }
+}

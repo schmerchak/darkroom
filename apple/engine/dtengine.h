@@ -52,6 +52,8 @@ int dte_session_save(dte_session *session);
 /* save the edit as it was at a checkpoint (dte_session_checkpoint())
    instead of as it stands, which a later save writes */
 int dte_session_save_checkpoint(dte_session *session, uint64_t checkpoint);
+/* the library's id of the session's image */
+int dte_session_image_id(const dte_session *session);
 /* save, then release the session */
 void dte_session_close(dte_session *session);
 
@@ -613,6 +615,29 @@ int dte_session_set_tag(dte_session *session, const char *tag, int attached);
 /* the tags on any image of the library, a JSON array of names, the most
    used first; without darktable's own */
 char *dte_tags_json(void);
+
+enum { DTE_FLAG_NONE = 0, DTE_FLAG_PICK = 1, DTE_FLAG_REJECT = 2 };
+
+/* what an image was given while culling */
+typedef struct dte_marks
+{
+  /* 0 to 5. a rejected image keeps its stars in the library, but not in the
+     sidecar, which has one value for both */
+  int stars;
+  /* darktable has no pick: it is a tag, "darktable|picked". an image that
+     is picked and rejected both, which darktable can make, is rejected */
+  int flag;
+  /* color labels, a bit each: red, yellow, green, blue, purple */
+  int labels;
+} dte_marks;
+
+/* an image's marks, by its id in the library. 1, or 0 for no such image.
+   it waits for a write to the library: off the main thread */
+int dte_image_marks(int image, dte_marks *marks);
+/* give an image these marks, in the library and the sidecar. what it has
+   already is not touched. 0 on success, as dte_session_save() on failure,
+   and -1 for no such image or marks. off the main thread */
+int dte_image_set_marks(int image, const dte_marks *marks);
 
 #ifdef __cplusplus
 }

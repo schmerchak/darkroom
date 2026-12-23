@@ -1,6 +1,7 @@
 #include "dtengine.h"
 #include "dte_library.h"
 
+#include "common/colorlabels.h"
 #include "common/colorspaces.h"
 // the camera matrices colorin offers: static tables, included as colorin.c
 // includes them
@@ -19,6 +20,8 @@
 #include "common/iop_profile.h"
 #include "common/mipmap_cache.h"
 #include "common/opencl.h"
+#include "common/ratings.h"
+#include "common/tags.h"
 #include "common/wb_presets.h"
 #include "control/control.h"
 #include "develop/develop.h"
@@ -351,6 +354,14 @@ int dte_init(const char *root, const char *configdir, const char *library)
   // edits' database
   sqlite3_exec(dt_database_get(darktable.db), "PRAGMA main.journal_mode = TRUNCATE", NULL, NULL, NULL);
 
+  // a new photo has no stars, where darktable gives it one
+  dt_conf_set_int("ui_last/import_initial_rating", 0);
+
+  // darktable lists its own tags, which exports leave out, as it starts and
+  // as it makes one (tags.c, memory.darktable_tags), not as it reads one
+  // from a sidecar: make it before that
+  dt_tag_new(DTE_PICKED, NULL);
+
   _initialized = TRUE;
   g_mutex_unlock(&lock);
   return 0;
@@ -447,18 +458,63 @@ int dte_session_at_defaults(dte_session *s)
   return at;
 }
 
-static dte_session *_open(const char *path)
+// import an image, or find it in the library, which then takes over what
+// its sidecar says (image.c, _image_import_internal)
+static dt_imgid_t _import(const char *path)
 {
   // dt_film_new() needs a zeroed film: it holds a mutex
   dt_film_t film;
   dt_film_init(&film);
   gchar *directory = g_path_get_dirname(path);
-  g_mutex_lock(&dte_library_write_lock);
+  gchar *name = g_path_get_basename(path);
   const dt_filmid_t filmid = dt_film_new(&film, directory);
-  g_free(directory);
+  // the setting for a new photo's stars is used too for one the library has
+  // whose sidecar tells none, another application's: it keeps its own
+  const int before = dte_rating_bits(dt_image_get_id(filmid, name));
+  if(before > 0) dt_conf_set_int("ui_last/import_initial_rating", before & DT_VIEW_RATINGS_MASK);
   const dt_imgid_t imgid = dt_image_import(filmid, path, TRUE, FALSE);
-  g_mutex_unlock(&dte_library_write_lock);
+  dt_conf_set_int("ui_last/import_initial_rating", 0);
+  // a sidecar cannot tell the stars of a rejected photo
+  if(before > 0 && before & DT_IMAGE_REJECTED && dte_rating_bits(imgid) == DT_IMAGE_REJECTED)
+    dte_set_rating_bits(imgid, before);
+  g_free(name);
+  g_free(directory);
   dt_film_cleanup(&film);
+  return imgid;
+}
+
+// both read an image's sidecar and write it (image.c,
+// dt_image_synch_all_xmp in the import; develop.c, dt_dev_read_history_ext).
+// an image that had none is left without: it gets one with its first edit,
+// _save()'s. darktable's own setting for that, write_sidecar_files "after
+// edit", would delete the sidecar of an image without an edit, and what
+// others wrote in it. call these with dte_library_write_lock held: a
+// sidecar that is there then was written on purpose
+static gboolean _has_sidecar(const char *path)
+{
+  gchar *sidecar = g_strconcat(path, ".xmp", NULL);
+  const gboolean has = g_file_test(sidecar, G_FILE_TEST_EXISTS);
+  g_free(sidecar);
+  return has;
+}
+
+static void _remove_sidecar(const char *path)
+{
+  gchar *sidecar = g_strconcat(path, ".xmp", NULL);
+  g_unlink(sidecar);
+  g_free(sidecar);
+}
+
+dte_session *dte_session_open(const char *path)
+{
+  if(!_initialized || !path || !g_file_test(path, G_FILE_TEST_IS_REGULAR))
+    return NULL;
+
+  g_mutex_lock(&dte_library_write_lock);
+  gboolean had = _has_sidecar(path);
+  const dt_imgid_t imgid = _import(path);
+  if(!had) _remove_sidecar(path);
+  g_mutex_unlock(&dte_library_write_lock);
   if(!dt_is_valid_imgid(imgid)) return NULL;
 
   // darktable imports any file with a raw's extension. decode it now, so
@@ -484,7 +540,9 @@ static dte_session *_open(const char *path)
   dev->gui_attached = FALSE;
   // it writes the history it reads: the presets applied to a new image
   g_mutex_lock(&dte_library_write_lock);
+  had = _has_sidecar(path);
   dt_dev_load_image(dev, imgid);
+  if(!had) _remove_sidecar(path);
   g_mutex_unlock(&dte_library_write_lock);
   // dt_dev_load_image() reads the history without replaying it into the
   // modules' params
@@ -531,25 +589,6 @@ static dte_session *_open(const char *path)
   dt_pthread_mutex_lock(&dev->history_mutex);
   _note_edit(s, !dt_image_altered(imgid));
   dt_pthread_mutex_unlock(&dev->history_mutex);
-  return s;
-}
-
-dte_session *dte_session_open(const char *path)
-{
-  if(!_initialized || !path || !g_file_test(path, G_FILE_TEST_IS_REGULAR))
-    return NULL;
-
-  // darktable writes a sidecar for what it imports, and again as it first
-  // reads the history (image.c, dt_image_synch_all_xmp in the import;
-  // develop.c, dt_dev_read_history_ext). an image that had none is left
-  // without: it gets one with its first edit, _save()'s. darktable's own
-  // setting for that, write_sidecar_files "after edit", would delete the
-  // sidecar of an image without an edit, and what others wrote in it
-  gchar *sidecar = g_strconcat(path, ".xmp", NULL);
-  const gboolean had = g_file_test(sidecar, G_FILE_TEST_EXISTS);
-  dte_session *s = _open(path);
-  if(!had) g_unlink(sidecar);
-  g_free(sidecar);
   return s;
 }
 
@@ -608,6 +647,49 @@ static gboolean _library_holds(const dt_imgid_t imgid, const dt_develop_t *dev)
   return same;
 }
 
+// the sidecar's xmp:Label, which other applications write, made to say what
+// the library's color labels say. darktable leaves it as it is, but reads it
+// before its own field (exif.cc, _exif_decode_xmp_data): a label changed
+// here came back as it was. `text` is as dt_exif_xmp_write() writes it, a
+// field without children an attribute. NULL: it needs no change
+static gchar *_with_label(const char *text, const int labels)
+{
+  static const char *names[] = { "Red", "Yellow", "Green", "Blue", "Purple" };
+  // in a tag: "<" is escaped everywhere else
+  GRegex *regex = g_regex_new("(<rdf:Description\\b[^<>]*?)\\s+xmp:Label=\"([^\"]*)\"", 0, 0, NULL);
+  GMatchInfo *match = NULL;
+  gchar *changed = NULL;
+  if(g_regex_match(regex, text, 0, &match))
+  {
+    gchar *label = g_match_info_fetch(match, 2);
+    int says = 0;
+    const char *want = NULL;
+    for(int i = 0; i < DT_COLORLABELS_LAST; i++)
+    {
+      if(!strcmp(label, names[i])) says = 1 << i;
+      if(labels == 1 << i) want = names[i];
+    }
+    if(says != labels)
+    {
+      gchar *with = want ? g_strdup_printf("\\1 xmp:Label=\"%s\"", want) : g_strdup("\\1");
+      changed = g_regex_replace(regex, text, -1, 0, with, 0, NULL);
+      g_free(with);
+    }
+    g_free(label);
+  }
+  g_match_info_free(match);
+  g_regex_unref(regex);
+  return changed;
+}
+
+static gboolean _write_text_file(const char *path, const char *text)
+{
+  FILE *f = g_fopen(path, "wb");
+  if(!f) return FALSE;
+  const gboolean written = fputs(text, f) >= 0;
+  return !fclose(f) && written;
+}
+
 // write the image's sidecar from what the library holds, so that a crash
 // or a full disk leaves the old one or the new one, whole.
 // dt_exif_xmp_write() truncates the file it writes and does not notice a
@@ -637,8 +719,16 @@ static gboolean _write_sidecar(const dt_imgid_t imgid)
     g_object_unref(to);
   }
   failed = failed || dt_exif_xmp_write(imgid, temp, FALSE)
-           || !g_file_get_contents(temp, &after, NULL, NULL)
-           || !g_str_has_suffix(g_strchomp(after), "</x:xmpmeta>");
+           || !g_file_get_contents(temp, &after, NULL, NULL);
+  gchar *labeled = failed ? NULL : _with_label(after, dt_colorlabels_get_labels(imgid));
+  if(labeled)
+  {
+    g_free(after);
+    after = NULL;
+    failed = !_write_text_file(temp, labeled) || !g_file_get_contents(temp, &after, NULL, NULL);
+    g_free(labeled);
+  }
+  failed = failed || !g_str_has_suffix(g_strchomp(after), "</x:xmpmeta>");
   if(!failed && before && !strcmp(g_strchomp(before), after))
     g_unlink(temp);
   else if(!failed)
@@ -721,17 +811,16 @@ static int _save(dte_session *s, const uint64_t checkpoint)
   return failed;
 }
 
-dt_imgid_t dte_session_image_id(const dte_session *s)
+int dte_session_image_id(const dte_session *s)
 {
-  return s->imgid;
+  return s ? s->imgid : NO_IMGID;
 }
 
-int dte_session_write(dte_session *s, gboolean (*write)(dt_imgid_t imgid, gconstpointer data), gconstpointer data)
+int dte_image_write(const dt_imgid_t imgid, const dte_write write, gconstpointer data)
 {
-  g_mutex_lock(&dte_library_write_lock);
   int failed = 0;
   dt_database_start_transaction(darktable.db);
-  if(write(s->imgid, data))
+  if(write(imgid, data))
     dt_database_release_transaction(darktable.db);
   else
   {
@@ -746,11 +835,16 @@ int dte_session_write(dte_session *s, gboolean (*write)(dt_imgid_t imgid, gconst
   }
   if(failed)
     dt_print(DT_DEBUG_ALWAYS, "[dtengine] could not write to the library");
-  else if(_write_sidecar(s->imgid))
-  {
+  else if(_write_sidecar(imgid))
     failed = 2;
-    s->saved = _UNSAVED;
-  }
+  return failed;
+}
+
+int dte_session_write(dte_session *s, const dte_write write, gconstpointer data)
+{
+  g_mutex_lock(&dte_library_write_lock);
+  const int failed = dte_image_write(s->imgid, write, data);
+  if(failed == 2) s->saved = _UNSAVED;
   g_mutex_unlock(&dte_library_write_lock);
   return failed;
 }

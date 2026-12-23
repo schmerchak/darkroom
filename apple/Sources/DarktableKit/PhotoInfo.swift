@@ -235,12 +235,11 @@ public enum Tag {
 }
 
 /// something of a photo's metadata set
-public enum MetadataChange: Equatable, Sendable {
+public enum MetadataChange: Equatable, Sendable, LibraryChange {
   case text(PhotoInfo.Field, String)
   case tag(String, attached: Bool)
 
-  /// a later change with the same subject stands in for this one
-  func replaces(_ other: MetadataChange) -> Bool {
+  public func replaces(_ other: MetadataChange) -> Bool {
     switch (self, other) {
     case (.text(let a, _), .text(let b, _)): a == b
     case (.tag(let a, _), .tag(let b, _)): a == b
@@ -277,32 +276,10 @@ extension EditSession {
   }
 }
 
-/// writes a photo's metadata as it changes, in order and off the main
-/// thread. what could not be written stays, and is tried again with the
-/// next change and at flush()
-public final class MetadataWriter: @unchecked Sendable {
-  private let write: @Sendable (MetadataChange) -> Bool
-  private let queue = DispatchQueue(label: "darkroom.metadata", qos: .userInitiated)
-  // the queue's
-  private var pending: [MetadataChange] = []
+/// writes a photo's metadata as it changes
+public typealias MetadataWriter = LibraryWriter<MetadataChange>
 
+extension LibraryWriter<MetadataChange> {
   /// it keeps the session until it is gone itself
   public convenience init(session: EditSession) { self.init { session.write($0) } }
-
-  init(_ write: @escaping @Sendable (MetadataChange) -> Bool) { self.write = write }
-
-  /// `done`: on the queue, once it was tried
-  public func set(_ change: MetadataChange, done: (@Sendable () -> Void)? = nil) {
-    queue.async { [self] in
-      pending.removeAll { change.replaces($0) }
-      pending.append(change)
-      tryPending()
-      done?()
-    }
-  }
-
-  /// returns once everything set was tried
-  public func flush() { queue.sync { tryPending() } }
-
-  private func tryPending() { pending = pending.filter { !write($0) } }
 }
