@@ -289,9 +289,18 @@ public enum Adjust {
     guard let backing = backing(of: control, toneMapper: toneMapper, highlightsShadows: highlightsShadows),
           case .number(let name, let t, _) = backing.binding, backing.op == module.op,
           let field = module.fields.first(where: { $0.name == name }),
-          let range = SliderRange.of(field, op: module.op, display: nil) else { return nil }
+          let row = SliderRange.of(field, op: module.op, display: nil) else { return nil }
+    let range = span(of: control, row: row)
     return SliderRange(everyday: t.shown(range.everyday, default: field.defaultValue),
                        limits: t.shown(range.limits, default: field.defaultValue))
+  }
+
+  /// a control's slider from its module row's, in the parameter's units:
+  /// the same, but Vibrance spans its whole -100..+100%, as Lightroom's and
+  /// Saturation do, where darktable's soft range stops at ±50%
+  /// (colorbalancergb.c:1832)
+  public static func span(of control: Control, row: SliderRange) -> SliderRange {
+    control == .vibrance ? SliderRange(everyday: row.limits, limits: row.limits) : row
   }
 
   /// darktable's names for the modules Adjust uses (each module's name())

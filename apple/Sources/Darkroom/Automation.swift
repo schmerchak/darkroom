@@ -264,7 +264,8 @@ final class Automation {
       "shown": .string(ValueFormat.of(field.info, display: display).format(display?.shown(field.value) ?? field.value)
                        + (display?.unit ?? "")),
     ]
-    if let range = ParamRules.sliderRange(of: field.info, op: m.info.op, values: values) {
+    if let row = ParamRules.sliderRange(of: field.info, op: m.info.op, values: values) {
+      let range = adjust.map { Adjust.span(of: $0.0, row: row) } ?? row
       let span = range.span(showing: field.value)
       out["slider"] = .array([.number(span.lowerBound), .number(span.upperBound)])
       out["limits"] = .array([.number(range.limits.lowerBound), .number(range.limits.upperBound)])

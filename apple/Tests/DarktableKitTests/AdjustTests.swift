@@ -184,7 +184,8 @@ struct AdjustTests {
     // values out to the parameter's limits
     #expect(try range(.exposure, Self.exposure) == SliderRange(everyday: -5...5, limits: -18...18))
     #expect(try range(.contrast, Self.colorbalancergb) == SliderRange(everyday: -50...50, limits: -100...100))
-    #expect(try range(.vibrance, Self.colorbalancergb) == SliderRange(everyday: -50...50, limits: -100...100))
+    // Vibrance spans all of it, as Lightroom's does (darktable: ±50%)
+    #expect(try range(.vibrance, Self.colorbalancergb) == SliderRange(everyday: -100...100, limits: -100...100))
     #expect(try range(.saturation, Self.colorbalancergb) == SliderRange(everyday: -100...100, limits: -100...100))
     #expect(try range(.shadows, Self.contrastntexture) == SliderRange(everyday: -2...2, limits: -5...5))
     // inverted: filmic's white 2...8 EV soft range (filmicrgb.c:4389) about

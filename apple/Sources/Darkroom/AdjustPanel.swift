@@ -114,6 +114,7 @@ extension EditorModel {
         entry.field = name
         entry.display = Adjust.display(of: control, field: field, op: instance.op, values: values, toneMapper: mapper)
         entry.range = ParamRules.sliderRange(of: field, op: instance.op, values: values)
+          .map { Adjust.span(of: control, row: $0) }
       }
       return (control, entry)
     })
