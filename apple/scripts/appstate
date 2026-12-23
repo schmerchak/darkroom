@@ -49,8 +49,8 @@
 #                                or a sub-group's (adjust.light)
 #   appstate adjust              the Adjust panel: its sub-groups, each
 #                                control's module, value and why it hides
-#   appstate adjust <control> [value]   one control (exposure, contrast,
-#                                highlights, shadows, whites, blacks,
+#   appstate adjust <control> [value]   one control (exposure, blackLevel,
+#                                contrast, highlights, shadows, whites, blacks,
 #                                vibrance, saturation,
 #                                temperature, tint, film, filmStock, paper,
 #                                filmDevelopment, paperDevelopment,

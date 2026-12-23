@@ -12,15 +12,17 @@ struct AdjustPanelTests {
   // since A5 Color with Vibrance and Saturation, and since A6 Film: its
   // switch, the stock and development menus, film exposure and grain. the
   // format stays in the module
-  @Test func thePanelHasWhiteBalanceLightColorAndFilm() {
-    #expect(A.inPanel == [.whiteBalancePreset, .temperature, .tint, .exposure, .contrast, .highlights, .shadows,
-                          .whites, .blacks, .vibrance, .saturation,
+  // (F85: Light first, then White Balance, as the user asked; exposure's
+  // black level right after Exposure)
+  @Test func thePanelHasLightWhiteBalanceColorAndFilm() {
+    #expect(A.inPanel == [.exposure, .blackLevel, .contrast, .highlights, .shadows, .whites, .blacks,
+                          .whiteBalancePreset, .temperature, .tint, .vibrance, .saturation,
                           .film, .filmStock, .paper, .filmDevelopment, .paperDevelopment, .filmFormat,
                           .filmExposure, .grain])
     let listed = A.listed(visible: { _ in true }, open: { _ in true })
-    #expect(listed.map(\.group) == [.whiteBalance, .light, .color, .film])
-    #expect(listed.map(\.controls) == [[.whiteBalancePreset, .temperature, .tint],
-                                       [.exposure, .contrast, .highlights, .shadows, .whites, .blacks],
+    #expect(listed.map(\.group) == [.light, .whiteBalance, .color, .film])
+    #expect(listed.map(\.controls) == [[.exposure, .blackLevel, .contrast, .highlights, .shadows, .whites, .blacks],
+                                       [.whiteBalancePreset, .temperature, .tint],
                                        [.vibrance, .saturation],
                                        [.film, .filmStock, .paper, .filmDevelopment, .paperDevelopment,
                                         .filmFormat, .filmExposure, .grain]])
@@ -128,7 +130,7 @@ struct AdjustPanelTests {
     #expect(listed.first?.open == false)
     #expect(listed.map(\.rows) == [1])
     let open = A.listed(visible: { $0 != .tint }, open: { _ in true })
-    #expect(open.map(\.rows) == [3, 7, 3, 9])
+    #expect(open.map(\.rows) == [8, 3, 3, 9])
   }
 
   // F77: Grain is one Amount slider, as Lightroom's: 0 is grain off, and
@@ -164,7 +166,7 @@ struct AdjustPanelTests {
     let light = try #require(A.listed(visible: { _ in true }, open: { _ in true }).first { $0.group == .light })
     #expect(light.prefix(0).controls.isEmpty)
     #expect(light.prefix(0).rows == 1)
-    #expect(light.prefix(2).controls == [.exposure, .contrast])
+    #expect(light.prefix(2).controls == [.exposure, .blackLevel])
     #expect(light.prefix(2).rows == 3)
     #expect(light.prefix(20) == light)
   }
@@ -250,11 +252,12 @@ struct AdjustPanelTests {
       default: control.group == .film ? .hidden(because: "Applies with film emulation on.") : .shown
       }
     }
-    #expect(entries.map(\.id) == ["adjust.whiteBalance", "adjust.light", "adjust.color", "adjust.film"])
+    #expect(entries.map(\.id) == ["adjust.light", "adjust.whiteBalance", "adjust.color", "adjust.film"])
     let light = try #require(entries.first { $0.id == "adjust.light" })
     #expect(light.name == "Adjust › Light")
     #expect(light.leads)
-    #expect(light.settings.map(\.name) == ["exposure", "contrast", "highlights", "shadows", "whites", "blacks"])
+    #expect(light.settings.map(\.name) == ["exposure", "blackLevel", "contrast", "highlights", "shadows", "whites",
+                                            "blacks"])
     #expect(light.settings.first { $0.name == "whites" }?.hidden == "Needs a tone mapper.")
     let film = try #require(entries.first { $0.id == "adjust.film" })
     #expect(!film.settings.contains { $0.name == "film" })
@@ -266,6 +269,22 @@ struct AdjustPanelTests {
     let stock = InspectorSearch.results("stock", in: A.searchEntries(showHidden: false) { _ in .shown })
     #expect(stock.map(\.title) == ["Adjust › Film › Stock"])
     #expect(A.target(module: "exposure#0", setting: "exposure") == nil)
+  }
+
+  // F85: exposure's black level correction (exposure.c:69), shown as the
+  // module's row shows it, owned by its own parameter; it stays in both
+  // of exposure's modes, outside the manual/automatic stack
+  @Test func blackLevelIsExposuresBlackLevelCorrection() throws {
+    let backing = try #require(A.backing(of: .blackLevel, toneMapper: .sigmoid))
+    #expect(backing.op == "exposure")
+    #expect(backing.binding == .number("black", A.Transform(), unit: ""))
+    #expect(A.Control.blackLevel.group == .light)
+    #expect(A.Control.blackLevel.label == "Black level")
+    #expect(A.Control.blackLevel.undoName == "Black Level")
+    #expect(A.owned(by: .blackLevel, toneMapper: nil) == .fields(["black"]))
+    #expect(A.Control.named("Black level") == .blackLevel)
+    let found = InspectorSearch.results("black level", in: A.searchEntries(showHidden: false) { _ in .shown })
+    #expect(found.map(\.title) == ["Adjust › Light › Black level"])
   }
 
   // the channel names a control by its id or its label
@@ -289,7 +308,7 @@ struct AdjustPanelEngineTests {
   @Test func numbersReadAsTheirModuleRows() throws {
     let session = try #require(Fixture.engine.open(path: Fixture.raw))
     let modules = session.modules()
-    for control in [Adjust.Control.exposure, .contrast, .highlights, .shadows, .vibrance, .saturation] {
+    for control in [Adjust.Control.exposure, .blackLevel, .contrast, .highlights, .shadows, .vibrance, .saturation] {
       let backing = try #require(Adjust.backing(of: control, toneMapper: nil))
       guard case .number(let name, let t, let unit) = backing.binding else {
         Issue.record("\(control) is no number"); continue

@@ -7,7 +7,8 @@ import Foundation
 /// control is shown; writes still go through the module's own field
 public enum Adjust {
   public enum Group: String, CaseIterable, Sendable {
-    case whiteBalance, light, color, film
+    // Light first, as Lightroom's Basic panel leads with its tones (F85)
+    case light, whiteBalance, color, film
 
     public var title: String {
       switch self {
@@ -20,8 +21,8 @@ public enum Adjust {
   }
 
   public enum Control: String, CaseIterable, Sendable {
+    case exposure, blackLevel, contrast, highlights, shadows, whites, blacks
     case whiteBalancePreset, temperature, tint
-    case exposure, contrast, highlights, shadows, whites, blacks
     case vibrance, saturation
     /// spektrafilm's switch, in the Film header
     case film
@@ -32,7 +33,7 @@ public enum Adjust {
     public var group: Group {
       switch self {
       case .whiteBalancePreset, .temperature, .tint: .whiteBalance
-      case .exposure, .contrast, .highlights, .shadows, .whites, .blacks: .light
+      case .exposure, .blackLevel, .contrast, .highlights, .shadows, .whites, .blacks: .light
       case .vibrance, .saturation: .color
       case .film, .filmStock, .paper, .filmFormat, .filmDevelopment, .paperDevelopment, .filmExposure, .grain: .film
       }
@@ -44,6 +45,9 @@ public enum Adjust {
       case .temperature: "Temperature"
       case .tint: "Tint"
       case .exposure: "Exposure"
+      // darktable's "black level correction"; not Lightroom's Blacks,
+      // which is the tone mapper's end
+      case .blackLevel: "Black level"
       case .contrast: "Contrast"
       case .highlights: "Highlights"
       case .shadows: "Shadows"
@@ -70,6 +74,7 @@ public enum Adjust {
       case .filmStock: "Film"
       case .filmDevelopment, .paperDevelopment: "Development"
       case .filmExposure: "Film Exposure"
+      case .blackLevel: "Black Level"
       default: label
       }
     }
@@ -193,6 +198,8 @@ public enum Adjust {
     case .tint: return Backing(op: "temperature", binding: .whiteBalance(.tint))
     // exposure.c:70; shown in EV as exposure.c:1257 does
     case .exposure: return number("exposure", "exposure", Transform(), " EV")
+    // exposure.c:69, shown as stored (:1304-1305)
+    case .blackLevel: return number("exposure", "black", Transform(), "")
     // colorbalancergb.c:100, a fraction shown as a percentage (:1838)
     case .contrast: return number("colorbalancergb", "contrast", percent, "%")
     case .highlights, .shadows:
@@ -401,8 +408,8 @@ extension Adjust {
   /// formats of their own, and darktable lists every still and cine
   /// format for each (spektrafilm.c:549-562), so there is always more
   /// than one to choose (design-adjust.md 2d)
-  public static let inPanel: [Control] = [.whiteBalancePreset, .temperature, .tint, .exposure, .contrast,
-                                          .highlights, .shadows, .whites, .blacks, .vibrance, .saturation,
+  public static let inPanel: [Control] = [.exposure, .blackLevel, .contrast, .highlights, .shadows, .whites, .blacks,
+                                          .whiteBalancePreset, .temperature, .tint, .vibrance, .saturation,
                                           .film, .filmStock, .paper, .filmDevelopment, .paperDevelopment,
                                           .filmFormat, .filmExposure, .grain]
 

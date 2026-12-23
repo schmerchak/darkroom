@@ -77,9 +77,9 @@ struct AdjustTests {
   // MARK: the table
 
   @Test func everyControlBelongsToItsSubGroupInTheDocsOrder() {
-    #expect(A.Group.allCases.map(\.title) == ["White Balance", "Light", "Color", "Film"])
+    #expect(A.Group.allCases.map(\.title) == ["Light", "White Balance", "Color", "Film"])
     #expect(A.controls(in: .whiteBalance) == [.whiteBalancePreset, .temperature, .tint])
-    #expect(A.controls(in: .light) == [.exposure, .contrast, .highlights, .shadows, .whites, .blacks])
+    #expect(A.controls(in: .light) == [.exposure, .blackLevel, .contrast, .highlights, .shadows, .whites, .blacks])
     #expect(A.controls(in: .color) == [.vibrance, .saturation])
     #expect(A.controls(in: .film) == [.film, .filmStock, .paper, .filmFormat, .filmDevelopment,
                                       .paperDevelopment, .filmExposure, .grain])
@@ -287,6 +287,10 @@ struct AdjustTests {
     let deflicker = Self.pipe(without: ["exposure"])
       + [Self.module("exposure", enabled: true, [("mode", 0, 1, 0, 1), ("exposure", -18, 18, 0, 0)])]
     #expect(visibility(.exposure, deflicker) == .hidden(because: "Applies in manual mode."))
+    // the black level sits outside exposure.c's mode stack: shown in both
+    let withBlack = Self.pipe(without: ["exposure"])
+      + [Self.module("exposure", enabled: true, [("mode", 0, 1, 0, 1), ("black", -1, 1, 0, 0), ("exposure", -18, 18, 0, 0)])]
+    #expect(visibility(.blackLevel, withBlack) == .shown)
     // color calibration adapting to its own illuminant takes over the
     // multipliers (F5's lock); the preset menu stays
     let cat = Self.module("channelmixerrgb", enabled: true, [("illuminant", 0, 12, 1, 3), ("adaptation", 0, 4, 1, 1)])

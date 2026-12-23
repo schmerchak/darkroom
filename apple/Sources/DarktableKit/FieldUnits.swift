@@ -201,6 +201,7 @@ public enum FieldUnits {
     "enlargecanvas.percent_left": [.format("%")], // enlargecanvas.c:497
     "enlargecanvas.percent_right": [.format("%")], // enlargecanvas.c:503
     "enlargecanvas.percent_top": [.format("%")], // enlargecanvas.c:509
+    "exposure.black": [.digits(4)], // exposure.c:1304
     "exposure.deflicker_percentile": [.format("%")], // exposure.c:1267
     "exposure.deflicker_target_level": [.format(" EV")], // exposure.c:1274
     "exposure.exposure": [.digits(3), .format(" EV")], // exposure.c:1257
