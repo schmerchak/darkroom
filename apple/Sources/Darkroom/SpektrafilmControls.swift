@@ -155,7 +155,9 @@ private struct StockPickers: View {
     .help("The film's size. Grain, halation and diffusion are sized on the film.")
     .readableLabel()
     if preset == nil, let field = module.fields.first(where: { $0.info.name == "film_format_mm" }) {
+      // in mm, as the module's rows show their units
       FieldControl(field: field, choices: [],
+                   display: ParamRules.display(of: field.info, op: module.info.op, values: values),
                    range: ParamRules.sliderRange(of: field.info, op: module.info.op, values: values)) {
         model.set(module, field, value: $0, action: action(.filmFormat))
       }
