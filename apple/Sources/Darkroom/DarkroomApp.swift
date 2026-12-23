@@ -2040,8 +2040,10 @@ final class EditorModel {
   func cropDrag(_ grab: CropBox.Grab, by: CGVector, events: Int, shift: Bool, option: Bool,
                 hold: Double = 0) async -> GestureTiming? {
     guard let view, let zoom = view.zoom, let box = view.cropBox else { return nil }
-    let x = grab.contains(.left) ? box.minX : grab.contains(.right) ? box.maxX : box.midX
-    let y = grab.contains(.top) ? box.minY : grab.contains(.bottom) ? box.maxY : box.midY
+    // .move holds every edge: pressed in the middle, not at a corner
+    let edge = grab == .move ? [] : grab
+    let x = edge.contains(.left) ? box.minX : edge.contains(.right) ? box.maxX : box.midX
+    let y = edge.contains(.top) ? box.minY : edge.contains(.bottom) ? box.maxY : box.midY
     let start = zoom.canvasPoint(CGPoint(x: x, y: y))
     let px = view.window?.backingScaleFactor ?? 2
     guard view.beginCropDrag(at: start) else { return nil }
