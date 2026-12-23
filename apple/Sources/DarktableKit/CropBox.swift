@@ -118,6 +118,130 @@ public enum CropBox {
     dragged(.move, start: box, by: d, bounds: bounds)
   }
 
+  // MARK: constrained to the picture
+
+  /// a box drag's result kept inside the picture `polygon` (convex, its
+  /// corners in order), as Lightroom's crop does with Constrain to Image:
+  /// after a rotation the picture's corners are empty, and the box is
+  /// held out of them, not only inside the bounds. a moved box slides
+  /// along the picture's edges; a freehand edge or corner stops at them;
+  /// a box held to its shape (a ratio, or Option about its middle)
+  /// shrinks toward the point that stays put. `box` as `dragged` gave it
+  /// from `start`
+  public static func constrained(_ box: CGRect, grab: Grab, start: CGRect, in polygon: [CGPoint],
+                                 ratio: Double? = nil, aboutCenter: Bool = false) -> CGRect {
+    // a box that starts past an edge, as the engine's rounding leaves one
+    // that touched it, or one set before the picture turned, may go no
+    // further past it
+    let planes = halfPlanes(polygon).map { p in
+      (n: p.n, c: max(p.c, corners(start).map { p.n.dx * $0.x + p.n.dy * $0.y }.max()!))
+    }
+    guard !planes.isEmpty, !inside(box, planes) else { return box }
+    let w = box.width, h = box.height
+    if grab == .move {
+      // the box's top left within the picture shrunk by the box
+      let room = planes.map { p in
+        (p.n, p.c - [0.0, p.n.dx * w].max()! - [0.0, p.n.dy * h].max()!)
+      }
+      guard let o = project(box.origin, room) else { return start }
+      return CGRect(origin: o, size: box.size)
+    }
+    let shaped = (ratio ?? 0) > 0 || aboutCenter
+    if shaped {
+      // the point that stays: the middle, the opposite corner, or the
+      // middle of the opposite edge
+      let ax = aboutCenter || !grab.contains(.left) && !grab.contains(.right) ? box.midX
+        : grab.contains(.left) ? box.maxX : box.minX
+      let ay = aboutCenter || !grab.contains(.top) && !grab.contains(.bottom) ? box.midY
+        : grab.contains(.top) ? box.maxY : box.minY
+      let a = CGPoint(x: ax, y: ay)
+      guard planes.allSatisfy({ $0.n.dx * a.x + $0.n.dy * a.y <= $0.c + 1e-6 }) else { return start }
+      var t = 1.0
+      for p in planes {
+        let along = p.n.dx * a.x + p.n.dy * a.y
+        for c in corners(box) {
+          let v = p.n.dx * (c.x - a.x) + p.n.dy * (c.y - a.y)
+          if v > 1e-12 { t = min(t, (p.c - along) / v) }
+        }
+      }
+      t = max(t, 0)
+      return CGRect(x: a.x + (box.minX - a.x) * t, y: a.y + (box.minY - a.y) * t, width: w * t, height: h * t)
+    }
+    // freehand: the moving edges' x and y, held by every corner they
+    // make, with each other and with the sides that stay
+    let left = grab.contains(.left), top = grab.contains(.top)
+    let horizontal = left || grab.contains(.right), vertical = top || grab.contains(.bottom)
+    let fx = left ? box.maxX : box.minX, fy = top ? box.maxY : box.minY
+    let q = CGPoint(x: left ? box.minX : box.maxX, y: top ? box.minY : box.maxY)
+    let stayX = horizontal ? [fx] : [box.minX, box.maxX], stayY = vertical ? [fy] : [box.minY, box.maxY]
+    var room: [(n: CGVector, c: Double)] = []
+    for p in planes {
+      if horizontal, vertical { room.append(p) }
+      if horizontal, abs(p.n.dx) > 1e-12 {
+        for y in stayY { room.append((CGVector(dx: p.n.dx, dy: 0), p.c - p.n.dy * y)) }
+      }
+      if vertical, abs(p.n.dy) > 1e-12 {
+        for x in stayX { room.append((CGVector(dx: 0, dy: p.n.dy), p.c - p.n.dx * x)) }
+      }
+    }
+    guard let r = project(q, room) else { return start }
+    let x0 = horizontal ? min(fx, r.x) : box.minX, x1 = horizontal ? max(fx, r.x) : box.maxX
+    let y0 = vertical ? min(fy, r.y) : box.minY, y1 = vertical ? max(fy, r.y) : box.maxY
+    return CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
+  }
+
+  /// the polygon's edges as half-planes n.p <= c, n pointing out
+  static func halfPlanes(_ polygon: [CGPoint]) -> [(n: CGVector, c: Double)] {
+    let k = polygon.count
+    guard k >= 3 else { return [] }
+    let o = CGPoint(x: polygon.map(\.x).reduce(0, +) / Double(k), y: polygon.map(\.y).reduce(0, +) / Double(k))
+    return (0..<k).compactMap { i in
+      let a = polygon[i], b = polygon[(i + 1) % k]
+      var n = CGVector(dx: b.y - a.y, dy: -(b.x - a.x))
+      let len = (n.dx * n.dx + n.dy * n.dy).squareRoot()
+      guard len > 0 else { return nil }
+      n = CGVector(dx: n.dx / len, dy: n.dy / len)
+      if n.dx * (o.x - a.x) + n.dy * (o.y - a.y) > 0 { n = CGVector(dx: -n.dx, dy: -n.dy) }
+      return (n, n.dx * a.x + n.dy * a.y)
+    }
+  }
+
+  static func inside(_ r: CGRect, _ planes: [(n: CGVector, c: Double)], tolerance: Double = 1e-6) -> Bool {
+    planes.allSatisfy { p in corners(r).allSatisfy { p.n.dx * $0.x + p.n.dy * $0.y <= p.c + tolerance } }
+  }
+
+  static func corners(_ r: CGRect) -> [CGPoint] {
+    [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY),
+     CGPoint(x: r.maxX, y: r.maxY), CGPoint(x: r.minX, y: r.maxY)]
+  }
+
+  /// the point nearest `p` that meets every n.p <= c: `p` itself, its
+  /// foot on one of the lines, or where two of them cross. nil if none
+  static func project(_ p: CGPoint, _ planes: [(n: CGVector, c: Double)]) -> CGPoint? {
+    func ok(_ q: CGPoint) -> Bool { planes.allSatisfy { $0.n.dx * q.x + $0.n.dy * q.y <= $0.c + 1e-6 } }
+    if ok(p) { return p }
+    var best: CGPoint?, bestD = Double.infinity
+    func consider(_ q: CGPoint) {
+      guard ok(q) else { return }
+      let d = (q.x - p.x) * (q.x - p.x) + (q.y - p.y) * (q.y - p.y)
+      if d < bestD { (best, bestD) = (q, d) }
+    }
+    for a in planes {
+      let nn = a.n.dx * a.n.dx + a.n.dy * a.n.dy
+      let over = (a.n.dx * p.x + a.n.dy * p.y - a.c) / nn
+      consider(CGPoint(x: p.x - a.n.dx * over, y: p.y - a.n.dy * over))
+    }
+    for i in planes.indices {
+      for j in planes.indices where j > i {
+        let a = planes[i], b = planes[j]
+        let det = a.n.dx * b.n.dy - a.n.dy * b.n.dx
+        guard abs(det) > 1e-12 else { continue }
+        consider(CGPoint(x: (a.c * b.n.dy - a.n.dy * b.c) / det, y: (a.n.dx * b.c - a.c * b.n.dx) / det))
+      }
+    }
+    return best
+  }
+
   /// the size in whole pixels a box will crop to, as darktable shows it
   /// while the box is held (crop.c:1621-1647): floored, and for a ratio
   /// whose small aligners divide the size exactly, brought down to them,

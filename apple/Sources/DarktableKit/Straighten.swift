@@ -133,6 +133,19 @@ public enum Straighten {
     return Turned(image: image, bounds: bounds, box: fit.isNull ? .zero : fit)
   }
 
+  /// what a box dragged on the canvas is kept inside, as Lightroom's
+  /// Constrain to Image: the picture's corners moved in as the angle's
+  /// box is (`margin`). nil while the picture is level: then the bounds
+  /// hold the box, and any room enlargecanvas added stays open to it
+  public static func picture(_ image: [CGPoint]) -> [CGPoint]? {
+    guard image.count == 4 else { return nil }
+    let level = image.indices.allSatisfy { i in
+      let a = image[i], b = image[(i + 1) % 4]
+      return abs(a.x - b.x) < 1e-3 || abs(a.y - b.y) < 1e-3
+    }
+    return level ? nil : inset(image, by: margin)
+  }
+
   /// the largest rectangle of `size`'s shape, no larger than it, centered
   /// at `center`, inside the convex polygon `polygon`. nil if the center
   /// lies outside it

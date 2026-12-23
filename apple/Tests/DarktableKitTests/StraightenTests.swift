@@ -256,4 +256,18 @@ struct StraightenEngineTests {
     // (measured: 0.18 mean)
     #expect(off / Double(w * h * 3) > 4 * mean)
   }
+
+  /// a level picture leaves the box to the bounds; a turned one holds it,
+  /// a pixel inside its edges as the angle's box is
+  @Test func theBoxIsHeldToATurnedPictureOnly() {
+    let level = [CGPoint(x: 0, y: 0), CGPoint(x: 600, y: 0), CGPoint(x: 600, y: 400), CGPoint(x: 0, y: 400)]
+    #expect(Straighten.picture(level) == nil)
+    let start = Straighten.Start(image: level, box: CGRect(x: 0, y: 0, width: 600, height: 400),
+                                 bounds: CGRect(x: 0, y: 0, width: 600, height: 400), angle: 0)
+    let t = Straighten.turned(start, to: 5)
+    let held = Straighten.picture(t.image)
+    #expect(held?.count == 4)
+    // the angle's own box fits inside what holds a dragged one
+    if let held { #expect(CropBox.inside(t.box, CropBox.halfPlanes(held), tolerance: 1e-6)) }
+  }
 }

@@ -221,6 +221,7 @@ final class MetalImageView: NSView {
       autoscrollAt = nil
       cropBox = nil
       cropBounds = nil
+      cropPicture = nil
       cropHeldUntil = 0
       cropPreview = nil
       straightenGrid = false
@@ -242,6 +243,9 @@ final class MetalImageView: NSView {
   /// a drag moves it at once: nothing waits for the engine
   private(set) var cropBox: CGRect?
   private var cropBounds: CGRect?
+  /// a turned picture's corners, which hold the box (Straighten.picture);
+  /// nil while it is level, where the bounds do
+  private var cropPicture: [CGPoint]?
   /// a drag of the box under way: what it holds, the box it started
   /// from, and where it started, in image pixels
   private var cropDrag: (grab: CropBox.Grab, start: CGRect, from: CGPoint)?
@@ -277,6 +281,7 @@ final class MetalImageView: NSView {
   private func takeCropBox(from frame: UploadedFrame) {
     guard cropping, let crop = frame.crop else { return }
     cropBounds = crop.bounds
+    cropPicture = Straighten.picture(crop.image)
     if let preview = cropPreview {
       cropBox = preview(crop)
       return setNeedsRedraw()
@@ -451,8 +456,11 @@ final class MetalImageView: NSView {
     let p = zoom.imagePoint(canvasPoint)
     var ratio = cropRatio?(bounds.size)
     if ratio == nil, shift, drag.start.height > 0 { ratio = drag.start.width / drag.start.height }
-    let box = CropBox.dragged(drag.grab, start: drag.start, by: CGVector(dx: p.x - drag.from.x, dy: p.y - drag.from.y),
+    var box = CropBox.dragged(drag.grab, start: drag.start, by: CGVector(dx: p.x - drag.from.x, dy: p.y - drag.from.y),
                               bounds: bounds, ratio: ratio, aboutCenter: option)
+    if let picture = cropPicture {
+      box = CropBox.constrained(box, grab: drag.grab, start: drag.start, in: picture, ratio: ratio, aboutCenter: option)
+    }
     guard box != cropBox else { return }
     cropBox = box
     showSize(of: box)
@@ -568,7 +576,8 @@ final class MetalImageView: NSView {
     guard let step = steps[event.keyCode] else { return false }
     guard cropShown, cropDrag == nil, let zoom, let box = cropBox, let bounds = cropBounds else { return true }
     let points = (event.modifierFlags.contains(.shift) ? 10 : 1) * metalLayer.contentsScale / zoom.scale
-    let moved = CropBox.nudged(box, by: CGVector(dx: step.dx * points, dy: step.dy * points), bounds: bounds)
+    var moved = CropBox.nudged(box, by: CGVector(dx: step.dx * points, dy: step.dy * points), bounds: bounds)
+    if let picture = cropPicture { moved = CropBox.constrained(moved, grab: .move, start: box, in: picture) }
     guard moved != box else { return true }
     cropBox = moved
     cropHeldUntil = .max

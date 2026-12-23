@@ -127,4 +127,85 @@ struct CropBoxTests {
     #expect(CropBox.pixelSize(CGRect(x: 0, y: 0, width: 751, height: 1001), d: -4, n: 3) == (750, 1000))
     #expect(CropBox.sizeText((6210, 4140)) == "6210 \u{00D7} 4140")
   }
+
+  // MARK: constrained to the turned picture (F81, Lightroom's Constrain to Image)
+
+  /// the 6000x4000 picture turned 10 degrees about its middle
+  private var turned: [CGPoint] {
+    let a = 10 * Double.pi / 180, c = CGPoint(x: 3000, y: 2000)
+    return [CGPoint(x: 0, y: 0), CGPoint(x: 6000, y: 0), CGPoint(x: 6000, y: 4000), CGPoint(x: 0, y: 4000)].map {
+      let x = $0.x - c.x, y = $0.y - c.y
+      return CGPoint(x: c.x + x * cos(a) - y * sin(a), y: c.y + x * sin(a) + y * cos(a))
+    }
+  }
+  /// a box well inside it, and the bounds the turned picture fills
+  private let inner = CGRect(x: 2000, y: 1500, width: 2000, height: 1000)
+  private var turnedBounds: CGRect {
+    let t = turned
+    let xs = t.map(\.x), ys = t.map(\.y)
+    return CGRect(x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()!, height: ys.max()! - ys.min()!)
+  }
+
+  private func isInside(_ r: CGRect) -> Bool {
+    CropBox.inside(r, CropBox.halfPlanes(turned), tolerance: 1e-6)
+  }
+
+  /// touches the picture: a corner on one of its edges
+  private func touches(_ r: CGRect) -> Bool {
+    !CropBox.inside(r.insetBy(dx: -0.01, dy: -0.01), CropBox.halfPlanes(turned))
+  }
+
+  @Test func aMovedBoxSlidesAlongTheTurnedPicture() {
+    let d = CGVector(dx: 5000, dy: 0)
+    let dragged = CropBox.dragged(.move, start: inner, by: d, bounds: turnedBounds)
+    #expect(!isInside(dragged))
+    let held = CropBox.constrained(dragged, grab: .move, start: inner, in: turned)
+    #expect(isInside(held) && touches(held))
+    #expect(held.size == inner.size && held.minX > inner.minX)
+    // within the picture: as dragged
+    let small = CropBox.dragged(.move, start: inner, by: CGVector(dx: 100, dy: 50), bounds: turnedBounds)
+    #expect(CropBox.constrained(small, grab: .move, start: inner, in: turned) == small)
+  }
+
+  @Test func aFreehandEdgeOrCornerStopsAtThePicture() {
+    let right = CropBox.dragged(.right, start: inner, by: CGVector(dx: 5000, dy: 0), bounds: turnedBounds)
+    let r = CropBox.constrained(right, grab: .right, start: inner, in: turned)
+    #expect(isInside(r) && touches(r))
+    #expect(r.minX == inner.minX && r.minY == inner.minY && r.maxY == inner.maxY && r.maxX > inner.maxX)
+    let corner = CropBox.dragged([.left, .top], start: inner, by: CGVector(dx: -5000, dy: -5000), bounds: turnedBounds)
+    let c = CropBox.constrained(corner, grab: [.left, .top], start: inner, in: turned)
+    #expect(isInside(c) && touches(c))
+    #expect(abs(c.maxX - inner.maxX) < 1e-9 && abs(c.maxY - inner.maxY) < 1e-9)
+    #expect(c.minX < inner.minX && c.minY < inner.minY)
+  }
+
+  @Test func aShapedBoxShrinksTowardWhatStays() {
+    let ratio = inner.width / inner.height
+    let corner = CropBox.dragged([.right, .bottom], start: inner, by: CGVector(dx: 5000, dy: 2500),
+                                 bounds: turnedBounds, ratio: ratio)
+    let c = CropBox.constrained(corner, grab: [.right, .bottom], start: inner, in: turned, ratio: ratio)
+    #expect(isInside(c) && touches(c))
+    #expect(abs(c.width / c.height - ratio) < 1e-9)
+    #expect(abs(c.minX - inner.minX) < 1e-9 && abs(c.minY - inner.minY) < 1e-9)
+    let around = CropBox.dragged(.right, start: inner, by: CGVector(dx: 5000, dy: 0), bounds: turnedBounds,
+                                 aboutCenter: true)
+    let a = CropBox.constrained(around, grab: .right, start: inner, in: turned, aboutCenter: true)
+    #expect(isInside(a) && touches(a))
+    #expect(abs(a.midX - inner.midX) < 1e-6 && abs(a.midY - inner.midY) < 1e-6)
+  }
+
+  /// a box that already strays past an edge (the engine's rounding, or
+  /// set before the picture turned) goes no further past it, and back in
+  /// freely
+  @Test func aBoxStartedOutsideGoesNoFurtherOut() {
+    let outside = CGRect(x: 0, y: 0, width: 1000, height: 1000)
+    #expect(!isInside(outside))
+    let back = outside.offsetBy(dx: 300, dy: 300)
+    #expect(CropBox.constrained(back, grab: .move, start: outside, in: turned) == back)
+    let further = CropBox.constrained(outside.offsetBy(dx: 0, dy: -100), grab: .move, start: outside, in: turned)
+    #expect(abs(further.minY - outside.minY) < 1e-6 || further.minX > outside.minX)
+    // a touching box a hair outside still resizes inward
+    let shrunk = CropBox.constrained(CGRect(x: 0, y: 0, width: 900, height: 1000), grab: .right, start: outside, in: turned)
+    #expect(shrunk.width == 900)
+  }
 }
