@@ -123,7 +123,10 @@ final class Automation {
     case "quit":
       Task {
         try? await Task.sleep(for: .milliseconds(50))
-        NSApp.terminate(nil)
+        // from the run loop, as ⌘Q comes: a quit that waits (for the last
+        // image to close) runs a loop of its own, and inside a task the
+        // main queue it waits on would never run
+        RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } }
       }
       return .success([:])
     default: return .failure("unknown command \"\(r.command)\"; commands: \(Self.commands)")

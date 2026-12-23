@@ -61,15 +61,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   func applicationWillFinishLaunching(_ notification: Notification) {
     model.start()
     automation = Automation.start(model: model)
+    NotificationCenter.default.addObserver(self, selector: #selector(windowWillClose), name: NSWindow.willCloseNotification,
+                                           object: nil)
   }
+
+  // the edit is safe once the user turns away from it
+  func applicationDidResignActive(_ notification: Notification) { model.autosaveNow() }
+  @objc private func windowWillClose(_ notification: Notification) { model.autosaveNow() }
 
   /// the test-only channel, when DARKROOM_AUTOMATION asks for it
   private var automation: Automation?
 
   // exiting while darktable starts would run its libraries' exit handlers
-  // under it: put the window away, and quit once it has started
+  // under it: put the window away, and quit once it has started. likewise
+  // while the last image's session closes, which saves its edit
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-    guard model.starting else { return .terminateNow }
+    guard model.starting || model.closingImage else { return .terminateNow }
     for window in sender.windows { window.orderOut(nil) }
     Task {
       await model.waitUntilStarted()
@@ -501,6 +508,16 @@ final class EditorModel {
   /// to the library and the sidecar, and waits for a render pass in
   /// progress, on the main thread 3-4 ms of an open's own frame at best
   @ObservationIgnored private var closing: Task<Void, Never>?
+  @ObservationIgnored private(set) var closingImage = false
+
+  private func close(_ retired: Retired, autosave: Autosave? = nil) {
+    closingImage = true
+    closing = Task {
+      await autosave?.stop()
+      await Task.detached(priority: .userInitiated) { retired.release() }.value
+      closingImage = false
+    }
+  }
 
   /// until the last image's edit is saved: before an image is opened, which
   /// may be that one, and before the app quits
@@ -533,8 +550,7 @@ final class EditorModel {
     let made = await engine.openAsync(path: url.path)
     guard latest() else {
       // closing saves its sidecar: on a worker, as a shown one's is
-      let retired = Retired(loop: nil, session: made)
-      closing = Task.detached(priority: .userInitiated) { retired.release() }
+      close(Retired(loop: nil, session: made))
       return
     }
     busy = nil
@@ -548,6 +564,7 @@ final class EditorModel {
     imageOpen = true
     title = url.lastPathComponent
     let retired = Retired(loop: loop, session: self.session)
+    let lastAutosave = autosave
     loop?.stop()
     // undo is per image: the steps hold the last image's session. crop
     // mode ends with it, its changes kept, as Done keeps them: they are in
@@ -558,6 +575,17 @@ final class EditorModel {
     view?.cropping = false
     coveredPanel.cover(false, in: view?.window)
     self.session = session
+    autosave = Autosave { [weak self, weak session] in
+      guard let self, let session else { return }
+      // the crop is not saved before it is done: the edit crop mode began
+      // with is
+      let start = cropping ? undo?.taskStart : nil
+      // a failed save is reported in darktable's log, and tried again with
+      // the next change and when the image closes
+      await Task.detached(priority: .utility) {
+        if let start { _ = session.save(at: start) } else { _ = session.save() }
+      }.value
+    }
     view?.reset()
     picking = nil
     pickingModule = nil
@@ -637,7 +665,7 @@ final class EditorModel {
       Task { @MainActor in self?.readHistograms(at: histograms) }
     }
     loop?.kick()
-    closing = Task.detached(priority: .userInitiated) { retired.release() }
+    close(retired, autosave: lastAutosave)
   }
 
   /// the curve modules' histograms, once the engine has new ones. it
@@ -974,6 +1002,7 @@ final class EditorModel {
       return
     }
     if done { undo?.endTask("Crop") } else { undo?.cancelTask() }
+    autosave?.changed()
     angleStart = nil
     angleDrag = false
     angleTurned = false
@@ -1510,6 +1539,12 @@ final class EditorModel {
     session?.save()
   }
 
+  /// saves the open image's edit while it goes on
+  @ObservationIgnored private var autosave: Autosave?
+
+  /// save what is not saved yet now, on a worker
+  func autosaveNow() { autosave?.now() }
+
   /// the live settings of the modules a module's rules read. a view that
   /// calls this redraws when they change, so it asks for those only
   func others(consultedBy op: String) -> [String: [ParamRules.OtherModule]] {
@@ -1803,11 +1838,13 @@ final class EditorModel {
   /// a slider is being dragged: its edits are one step of undo
   func dragging(_ active: Bool) {
     if active { undo?.beginGesture() } else { undo?.endGesture() }
+    autosave?.dragging(active)
   }
 
   /// what the drag under way changed is taken back, with no step of undo
   func cancelDragging() {
     undo?.cancelGesture()
+    autosave?.dragging(false)
     edited()
   }
 
@@ -1853,6 +1890,7 @@ final class EditorModel {
       showPickedAreas()
     }
     edits.append((session.generation, .now))
+    autosave?.changed()
     loop?.kick()
   }
 
