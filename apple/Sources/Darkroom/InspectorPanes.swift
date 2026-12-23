@@ -7,7 +7,8 @@ import SwiftUI
 /// module list were 30 ms more of that frame (F88), and what is let into a
 /// hidden inspector is all sized in the frame it is first shown. the
 /// mode's own pane goes in first, a piece a frame, then the others, so
-/// that switching to them finds them made. then they stay
+/// that switching to them finds them made. then they stay, until another
+/// photo comes while the inspector is hidden
 @MainActor @Observable
 final class InspectorFill {
   /// the search field, and the panes around it
@@ -34,6 +35,15 @@ final class InspectorFill {
 
   /// rows the list sizes in one frame, about 7 ms each
   private static let rowsPerFrame = 2
+
+  /// as at a launch. another photo while the inspector is hidden: its rows
+  /// followed out of sight, about 40 ms in each switch's frames. emptying it
+  /// takes 75 ms once, a piece a frame no less
+  func empty() {
+    guard field else { return }
+    (field, histogram, list, sized) = (false, false, false, false)
+    (allowed, adjust, crop, info) = (0, 0, 0, 0)
+  }
 
   /// the module rows let in for the open image
   func rows(for image: Int) -> Int { listedFor == image ? allowed : 0 }
@@ -118,6 +128,7 @@ struct FillsPanes: ViewModifier {
     content.task(id: [model.opened, model.inspectorPresented ? 1 : 0, InspectorMode.allCases.firstIndex(of: model.pane)!]) {
       await fill.run(model, shown: model.inspectorPresented)
     }
+    .onChange(of: model.photo) { if !model.inspectorPresented { fill.empty() } }
   }
 }
 

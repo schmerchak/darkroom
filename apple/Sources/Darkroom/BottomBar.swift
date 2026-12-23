@@ -43,6 +43,23 @@ struct BottomBar: View {
   }
 }
 
+/// one of two symbols, both in place all along: with another symbol the whole
+/// bar was laid out again, about 20 ms of the main thread at each step to a
+/// photo with other marks
+private struct TwoSymbols: View {
+  let on: Bool
+  let filled, empty: String
+
+  init(on: Bool, _ filled: String, _ empty: String) { (self.on, self.filled, self.empty) = (on, filled, empty) }
+
+  var body: some View {
+    ZStack {
+      Image(systemName: filled).opacity(on ? 1 : 0)
+      Image(systemName: empty).opacity(on ? 0 : 1)
+    }
+  }
+}
+
 /// a click gives that many stars; on the last one given, none
 private struct StarsControl: View {
   let current: CurrentMarks
@@ -52,7 +69,7 @@ private struct StarsControl: View {
     HStack(spacing: 0) {
       ForEach(1...PhotoMarks.ratings.upperBound, id: \.self) { star in
         Button { current.click(star: star) } label: {
-          Image(systemName: star <= stars ? "star.fill" : "star")
+          TwoSymbols(on: star <= stars, "star.fill", "star")
         }
         .buttonStyle(SlotButtonStyle())
       }
@@ -83,7 +100,9 @@ private struct FlagsControl: View {
 
   private func button(_ flag: PhotoFlag) -> some View {
     let on = current.marks.flag == flag
-    return Button { current.click(flag: flag) } label: { Image(systemName: flag.symbol(on: on)) }
+    return Button { current.click(flag: flag) } label: {
+      TwoSymbols(on: on, flag.symbol(on: true), flag.symbol(on: false))
+    }
       .buttonStyle(SlotButtonStyle())
       .help("\(flag.title) (\(flag.key.uppercased()))")
       .accessibilityLabel(flag.title)
@@ -100,7 +119,7 @@ private struct LabelControl: View {
     Menu {
       LabelItems(current: current)
     } label: {
-      Image(systemName: label == nil ? "circle" : "circle.fill")
+      TwoSymbols(on: label != nil, "circle.fill", "circle")
         .foregroundStyle(label.map { AnyShapeStyle($0.color) } ?? AnyShapeStyle(.readableSecondary))
     }
     .menuStyle(.button)
