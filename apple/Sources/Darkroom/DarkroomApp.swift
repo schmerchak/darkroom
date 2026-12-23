@@ -228,6 +228,8 @@ final class EditorModel {
   /// Edit > Find asked for the inspector's search field; it takes the
   /// keyboard focus and clears this
   var findRequested = false
+  /// Edit > Find waits for the inspector to start sliding in (find)
+  @ObservationIgnored private var findWhenShown = false
   /// the inspector's search field, while it is in the window
   @ObservationIgnored weak var searchField: PanelSearchField?
 
@@ -239,10 +241,13 @@ final class EditorModel {
   func find() {
     guard !cropping else { return }
     // the search field is in the inspector
-    if !chrome.inspectorPresented {
-      changeChrome { $0.revealInspector() }
-      findRequested = true
-    } else if let field = searchField, field.window != nil, !field.isHiddenOrHasHiddenAncestor {
+    let wasShown = chrome.inspectorPresented
+    if !wasShown { changeChrome { $0.revealInspector() } }
+    if !inspectorPresented {
+      // not sliding in yet: one still sliding out would take the focus out
+      // with it
+      findWhenShown = true
+    } else if wasShown, let field = searchField, field.window != nil, !field.isHiddenOrHasHiddenAncestor {
       field.takeFocus()
     } else {
       findRequested = true
@@ -424,8 +429,25 @@ final class EditorModel {
     return true
   }
 
-  /// the inspector, closed or opened by its own means: it animates itself
+  @ObservationIgnored private var slide = InspectorSlide()
+
+  /// slides the inspector to what `chrome` says; during a slide, once that
+  /// has ended (setInspector)
+  private func slideInspector() {
+    guard inspectorPresented != chrome.inspectorPresented, slide.start() else { return }
+    withAnimation { inspectorPresented = chrome.inspectorPresented }
+    if inspectorPresented, findWhenShown { findRequested = true }
+    findWhenShown = false
+  }
+
+  /// the inspector, closed or opened by its own means: it animates itself.
+  /// or the end of a slide of ours
   func setInspector(_ shown: Bool) {
+    if slide.ended(shown: shown, going: inspectorPresented) {
+      // asked for since
+      if shown != chrome.inspectorPresented { Task { slideInspector() } }
+      return
+    }
     guard shown != chrome.inspectorPresented else { return }
     chrome.setInspector(shown)
     chrome.save()
@@ -444,17 +466,13 @@ final class EditorModel {
     saveChromeLater()
     let interface = interfaceHidden != c.allHidden
     if interface { withAnimation { showInterface(!c.allHidden) } }
-    guard inspectorPresented != c.inspectorPresented else { return }
-    guard interface else {
-      withAnimation { inspectorPresented = c.inspectorPresented }
-      return
-    }
+    if !c.inspectorPresented { findWhenShown = false }
+    guard interface else { return slideInspector() }
     // a few frames after the rest: in one update the two stalled the main
     // thread 50-70 ms, each alone 30-45
     Task { @MainActor in
       try? await Task.sleep(for: .milliseconds(30))
-      guard inspectorPresented != chrome.inspectorPresented else { return }
-      withAnimation { inspectorPresented = chrome.inspectorPresented }
+      slideInspector()
     }
   }
 
