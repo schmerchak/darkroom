@@ -53,10 +53,10 @@ struct ToneRangeTests {
 /// 5 and 13 EV, as the image's brightest tones sit about 1.5 EV over the
 /// pivot, on AgX's straight stretch
 struct AgxWhitesTests {
-  typealias W = Adjust.AgxWhites
+  typealias W = Adjust.AgxEnd
   let values: [String: Double] = ["range_black_relative_ev": -10, "range_white_relative_ev": 6.5,
                                   "curve_pivot_x": 10.0 / 16.5, "curve_shoulder_power": 3.3]
-  var whites: W { W(white: 6.5, shoulder: 3.3) }
+  var whites: W { W(.white, end: 6.5, power: 3.3) }
 
   private func pivotEV(_ v: [String: Double]) -> Double {
     v["range_black_relative_ev"]! + v["curve_pivot_x"]! * (v["range_white_relative_ev"]! - v["range_black_relative_ev"]!)
@@ -106,5 +106,64 @@ struct AgxWhitesTests {
     past = values
     past["range_white_relative_ev"] = 12
     #expect(whites.position(past) == 0)
+  }
+}
+
+/// Adjust's Blacks under AgX, Whites' mirror (F80): "-" brings the black
+/// up toward the pivot, held at its exposure, and crushes the shadows;
+/// "+" softens the toe, which lifts them. on the ARW, darktable's black
+/// relative exposure lifted its darkest 1% from 2.9 to only 6.3 levels
+/// between -10 and -20 EV
+struct AgxBlacksTests {
+  typealias B = Adjust.AgxEnd
+  let values: [String: Double] = ["range_black_relative_ev": -10, "range_white_relative_ev": 6.5,
+                                  "curve_pivot_x": 10.0 / 16.5, "curve_toe_power": 1.5]
+  var blacks: B { B(.black, end: -10, power: 1.5) }
+
+  private func pivotEV(_ v: [String: Double]) -> Double {
+    v["range_black_relative_ev"]! + v["curve_pivot_x"]! * (v["range_white_relative_ev"]! - v["range_black_relative_ev"]!)
+  }
+
+  @Test func zeroIsTheImagesDefaults() {
+    #expect(blacks.position(values) == 0)
+    let set = blacks.setting(0, values: values)
+    #expect(set["range_black_relative_ev"] == -10)
+    #expect(set["curve_toe_power"] == 1.5)
+  }
+
+  // -100% puts the black 4 EV under the pivot, which stays at its scene
+  // exposure; the steps are even in 1 / (pivot - black)
+  @Test func minusBringsTheBlackUpToTheImage() {
+    let full = blacks.setting(-1, values: values)
+    #expect(abs(full["range_black_relative_ev"]! - -4) < 1e-9)
+    #expect(full["curve_toe_power"] == 1.5)
+    var after = values
+    after.merge(full) { $1 }
+    #expect(abs(pivotEV(after) - 0) < 1e-9)
+    let half = blacks.setting(-0.5, values: values)
+    #expect(abs(-1 / half["range_black_relative_ev"]! - (1 / 10.0 + 0.5 * (1 / 4.0 - 1 / 10.0))) < 1e-9)
+  }
+
+  // "+" softens the toe: +100% is a power of 0.5, in even steps of its log
+  @Test func plusSoftensTheToe() {
+    let set = blacks.setting(1, values: values)
+    #expect(abs(set["curve_toe_power"]! - 0.5) < 1e-9)
+    #expect(set["range_black_relative_ev"] == -10)
+    #expect(abs(blacks.setting(0.5, values: values)["curve_toe_power"]! - (1.5 * 0.5).squareRoot()) < 1e-9)
+  }
+
+  @Test func aPositionReadsBack() {
+    for p in [-1, -0.4, 0, 0.25, 0.7, 1.0] {
+      var after = values
+      after.merge(blacks.setting(p, values: values)) { $1 }
+      #expect(abs(blacks.position(after) - p) < 1e-9, "\(p)")
+    }
+    // the module's own rows can go past either end
+    var past = values
+    past["curve_toe_power"] = 0.1
+    #expect(blacks.position(past) == 1)
+    past = values
+    past["range_black_relative_ev"] = -15
+    #expect(blacks.position(past) == 0)
   }
 }

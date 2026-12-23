@@ -1341,9 +1341,9 @@ final class Automation {
         o["field"] = .string(name)
         o["value"] = .number(field.value)
         if case .number = backing.binding { o.merge(presentation(m, field, adjust: (control, mapper))) { $1 } }
-        // AgX's Whites as its slider shows it: a position, -1...1
-        if let whites = model.agxWhites(control, m) {
-          let position = whites.position(m.values)
+        // AgX's Whites and Blacks as the slider shows them: a position, -1...1
+        if let end = model.agxEnd(control, m) {
+          let position = end.position(m.values)
           o["position"] = .number(position)
           o["shown"] = .string("\((position * 100).rounded().formatted())%")
           o.removeValue(forKey: "slider")

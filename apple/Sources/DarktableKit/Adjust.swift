@@ -594,7 +594,12 @@ extension Adjust {
                       "print_development_min"])
     case .paper: return .fields(["paper_hash", "scan_film", "print_development_min"])
     case .grain: return .fields(["grain_on", "grain_amount"])
-    case .whites where toneMapper == .agx: return .fields([AgxWhites.white, AgxWhites.shoulder])
+    case .whites where toneMapper == .agx:
+      let f = AgxEnd.fields(.white)
+      return .fields([f.end, f.power])
+    case .blacks where toneMapper == .agx:
+      let f = AgxEnd.fields(.black)
+      return .fields([f.end, f.power])
     default: return backing(of: control, toneMapper: toneMapper)?.field.map { .fields([$0]) } ?? .nothing
     }
   }
@@ -645,67 +650,89 @@ public struct CenteredSlider: Sendable, Equatable {
 }
 
 extension Adjust {
-  /// Whites under AgX, as Lightroom's (F77, a deliberate departure from
-  /// darktable the user approved; the module's rows keep darktable's).
-  /// darktable's white relative exposure, with the pivot held, moved the
-  /// ARW's top 1% by under 1 level from 5 to 13 EV: its brightest tones
-  /// sit about 1.5 EV over the pivot, on the curve's straight stretch,
-  /// which keeps its slope in EV whatever the range (agx.c:907-908). so
-  /// "+" brings the white down toward the pivot, held at its exposure,
-  /// in steps even in 1 / (white - pivot), to 1 EV over it at +100%;
-  /// "-" softens the shoulder, curve_shoulder_power down to 0.5 in even
-  /// steps of its logarithm (in even steps of the power, the first half
-  /// moved the top 2 levels, the second 13), which rolls the top off
-  /// sooner. both leave the pivot and its slope, so the midtones stay.
-  /// positions run -1...1
-  public struct AgxWhites: Sendable, Equatable {
-    public static let white = "range_white_relative_ev", shoulder = "curve_shoulder_power"
-    /// +100%: the white this many EV over the pivot
-    static let nearest = 1.0
-    /// -100%: the shoulder's power
-    static let softest = 0.5
+  /// Whites and Blacks under AgX, as Lightroom's (F77, F80: a deliberate
+  /// departure from darktable the user approved; the module's rows keep
+  /// darktable's). darktable's white relative exposure, with the pivot
+  /// held, moved the ARW's top 1% by under 1 level from 5 to 13 EV, and its
+  /// black relative exposure its darkest 1% by 3 levels from -10 to -20 EV:
+  /// the curve keeps its slope in EV whatever the range (agx.c:907-908), so
+  /// an end matters only once it nears the image's own tones. each control
+  /// has two halves, each leaving the pivot and its slope, so the midtones
+  /// stay. one brings its end toward the pivot, held at its exposure, in
+  /// steps even in 1 / |end - pivot|: Whites' "+" to 1 EV over it, which
+  /// brightens the top, and Blacks' "-" to 4 EV under it, which crushes
+  /// the shadows. the other softens the curve's end, its power down to 0.5
+  /// in even steps of its logarithm (in even steps of the power, the first
+  /// half moved the top 2 levels, the second 13): Whites' "-" the
+  /// shoulder, which rolls the top off sooner and darkens it, and Blacks'
+  /// "+" the toe, which lifts the shadows. positions run -1...1
+  public struct AgxEnd: Sendable, Equatable {
+    public enum Side: Sendable, Equatable { case white, black }
 
+    public let side: Side
     /// the image's defaults, which 0 is
-    let white0: Double
-    let shoulder0: Double
+    let end0: Double
+    let power0: Double
 
-    public init(white: Double, shoulder: Double) {
-      white0 = white
-      shoulder0 = shoulder
+    public init(_ side: Side, end: Double, power: Double) {
+      self.side = side
+      end0 = end
+      power0 = power
     }
+
+    /// the scene exposure of the range's end, and the power of the curve
+    /// there (agx.c:107-108, :124-126)
+    public static func fields(_ side: Side) -> (end: String, power: String) {
+      switch side {
+      case .white: ("range_white_relative_ev", "curve_shoulder_power")
+      case .black: ("range_black_relative_ev", "curve_toe_power")
+      }
+    }
+
+    public var endField: String { Self.fields(side).end }
+    public var powerField: String { Self.fields(side).power }
+
+    /// at full reach, the end this many EV from the pivot. measured on the
+    /// ARW: Whites at 1 EV clipped 9.2%, Blacks at 4 EV crushed 7.6%
+    private var nearest: Double { side == .white ? 1 : 4 }
+    /// at full reach, the curve's power at its end
+    static let softest = 0.5
+    /// the sign of the positions that bring the end toward the pivot
+    private var toward: Double { side == .white ? 1 : -1 }
 
     /// the scene exposure the pivot sits at (agx.c:1127)
     private static func pivot(_ v: [String: Double]) -> Double {
-      let black = v["range_black_relative_ev"] ?? -10, white = v[Self.white] ?? 6.5
+      let black = v["range_black_relative_ev"] ?? -10, white = v["range_white_relative_ev"] ?? 6.5
       return black + (v["curve_pivot_x"] ?? 0) * (white - black)
     }
 
     public func position(_ values: [String: Double]) -> Double {
-      let shoulder = values[Self.shoulder] ?? shoulder0
-      if shoulder < shoulder0, shoulder0 > Self.softest {
-        return max(-log(shoulder0 / max(shoulder, 1e-6)) / log(shoulder0 / Self.softest), -1)
+      let power = values[powerField] ?? power0
+      if power < power0, power0 > Self.softest {
+        return -toward * min(log(power0 / max(power, 1e-6)) / log(power0 / Self.softest), 1)
       }
       let pivot = Self.pivot(values)
-      let d0 = white0 - pivot, d = (values[Self.white] ?? white0) - pivot
-      guard d0 > Self.nearest, d < d0, d > 0 else { return 0 }
-      return min((1 / d - 1 / d0) / (1 / Self.nearest - 1 / d0), 1)
+      let d0 = toward * (end0 - pivot), d = toward * ((values[endField] ?? end0) - pivot)
+      guard d0 > nearest, d < d0, d > 0 else { return 0 }
+      return toward * min((1 / d - 1 / d0) / (1 / nearest - 1 / d0), 1)
     }
 
-    /// what the control at `position` sets, the pivot held where the
-    /// white moves (ToneRange). `values` are AgX's now
+    /// what the control at `position` sets, the pivot held where the end
+    /// moves (ToneRange). `values` are AgX's now
     public func setting(_ position: Double, values: [String: Double]) -> [String: Double] {
-      let p = min(max(position, -1), 1)
-      var white = white0
-      var shoulder = shoulder0
-      if p < 0 {
-        shoulder = shoulder0 * pow(min(Self.softest / shoulder0, 1), -p)
+      // > 0 toward the pivot, < 0 softer
+      let s = min(max(position, -1), 1) * toward
+      var end = end0
+      var power = power0
+      if s < 0 {
+        power = power0 * pow(min(Self.softest / power0, 1), -s)
       } else {
         let pivot = Self.pivot(values)
-        let d0 = white0 - pivot
-        if d0 > Self.nearest { white = pivot + 1 / (1 / d0 + p * (1 / Self.nearest - 1 / d0)) }
+        let d0 = toward * (end0 - pivot)
+        if d0 > nearest { end = pivot + toward / (1 / d0 + s * (1 / nearest - 1 / d0)) }
       }
-      var change = ToneRange.moving(Self.white, of: ToneMapper.agx.op, to: white, values: values) ?? [Self.white: white]
-      change[Self.shoulder] = shoulder
+      var change = ToneRange.moving(endField, of: ToneMapper.agx.op, to: end, values: values) ?? [endField: end]
+      change[powerField] = power
       return change
     }
   }

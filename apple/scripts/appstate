@@ -58,7 +58,7 @@
 #                                its control sets it: the parameter's value,
 #                                kelvin, the signed tint, on|off, minutes,
 #                                a format's long edge in mm, AgX's whites
-#                                a position -1..1,
+#                                and blacks a position -1..1,
 #                                or a stock by name (paper also automatic,
 #                                scan)
 #   appstate adjust reset <group>   a sub-group's reset (whiteBalance, light,
