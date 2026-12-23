@@ -7,8 +7,9 @@
 # in the background (open -g) and does not take the keyboard focus; an
 # automation run also neither restores nor saves the window's state
 # (-ApplePersistenceIgnoreState), so a test's window never becomes the
-# user's. DARKROOM_HOME=<directory> is its home instead of the user's: a
-# library and preferences of its own, for tests
+# user's. DARKROOM_HOME=<directory> is its home instead of the user's, with a
+# library of its own (the preferences stay the user's). an automation run or a
+# benchmark without one gets a temporary one from the app (TestHome.swift)
 set -e
 cd "$(dirname "$0")"
 config=${CONFIG:-release}

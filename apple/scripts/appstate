@@ -228,7 +228,7 @@ launch)
     DARKROOM_AUTOMATION="$APPSTATE_SOCKET" "$apple/run.sh" "$2" >/dev/null
     # a socket left by a killed run answers nothing: wait for the new one
     i=0; until "$bin" ping; do
-      i=$((i + 1)); [ $i -gt 200 ] && { echo "NOT RUNNING: the app did not open its channel"; exit 2; }; sleep 0.1
+      i=$((i + 1)); [ $i -gt 200 ] && { echo "NOT RUNNING: the app did not open its channel (to see why: DARKROOM_AUTOMATION=\$APPSTATE_SOCKET \$APPSTATE_EXE)"; exit 2; }; sleep 0.1
     done
     exec "$bin" wait open "$(basename "$2")" --timeout "${APPSTATE_TIMEOUT:-60}"
   fi

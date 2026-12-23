@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 @main
 enum Main {
   @MainActor static func main() {
-    AlertMute.ensure()
+    TestRun.ensure()
     // AppKit's own Edit > Emoji & Symbols has the key 🌐E, and took a plain
     // E before View > Adjust got it
     UserDefaults.standard.register(defaults: ["NSDisabledCharacterPaletteMenuItem": true])
