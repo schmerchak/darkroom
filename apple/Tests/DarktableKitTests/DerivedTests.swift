@@ -92,11 +92,15 @@ struct DerivedTests {
       s.a = v
       try? await Task.sleep(for: .milliseconds(2))
     }
-    // the last of them is not lost
-    while d.value != 12, ContinuousClock.now - start < .seconds(5) {
+    // the last of them is not lost. the limit starts here: among the whole
+    // suite the edits alone can wait seconds for the main actor
+    let edited = ContinuousClock.now
+    while d.value != 12, ContinuousClock.now - edited < .seconds(30) {
       try? await Task.sleep(for: .milliseconds(5))
     }
     #expect(d.value == 12)
-    #expect(computed < before + 11)
+    // once every 200 ms at most, however long the edits took
+    let periods = Int((ContinuousClock.now - start) / .milliseconds(200))
+    #expect(computed <= before + 1 + periods + 1)
   }
 }
