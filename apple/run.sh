@@ -15,6 +15,9 @@ swift build -c "$config"
 app=.build/Darkroom.app
 mkdir -p "$app/Contents/MacOS"
 cp ".build/$config/Darkroom" "$app/Contents/MacOS/Darkroom"
+# automation runs load it, to play no alert sound (AlertMute.swift)
+mkdir -p "$app/Contents/Frameworks"
+cp ".build/$config/libAlertMute.dylib" "$app/Contents/Frameworks/"
 # the app icon: actool turns the Icon Composer document into Assets.car
 # (plus an .icns for older readers); it takes a second, so only when stale
 mkdir -p "$app/Contents/Resources"

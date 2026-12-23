@@ -1690,7 +1690,7 @@ struct ValueField: View {
     } catch {
       // not a number: refused whole, as AppKit's formatters refuse one,
       // with the beep and the value shown again
-      Refusal.beep()
+      NSSound.beep()
       edit = nil
       return
     }
@@ -1700,21 +1700,10 @@ struct ValueField: View {
     committing = true
     if !commit(typed) {
       // a number the setting cannot take: the same beep
-      Refusal.beep()
+      NSSound.beep()
       edit = nil
       committing = false
     }
-  }
-}
-
-/// the beep for a typed value that is refused, counted for the automation
-/// channel's state, since a test cannot hear it
-@MainActor enum Refusal {
-  private(set) static var beeps = 0
-
-  static func beep() {
-    beeps += 1
-    NSSound.beep()
   }
 }
 

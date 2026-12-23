@@ -716,6 +716,16 @@ final class MetalImageView: NSView {
     }
   }
 
+  /// whether keyDown has a use for a plain key now
+  func takes(_ code: UInt16, _ chars: String) -> Bool {
+    switch code {
+    case 53: picking || cropping || interfaceHidden
+    case 36, 76: picking || cropping
+    case 123...126: cropping
+    default: cropping && ["o", "x"].contains(chars.lowercased())
+    }
+  }
+
   override func keyDown(with event: NSEvent) {
     if straightenArmed, event.keyCode == 53 {
       // Esc puts the tool away before it cancels the crop

@@ -132,7 +132,11 @@
 #                                take a first click (text fields) get it
 #   appstate key esc|return|tab|delete|left|right|up|down|space|<text> [cmd]   keys to our window's
 #                                first responder, the same way, or to the
-#                                sheet's when one is up
+#                                sheet's when one is up. E, J and the like
+#                                go to their menu items. refused when
+#                                nothing takes the key: macOS would play its
+#                                alert sound. (an automation run is muted,
+#                                and counts them: "beeps" in the state)
 #   appstate json '{"cmd":"keyloop"}'   the window's key view loop as Tab
 #                                walks it from the focus (class, frame in
 #                                points from the content's top left); the

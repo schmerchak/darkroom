@@ -20,6 +20,10 @@ final class Automation {
 
   static func start(model: EditorModel) -> Automation? {
     guard let path = AutomationChannel.socketPath() else { return nil }
+    guard AlertMute.swallowed != nil else {
+      FileHandle.standardError.write(Data("automation channel off: the alert sound is not muted\n".utf8))
+      return nil
+    }
     let automation = Automation(model: model)
     do {
       automation.channel = try AutomationChannel(path: path) { [automation] request in
@@ -169,7 +173,7 @@ final class Automation {
       "zoom": .object(["canZoomIn": .bool(model.zoomState.canZoomIn), "canZoomOut": .bool(model.zoomState.canZoomOut),
                        "actualSize": .bool(model.zoomState.isActualSize)]),
       "orientation": .string(String(describing: model.shownOrientation)),
-      "beeps": .number(Double(Refusal.beeps)),
+      "beeps": .number(Double(AlertMute.swallowed ?? 0)),
     ]
     if let busy = model.busy { s["busy"] = .string(busy) }
     if let t = model.renderTime { s["renderMs"] = .number(milliseconds(t)) }
@@ -720,6 +724,7 @@ final class Automation {
       act = { self.model.toggleInterface() }
     case "esc":
       guard let window = model.window else { return .failure("no window yet") }
+      guard takes(53, "\u{1b}", in: window) else { return .failure("nothing takes Esc now") }
       act = {
         // to the window's first responder, as a key press would go
         guard let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
@@ -1592,9 +1597,11 @@ final class Automation {
     return .success(["clicked": .array([.number(x), .number(y)]), "count": .number(Double(count))])
   }
 
-  /// a key typed, as AppKit would deliver it to the window's first
-  /// responder, within this app: esc, return, tab,
-  /// delete, or text (one key per character). "command" adds ⌘
+  /// a key typed, within this app: esc, return, tab, delete, or text (one
+  /// key per character). "command" adds ⌘. it goes where AppKit takes it:
+  /// the menu bar's item with that key, or the window's first responder.
+  /// one that nothing would take is refused, not sent: AppKit plays the
+  /// alert sound for it
   private func key(_ r: AutomationRequest) -> AutomationResponse {
     // to the sheet when one is up, as the user's keys go: Esc sent to the
     // window behind it closed nothing, and beeped
@@ -1608,6 +1615,35 @@ final class Automation {
     let keys: [(UInt16, String)] = named[name].map { [$0] } ?? name.map { (0, String($0)) }
     let flags: NSEvent.ModifierFlags = r.bool("command") == true ? .command : []
     for (code, chars) in keys {
+      let text = window.firstResponder as? NSText
+      if code == 48 {
+        // what Tab does, in a field or not
+        let focus = window.firstResponder
+        window.selectNextKeyView(nil)
+        guard window.firstResponder !== focus else { return .failure("Tab has nowhere to go") }
+        continue
+      }
+      // a field takes plain keys before the menus do. the app updates them
+      // for a key that comes as an event does
+      AppDelegate.updateMenus(for: chars)
+      if text == nil || !flags.isEmpty, window === model.window {
+        let items = AppDelegate.menus.flatMap(\.items)
+          .filter { $0.keyEquivalent == chars.lowercased() && $0.keyEquivalentModifierMask == flags }
+        // AppKit sounds the alert for a disabled one
+        if !items.isEmpty, !items.contains(where: \.isEnabled) {
+          return .failure("\(items[0].title), with the key \"\(name)\", is disabled")
+        }
+      }
+      if text == nil || !flags.isEmpty, window === model.window,
+         let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                                  timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                  context: nil, characters: chars, charactersIgnoringModifiers: chars,
+                                  isARepeat: false, keyCode: code),
+         NSApp.mainMenu?.performKeyEquivalent(with: e) == true { continue }
+      guard text != nil || takes(code, chars, in: window) else {
+        return .failure("nothing takes the key \"\(name)\" now: the focus is on \(window.firstResponder.map { String(describing: type(of: $0)) } ?? "nothing")")
+      }
+      let alerts = AlertMute.swallowed
       for type in [NSEvent.EventType.keyDown, .keyUp] {
         guard let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags,
                                        timestamp: ProcessInfo.processInfo.systemUptime,
@@ -1618,8 +1654,26 @@ final class Automation {
         // a background app has none of
         window.sendEvent(e)
       }
+      guard AlertMute.swallowed == alerts else { return .failure("nothing took the key \"\(name)\": it would have sounded an alert") }
     }
     return .success(["typed": .string(name)])
+  }
+
+  /// whether the window's first responder, or a button with the key, takes
+  /// a plain key
+  private func takes(_ code: UInt16, _ chars: String, in window: NSWindow) -> Bool {
+    if let canvas = window.firstResponder as? MetalImageView, canvas.takes(code, chars) { return true }
+    // space presses a focused button, switch or pop-up
+    if code == 49, let control = window.firstResponder as? NSControl { return control.isEnabled }
+    // Return and Esc: Done and Cancel, or a sheet's buttons
+    guard code == 36 || code == 53, let content = window.contentView else { return false }
+    var stack = [content]
+    while let view = stack.popLast() {
+      if let button = view as? NSButton, button.isEnabled, !button.isHiddenOrHasHiddenAncestor,
+         button.keyEquivalent == chars { return true }
+      stack.append(contentsOf: view.subviews)
+    }
+    return false
   }
 
   /// the app's appearance, light or dark, for checking contrast in each

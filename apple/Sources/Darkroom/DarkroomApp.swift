@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 @main
 enum Main {
   @MainActor static func main() {
+    AlertMute.ensure()
     // AppKit's own Edit > Emoji & Symbols has the key 🌐E, and took a plain
     // E before View > Adjust got it
     UserDefaults.standard.register(defaults: ["NSDisabledCharacterPaletteMenuItem": true])
@@ -89,10 +90,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   /// item: all of them took up to 25 ms
   static func updateMenus(for key: String) {
     let key = key.lowercased()
-    for menu in NSApp.mainMenu?.items.compactMap(\.submenu) ?? []
-    where menu.items.contains(where: { !$0.isEnabled && !key.isEmpty && $0.keyEquivalent.lowercased() == key }) {
+    for menu in menus where menu.items.contains(where: { !$0.isEnabled && !key.isEmpty && $0.keyEquivalent.lowercased() == key }) {
       menu.delegate?.menuNeedsUpdate?(menu)
     }
+  }
+
+  /// the menu bar's menus, and theirs
+  static var menus: [NSMenu] {
+    var all = NSApp.mainMenu?.items.compactMap(\.submenu) ?? []
+    var i = 0
+    while i < all.count {
+      all += all[i].items.compactMap(\.submenu)
+      i += 1
+    }
+    return all
   }
 
   // the edit is safe once the user turns away from it
