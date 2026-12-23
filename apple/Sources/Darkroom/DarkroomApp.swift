@@ -680,12 +680,13 @@ final class EditorModel {
   @ObservationIgnored private let closings = ClosingPhotos()
 
   private func close(_ retired: Retired, of photo: Int, autosave: Autosave? = nil, crop: Task<Void, Never>? = nil,
-                     edited: Bool = false) {
+                     edited: Bool = false, frame: MTLTexture? = nil) {
     closings.add(photo) { [weak self] in
       await crop?.value
       await autosave?.stop()
       await Task.detached(priority: .userInitiated) { retired.release() }.value
       if edited { self?.thumbnails.changed(photo) }
+      self?.previews?.saved(photo, frame: frame)
     }
   }
 
@@ -695,6 +696,8 @@ final class EditorModel {
   /// what quitting waits for. a crop goes on as it stands, as with Done
   func finishToQuit() async {
     opens.cancel()
+    // ends the one being made
+    previews?.isCanvasBusy = true
     await cropCommit?.value
     await opens.finished()
     await closings.closed()
@@ -734,7 +737,21 @@ final class EditorModel {
     }
     return queue
   }()
-  /// what ThumbnailQueue.isCanvasBusy was set to
+  /// pictures that fill the window, for the photos around the one shown
+  @ObservationIgnored lazy var previews: LargePreviews? = {
+    guard let device = MTLCreateSystemDefaultDevice(),
+          let previews = LargePreviews(directory: Paths.support.appending(path: "previews"), device: device) else { return nil }
+    previews.onReady = { [weak self] photo in
+      if photo == self?.photo { self?.showPreview() }
+    }
+    thumbnails.onWorking = { previews.areThumbnailsWorking = $0 }
+    return previews
+  }()
+  /// the large preview on the canvas, or the last one that was
+  @ObservationIgnored private var shownLarge: MTLTexture?
+  /// the open photo's edit has come to rest
+  @ObservationIgnored private var settling: Task<Void, Never>?
+  /// what isCanvasBusy of the queues above was set to
   @ObservationIgnored private var canvasBusy = false
   /// which way the photos are stepped through: 1 or -1
   @ObservationIgnored private var direction = 1
@@ -743,8 +760,6 @@ final class EditorModel {
   @ObservationIgnored private var longSides: [Int: Int] = [:]
   /// the photo being made ready to open, or made ready last
   @ObservationIgnored private var prepared: Int?
-  /// the last photo as it was left: going back to it shows its edit at once
-  @ObservationIgnored private var lastLeft: (photo: Int, frame: UploadedFrame)?
   /// a preview is on its way to the canvas, and the image last put there
   @ObservationIgnored private var makingPreview = false
   @ObservationIgnored private var previewed: (photo: Int, image: CGImage)?
@@ -761,6 +776,9 @@ final class EditorModel {
     let photo: Int
     let asked: ContinuousClock.Instant
     var preview, opened, sharp: Duration?
+    /// a picture that fills the window, and whether it is darktable's render
+    var large: Duration?
+    var largeIsRender = false
     /// of the main thread: leaving the last photo, and taking this one's
     /// session
     var leaving, taking: Duration?
@@ -820,7 +838,7 @@ final class EditorModel {
     marks.show(next.id, expected: next.marks)
     view?.nextPhoto()
     setCanvasBusy(true)
-    if let lastLeft, lastLeft.photo == next.id { view?.show(preview: lastLeft.frame) }
+    shownLarge = nil
     wantThumbnails()
     showPreview()
     openSession(after: isStepping ? Self.rest : .zero)
@@ -838,12 +856,12 @@ final class EditorModel {
     guard busy != canvasBusy else { return }
     canvasBusy = busy
     thumbnails.isCanvasBusy = busy
+    previews?.isCanvasBusy = busy
   }
 
-  private var previewPixels: Int {
-    guard let view else { return 2048 }
-    return Int(max(view.bounds.width, view.bounds.height) * (view.window?.backingScaleFactor ?? 2))
-  }
+  /// a photo's until its large preview is there, 20-30 ms later: small, as
+  /// it is only seen for a moment when photos are flipped through fast
+  private static let quickPixels = 1024
 
   /// the photo's until it has rendered, and those around it: more of them
   /// the way the photos are stepped through
@@ -851,7 +869,8 @@ final class EditorModel {
     guard photo != nil else { return }
     let near = [1, 2, -1, 3, 4].compactMap { photo(by: $0 * direction)?.id }
     let shown = framesArrived == 0 ? photo.map { [$0] } ?? [] : []
-    thumbnails.want("photo", visible: shown, near: near, pixels: previewPixels)
+    thumbnails.want("photo", visible: shown, near: near, pixels: Self.quickPixels)
+    previews?.want(shown.first, near: [1, 2, -1, -2].compactMap { photo(by: $0 * direction)?.id })
     let unknown = (shown + near).filter { longSides[$0] == nil }
     guard !unknown.isEmpty else { return }
     // the library may be busy: no preview waits for it
@@ -863,8 +882,19 @@ final class EditorModel {
   }
 
   private func showPreview() {
-    guard !makingPreview, let photo, framesArrived == 0, let view,
-          let image = thumbnails.thumbnail(of: photo, pixels: previewPixels)?.image,
+    guard let photo, framesArrived == 0, let view else { return }
+    if let large = previews?.preview(of: photo) {
+      guard shownLarge !== large.texture else { return }
+      shownLarge = large.texture
+      busy = nil
+      view.show(preview: view.uploader.frame(of: large, side: longSides[photo].flatMap { $0 > 0 ? $0 : nil }))
+      note(\.large)
+      if large.isRender, switchTimes?.last?.photo == photo { switchTimes![switchTimes!.count - 1].largeIsRender = true }
+      return
+    }
+    // the edit just left would seem to be gone, until the render
+    guard !makingPreview, shownLarge == nil, previews?.isUnsaved(photo) != true,
+          let image = thumbnails.thumbnail(of: photo, pixels: Self.quickPixels, current: true)?.image,
           previewed?.photo != photo || previewed?.image !== image else { return }
     makingPreview = true
     previewed = (photo, image)
@@ -872,7 +902,7 @@ final class EditorModel {
     Task {
       let made = await Task.detached(priority: .userInteractive) { uploader.texture(for: image, side: side) }.value
       makingPreview = false
-      if photo == self.photo, framesArrived == 0, let made {
+      if photo == self.photo, framesArrived == 0, shownLarge == nil, let made {
         busy = nil
         view.show(preview: made)
       }
@@ -933,6 +963,33 @@ final class EditorModel {
     launch.finish()
   }
 
+  /// the whole photo with its edit as it is now, if the canvas shows that
+  private var editFrame: UploadedFrame? {
+    guard let session, !before.shown, !cropping, lastFrameGeneration == session.generation,
+          let frame = view?.frames.last, frame.region.isWhole, frame.crop == nil, view?.showsFullResolution == true else { return nil }
+    return frame
+  }
+
+  /// a frame that will do as the large preview: a photo of 3:2 is 2946 pixels
+  /// wide over the whole display
+  private static func large(_ frame: UploadedFrame) -> MTLTexture? {
+    max(frame.texture.width, frame.texture.height) * 10 >= LargePreview.side * 9 || frame.region.scale >= 0.99 ? frame.texture : nil
+  }
+
+  /// the open photo's edit was saved. its large preview is made once nothing
+  /// more is changed for a while, for the next launch: leaving the photo
+  /// makes one too
+  private func settle(_ photo: Int, _ session: EditSession) {
+    previews?.changed(photo)
+    settling?.cancel()
+    let generation = session.generation
+    settling = Task {
+      try? await Task.sleep(for: .seconds(3))
+      guard !Task.isCancelled, session === self.session, session.generation == generation, !cropping else { return }
+      previews?.saved(photo, frame: editFrame.flatMap(Self.large))
+    }
+  }
+
   /// the photo in the window is left: its edit is saved on a worker. crop mode
   /// ends with it, its changes kept, as Done keeps them. the inspector keeps
   /// its rows until the next one's are there, and changes nothing
@@ -944,19 +1001,19 @@ final class EditorModel {
       editedSinceOpen = true
       if cropCommit != nil { leftCropping = session }
     }
-    if let photo, let session, !before.shown, !cropping, lastFrameGeneration == session.generation,
-       let frame = view?.frames.last, frame.region.isWhole, frame.crop == nil, view?.showsFullResolution == true {
-      lastLeft = (photo, frame.asPreview)
-    } else if lastLeft?.photo == photo {
-      lastLeft = nil
+    let frame = editFrame
+    if let photo, session != nil {
+      previews?.left(photo, showing: frame.map { LargePreview(texture: $0.texture, isRender: true) }, edited: editedSinceOpen)
     }
+    settling?.cancel()
     endTyping()
     let retired = Retired(loop: loop, session: session)
     loop?.stop()
     retired.before = before.close()
     retired.writer = details.close()
     if let photo, session != nil {
-      close(retired, of: photo, autosave: autosave, crop: cropping ? cropCommit : nil, edited: editedSinceOpen)
+      close(retired, of: photo, autosave: autosave, crop: cropping ? cropCommit : nil, edited: editedSinceOpen,
+            frame: frame.flatMap(Self.large))
     }
     session = nil
     loop = nil
@@ -1072,6 +1129,7 @@ final class EditorModel {
         if let start { _ = session.save(at: start) } else { _ = session.save() }
       }.value
       thumbnails.changed(photo)
+      if session === self.session { settle(photo, session) }
     }
     negativeBase = nil
     atDefaults = opened.atDefaults

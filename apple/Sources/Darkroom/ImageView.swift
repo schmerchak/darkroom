@@ -66,6 +66,18 @@ final class FrameUploader: @unchecked Sendable {
     c.draw(preview, in: CGRect(x: 0, y: 0, width: w, height: h))
     guard let base = c.data, let (tex, mipmaps) = texture(.rgba16Float, width: w, height: h, base, bytesPerRow: w * 8)
     else { return nil }
+    return previewFrame(tex, side: side, mipmaps: mipmaps)
+  }
+
+  /// the same of a large preview, which is a texture already
+  func frame(of preview: LargePreview, side: Int?) -> UploadedFrame {
+    let mipmaps = Mipmaps()
+    mipmaps.done.set()
+    return previewFrame(preview.texture, side: side, mipmaps: mipmaps)
+  }
+
+  private func previewFrame(_ tex: MTLTexture, side: Int?, mipmaps: Mipmaps) -> UploadedFrame {
+    let w = tex.width, h = tex.height
     let scale = side.map { Double(max(w, h)) / Double(max($0, 1)) } ?? 1
     let region = FrameRegion(x: 0, y: 0, width: w, height: h, scale: scale, imageWidth: Int((Double(w) / scale).rounded()),
                              imageHeight: Int((Double(h) / scale).rounded()))
@@ -117,14 +129,6 @@ struct UploadedFrame: @unchecked Sendable {
   /// stands for a photo until its first render: turned as the photo is shown,
   /// whatever its orientation module says
   var isPreview = false
-
-  /// the same, to stand for the photo when it is shown again
-  var asPreview: UploadedFrame {
-    var frame = self
-    frame.isPreview = true
-    frame.orientation = .none
-    return frame
-  }
 
   var canvasFrame: CanvasFrame {
     CanvasFrame(texture: texture, region: region, orientation: orientation,

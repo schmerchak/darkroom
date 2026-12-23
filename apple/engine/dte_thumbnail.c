@@ -89,10 +89,35 @@ static void _to_display_p3(const float *in, unsigned char *out, const size_t n)
   }
 }
 
-static unsigned char *_render(dt_develop_t *dev, const dt_mipmap_buffer_t *raw, const int size, int *width,
-                              int *height)
+// the large preview's pipe while it runs, and whether it is to stop
+static GMutex _preview_lock;
+static dt_dev_pixelpipe_t *_preview_pipe;
+static gboolean _preview_stopped;
+
+// FALSE if it was stopped before it began
+static gboolean _set_preview_pipe(dt_dev_pixelpipe_t *pipe)
 {
-  unsigned char *pixels = NULL;
+  g_mutex_lock(&_preview_lock);
+  const gboolean goes_on = !_preview_stopped;
+  _preview_pipe = pipe;
+  g_mutex_unlock(&_preview_lock);
+  return goes_on;
+}
+
+void dte_preview_stop(const int stop)
+{
+  g_mutex_lock(&_preview_lock);
+  _preview_stopped = stop != 0;
+  if(stop && _preview_pipe) dt_dev_pixelpipe_set_shutdown(_preview_pipe, DT_DEV_PIXELPIPE_STOP_NODES);
+  g_mutex_unlock(&_preview_lock);
+}
+
+// in Display P3, eight bits a value; or for a large preview in extended linear
+// sRGB, as floats, which dte_preview_stop() ends
+static void *_render(dt_develop_t *dev, const dt_mipmap_buffer_t *raw, const int size, const gboolean large,
+                     int *width, int *height)
+{
+  void *pixels = NULL;
   dt_dev_pixelpipe_t pipe;
   // as dt_imageio_export_with_flags() renders one, but to the canvas's
   // profile (dte_init()): filmic fits colors into the one a pipe ends in, so
@@ -117,11 +142,15 @@ static unsigned char *_render(dt_develop_t *dev, const dt_mipmap_buffer_t *raw, 
       dt_dev_pixelpipe_iop_t *piece = l->data;
       if(dt_iop_module_is_finalscale(piece->module)) piece->enabled = FALSE;
     }
-    if(!dt_dev_pixelpipe_process_no_gamma(&pipe, dev, 0, 0, w, h, scale) && pipe.backbuf
-       && pipe.backbuf_width == w && pipe.backbuf_height == h)
+    const gboolean goes_on = !large || _set_preview_pipe(&pipe);
+    const gboolean failed = !goes_on || dt_dev_pixelpipe_process_no_gamma(&pipe, dev, 0, 0, w, h, scale);
+    if(large) _set_preview_pipe(NULL);
+    if(!failed && pipe.backbuf && pipe.backbuf_width == w && pipe.backbuf_height == h)
     {
-      pixels = malloc((size_t)4 * w * h);
-      if(pixels) _to_display_p3((const float *)pipe.backbuf, pixels, (size_t)w * h);
+      const size_t n = (size_t)w * h;
+      pixels = malloc(n * 4 * (large ? sizeof(float) : 1));
+      if(pixels && large) memcpy(pixels, pipe.backbuf, n * 4 * sizeof(float));
+      else if(pixels) _to_display_p3((const float *)pipe.backbuf, pixels, n);
       *width = w;
       *height = h;
     }
@@ -130,26 +159,36 @@ static unsigned char *_render(dt_develop_t *dev, const dt_mipmap_buffer_t *raw, 
   return pixels;
 }
 
-unsigned char *dte_photo_render(const int image, const int size, int *width, int *height)
+static void *_photo_render(const int image, const int size, const gboolean large, int *width, int *height)
 {
   *width = *height = 0;
   if(!darktable.db || !dt_is_valid_imgid(image) || size < 1) return NULL;
   // the cache holds a few decoded photos, the open one's among them: this
   // one is not to push it out
   const gboolean had = dte_has_decoded(image);
-  unsigned char *pixels = NULL;
+  void *pixels = NULL;
   dt_develop_t dev;
   dt_dev_init(&dev, FALSE);
   if(dte_load_edit(&dev, image, FALSE))
   {
     dt_mipmap_buffer_t raw;
-    if(dte_hold_decoded(image, &raw)) pixels = _render(&dev, &raw, size, width, height);
+    if(dte_hold_decoded(image, &raw)) pixels = _render(&dev, &raw, size, large, width, height);
     dte_release_decoded(&raw);
   }
   dt_dev_cleanup(&dev);
   // one that failed is tried again, the file may be put right
   if(!had) dt_mipmap_cache_evict_at_size(image, DT_MIPMAP_FULL);
   return pixels;
+}
+
+unsigned char *dte_photo_render(const int image, const int size, int *width, int *height)
+{
+  return _photo_render(image, size, FALSE, width, height);
+}
+
+float *dte_photo_render_large(const int image, const int size, int *width, int *height)
+{
+  return _photo_render(image, size, TRUE, width, height);
 }
 
 int dte_photo_prepare(const int image)

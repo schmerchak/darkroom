@@ -107,6 +107,18 @@ struct ThumbnailQueueTests {
     #expect(q.thumbnail(of: 1, pixels: 200)?.image != nil)
   }
 
+  @Test func aStaleOneIsNotGivenAsCurrent() async {
+    let q = ThumbnailQueue(maker: maker)
+    q.want("grid", visible: [1], pixels: 200)
+    await until { q.thumbnail(of: 1, pixels: 200, current: true) != nil }
+    maker.state.withLock { $0.edited = [1] }
+    q.isCanvasBusy = true
+    q.changed(1)
+    #expect(q.thumbnail(of: 1, pixels: 200) != nil && q.thumbnail(of: 1, pixels: 200, current: true) == nil)
+    q.isCanvasBusy = false
+    await until { q.thumbnail(of: 1, pixels: 200, current: true) != nil }
+  }
+
   @Test func neverMoreThanItsWorkers() async {
     let q = ThumbnailQueue(maker: maker, workers: 3)
     maker.hold()

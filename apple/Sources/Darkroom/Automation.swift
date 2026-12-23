@@ -61,7 +61,7 @@ final class Automation {
   static let commands = """
     ping | state | modules | get <module> [field] | set <module> <field> <value> |
     enable <module> on|off [stall] | toggle <module> | expand <module> on|off [all] [stall] | instance new|duplicate|delete|up|down <module> |
-    open <path> [stall] | photos [folder] | photo <id> | photo by <n> | switches [count] [by] [every] | wait <what> [timeout] |
+    open <path> [stall] | photos [folder] | photo <id> | photo by <n> | switches [count] [by] [every] | previews [make] [forget] | wait <what> [timeout] |
     search <text> | results | listed | select <id|index|title> | undo | redo | instance hide|show|favorite|unfavorite <module> |
     favorites [move <module> <index>] | pipeline open|close | section favorites|modules|adjust.<group> [open|close] |
     adjust [<control> [value]] | adjust reset <group> | info |
@@ -93,6 +93,7 @@ final class Automation {
     case "photos": return await photos(r)
     case "photo": return photo(r)
     case "switches": return await switches(r)
+    case "previews": return previews(r)
     case "wait": return await wait(r)
     case "search": return search(r)
     case "results": return .success(results())
@@ -617,9 +618,18 @@ final class Automation {
     func ms(_ d: Duration?) -> JSONValue { d.map { .number(milliseconds($0)) } ?? .null }
     return .success(["steps": .array((model.switchTimes ?? []).map {
       .object(["photo": .number(Double($0.photo)), "preview": ms($0.preview), "opened": ms($0.opened), "sharp": ms($0.sharp),
-               "leaving": ms($0.leaving), "taking": ms($0.taking)])
+               "leaving": ms($0.leaving), "taking": ms($0.taking), "large": ms($0.large), "render": .bool($0.largeIsRender)])
     }), "stalls": .array(stalls), "busy": .array(busy), "spells": .array(spells), "stuck": .number(Double(stuck)), "memory": .string(model.memoryReport()),
        "title": .string(model.title), "settled": .bool(model.settled)])
+  }
+
+  /// the large previews: `make` has one made of every photo listed, `forget`
+  /// drops those in memory. whether anything is left to be made
+  private func previews(_ r: AutomationRequest) -> AutomationResponse {
+    guard let previews = model.previews else { return .failure("no GPU, or no window") }
+    if r.bool("make") == true { previews.make(model.photos.map(\.id)) }
+    if r.bool("forget") == true { previews.forgetAll() }
+    return .success(["idle": .bool(previews.isIdle), "remaining": .number(Double(previews.remaining))])
   }
 
   /// typed into the search field, which is in Modules

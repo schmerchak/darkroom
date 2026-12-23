@@ -736,6 +736,12 @@ unsigned char *dte_embedded_preview(const char *path, size_t *size);
    the canvas has nothing to render. it writes nothing. NULL if it cannot be
    decoded. release with dte_free() */
 unsigned char *dte_photo_render(int image, int size, int *width, int *height);
+/* the same for a large preview: extended linear sRGB, four floats a pixel. NULL
+   also if dte_preview_stop() ended it */
+float *dte_photo_render_large(int image, int size, int *width, int *height);
+/* ends the large preview being rendered after the module it is at, and keeps
+   the next ones from starting, until it is called with 0. does not wait */
+void dte_preview_stop(int stop);
 
 /* decode a photo that is likely to be opened next, so that opening it finds it
    in memory. from a worker. 0 if it cannot be decoded */

@@ -31,6 +31,13 @@ public final class ThumbnailQueue: @unchecked Sendable {
   /// a photo's thumbnail is there, or is known not to come. on the main thread
   @MainActor public var onReady: (@MainActor (Int) -> Void)?
 
+  /// told when there begins to be work, and when there is none left. called
+  /// on any thread, with the queue locked
+  public var onWorking: (@Sendable (Bool) -> Void)? {
+    get { lock.withLock { tellsWorking } }
+    set { lock.withLock { tellsWorking = newValue } }
+  }
+
   private let maker: any ThumbnailMaker
   private let memoryLimit: Int
   private let workers: Int
@@ -51,6 +58,8 @@ public final class ThumbnailQueue: @unchecked Sendable {
   private var quickRunning = 0
   private var isRendering = false
   private var canvasBusy = false
+  private var tellsWorking: (@Sendable (Bool) -> Void)?
+  private var working = false
   private var kept: [Key: Kept] = [:]
   private var keptBytes = 0
   private var clock = 0
@@ -81,14 +90,14 @@ public final class ThumbnailQueue: @unchecked Sendable {
   }
 
   /// what there is of a photo now: at this size, or at another until that is
-  /// made
-  public func thumbnail(of photo: Int, pixels: Int) -> Thumbnail? {
+  /// made. `current`: none from before the photo changed
+  public func thumbnail(of photo: Int, pixels: Int, current: Bool = false) -> Thumbnail? {
     let size = Thumbnail.size(for: pixels)
     return lock.withLock {
       let others = Thumbnail.sizes.filter { $0 > size } + Thumbnail.sizes.filter { $0 < size }.reversed()
       for s in [size] + others {
         let key = Key(photo: photo, size: s)
-        guard let k = kept[key] else { continue }
+        guard let k = kept[key], !current || !k.isStale else { continue }
         clock += 1
         kept[key]!.used = clock
         return k.thumbnail
@@ -160,6 +169,11 @@ public final class ThumbnailQueue: @unchecked Sendable {
     if !isRendering, !canvasBusy, let key = renders.popLast() {
       isRendering = true
       run(key, on: renderQueue) { [maker] in maker.render(photo: key.photo, size: key.size) }
+    }
+    let works = quickRunning > 0 || isRendering || !renders.isEmpty
+    if works != working {
+      working = works
+      tellsWorking?(works)
     }
   }
 
