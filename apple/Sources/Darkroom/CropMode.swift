@@ -59,6 +59,8 @@ struct CropPrompt: View {
 /// does not evaluate the panel's body again
 struct CropPaneSwap: ViewModifier {
   let model: EditorModel
+  /// the inspector's list has filled for the open image, or is hidden
+  let listed: Bool
 
   func body(content: Content) -> some View {
     GeometryReader { proxy in
@@ -67,7 +69,7 @@ struct CropPaneSwap: ViewModifier {
         content
           .offset(x: model.cropping ? away : 0)
           .accessibilityHidden(model.cropping)
-        CropPane(model: model)
+        CropPane(model: model, listed: listed)
           .offset(x: model.cropping ? 0 : away)
           .accessibilityHidden(!model.cropping)
       }
@@ -83,6 +85,14 @@ struct CropPaneSwap: ViewModifier {
 /// slid in, a 70-100 ms stall
 struct CropPane: View {
   let model: EditorModel
+  let listed: Bool
+  /// its rows let in so far. they go in one a frame once the inspector's
+  /// list has filled: made in the frame the modules arrived, they were
+  /// sized along with the whole inspector, 25-55 ms more of the launch's
+  /// worst stall, and going in while the list filled they added to its
+  /// frames. they stay for later images
+  @State private var shown = 0
+  private static let rows = 4
 
   var body: some View {
     ScrollView {
@@ -91,16 +101,20 @@ struct CropPane: View {
           .font(.subheadline.weight(.semibold))
           .foregroundStyle(.readableSecondary)
         if let crop = model.cropModule {
+          // in crop mode before they are all in: every one at once
+          let shown = model.cropping ? Self.rows : shown
           VStack(alignment: .leading, spacing: 8) {
-            CropAspectControls(model: model, module: crop)
+            if shown > 0 { CropAspectControls(model: model, module: crop) }
             // rotation is ashift's: without the module, no angle
-            if model.ashiftModule != nil { CropAngleControls(model: model) }
-            LabeledContent("Rotate & Flip") { OrientationControls(model: model) }
+            if shown > 1, model.ashiftModule != nil { CropAngleControls(model: model) }
+            if shown > 2 { LabeledContent("Rotate & Flip") { OrientationControls(model: model) } }
             // nothing to take back: dimmed, as a button with nothing to
             // do is (HIG, buttons)
-            Button("Reset") { model.resetCrop() }
-              .disabled(model.cropAtDefaults)
-              .help("Take the crop, its aspect and its angle away; the orientation stays")
+            if shown > 3 {
+              Button("Reset") { model.resetCrop() }
+                .disabled(model.cropAtDefaults)
+                .help("Take the crop, its aspect and its angle away; the orientation stays")
+            }
           }
           .readableLabel()
           // the list's rows sit 2 pt in from its section headers
@@ -111,6 +125,16 @@ struct CropPane: View {
       .padding(.horizontal, 14)
       .padding(.top, 12.5)
       .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .task(id: listed && model.cropModule != nil) { await fill() }
+  }
+
+  private func fill() async {
+    guard listed, model.cropModule != nil else { return }
+    while shown < Self.rows {
+      try? await Task.sleep(for: .milliseconds(16))
+      guard !Task.isCancelled else { return }
+      shown += 1
     }
   }
 }

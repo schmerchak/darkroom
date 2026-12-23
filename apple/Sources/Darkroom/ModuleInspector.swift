@@ -526,7 +526,8 @@ struct ModuleInspector: View {
       }
       .padding(.top, 8)
     }
-    .modifier(CropPaneSwap(model: model))
+    // hidden, the list does not fill: the crop pane's rows need not wait
+    .modifier(CropPaneSwap(model: model, listed: !isPresented || listedFor == model.opened && allowed == .max))
     .task(id: [model.opened, isPresented ? 1 : 0]) { await fill() }
     // negadoctor's picked areas show on the canvas while it is open
     .onChange(of: negadoctorOpen, initial: true) { model.showsPickedAreas = negadoctorOpen }
