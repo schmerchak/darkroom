@@ -30,11 +30,13 @@ public enum FieldUnits {
   static func emulate(_ calls: [Call], min: Double, max: Double, integer: Bool)
     -> (factor: Double, offset: Double, unit: String, digits: Int) {
     // dt_bauhaus_slider_from_params (imageop_gui.c:76-93): the digits a
-    // float's range needs, at least 2; none for an int
+    // float's range needs, at least 2; none for an int. a range of nothing
+    // (or none at all) has no log: the least, 2
     var digits = 0
     if !integer {
       let top = Swift.min(max - min, Swift.max(abs(min), abs(max)))
-      digits = Swift.max(2, Int(-(log10(top / 100) + 0.1).rounded(.down)))
+      let needed = -(log10(top / 100) + 0.1).rounded(.down)
+      digits = Swift.max(2, needed.isFinite ? Int(needed) : 2)
     }
     var factor = 1.0, offset = 0.0, unit = ""
     for call in calls {

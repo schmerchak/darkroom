@@ -444,7 +444,7 @@ final class Automation {
       }
     }
     model.open(URL(filePath: path))
-    let timeout = Duration.seconds(r.number("timeout") ?? 30)
+    let timeout = Duration.seconds(r.seconds("timeout", default: 30))
     var framed: Duration?
     while clock.now - start < timeout {
       if let alert = alert() {
@@ -461,7 +461,7 @@ final class Automation {
       beating = false
       return .failure("timed out waiting for \(name) to open", ["state": .object(state())])
     }
-    try? await Task.sleep(for: .seconds(r.number("after") ?? 1.5))
+    try? await Task.sleep(for: .seconds(r.seconds("after", default: 1.5)))
     beating = false
     await heartbeat.value
     return .success(["frameMs": .number(milliseconds(framed)), "worstStallMs": .number(milliseconds(worst)),
@@ -519,7 +519,7 @@ final class Automation {
     if r.string("action") == "move" {
       guard let m = module(r.string("module")) else { return noModule(r) }
       guard model.inspector.favorites.contains(m.info.op) else { return .failure("\(m.info.op) is not a favorite") }
-      model.inspector.moveFavorite(m.info.op, to: Int(r.number("index") ?? 0))
+      model.inspector.moveFavorite(m.info.op, to: r.index("index") ?? 0)
     }
     return .success(["favorites": .array(model.inspector.favorites.map { .string($0) })])
   }
@@ -573,8 +573,8 @@ final class Automation {
     let results = currentResults()
     guard !results.isEmpty else { return .failure("no search results; `search` first") }
     let pick: InspectorSearch.Result?
-    if let index = r.number("index") {
-      pick = results.indices.contains(Int(index)) ? results[Int(index)] : nil
+    if let index = r.index("index") {
+      pick = results.indices.contains(index) ? results[index] : nil
     } else if let id = r.string("id") {
       pick = results.first { $0.id == id } ?? results.first { $0.title.localizedCaseInsensitiveCompare(id) == .orderedSame }
     } else {
@@ -663,7 +663,7 @@ final class Automation {
       act()
       return .success(["before": before, "chrome": chromeState()])
     }
-    var answer = await measuringStall(after: r.number("after") ?? 1, act)
+    var answer = await measuringStall(after: r.seconds("after", default: 1), act)
     answer["before"] = before
     answer["chrome"] = chromeState()
     return .success(answer)
@@ -697,10 +697,13 @@ final class Automation {
       act()
       return .success(["crop": cropState()])
     }
-    var answer = await measuringStall(after: r.number("after") ?? 1, act)
+    var answer = await measuringStall(after: r.seconds("after", default: 1), act)
     answer["crop"] = cropState()
     return .success(answer)
   }
+
+  /// the most events a gesture plays: a minute at 120 Hz
+  private static let events = 7200
 
   /// the crop box dragged as the mouse drags it (EditorModel.cropDrag),
   /// at 120 Hz: "grab" is move, left, top, right, bottom or a corner
@@ -713,14 +716,14 @@ final class Automation {
       "topleft": [.left, .top], "topright": [.right, .top], "bottomleft": [.left, .bottom], "bottomright": [.right, .bottom],
     ]
     guard let grab = names[r.string("grab") ?? "move"] else { return .failure("grab: one of \(names.keys.sorted())") }
-    let events = max(1, Int(r.number("events") ?? 480))
+    let events = r.count("events", default: 480, limit: Self.events)
     guard let t = await model.cropDrag(grab, by: CGVector(dx: r.number("dx") ?? 0, dy: r.number("dy") ?? 0), events: events,
                                        shift: r.bool("shift") ?? false, option: r.bool("option") ?? false,
-                                       hold: r.number("hold") ?? 0)
+                                       hold: r.seconds("hold", default: 0))
     else { return .failure("the crop box is not on the canvas yet") }
     var answer = gestureAnswer(t)
     // the release's commit: the params set, and what they change on screen
-    if r.bool("stall") == true { answer["released"] = .object(await measuringStall(after: r.number("after") ?? 1) {}) }
+    if r.bool("stall") == true { answer["released"] = .object(await measuringStall(after: r.seconds("after", default: 1)) {}) }
     answer["crop"] = cropState()
     return .success(answer)
   }
@@ -739,7 +742,7 @@ final class Automation {
       model.setCropAngle(angle)
     case "drag":
       guard let angle = r.number("angle") else { return .failure("drag needs \"angle\"") }
-      guard let t = await model.angleDrag(to: angle, events: max(1, Int(r.number("events") ?? 480))) else {
+      guard let t = await model.angleDrag(to: angle, events: r.count("events", default: 480, limit: Self.events)) else {
         return .failure("the crop box is not on the canvas yet")
       }
       answer = gestureAnswer(t)
@@ -849,7 +852,7 @@ final class Automation {
   /// reach the canvas: to a scale (1 is 100%) or by a factor
   private func pinch(_ r: AutomationRequest) async -> AutomationResponse {
     guard model.zoomState.hasImage, let scale = model.canvasZoom?.scale else { return .failure("no image on the canvas") }
-    let events = max(1, Int(r.number("events") ?? 30))
+    let events = r.count("events", default: 30, limit: Self.events)
     let timing: EditorModel.GestureTiming
     if let to = r.number("to"), to > 0 {
       timing = await model.pinch(to: to, events: events)
@@ -867,7 +870,7 @@ final class Automation {
     guard let zoom = model.canvasZoom else { return .failure("no image on the canvas") }
     guard !zoom.fitting else { return .failure("the image is fitted: a pan does nothing") }
     guard let dx = r.number("dx"), let dy = r.number("dy") else { return .failure("pan needs \"dx\" and \"dy\" in canvas pixels") }
-    let events = max(1, Int(r.number("events") ?? 30))
+    let events = r.count("events", default: 30, limit: Self.events)
     let step = CGVector(dx: dx / Double(events), dy: dy / Double(events))
     let timing = await model.gesture(events: events) { view, _ in view.pan(by: step) }
     return .success(gestureAnswer(timing))
@@ -1063,7 +1066,7 @@ final class Automation {
     guard let settings = merged(ExportSettings.load(), r) else { return .failure("bad export settings") }
     export.start(settings)
     guard r.bool("wait") == true else { return .success(["started": true]) }
-    let deadline = ContinuousClock.now + .seconds(r.number("timeout") ?? 120)
+    let deadline = ContinuousClock.now + .seconds(r.seconds("timeout", default: 120))
     while ContinuousClock.now < deadline {
       if case .finished(let result) = export.phase {
         var answer: [String: JSONValue] = ["result": describe(result)]
@@ -1087,7 +1090,7 @@ final class Automation {
   /// every wait but `alert` stops at an alert and returns its text
   private func wait(_ r: AutomationRequest) async -> AutomationResponse {
     let what = r.string("for") ?? "settled"
-    let timeout = r.number("timeout") ?? 10
+    let timeout = r.seconds("timeout", default: 10)
     let name = r.string("name")
     let clock = ContinuousClock()
     let start = clock.now
@@ -1481,7 +1484,7 @@ final class Automation {
       return .failure("\(x), \(y) is outside the window's content (\(content.bounds.size))")
     }
     let at = NSPoint(x: x, y: content.bounds.height - y)
-    let count = max(1, Int(r.number("count") ?? 1))
+    let count = r.count("count", default: 1, limit: 3)
     let flags: NSEvent.ModifierFlags = r.bool("option") == true ? .option : []
     func event(_ type: NSEvent.EventType, _ n: Int) -> NSEvent? {
       NSEvent.mouseEvent(with: type, location: at, modifierFlags: flags,

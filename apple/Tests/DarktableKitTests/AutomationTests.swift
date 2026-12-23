@@ -155,6 +155,28 @@ struct AutomationTests {
     _ = try await slow.value
   }
 
+  @Test func numberArgumentsOutOfReachAreHeld() throws {
+    let r = try #require(AutomationRequest(
+      #"{"cmd":"x","index":1e300,"neg":-1e300,"frac":2.7,"events":1e300,"few":-5,"after":1e300,"before":-3}"#))
+    // an index past Int is held to it; one that fits truncates as Int(_:)
+    #expect(r.index("index") == Int.max)
+    #expect(r.index("neg") == Int.min)
+    #expect(r.index("frac") == 2)
+    #expect(r.index("missing") == nil)
+    // a count is held to 1...limit, its default when missing
+    #expect(r.count("events", default: 480, limit: 7200) == 7200)
+    #expect(r.count("few", default: 480, limit: 7200) == 1)
+    #expect(r.count("frac", default: 480, limit: 7200) == 2)
+    #expect(r.count("missing", default: 480, limit: 7200) == 480)
+    // seconds are held to 0...limit
+    #expect(r.seconds("after", default: 1.5) == 3600)
+    #expect(r.seconds("before", default: 1.5) == 0)
+    #expect(r.seconds("frac", default: 1.5) == 2.7)
+    #expect(r.seconds("missing", default: 1.5) == 1.5)
+    // and every one of them makes a Duration without trapping
+    _ = Duration.seconds(r.seconds("after", default: 1))
+  }
+
   @Test func jsonRoundTrips() throws {
     let value = JSONValue.object(["a": .array([.number(1.5), .null, .bool(false)]), "b": .string("é\n\"")])
     #expect(JSONValue.parse(value.text) == value)

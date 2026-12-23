@@ -56,6 +56,18 @@ struct FieldUnitsTests {
     #expect(FieldUnits.emulate([.format(" px")], min: 0, max: 1000, integer: true).digits == 0)
   }
 
+  @Test func aDegenerateRangeGetsTheLeastDigits() {
+    // log10 of nothing: darktable's floor of 2 digits, without trapping
+    #expect(FieldUnits.emulate([], min: 0, max: 0, integer: false).digits == 2)
+    #expect(FieldUnits.emulate([], min: 5, max: 5, integer: false).digits == 2)
+    #expect(FieldUnits.emulate([], min: 1, max: 0, integer: false).digits == 2)
+    #expect(FieldUnits.emulate([], min: .nan, max: 1, integer: false).digits == 2)
+    #expect(FieldUnits.emulate([], min: -.infinity, max: .infinity, integer: false).digits == 2)
+    #expect(FieldUnits.emulate([], min: 0, max: .greatestFiniteMagnitude, integer: false).digits == 2)
+    // a range past what a float holds still gets a finite count
+    #expect(FieldUnits.emulate([], min: 0, max: 1e-300, integer: false).digits < 400)
+  }
+
   @Test func everyEntryNamesASettingTheEngineHas() {
     let ops = Set(Self.modules.map(\.op))
     for key in FieldUnits.table.keys {

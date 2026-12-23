@@ -72,6 +72,29 @@ public struct AutomationRequest: Sendable {
   public func string(_ key: String) -> String? { arguments[key]?.string }
   public func number(_ key: String) -> Double? { arguments[key]?.number }
   public func bool(_ key: String) -> Bool? { arguments[key]?.bool }
+
+  // numbers come from a script: a huge or negative one must not trap
+  // where an Int or a Duration is made of it
+
+  /// an index, truncated as Int(_:) does, one past Int held to it (no
+  /// list has such an index); nil if missing
+  public func index(_ key: String) -> Int? {
+    guard let n = number(key), !n.isNaN else { return nil }
+    return n.integer(as: Int.self) ?? (n > 0 ? Int.max : Int.min)
+  }
+
+  /// a count of events or clicks, held to 1...limit; `default` if missing
+  public func count(_ key: String, default value: Int, limit: Int) -> Int {
+    guard let n = number(key), !n.isNaN else { return value }
+    return Int(min(max(n, 1), Double(limit)).rounded(.towardZero))
+  }
+
+  /// a time in seconds, held to 0...limit (an hour by default); `default`
+  /// if missing
+  public func seconds(_ key: String, default value: Double, limit: Double = 3600) -> Double {
+    guard let n = number(key), !n.isNaN else { return value }
+    return min(max(n, 0), limit)
+  }
 }
 
 /// an answer: {"ok": true, ...} or {"ok": false, "error": "..."}
