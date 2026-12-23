@@ -728,6 +728,11 @@ struct ModuleInspector: View {
     while allowed < ((adjustIn ? [] : adjustRows(adjust)) + rows(visible)).reduce(0, +) {
       try? await Task.sleep(for: .milliseconds(16))
       guard !Task.isCancelled, model.opened == image else { return }
+      // the launch's image is not on the canvas yet: rows let in while it
+      // renders stalled the main thread 25-70 ms a frame, and its first
+      // frame came about 100 ms later. later opens keep the last image's
+      // until theirs comes, and fill at once
+      guard model.hasImage else { continue }
       allowed += first ? 1 : Self.rowsPerFrame
     }
     // modules made, shown or opened later go in at once
