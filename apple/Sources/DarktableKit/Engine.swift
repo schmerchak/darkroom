@@ -442,10 +442,15 @@ public struct CropFrame: Equatable, Sendable {
   public var box: CGRect
   /// the whole image it crops
   public var bounds: CGRect
+  /// the picture's corners in it: a rotation leaves empty corners inside
+  /// bounds (dte_frame_crop_image). bounds' corners without one
+  public var image: [CGPoint]
 
-  public init(box: CGRect, bounds: CGRect) {
+  public init(box: CGRect, bounds: CGRect, image: [CGPoint]? = nil) {
     self.box = box
     self.bounds = bounds
+    self.image = image ?? [CGPoint(x: bounds.minX, y: bounds.minY), CGPoint(x: bounds.maxX, y: bounds.minY),
+                           CGPoint(x: bounds.maxX, y: bounds.maxY), CGPoint(x: bounds.minX, y: bounds.maxY)]
   }
 }
 
@@ -476,10 +481,13 @@ public final class Frame: @unchecked Sendable {
     geometry = dte_frame_geometry(handle)
     orientation = Orientation(rawValue: dte_frame_orientation(handle))
     var box = [Double](repeating: 0, count: 4), bounds = [Double](repeating: 0, count: 4)
+    var image = [Double](repeating: 0, count: 8)
     crop = dte_frame_crop(handle, &box, &bounds) != 0
       ? CropFrame(box: CGRect(x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1]),
                   bounds: CGRect(x: bounds[0], y: bounds[1], width: bounds[2] - bounds[0],
-                                 height: bounds[3] - bounds[1]))
+                                 height: bounds[3] - bounds[1]),
+                  image: dte_frame_crop_image(handle, &image) != 0
+                    ? (0..<4).map { CGPoint(x: image[2 * $0], y: image[2 * $0 + 1]) } : nil)
       : nil
     var x: Int32 = 0, y: Int32 = 0, w: Int32 = 0, h: Int32 = 0
     var scale: Float = 0

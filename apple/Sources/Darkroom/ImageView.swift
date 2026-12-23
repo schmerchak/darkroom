@@ -144,6 +144,20 @@ final class MetalImageView: NSView {
     color.destinationAlphaBlendFactor = .oneMinusSourceAlpha
     return try! device.makeRenderPipelineState(descriptor: d)
   }()
+  private lazy var linePipeline: MTLRenderPipelineState = {
+    let lib = try! device.makeLibrary(source: CanvasShader.source, options: nil)
+    let d = MTLRenderPipelineDescriptor()
+    d.vertexFunction = lib.makeFunction(name: "vmain")
+    d.fragmentFunction = lib.makeFunction(name: "fline")
+    let color = d.colorAttachments[0]!
+    color.pixelFormat = .rgba16Float
+    color.isBlendingEnabled = true
+    color.sourceRGBBlendFactor = .sourceAlpha
+    color.destinationRGBBlendFactor = .oneMinusSourceAlpha
+    color.sourceAlphaBlendFactor = .one
+    color.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+    return try! device.makeRenderPipelineState(descriptor: d)
+  }()
   private lazy var rectPipeline: MTLRenderPipelineState = {
     let lib = try! device.makeLibrary(source: CanvasShader.source, options: nil)
     let d = MTLRenderPipelineDescriptor()
@@ -186,6 +200,8 @@ final class MetalImageView: NSView {
   /// the frame on top shows the image uncropped, with its crop here: what
   /// tells a frame of crop mode from one rendered before it was entered
   var shownCrop: CropFrame? { (detail ?? whole)?.crop }
+  /// how the frame on top was turned, which the canvas may be ahead of
+  var shownFrameOrientation: Orientation? { (detail ?? whole)?.orientation }
 
   /// how the edit turns the image. a change turns the view at once, as
   /// Preview does: the frames on screen are drawn turned until frames
@@ -252,6 +268,10 @@ final class MetalImageView: NSView {
       cropBox = nil
       cropBounds = nil
       cropHeldUntil = 0
+      cropPreview = nil
+      straightenGrid = false
+      straightenArmed = false
+      straightenLine = nil
       nudgeCommit?.cancel()
       window?.invalidateCursorRects(for: self)
       setNeedsRedraw()
@@ -300,9 +320,75 @@ final class MetalImageView: NSView {
   private func takeCropBox(from frame: UploadedFrame) {
     guard cropping, let crop = frame.crop else { return }
     cropBounds = crop.bounds
+    if let preview = cropPreview {
+      cropBox = preview(crop)
+      return setNeedsRedraw()
+    }
     guard cropDrag == nil, frame.generation >= cropHeldUntil, cropBox != crop.box else { return }
     cropBox = crop.box
     setNeedsRedraw()
+  }
+
+  // MARK: the angle
+
+  /// while the angle is dragged, the box for each frame of crop mode, in
+  /// its coordinates: crop's params follow on release. the frame on top
+  /// gets it at once
+  var cropPreview: ((CropFrame) -> CGRect)? {
+    didSet {
+      guard cropPreview != nil, let top = detail ?? whole else { return }
+      takeCropBox(from: top)
+    }
+  }
+
+  /// the fine grid over the box, while the angle changes
+  var straightenGrid = false {
+    didSet { if straightenGrid != oldValue { setNeedsRedraw() } }
+  }
+  /// the straighten tool is chosen: the next drag draws its line, as
+  /// Lightroom's tool's does, once
+  var straightenArmed = false {
+    didSet {
+      guard straightenArmed != oldValue else { return }
+      if straightenArmed { window?.makeFirstResponder(self) }
+      window?.invalidateCursorRects(for: self)
+    }
+  }
+  /// the straighten tool's line being drawn, in image pixels
+  private var straightenLine: (from: CGPoint, to: CGPoint)?
+  /// a line was drawn along a horizon or an upright, in image pixels, and
+  /// the shortest line to take, 25 points as darktable's (ashift.c:4078)
+  var onStraighten: ((CGPoint, CGPoint, Double) -> Void)?
+  /// the tool was used, or put away
+  var onStraightenDone: (() -> Void)?
+
+  /// a press that draws the straighten tool's line: the tool chosen, or
+  /// Command held in crop mode, as Lightroom's crop tool takes it
+  private func beginStraighten(_ event: NSEvent) -> Bool {
+    guard cropShown, let zoom, straightenArmed || event.modifierFlags.contains(.command) else { return false }
+    let p = zoom.imagePoint(canvasPoint(event))
+    straightenLine = (p, p)
+    straightenGrid = true
+    NSCursor.crosshair.push()
+    return true
+  }
+
+  /// the line drawn from canvas points, as the mouse would: for test scripts
+  func drawStraighten(from a: CGPoint, to b: CGPoint) {
+    guard cropShown, let zoom else { return }
+    straightenLine = (zoom.imagePoint(a), zoom.imagePoint(b))
+    endStraighten()
+  }
+
+  private func endStraighten() {
+    guard let line = straightenLine else { return }
+    straightenLine = nil
+    straightenGrid = false
+    straightenArmed = false
+    setNeedsRedraw()
+    let shortest = zoom.map { 25 * metalLayer.contentsScale / $0.scale } ?? 0
+    onStraighten?(line.from, line.to, shortest)
+    onStraightenDone?()
   }
 
   /// how far from an edge a press takes it, in image pixels: 10 points
@@ -411,8 +497,20 @@ final class MetalImageView: NSView {
   }
 
   override func mouseMoved(with event: NSEvent) {
-    guard cropping, cropDrag == nil else { return super.mouseMoved(with: event) }
+    guard cropping, cropDrag == nil, straightenLine == nil else { return super.mouseMoved(with: event) }
+    if straightenArmed || event.modifierFlags.contains(.command) { return NSCursor.crosshair.set() }
     (cropCursor(at: canvasPoint(event)) ?? (zoom?.fitting == false ? .openHand : .arrow)).set()
+  }
+
+  // Command shows the straighten tool's cursor as it is pressed
+  override func flagsChanged(with event: NSEvent) {
+    super.flagsChanged(with: event)
+    guard cropping, cropDrag == nil, straightenLine == nil, let window else { return }
+    let p = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+    guard bounds.contains(p) else { return }
+    if straightenArmed || event.modifierFlags.contains(.command) { return NSCursor.crosshair.set() }
+    let c = CGPoint(x: p.x * metalLayer.contentsScale, y: p.y * metalLayer.contentsScale)
+    (cropCursor(at: c) ?? (zoom?.fitting == false ? .openHand : .arrow)).set()
   }
 
   override func cursorUpdate(with event: NSEvent) {
@@ -437,7 +535,11 @@ final class MetalImageView: NSView {
   }
 
   override func keyDown(with event: NSEvent) {
-    if picking, event.keyCode == 36 || event.keyCode == 76 {
+    if straightenArmed, event.keyCode == 53 {
+      // Esc puts the tool away before it cancels the crop
+      straightenArmed = false
+      onStraightenDone?()
+    } else if picking, event.keyCode == 36 || event.keyCode == 76 {
       onPickWhole?()
     } else if picking, event.keyCode == 53 {
       onCancelPick?()
@@ -650,6 +752,7 @@ final class MetalImageView: NSView {
       pickTo = pickFrom
       return
     }
+    if cropping, beginStraighten(event) { return }
     if cropping, beginCropDrag(at: canvasPoint(event)) { return }
     if event.clickCount == 2 {
       let p = canvasPoint(event)
@@ -665,6 +768,11 @@ final class MetalImageView: NSView {
     if picking {
       guard pickFrom != nil, let zoom else { return }
       pickTo = zoom.imagePoint(canvasPoint(event))
+      setNeedsRedraw()
+      return
+    }
+    if let line = straightenLine, let zoom {
+      straightenLine = (line.from, zoom.imagePoint(canvasPoint(event)))
       setNeedsRedraw()
       return
     }
@@ -695,6 +803,10 @@ final class MetalImageView: NSView {
                      width: r.width / zoom.image.width, height: r.height / zoom.image.height))
       return
     }
+    if straightenLine != nil {
+      NSCursor.pop()
+      return endStraighten()
+    }
     if cropDrag != nil { return endCropDrag() }
     if dragFrom != nil, zoom?.fitting == false { NSCursor.pop() }
     dragFrom = nil
@@ -702,6 +814,7 @@ final class MetalImageView: NSView {
 
   override func resetCursorRects() {
     // the box's cursor follows the pointer (cursorUpdate)
+    if cropping, straightenArmed { return addCursorRect(bounds, cursor: .crosshair) }
     if cropping { return }
     if picking {
       addCursorRect(bounds, cursor: .crosshair)
@@ -775,12 +888,22 @@ final class MetalImageView: NSView {
   private func drawCropBox(_ enc: MTLRenderCommandEncoder, _ z: CanvasZoom) {
     guard cropShown, let box = cropBox, let bounds = cropBounds else { return }
     let elements = CropOverlay.elements(box: z.canvasRect(box), bounds: z.canvasRect(bounds),
-                                        point: metalLayer.contentsScale, dragging: cropDrag != nil)
+                                        point: metalLayer.contentsScale, dragging: cropDrag != nil,
+                                        fine: straightenGrid)
     enc.setRenderPipelineState(rectPipeline)
     for var e in elements {
       var clip = canvasClipRect(e.quad)
       enc.setVertexBytes(&clip, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
       enc.setFragmentBytes(&e, length: MemoryLayout<CropOverlay.Element>.stride, index: 0)
+      enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+    }
+    guard let line = straightenLine else { return }
+    enc.setRenderPipelineState(linePipeline)
+    for var l in CropOverlay.straightenLine(from: z.canvasPoint(line.from), to: z.canvasPoint(line.to),
+                                            point: metalLayer.contentsScale) {
+      var clip = canvasClipRect(l.quad)
+      enc.setVertexBytes(&clip, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
+      enc.setFragmentBytes(&l, length: MemoryLayout<CropOverlay.Line>.stride, index: 0)
       enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
     }
   }

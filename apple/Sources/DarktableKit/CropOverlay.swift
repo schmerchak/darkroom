@@ -1,4 +1,5 @@
 import CoreGraphics
+import simd
 
 /// what crop mode draws over the uncropped image, as Lightroom's crop
 /// tool shows it: the image outside the box dimmed, a thin outline, a
@@ -44,14 +45,18 @@ public enum CropOverlay {
   static let grid: SIMD4<Float> = [1, 1, 1, 0.45]
 
   /// the pieces for `box` in `bounds` (the image), both on the canvas.
-  /// `point` is a point in device pixels; `dragging` adds the thirds
-  public static func elements(box: CGRect, bounds: CGRect, point: CGFloat, dragging: Bool) -> [Element] {
+  /// `point` is a point in device pixels; `dragging` adds the thirds,
+  /// `fine` a fine grid in their place, as Lightroom's while the angle
+  /// changes
+  public static func elements(box: CGRect, bounds: CGRect, point: CGFloat, dragging: Bool,
+                              fine: Bool = false) -> [Element] {
     var out = [Element(bounds, hole: box, color: dim)]
-    if dragging {
+    if fine || dragging {
       let w = max(1, point / 2)
-      let (xs, ys) = CropBox.thirds(box)
-      for x in xs { out.append(Element(CGRect(x: x - w / 2, y: box.minY, width: w, height: box.height), color: grid)) }
-      for y in ys { out.append(Element(CGRect(x: box.minX, y: y - w / 2, width: box.width, height: w), color: grid)) }
+      let (xs, ys) = fine ? fineGrid(box) : CropBox.thirds(box)
+      let color = fine ? fineColor : grid
+      for x in xs { out.append(Element(CGRect(x: x - w / 2, y: box.minY, width: w, height: box.height), color: color)) }
+      for y in ys { out.append(Element(CGRect(x: box.minX, y: y - w / 2, width: box.width, height: w), color: color)) }
     }
     // the outline and handles lie just inside the box: outside it they
     // fell off the canvas where the box meets an image that fills it. a
@@ -60,6 +65,69 @@ public enum CropOverlay {
     for r in pieces { out.append(Element(r.insetBy(dx: -point, dy: -point), hole: r, color: shadow)) }
     for r in pieces { out.append(Element(r, color: light)) }
     return out
+  }
+
+  static let fineColor: SIMD4<Float> = [1, 1, 1, 0.3]
+
+  /// a grid of square cells, `cells` across the box's shorter side, laid
+  /// out from its middle: what a horizon is lined up against
+  public static func fineGrid(_ box: CGRect, cells: Int = 8) -> (vertical: [Double], horizontal: [Double]) {
+    let side = min(box.width, box.height)
+    guard side > 0, cells > 0 else { return ([], []) }
+    let step = side / Double(cells)
+    func lines(_ lo: Double, _ hi: Double) -> [Double] {
+      let mid = (lo + hi) / 2
+      let n = Int(((hi - lo) / 2 / step).rounded(.down))
+      return (-n...n).map { mid + Double($0) * step }.filter { $0 > lo + step / 4 && $0 < hi - step / 4 }
+    }
+    return (lines(box.minX, box.maxX), lines(box.minY, box.maxY))
+  }
+
+  /// a line segment drawn over the canvas, round at its ends: laid out as
+  /// fline's LineStyle. ends are x0, y0, x1, y1 in canvas device pixels;
+  /// color is linear sRGB, straight alpha
+  public struct Line: Equatable {
+    public var ends: SIMD4<Float>
+    public var color: SIMD4<Float>
+    public var width: Float
+
+    public init(from a: CGPoint, to b: CGPoint, width: CGFloat, color: SIMD4<Float>) {
+      ends = SIMD4(Float(a.x), Float(a.y), Float(b.x), Float(b.y))
+      self.color = color
+      self.width = Float(width)
+    }
+
+    /// where it is drawn: around both ends, as wide as it is
+    public var quad: CGRect {
+      let r = Double(width) / 2 + 1
+      return CGRect(x: Double(min(ends.x, ends.z)) - r, y: Double(min(ends.y, ends.w)) - r,
+                    width: Double(abs(ends.z - ends.x)) + 2 * r, height: Double(abs(ends.w - ends.y)) + 2 * r)
+    }
+
+    /// the color, straight alpha, fline gives the pixel at (x, y): its
+    /// center's distance from the segment, against half the width
+    public func shade(x: Int, y: Int) -> SIMD4<Float> {
+      let p = SIMD2<Float>(Float(x) + 0.5, Float(y) + 0.5)
+      let a = SIMD2(ends.x, ends.y), b = SIMD2(ends.z, ends.w)
+      let ab = b - a
+      let len2 = simd_dot(ab, ab)
+      let t = len2 > 0 ? min(max(simd_dot(p - a, ab) / len2, 0), 1) : 0
+      let d = simd_length(p - (a + t * ab))
+      let cover = min(max(width / 2 + 0.5 - d, 0), 1)
+      return SIMD4(color.x, color.y, color.z, color.w * cover)
+    }
+  }
+
+  /// the straighten tool's line, from where it was pressed to the pointer,
+  /// with a ring at each end as darktable draws it (ashift.c:4276-4296):
+  /// a dark line under a light one, so it shows on any picture
+  public static func straightenLine(from a: CGPoint, to b: CGPoint, point: CGFloat) -> [Line] {
+    [Line(from: a, to: b, width: 3 * point, color: shadow),
+     Line(from: a, to: a, width: 8 * point, color: shadow),
+     Line(from: b, to: b, width: 8 * point, color: shadow),
+     Line(from: a, to: a, width: 5 * point, color: light),
+     Line(from: b, to: b, width: 5 * point, color: light),
+     Line(from: a, to: b, width: 1.5 * point, color: light)]
   }
 
   /// Lightroom's handles: an L in each corner and a bar in the middle of

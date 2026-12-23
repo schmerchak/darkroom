@@ -63,6 +63,7 @@ final class Automation {
     adjust [<control> [value]] | adjust reset <group> |
     rotate left|right|flipH|flipV | zoom in|out|fit|actual | menu <path...> |
     chrome [inspector|interface|esc] [stall] [after] | crop [enter|done|cancel|toggle|reset] [stall] [after] |
+    cropangle set|drag|line|tool [angle] [events] [x0 y0 x1 y1] [on] |
     pinch to <scale> | by <factor> [events] | pan <dx> <dy> [events] |
     snapshot <path> | draft hold|release | window minimized|onscreen|behind | appearance light|dark|system |
     pick filmBase|autoAdjust [area x y w h | whole | cancel] | film missing|read |
@@ -99,6 +100,7 @@ final class Automation {
     case "chrome": return await chrome(r)
     case "crop": return await crop(r)
     case "cropdrag": return await cropDrag(r)
+    case "cropangle": return await cropAngle(r)
     case "pinch": return await pinch(r)
     case "pan": return await pan(r)
     case "menu": return menu(r)
@@ -719,6 +721,43 @@ final class Automation {
     return .success(answer)
   }
 
+  /// crop mode's angle, as the Crop pane and the canvas set it: "set" a
+  /// value as typed, "drag" the slider to "angle" and back at 120 Hz over
+  /// "events", "line" from x0, y0 to x1, y1 in the canvas's image pixels
+  /// as the straighten tool draws it, "tool" on or off as its button
+  private func cropAngle(_ r: AutomationRequest) async -> AutomationResponse {
+    guard model.cropping else { return .failure("not in crop mode") }
+    guard model.ashiftModule != nil else { return .failure("no rotation (ashift) module") }
+    var answer: [String: JSONValue] = [:]
+    switch r.string("action") ?? "" {
+    case "set":
+      guard let angle = r.number("angle") else { return .failure("set needs \"angle\"") }
+      model.setCropAngle(angle)
+    case "drag":
+      guard let angle = r.number("angle") else { return .failure("drag needs \"angle\"") }
+      guard let t = await model.angleDrag(to: angle, events: max(1, Int(r.number("events") ?? 480))) else {
+        return .failure("the crop box is not on the canvas yet")
+      }
+      answer = gestureAnswer(t)
+    case "line":
+      guard let x0 = r.number("x0"), let y0 = r.number("y0"), let x1 = r.number("x1"), let y1 = r.number("y1"),
+            let zoom = model.canvasZoom
+      else { return .failure("line needs x0, y0, x1, y1, and the image on the canvas") }
+      let a = zoom.canvasPoint(CGPoint(x: x0, y: y0)), b = zoom.canvasPoint(CGPoint(x: x1, y: y1))
+      // "mouse": as mouse events to the window, Command held with "command"
+      let drawn = r.bool("mouse") == true
+        ? model.straightenByMouse(from: a, to: b, steps: 12, command: r.bool("command") ?? false)
+        : model.straightenLine(from: a, to: b)
+      guard drawn else { return .failure("the crop box is not on the canvas yet") }
+    case "tool":
+      model.straightening = r.bool("on") ?? !model.straightening
+    case "": break
+    default: return .failure("cropangle needs \"action\": set, drag, line or tool")
+    }
+    answer["crop"] = cropState()
+    return .success(answer)
+  }
+
   private func cropState() -> JSONValue {
     var c: [String: JSONValue] = ["mode": .bool(model.cropping), "canCrop": .bool(model.canCrop)]
     func rect(_ r: CGRect) -> JSONValue { .array([r.minX, r.minY, r.width, r.height].map { .number(($0 * 10).rounded() / 10) }) }
@@ -734,8 +773,18 @@ final class Automation {
     // where the canvas lies on screen, top-left origin as CGEvents take
     // points, for a real-mouse check of the box
     if let r = model.canvasOnScreen { c["canvasScreen"] = rect(r) }
+    if let f = model.canvasCrop {
+      c["image"] = .array(f.image.flatMap { [Double($0.x), Double($0.y)] }.map { JSONValue.number(($0 * 10).rounded() / 10) })
+    }
+    c["angle"] = .number((model.cropAngle * 1000).rounded() / 1000)
+    c["straightenTool"] = .bool(model.straightening)
+    if let a = model.ashiftModule {
+      c["ashift"] = .object(["enabled": .bool(a.enabled),
+                             "rotation": .number(a.field(named: Straighten.field)?.value ?? .nan),
+                             "cropmode": .number(a.field(named: "cropmode")?.value ?? .nan)])
+    }
     if let m = model.cropModule {
-      c["resetEnabled"] = .bool(!m.atDefaults)
+      c["resetEnabled"] = .bool(!model.cropAtDefaults)
       c["params"] = .object(m.values.filter { CropAspect.boxFields.contains($0.key) || $0.key.hasPrefix("ratio") }
         .mapValues { .number($0) })
       c["enabled"] = .bool(m.enabled)

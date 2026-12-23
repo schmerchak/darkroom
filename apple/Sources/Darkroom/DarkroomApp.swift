@@ -361,6 +361,10 @@ final class EditorModel {
     view.onEndCrop = { [weak self] done in self?.endCrop(done: done) }
     view.onCropBox = { [weak self] box in self?.commitCropBox(box) }
     view.cropRatio = { [weak self] size in self?.cropRatio(for: size) }
+    view.onStraighten = { [weak self] a, b, shortest in self?.straighten(from: a, to: b, shortest: shortest) }
+    view.onStraightenDone = { [weak self] in
+      if self?.straightening == true { self?.straightening = false }
+    }
     view.onZoomState = { [weak self] state in
       if self?.zoomState != state { self?.zoomState = state }
     }
@@ -681,25 +685,28 @@ final class EditorModel {
   /// every setting with a control back to the image's default. as in
   /// darktable, a reset module is switched on
   func reset(_ module: ModuleState) {
-    guard let session else { return }
-    let changed = step("Reset \(module.title)") {
-      var changed = false
-      for field in module.editable where field.value != module.startingValue(of: field) {
-        let value = module.startingValue(of: field)
-        guard session.set(op: module.info.op, instance: module.info.instance, field: field.info.name, value: value) else { continue }
-        field.value = value
-        changed = true
-      }
-      for text in module.info.textFields where module.texts[text.name] != text.defaultValue {
-        guard session.setText(op: module.info.op, instance: module.info.instance, field: text.name, value: text.defaultValue)
-        else { continue }
-        module.texts[text.name] = text.defaultValue
-        changed = true
-      }
-      if changed { switchOn(module) }
-      return changed
-    }
+    let changed = step("Reset \(module.title)") { resetting(module) }
     if changed { edited() }
+  }
+
+  /// reset(_:)'s changes, in the caller's batch
+  private func resetting(_ module: ModuleState) -> Bool {
+    guard let session else { return false }
+    var changed = false
+    for field in module.editable where field.value != module.startingValue(of: field) {
+      let value = module.startingValue(of: field)
+      guard session.set(op: module.info.op, instance: module.info.instance, field: field.info.name, value: value) else { continue }
+      field.value = value
+      changed = true
+    }
+    for text in module.info.textFields where module.texts[text.name] != text.defaultValue {
+      guard session.setText(op: module.info.op, instance: module.info.instance, field: text.name, value: text.defaultValue)
+      else { continue }
+      module.texts[text.name] = text.defaultValue
+      changed = true
+    }
+    if changed { switchOn(module) }
+    return changed
   }
 
   /// a sub-group's reset: what its controls shown now own goes back to the
@@ -847,6 +854,8 @@ final class EditorModel {
   /// it entered: one sharp frame
   func endCrop(done: Bool) {
     guard cropping, let session else { return }
+    // Return while the Angle slider is held keeps the box its angle gives
+    if done, angleDrag { angleDragging(false) }
     if done, let pending = cropCommit {
       Task {
         await pending.value
@@ -855,6 +864,10 @@ final class EditorModel {
       return
     }
     if done { undo?.endTask("Crop") } else { undo?.cancelTask() }
+    angleStart = nil
+    angleDrag = false
+    angleTurned = false
+    straightening = false
     session.setCropEditing(false)
     cropping = false
     view?.cropping = false
@@ -887,12 +900,15 @@ final class EditorModel {
     let previous = cropCommit
     cropCommits += 1
     let id = cropCommits
+    angleEditsAtCommit[id] = angleEdits
     cropCommit = Task {
       await previous?.value
       let params = await Task.detached(priority: .userInitiated) { session.cropParams(box: box, ratio: ratio) }.value
       defer { if cropCommits == id { cropCommit = nil } }
       guard session === self.session else { return }
-      if cropping, let params, let crop = cropModule { set(crop, params, action: crop.title) }
+      // an angle set since works from the box drawn, and its params are
+      // of the turned image: these, of the image before, would undo it
+      if cropping, !angleSince(id), let params, let crop = cropModule { set(crop, params, action: crop.title) }
       view?.releaseCropHold(after: session.generation)
     }
   }
@@ -901,11 +917,191 @@ final class EditorModel {
   @ObservationIgnored private var cropCommit: Task<Void, Never>?
   @ObservationIgnored private var cropCommits = 0
 
-  /// the Crop pane's Reset: no crop and no aspect, as a new image has.
-  /// orientation stays: it is not a crop
+  /// the Crop pane's Reset: no crop, no aspect and no angle, as a new
+  /// image has, as one step. orientation stays: it is not a crop
   func resetCrop() {
     guard let crop = cropModule else { return }
-    reset(crop)
+    let angle = ashiftModule.flatMap { m in m.field(named: Straighten.field).map { (m, $0) } }
+    let changed = step("Reset \(crop.title)") {
+      var changed = resetting(crop)
+      if let (ashift, field) = angle, field.value != 0, let session,
+         session.set(op: ashift.info.op, instance: ashift.info.instance, field: field.info.name, value: 0) {
+        field.value = 0
+        changed = true
+      }
+      return changed
+    }
+    if changed {
+      angleEdits += 1
+      edited()
+    }
+  }
+
+  /// the Crop pane's Reset has something to take back
+  var cropAtDefaults: Bool { (cropModule?.atDefaults ?? true) && cropAngle == 0 }
+
+  // MARK: the angle (crop mode, design-adjust.md 4, C4)
+
+  /// rotation: ashift's first instance, whose angle crop mode sets
+  var ashiftModule: ModuleState? { modules.first { $0.info.op == Straighten.op && $0.info.instance == 0 } }
+
+  /// the angle as the Crop pane shows it, clockwise in degrees as
+  /// Lightroom's: ashift's rotation through the orientation. 0 with
+  /// ashift off
+  var cropAngle: Double {
+    guard let m = ashiftModule, m.enabled, let field = m.field(named: Straighten.field) else { return 0 }
+    return Straighten.shown(field.value, orientation: shownOrientation)
+  }
+
+  /// what an angle drag works from: the geometry of the frame on the
+  /// canvas when it started, as a box drag works from its start box
+  @ObservationIgnored private var angleStart: Straighten.Start?
+  @ObservationIgnored private var angleDrag = false
+  /// the drag under way changed the angle: its box goes to crop on release
+  @ObservationIgnored private var angleTurned = false
+  /// angles set so far: a box commit started before one is stale
+  @ObservationIgnored private var angleEdits = 0
+  @ObservationIgnored private var angleEditsAtCommit: [Int: Int] = [:]
+
+  /// a box commit `id` was overtaken by an angle set after it started
+  private func angleSince(_ id: Int) -> Bool {
+    defer { angleEditsAtCommit[id] = nil }
+    return angleEditsAtCommit[id].map { $0 != angleEdits } ?? false
+  }
+
+  /// the geometry the canvas shows now, if a frame of crop mode turned
+  /// as the edit is lies on top. the box drawn, which a drag or the
+  /// arrow keys may have moved ahead of the engine, is the one kept
+  private func angleGeometry() -> Straighten.Start? {
+    guard cropping, let view, let crop = view.shownCrop, view.shownFrameOrientation == shownOrientation else { return nil }
+    return Straighten.Start(crop, box: view.cropBox, near: cropAngle)
+  }
+
+  /// the Crop pane's straighten tool is chosen: the next drag on the
+  /// canvas draws a line to level, as Lightroom's
+  var straightening = false {
+    didSet { if view?.straightenArmed != straightening { view?.straightenArmed = straightening } }
+  }
+
+  /// the Angle slider is held, or let go: its changes are one step, and
+  /// the canvas shows a fine grid meanwhile, as Lightroom's does. while
+  /// it is held only the angle goes to the engine, and the canvas draws
+  /// the box each frame's angle gives (MetalImageView.cropPreview); crop's
+  /// box follows on release, in the same step, as darktable's crop
+  /// commits its box when let go (crop.c:1915-1935). a module changed
+  /// other than the history's top one makes a history item of its own and
+  /// has the pipes synch every module (develop.c:1466-1509): two each
+  /// tick kept the history lock from the main thread for 3-8 ms
+  func angleDragging(_ active: Bool) {
+    if active {
+      angleDrag = true
+      angleStart = angleGeometry()
+      dragging(true)
+      view?.straightenGrid = true
+      return
+    }
+    guard angleDrag else { return }
+    angleDrag = false
+    if let start = angleStart, angleTurned { turnCrop(to: cropAngle, from: start, action: "Angle") }
+    angleStart = nil
+    angleTurned = false
+    view?.cropPreview = nil
+    dragging(false)
+    view?.straightenGrid = false
+  }
+
+  /// the angle, as the Crop pane's slider and field set it, Lightroom's
+  /// -45...45. the box keeps its shape and its place in the picture and
+  /// stays inside it (Straighten.turned). in a drag, from where it started
+  func setCropAngle(_ shown: Double, action: String = "Angle") {
+    // a drag that began before a frame of crop mode arrived starts here
+    if angleDrag, angleStart == nil { angleStart = angleGeometry() }
+    guard let start = angleStart ?? angleGeometry() else { return }
+    if angleDrag {
+      rotate(to: shown, from: start)
+    } else {
+      turnCrop(to: shown, from: start, action: action)
+    }
+  }
+
+  /// a line drawn along a horizon or an upright, in the canvas's image
+  /// pixels: the picture turns to level it, as Lightroom's straighten
+  /// tool and darktable's do (ashift.c:5066-5076). `shortest` is the
+  /// shortest line taken, 25 points as darktable's, in image pixels
+  func straighten(from a: CGPoint, to b: CGPoint, shortest: Double) {
+    guard let by = Straighten.levelling(from: a, to: b, shortest: shortest), let start = angleGeometry() else { return }
+    turnCrop(to: cropAngle + by, from: start, action: "Straighten")
+  }
+
+  /// ashift's settings for the angle shown: its rotation, and its own
+  /// cropping off, as ashift.c do_crop needs its GUI; crop owns the box
+  /// (design-adjust.md 4)
+  private func rotation(_ shown: Double, _ ashift: ModuleState) -> [String: Double] {
+    // no angle on a module that is off: nothing to switch it on for
+    if shown == 0, !ashift.enabled { return [:] }
+    var values = [Straighten.field: Straighten.stored(shown, orientation: shownOrientation)]
+    if let mode = ashift.field(named: "cropmode"), mode.value != 0 { values["cropmode"] = 0 }
+    return values
+  }
+
+  private func clamped(_ shown: Double) -> Double {
+    min(max(shown, Straighten.range.lowerBound), Straighten.range.upperBound)
+  }
+
+  /// a tick of the Angle slider's drag: the angle only, and the box the
+  /// canvas draws for each frame's angle
+  private func rotate(to shown: Double, from start: Straighten.Start) {
+    guard cropping, let ashift = ashiftModule else { return }
+    let shown = clamped(shown)
+    guard Straighten.turned(start, to: shown).box.width > 0 else { return }
+    if view?.cropPreview == nil {
+      view?.cropPreview = { crop in
+        // the angle this frame was rendered at, from its picture's corners
+        let t = Straighten.turned(start, to: Straighten.shownAngle(of: crop.image, near: start.angle))
+        return t.box.offsetBy(dx: crop.bounds.minX - t.bounds.minX, dy: crop.bounds.minY - t.bounds.minY)
+      }
+    }
+    if set([(ashift, rotation(shown, ashift))], action: "Angle") {
+      angleEdits += 1
+      angleTurned = true
+    }
+  }
+
+  /// ashift's rotation and crop's box for the angle `shown`, in one batch
+  /// and one step
+  private func turnCrop(to shown: Double, from start: Straighten.Start, action: String) {
+    guard cropping, let session, let ashift = ashiftModule, let crop = cropModule else { return }
+    let shown = clamped(shown)
+    let turned = Straighten.turned(start, to: shown)
+    guard turned.box.width > 0, turned.box.height > 0 else { return }
+    guard set([(ashift, rotation(shown, ashift)), (crop, turned.params)], action: action) else { return }
+    angleEdits += 1
+    // the box comes with the frames that have the new angle
+    view?.releaseCropHold(after: session.generation)
+  }
+
+  /// settings of several modules, in one batch and one step named
+  /// `action`. each module changed switches on, as in the engine
+  private func set(_ edits: [(ModuleState, [String: Double])], action: String) -> Bool {
+    guard let session else { return false }
+    let fresh = edits.map { $0.0.untouched }
+    let changed = step(action) {
+      var changed = false
+      for ((module, values), fresh) in zip(edits, fresh) {
+        var touched = false
+        for (name, value) in values {
+          guard let field = module.field(named: name), field.value != value || !module.enabled,
+                session.set(op: module.info.op, instance: module.info.instance, field: name, value: value) else { continue }
+          field.value = value
+          touched = true
+        }
+        if touched { switchOn(module, fresh: fresh, keeping: Set(values.keys)) }
+        changed = changed || touched
+      }
+      return changed
+    }
+    if changed { edited() }
+    return changed
   }
 
   /// the size of the image crop is given, as the last render laid it
@@ -1794,6 +1990,53 @@ final class EditorModel {
     }
     view.endCropDrag()
     return timing
+  }
+
+  /// the Angle slider dragged as a person drags it: held, swung at 120 Hz
+  /// along a sine up to `to` degrees and back, ending at `to`, let go
+  func angleDrag(to angle: Double, events: Int) async -> GestureTiming? {
+    guard cropping, angleGeometry() != nil else { return nil }
+    let from = cropAngle
+    angleDragging(true)
+    let timing = await gesture(events: events) { [self] _, i in
+      let swing = sin(Double.pi * 2.5 * Double(i + 1) / Double(events))
+      setCropAngle(from + (angle - from) * swing)
+    }
+    angleDragging(false)
+    return timing
+  }
+
+  /// the straighten tool's line drawn from one canvas point to another
+  func straightenLine(from a: CGPoint, to b: CGPoint) -> Bool {
+    guard cropping, let view, angleGeometry() != nil else { return false }
+    view.drawStraighten(from: a, to: b)
+    return true
+  }
+
+  /// the same line drawn with mouse events sent to the window, as AppKit
+  /// delivers a press, `steps` drags and a release: through the canvas's
+  /// own mouse handling, without the screen's pointer. with the app in
+  /// the background AppKit passes on a press with Command only (the click
+  /// that would activate it otherwise does nothing)
+  func straightenByMouse(from a: CGPoint, to b: CGPoint, steps: Int, command: Bool) -> Bool {
+    guard cropping, let view, let window = view.window, angleGeometry() != nil else { return false }
+    let scale = window.backingScaleFactor
+    func location(_ p: CGPoint) -> NSPoint { view.convert(NSPoint(x: p.x / scale, y: p.y / scale), to: nil) }
+    func event(_ type: NSEvent.EventType, _ p: CGPoint) -> NSEvent? {
+      NSEvent.mouseEvent(with: type, location: location(p), modifierFlags: command ? .command : [],
+                         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                         context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)
+    }
+    guard let down = event(.leftMouseDown, a) else { return false }
+    window.sendEvent(down)
+    for i in 1...max(1, steps) {
+      let t = Double(i) / Double(max(1, steps))
+      if let drag = event(.leftMouseDragged, CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)) {
+        window.sendEvent(drag)
+      }
+    }
+    if let up = event(.leftMouseUp, b) { window.sendEvent(up) }
+    return true
   }
 
   /// a pinch about the canvas's center that ends at exactly `scale`

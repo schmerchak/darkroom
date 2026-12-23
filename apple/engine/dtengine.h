@@ -514,6 +514,13 @@ int dte_frame_orientation(const dte_frame *frame);
    GUI maps them (crop.c _set_max_clip). with crop off, box is bounds.
    0 for a frame rendered outside crop mode, 1 otherwise */
 int dte_frame_crop(const dte_frame *frame, double box[4], double bounds[4]);
+/* for a frame rendered in crop mode, the picture's four corners in the
+   same coordinates: the corners of what rotation (ashift) is given,
+   mapped through it and the modules after it, clockwise from the top
+   left of the image as the sensor has it, as x, y pairs. a rotated image
+   leaves empty corners inside bounds; without rotation they are bounds'
+   corners. 0 for a frame rendered outside crop mode, 1 otherwise */
+int dte_frame_crop_image(const dte_frame *frame, double image[8]);
 /* crop mode: a box drawn on the canvas, in the image coordinates of
    dte_frame_crop()'s box (left, top, right, bottom), taken back to crop's
    params cx, cy, cw, ch, as darktable's crop GUI does when a drag ends

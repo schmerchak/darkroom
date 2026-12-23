@@ -85,6 +85,13 @@
 #                                what grab names (move, left, ..., topleft,
 #                                ...), swung up to dx, dy points and ending
 #                                there; late ticks, then the crop state
+#   appstate cropangle set <deg> | drag <deg> [events] | line <x0> <y0> <x1> <y1>
+#               | tool [on|off]   crop mode's angle: typed, the slider
+#                                dragged at 120 Hz out to deg and back (late
+#                                ticks), the straighten tool's line in image
+#                                pixels (--mouse: as mouse events sent to the
+#                                window, --command with ⌘ held), or its
+#                                button; then the crop state
 #   appstate pinch to <scale> | by <factor> [events]   a pinch about the
 #                                canvas's center, as trackpad events at 120 Hz
 #   appstate pan <dx> <dy> [events]   a two-finger scroll moving the image

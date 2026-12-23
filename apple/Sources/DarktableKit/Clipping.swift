@@ -272,6 +272,22 @@ public enum CanvasShader {
       return half4(half3(s.color.rgb), half(a));
     }
 
+    // CropOverlay.Line
+    struct LineStyle { float4 ends; float4 color; float width; };
+
+    // a line segment with round ends, blended over the canvas: each pixel
+    // shaded by how far its center lies from the segment against half its
+    // width. CropOverlay.Line.shade() is the same on the CPU
+    fragment half4 fline(VOut in [[stage_in]], constant LineStyle &s [[buffer(0)]]) {
+      float2 p = in.pos.xy, a = s.ends.xy, ab = s.ends.zw - s.ends.xy;
+      float len2 = dot(ab, ab);
+      float t = len2 > 0 ? clamp(dot(p - a, ab) / len2, 0.0, 1.0) : 0.0;
+      float d = length(p - (a + t * ab));
+      float alpha = s.color.a * clamp(s.width / 2 + 0.5 - d, 0.0, 1.0);
+      if (alpha <= 0) discard_fragment();
+      return half4(half3(s.color.rgb), half(alpha));
+    }
+
     // a raw clipping mask over the whole image, one byte per image pixel,
     // with mipmaps: where the canvas shows the image smaller than its
     // pixels, a canvas pixel is marked if any pixel under it is

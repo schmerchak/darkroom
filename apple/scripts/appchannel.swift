@@ -384,6 +384,27 @@ case "cropdrag":
   if option { c["option"] = true }
   report(request(c), what: "cropdrag \(args[0])")
 
+case "cropangle":
+  // cropangle set <deg> | drag <deg> [events] | line <x0> <y0> <x1> <y1> [--mouse [--command]] | tool [on|off]
+  let action = args.first ?? ""
+  var c: [String: Any] = ["cmd": "cropangle", "action": action]
+  let nums = args.dropFirst().compactMap(Double.init)
+  switch action {
+  case "set", "drag":
+    guard let angle = nums.first else { die(2, "usage: appstate cropangle \(action) <degrees>\(action == "drag" ? " [events]" : "")") }
+    c["angle"] = angle
+    if action == "drag", nums.count > 1 { c["events"] = nums[nums.startIndex + 1] }
+  case "line":
+    guard nums.count == 4 else { die(2, "usage: appstate cropangle line <x0> <y0> <x1> <y1>  (image pixels)") }
+    for (k, v) in zip(["x0", "y0", "x1", "y1"], nums) { c[k] = v }
+    if flag("--mouse") { c["mouse"] = true }
+    if flag("--command") { c["command"] = true }
+  case "tool":
+    if args.count > 1 { c["on"] = args[1] == "on" }
+  default: break
+  }
+  report(request(c), what: "cropangle \(action)")
+
 case "pinch":
   // pinch to <scale> | by <factor> [events]
   guard args.count >= 2, ["to", "by"].contains(args[0]), let value = Double(args[1]) else {

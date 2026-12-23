@@ -46,6 +46,8 @@ struct dte_frame
   // dte_frame_crop(): rendered in crop mode, and where crop lies
   gboolean cropping;
   double box[4], bounds[4];
+  // dte_frame_crop_image(): the corners of the image as rotation leaves it
+  double image[8];
 };
 
 // what a queued change does to its module's instances, besides setting
@@ -2077,7 +2079,7 @@ static uint64_t _geometry(dt_develop_t *dev, dt_dev_pixelpipe_t *pipe, const gbo
 // through the modules after it, as crop.c's _set_max_clip() does. crop
 // itself passes the image through in crop mode, so it is left out
 static gboolean _crop_frame(dte_session *s, dt_dev_pixelpipe_t *pipe, double box[4],
-                            double bounds[4])
+                            double bounds[4], double image[8])
 {
   dt_develop_t *dev = &s->dev;
   dt_iop_module_t *m = _module(s, "crop", 0);
@@ -2106,6 +2108,52 @@ static gboolean _crop_frame(dte_session *s, dt_dev_pixelpipe_t *pipe, double box
     bounds[i] = points[i];
     box[i] = points[4 + i];
   }
+
+  // the corners of what rotation (ashift) is given, through it and the
+  // rest of the pipe: where the picture lies among the empty corners a
+  // rotation leaves. crop's bounds when there is no rotation
+  float corners[8] = { 0.0f, 0.0f, wp, 0.0f, wp, hp, 0.0f, hp };
+  int from = order;
+  dt_iop_module_t *a = _module(s, "ashift", 0);
+  if(a)
+  {
+    dt_pthread_mutex_lock(&dev->history_mutex);
+    const dt_dev_pixelpipe_iop_t *ap = dt_dev_distort_get_iop_pipe(dev, pipe, a);
+    const float wa = ap ? ap->buf_in.width : 0.0f;
+    const float ha = ap ? ap->buf_in.height : 0.0f;
+    dt_pthread_mutex_unlock(&dev->history_mutex);
+    if(wa >= 1.0f && ha >= 1.0f)
+    {
+      const float c[8] = { 0.0f, 0.0f, wa, 0.0f, wa, ha, 0.0f, ha };
+      memcpy(corners, c, sizeof(c));
+      from = a->iop_order;
+    }
+  }
+  if(!dt_dev_distort_transform_plus(dev, pipe, from,
+                                    from == order ? DT_DEV_TRANSFORM_DIR_FORW_EXCL
+                                                  : DT_DEV_TRANSFORM_DIR_FORW_INCL,
+                                    corners, 4))
+    return FALSE;
+  // flip mirrors about the last pixel at the scale of the pass it last
+  // ran (flip.c _mirror), so the far edge of what it is given lands up to
+  // a pixel of that scale before 0, where crop's bounds start. that
+  // offset taken away, the corners lie in the image as crop's input does
+  float shift[2] = { 0.0f, 0.0f };
+  dt_iop_module_t *fm = _module(s, "flip", 0);
+  if(fm && from != order && fm->iop_order > from && fm->iop_order < order)
+  {
+    dt_pthread_mutex_lock(&dev->history_mutex);
+    dt_dev_pixelpipe_iop_t *fp = dt_dev_distort_get_iop_pipe(dev, pipe, fm);
+    if(fp && fp->enabled && fm->distort_transform && fp->buf_in.width > 0 && fp->buf_in.height > 0)
+    {
+      float ends[4] = { 0.0f, 0.0f, fp->buf_in.width, fp->buf_in.height };
+      fm->distort_transform(fm, fp, ends, 2);
+      shift[0] = MIN(ends[0], ends[2]);
+      shift[1] = MIN(ends[1], ends[3]);
+    }
+    dt_pthread_mutex_unlock(&dev->history_mutex);
+  }
+  for(int i = 0; i < 8; i++) image[i] = corners[i] - shift[i % 2];
   return TRUE;
 }
 
@@ -2961,7 +3009,7 @@ dte_frame *dte_session_render(dte_session *s)
     _rendered_region(dev, pipe, before_pass, out, frame);
     out->geometry = _geometry(dev, pipe, s->crop_bypass);
     out->orientation = _pass_orientation(pipe);
-    out->cropping = s->crop_bypass && _crop_frame(s, pipe, out->box, out->bounds);
+    out->cropping = s->crop_bypass && _crop_frame(s, pipe, out->box, out->bounds, out->image);
   }
   g_array_free(before_pass, TRUE);
   g_mutex_unlock(&s->render_lock);
@@ -3025,6 +3073,13 @@ int dte_frame_crop(const dte_frame *f, double box[4], double bounds[4])
   if(!f || !f->cropping) return 0;
   memcpy(box, f->box, sizeof(f->box));
   memcpy(bounds, f->bounds, sizeof(f->bounds));
+  return 1;
+}
+
+int dte_frame_crop_image(const dte_frame *f, double image[8])
+{
+  if(!f || !f->cropping) return 0;
+  memcpy(image, f->image, sizeof(f->image));
   return 1;
 }
 

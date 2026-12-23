@@ -46,3 +46,40 @@ struct CropAspectControls: View {
 
   private static let custom = "custom"
 }
+
+/// crop mode's angle, as Lightroom's crop tool has it: the straighten
+/// tool, the angle typed, and a slider from -45 to 45 degrees, clockwise
+/// as it grows (Straighten). a view of its own: during a drag only it
+/// updates, not the pane around it
+struct CropAngleControls: View {
+  let model: EditorModel
+  private static let format = ValueFormat(fractionLength: 2)
+
+  var body: some View {
+    let angle = model.cropAngle
+    VStack(alignment: .leading, spacing: 2) {
+      LabeledContent("Angle") {
+        HStack(spacing: 6) {
+          Toggle(isOn: Binding(get: { model.straightening }, set: { model.straightening = $0 })) {
+            Label("Straighten", systemImage: "level")
+          }
+          .toggleStyle(.button)
+          .labelStyle(.iconOnly)
+          .buttonStyle(.borderless)
+          .help("Draw a line along the horizon to level it (or hold Command and drag)")
+          HStack(spacing: 2) {
+            ValueField(label: "Angle", value: angle, format: Self.format) { model.setCropAngle($0) }
+              .frame(width: 64)
+            Text("°").foregroundStyle(.readableSecondary).accessibilityHidden(true)
+          }
+        }
+      }
+      .readableLabel()
+      Slider(value: Binding(get: { angle }, set: { model.setCropAngle($0) }), in: Straighten.range) {
+        Text("Angle")
+      } onEditingChanged: { model.angleDragging($0) }
+      .labelsHidden()
+      .tint(.neutralControl)
+    }
+  }
+}

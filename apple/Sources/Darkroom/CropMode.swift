@@ -76,8 +76,8 @@ struct CropPaneSwap: ViewModifier {
   }
 }
 
-/// the inspector in crop mode: the crop's aspect, the image's orientation
-/// and a reset, in place of Adjust and the modules (design-adjust.md 4),
+/// the inspector in crop mode: the crop's aspect, its angle, the image's
+/// orientation and a reset, in place of Adjust and the modules (design-adjust.md 4),
 /// set out as the panel's list sets out a group and its settings. a stack,
 /// not a List: a List's rows were sized cold the first time the pane
 /// slid in, a 70-100 ms stall
@@ -93,12 +93,14 @@ struct CropPane: View {
         if let crop = model.cropModule {
           VStack(alignment: .leading, spacing: 8) {
             CropAspectControls(model: model, module: crop)
+            // rotation is ashift's: without the module, no angle
+            if model.ashiftModule != nil { CropAngleControls(model: model) }
             LabeledContent("Rotate & Flip") { OrientationControls(model: model) }
             // nothing to take back: dimmed, as a button with nothing to
             // do is (HIG, buttons)
             Button("Reset") { model.resetCrop() }
-              .disabled(crop.atDefaults)
-              .help("Take the crop and its aspect away; the orientation stays")
+              .disabled(model.cropAtDefaults)
+              .help("Take the crop, its aspect and its angle away; the orientation stays")
           }
           .readableLabel()
           // the list's rows sit 2 pt in from its section headers
