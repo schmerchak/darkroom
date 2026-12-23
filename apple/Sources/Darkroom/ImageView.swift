@@ -225,6 +225,8 @@ final class MetalImageView: NSView {
       straightenArmed = false
       straightenLine = nil
       readout = nil
+      guideHide?.cancel()
+      guideShown = false
       nudgeCommit?.cancel()
       window?.invalidateCursorRects(for: self)
       setNeedsRedraw()
@@ -292,6 +294,26 @@ final class MetalImageView: NSView {
       guard cropPreview != nil, let top = detail ?? whole else { return }
       takeCropBox(from: top)
     }
+  }
+
+  /// the lines over the box while it is held (O steps through them)
+  var cropGuide = CropGuide.thirds {
+    didSet { if cropGuide != oldValue { setNeedsRedraw() } }
+  }
+  /// the guide shows a moment after it is chosen, so O shows what it chose
+  private var guideShown = false
+  private var guideHide: DispatchWorkItem?
+
+  func flashGuide() {
+    guideHide?.cancel()
+    guideShown = true
+    setNeedsRedraw()
+    let hide = DispatchWorkItem { [weak self] in
+      self?.guideShown = false
+      self?.setNeedsRedraw()
+    }
+    guideHide = hide
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: hide)
   }
 
   /// the fine grid over the box, while the angle changes
@@ -573,6 +595,9 @@ final class MetalImageView: NSView {
   }
   /// Return (true) or Esc in crop mode: Done or Cancel
   var onEndCrop: ((Bool) -> Void)?
+  /// Lightroom's crop keys: O for the next overlay, X to turn the box
+  enum CropKey { case nextGuide, swapOrientation }
+  var onCropKey: ((CropKey) -> Void)?
 
   override var acceptsFirstResponder: Bool { picking || interfaceHidden || cropping }
 
@@ -600,6 +625,11 @@ final class MetalImageView: NSView {
     } else if cropping, event.keyCode == 36 || event.keyCode == 76 || event.keyCode == 53 {
       nudgeCommit?.perform()
       onEndCrop?(event.keyCode != 53)
+    } else if cropping, event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+              let key = event.charactersIgnoringModifiers?.lowercased(), key == "o" || key == "x" {
+      // Image > Crop Overlay > Next Overlay and Swap Crop Orientation take
+      // these first; here when the menu's state has not caught up yet
+      if key == "o" { onCropKey?(.nextGuide) } else { onCropKey?(.swapOrientation) }
     } else if cropping, nudgeCrop(event) {
       // the box moved
     } else if event.keyCode == 53, onEscape?() == true {
@@ -1045,8 +1075,8 @@ final class MetalImageView: NSView {
   private func drawCropBox(_ enc: MTLRenderCommandEncoder, _ z: CanvasZoom, _ p: CanvasPipelines) {
     guard cropShown, let box = cropBox, let bounds = cropBounds else { return }
     let elements = CropOverlay.elements(box: z.canvasRect(box), bounds: z.canvasRect(bounds),
-                                        point: metalLayer.contentsScale, dragging: cropDrag != nil,
-                                        fine: straightenGrid)
+                                        point: metalLayer.contentsScale, dragging: cropDrag != nil || guideShown,
+                                        fine: straightenGrid, guide: cropGuide)
     enc.setRenderPipelineState(p.rect)
     for var e in elements {
       var clip = canvasClipRect(e.quad)

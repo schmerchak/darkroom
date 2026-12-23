@@ -163,4 +163,20 @@ struct CropOverlayTests {
       #expect(covered > 20)
     }
   }
+
+  /// O steps through Lightroom's overlays and back to the first; each
+  /// draws its own lines while the box is held, none draws none
+  @Test func theGuidesCycleAndDrawTheirLines() {
+    #expect(CropGuide.thirds.next == .goldenRatio && CropGuide.goldenRatio.next == .grid)
+    #expect(CropGuide.grid.next == CropGuide.none && CropGuide.none.next == .thirds)
+    let still = CropOverlay.elements(box: box, bounds: bounds, point: 2, dragging: false, guide: .grid)
+    #expect(CropOverlay.elements(box: box, bounds: bounds, point: 2, dragging: true, guide: .none).count == still.count)
+    let golden = CropGuide.goldenRatio.lines(box)
+    #expect(abs(golden.vertical[0] - (box.minX + box.width * 0.381966)) < 1e-3)
+    #expect(abs(golden.horizontal[1] - (box.minY + box.height * 0.618034)) < 1e-3)
+    #expect(CropOverlay.elements(box: box, bounds: bounds, point: 2, dragging: true, guide: .goldenRatio).count == still.count + 4)
+    let (xs, ys) = CropOverlay.fineGrid(box)
+    #expect(CropOverlay.elements(box: box, bounds: bounds, point: 2, dragging: true, guide: .grid).count
+      == still.count + xs.count + ys.count)
+  }
 }

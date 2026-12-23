@@ -45,16 +45,17 @@ public enum CropOverlay {
   static let grid: SIMD4<Float> = [1, 1, 1, 0.45]
 
   /// the pieces for `box` in `bounds` (the image), both on the canvas.
-  /// `point` is a point in device pixels; `dragging` adds the thirds,
-  /// `fine` a fine grid in their place, as Lightroom's while the angle
-  /// changes
+  /// `point` is a point in device pixels; `dragging` adds `guide`'s
+  /// lines, `fine` a fine grid in their place, as Lightroom's while the
+  /// angle changes
   public static func elements(box: CGRect, bounds: CGRect, point: CGFloat, dragging: Bool,
-                              fine: Bool = false) -> [Element] {
+                              fine: Bool = false, guide: CropGuide = .thirds) -> [Element] {
     var out = [Element(bounds, hole: box, color: dim)]
     if fine || dragging {
       let w = max(1, point / 2)
-      let (xs, ys) = fine ? fineGrid(box) : CropBox.thirds(box)
-      let color = fine ? fineColor : grid
+      let (xs, ys) = fine ? fineGrid(box) : guide.lines(box)
+      // a grid's many lines fainter than a few
+      let color = fine || guide == .grid ? fineColor : grid
       for x in xs { out.append(Element(CGRect(x: x - w / 2, y: box.minY, width: w, height: box.height), color: color)) }
       for y in ys { out.append(Element(CGRect(x: box.minX, y: y - w / 2, width: box.width, height: w), color: color)) }
     }

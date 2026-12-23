@@ -362,6 +362,13 @@ final class EditorModel {
     view.onCropBox = { [weak self] box in self?.commitCropBox(box) }
     view.cropRatio = { [weak self] size in self?.cropRatio(for: size) }
     view.cropAligners = { [weak self] in self?.cropAligners ?? (0, 0) }
+    view.cropGuide = cropGuide
+    view.onCropKey = { [weak self] key in
+      switch key {
+      case .nextGuide: self?.cycleCropGuide()
+      case .swapOrientation: self?.swapCropOrientation()
+      }
+    }
     view.onStraighten = { [weak self] a, b, shortest in self?.straighten(from: a, to: b, shortest: shortest) }
     view.straightenAngle = { [weak self] a, b, shortest in
       guard let self, let by = Straighten.levelling(from: a, to: b, shortest: shortest) else { return nil }
@@ -877,6 +884,35 @@ final class EditorModel {
     cropping = false
     view?.cropping = false
     loop?.renderSharpNext()
+  }
+
+  /// the lines over the crop box while it is held: Image > Crop Overlay,
+  /// and O steps through them as Lightroom's. kept between launches
+  var cropGuide = CropGuide(rawValue: UserDefaults.standard.string(forKey: CropGuide.key) ?? "") ?? .thirds {
+    didSet {
+      guard cropGuide != oldValue else { return }
+      UserDefaults.standard.set(cropGuide.rawValue, forKey: CropGuide.key)
+      view?.cropGuide = cropGuide
+      if cropping { view?.flashGuide() }
+    }
+  }
+
+  /// O in crop mode: the next overlay, shown a moment
+  func cycleCropGuide() {
+    guard cropping else { return }
+    cropGuide = cropGuide.next
+  }
+
+  /// X in crop mode, as Lightroom's: a box held to a ratio turns between
+  /// landscape and portrait. freehand and square have no orientation
+  var canSwapCropOrientation: Bool {
+    guard cropping, let crop = cropModule else { return false }
+    return CropAspect.turns(d: crop.field(named: "ratio_d")?.value ?? 0, n: crop.field(named: "ratio_n")?.value ?? 0)
+  }
+
+  func swapCropOrientation() {
+    guard canSwapCropOrientation, let crop = cropModule else { return }
+    turnCrop(crop)
   }
 
   /// crop mode's prompt is this tall over the canvas's bottom, in points

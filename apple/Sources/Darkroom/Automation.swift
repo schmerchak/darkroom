@@ -778,6 +778,8 @@ final class Automation {
     }
     c["angle"] = .number((model.cropAngle * 1000).rounded() / 1000)
     c["straightenTool"] = .bool(model.straightening)
+    c["guide"] = .string(model.cropGuide.rawValue)
+    c["canSwapOrientation"] = .bool(model.canSwapCropOrientation)
     // where the image is drawn on the canvas, in points, and the room crop
     // mode keeps around it (F81)
     if let z = model.drawnZoom {

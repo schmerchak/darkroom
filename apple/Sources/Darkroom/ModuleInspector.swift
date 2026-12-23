@@ -1953,6 +1953,23 @@ struct ImageCommands: Commands {
       Toggle("Crop", isOn: Binding(get: { model.cropping }, set: { _ in model.toggleCrop() }))
         .keyboardShortcut("r", modifiers: [])
         .disabled(!model.canCrop)
+      // Lightroom's crop keys, O and X, plain as R is. the choice of
+      // overlay is a preference, open outside crop mode; stepping through
+      // it and turning the box are for crop mode only
+      Menu("Crop Overlay") {
+        Picker("Crop Overlay", selection: Binding(get: { model.cropGuide }, set: { model.cropGuide = $0 })) {
+          ForEach(CropGuide.allCases) { Text($0.title).tag($0) }
+        }
+        .pickerStyle(.inline)
+        .labelsHidden()
+        Divider()
+        Button("Next Overlay") { model.cycleCropGuide() }
+          .keyboardShortcut("o", modifiers: [])
+          .disabled(!model.cropping)
+      }
+      Button("Swap Crop Orientation") { model.swapCropOrientation() }
+        .keyboardShortcut("x", modifiers: [])
+        .disabled(!model.canSwapCropOrientation)
     }
   }
 
