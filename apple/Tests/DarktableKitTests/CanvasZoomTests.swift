@@ -444,3 +444,58 @@ struct CanvasZoomTests {
     #expect(z.autoscroll(at: CGPoint(x: -10, y: 600), point: 2).dx > 0)
   }
 }
+
+/// what the bottom bar's zoom controls show and offer
+struct ZoomStateTests {
+  // fits at 0.2
+  var zoom = CanvasZoom(canvas: CGSize(width: 1200, height: 800), image: CGSize(width: 6000, height: 4000))
+
+  @Test func withoutAPhotoNothingIsOffered() {
+    let s = ZoomState()
+    #expect(!s.hasImage && !s.isFit && !s.isActualSize && !s.canZoomIn && !s.canZoomOut)
+    #expect(!CanvasZoom.stops.contains { s.allows(stop: $0) })
+  }
+
+  @Test func atFit() {
+    let s = ZoomState(zoom)
+    #expect(s.isFit && !s.isActualSize && s.stop == nil && s.canZoomIn)
+    // an eighth and a sixth are smaller than fit
+    #expect(CanvasZoom.stops.filter { s.allows(stop: $0) } == Array(CanvasZoom.stops.dropFirst(2)))
+  }
+
+  @Test mutating func eachStopIsOneOfTheMenus() {
+    for stop in CanvasZoom.stops where ZoomState(zoom).allows(stop: stop) {
+      zoom.zoom(toStop: stop)
+      let s = ZoomState(zoom)
+      #expect(zoom.scale == stop && s.stop == stop && !s.isFit && s.isActualSize == (stop == 1))
+      #expect(s.canZoomIn == (stop < 4))
+    }
+    zoom.zoom(toStop: 1 / 8)
+    #expect(ZoomState(zoom).isFit)
+  }
+
+  // a pinch: no stop has the checkmark
+  @Test mutating func betweenTwoStops() {
+    zoom.zoom(by: 2.1, about: CGPoint(x: 600, y: 400))
+    let s = ZoomState(zoom)
+    #expect(s.stop == nil && !s.isFit && !s.isActualSize)
+  }
+
+  // views read it: a pan or a pinch between stops changes nothing
+  @Test mutating func aGestureLeavesItAlone() {
+    zoom.zoom(by: 2.1, about: CGPoint(x: 600, y: 400))
+    let s = ZoomState(zoom)
+    zoom.pan(by: CGVector(dx: 20, dy: 10))
+    zoom.zoom(by: 1.02, about: CGPoint(x: 600, y: 400))
+    #expect(ZoomState(zoom) == s)
+  }
+
+  @Test mutating func aSmallPhotoIsAtFitAndActualSize() {
+    let small = CanvasZoom(canvas: CGSize(width: 1200, height: 800), image: CGSize(width: 1200, height: 800))
+    #expect(ZoomState(small).isFit && ZoomState(small).isActualSize)
+  }
+
+  @Test func titles() {
+    #expect(CanvasZoom.stops.map(ZoomState.title) == ["13%", "17%", "25%", "33%", "50%", "67%", "100%", "200%", "300%", "400%"])
+  }
+}

@@ -205,6 +205,12 @@ public struct CanvasZoom: Equatable, Sendable {
     zoom(to: next, about: canvasCenter)
   }
 
+  /// one of the stops, about the canvas's center; one that is not above
+  /// fit fits the image
+  public mutating func zoom(toStop stop: Double) {
+    if stop > fitScale { zoom(to: stop, about: canvasCenter) } else { fit() }
+  }
+
   /// the canvas changed size: a fitted image fits again, a zoomed one
   /// keeps its scale and center as far as the new size allows
   public mutating func resize(canvas size: CGSize) {
@@ -385,4 +391,38 @@ public struct CanvasZoom: Equatable, Sendable {
     return CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y)
       .intersection(CGRect(origin: .zero, size: image))
   }
+}
+
+/// what the zoom controls and commands show and can do now. it changes only
+/// when one of them does, never per gesture event
+public struct ZoomState: Equatable, Sendable {
+  public private(set) var canZoomIn = false
+  public private(set) var canZoomOut = false
+  public private(set) var isActualSize = false
+  public private(set) var hasImage = false
+  /// the stop the image is at; nil at fit and between two
+  public private(set) var stop: Double?
+  /// the first of the stops that shows it larger than fit
+  private var firstStop = 0
+
+  /// no image
+  public init() {}
+
+  public init(_ zoom: CanvasZoom) {
+    canZoomIn = zoom.canZoomIn
+    canZoomOut = zoom.canZoomOut
+    isActualSize = zoom.isActualSize
+    hasImage = true
+    stop = zoom.fitting ? nil : CanvasZoom.stops.first { abs($0 - zoom.scale) < 1e-3 * $0 }
+    firstStop = CanvasZoom.stops.firstIndex { $0 > zoom.fitScale } ?? CanvasZoom.stops.count
+  }
+
+  public var isFit: Bool { hasImage && !canZoomOut }
+  /// smaller than fit, the image would not fill the canvas
+  public func allows(stop: Double) -> Bool {
+    hasImage && CanvasZoom.stops.dropFirst(firstStop).contains(stop)
+  }
+
+  /// "100%", and "33%" for a third
+  public static func title(stop: Double) -> String { "\(Int((stop * 100).rounded()))%" }
 }

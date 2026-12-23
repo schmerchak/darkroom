@@ -65,7 +65,7 @@ final class Automation {
     search <text> | results | listed | select <id|index|title> | undo | redo | instance hide|show|favorite|unfavorite <module> |
     favorites [move <module> <index>] | pipeline open|close | section favorites|modules|adjust.<group> [open|close] |
     adjust [<control> [value]] | adjust reset <group> | info |
-    rotate left|right|flipH|flipV | zoom in|out|fit|actual | menu <path...> [stall] [after] |
+    rotate left|right|flipH|flipV | zoom in|out|fit|actual|<percent>% | before [on|off] | menu <path...> [stall] [after] |
     mode [adjust|crop|modules|info|preview] [stall] [after] | chrome [inspector|interface|esc] [stall] [after] | crop [enter|done|cancel|toggle|reset] [stall] [after] |
     cropangle set|drag|line|tool [angle] [events] [x0 y0 x1 y1] [on] |
     pinch to <scale> | by <factor> [events] | pan <dx> <dy> [events] | scroll <speed> [events] [pointer] |
@@ -122,6 +122,7 @@ final class Automation {
     case "histogram": return histogram(r)
     case "info": return info(r)
     case "marks": return marks(r)
+    case "before": return before(r)
     case "choices": return choices(r)
     case "click": return click(r)
     case "key": return key(r)
@@ -175,7 +176,9 @@ final class Automation {
       "frame": .string(model.shownFrame),
       "gpu": model.gpu.map { .bool($0) } ?? .null,
       "zoom": .object(["canZoomIn": .bool(model.zoomState.canZoomIn), "canZoomOut": .bool(model.zoomState.canZoomOut),
-                       "actualSize": .bool(model.zoomState.isActualSize)]),
+                       "actualSize": .bool(model.zoomState.isActualSize), "fit": .bool(model.zoomState.isFit),
+                       "stop": model.zoomState.stop.map { .number($0) } ?? .null]),
+      "before": beforeState(),
       "orientation": .string(String(describing: model.shownOrientation)),
       "beeps": .number(Double(AlertMute.swallowed ?? 0)),
     ]
@@ -238,6 +241,21 @@ final class Automation {
       marks.set(l)
     }
     return .success(["marks": marksState()])
+  }
+
+  /// the bottom bar's Before/After button: "shown" true or false clicks it
+  /// if it is the other way
+  private func before(_ r: AutomationRequest) -> AutomationResponse {
+    if let to = r.bool("shown"), to != model.before.shown {
+      guard model.barShown, model.canShowBefore else { return .failure("Before/After is disabled, or the bottom bar is not there") }
+      model.toggleBefore()
+    }
+    return .success(["before": beforeState()])
+  }
+
+  /// asked for, and on the canvas
+  private func beforeState() -> JSONValue {
+    .object(["shown": .bool(model.before.shown), "onCanvas": .bool(model.before.onCanvas)])
   }
 
   /// the photo's marks as the bottom bar and the menus have them, and what
@@ -712,7 +730,12 @@ final class Automation {
     case "actual":
       guard z.hasImage, !z.isActualSize else { return .failure("Actual Size is disabled") }
       model.actualSize()
-    default: return .failure("zoom needs \"to\": in, out, fit or actual")
+    // the bottom bar's menu, by a stop's title
+    case let title?:
+      guard let stop = CanvasZoom.stops.first(where: { ZoomState.title(stop: $0) == title }) else { fallthrough }
+      guard z.allows(stop: stop) else { return .failure("\(title) is disabled") }
+      model.zoom(toStop: stop)
+    default: return .failure("zoom needs \"to\": in, out, fit, actual or a percentage of the bar's menu")
     }
     return .success(["zoom": state()["zoom"] ?? .null])
   }

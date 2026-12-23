@@ -3,7 +3,8 @@ import DarktableKit
 import SwiftUI
 
 /// the bar under the canvas: the photo's stars, color label and flags, as
-/// Lightroom's. a view of its own, not a toolbar: a change in the window's
+/// Lightroom's, and at the right the zoom and the photo before the edit. a
+/// view of its own, not a toolbar: a change in the window's
 /// toolbar stalled the main thread 15-25 ms (F85). all gray but the label:
 /// color beside the photo misleads the eye
 struct BottomBar: View {
@@ -13,9 +14,25 @@ struct BottomBar: View {
     VStack(spacing: 0) {
       Divider()
       HStack(spacing: 16) {
-        StarsControl(current: model.marks)
-        LabelControl(current: model.marks)
-        FlagsControl(current: model.marks)
+        // as wide as the right side, so that the marks stay in the middle
+        Color.clear.frame(maxWidth: .infinity, maxHeight: 0)
+        HStack(spacing: 16) {
+          StarsControl(current: model.marks)
+          LabelControl(current: model.marks)
+          FlagsControl(current: model.marks)
+        }
+        .fixedSize()
+        ViewThatFits(in: .horizontal) {
+          HStack(spacing: 8) {
+            ZoomControl(model: model)
+            BeforeButton(model: model)
+          }
+          HStack(spacing: 8) {
+            ZoomMenu(model: model, symbol: "ellipsis", title: "More")
+            BeforeButton(model: model)
+          }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
       }
       .padding(.vertical, 8)
       // the canvas beside the inspector gets no narrower than this
@@ -108,6 +125,68 @@ private struct LabelItems: View {
         Label { Text(l.title) } icon: { Image(nsImage: l.swatch) }
       }
     }
+  }
+}
+
+/// Fit and 100%, the one the photo is at pressed in, and a menu of the rest
+private struct ZoomControl: View {
+  let model: EditorModel
+
+  var body: some View {
+    let zoom = model.zoomState
+    HStack(spacing: 0) {
+      Toggle("Fit", isOn: Binding(get: { zoom.isFit }, set: { _ in model.zoomToFit() }))
+        .help("Zoom to Fit (\u{2318}0)")
+      Toggle("100%", isOn: Binding(get: { zoom.isActualSize }, set: { _ in model.actualSize() }))
+        .help("Actual Size (\u{2318}1)")
+      ZoomMenu(model: model, symbol: "chevron.up.chevron.down", title: "Zoom")
+    }
+    .toggleStyle(.button)
+    .buttonStyle(.accessoryBar)
+    .disabled(!zoom.hasImage)
+  }
+}
+
+private struct ZoomMenu: View {
+  let model: EditorModel
+  let symbol: String
+  let title: String
+
+  var body: some View {
+    let zoom = model.zoomState
+    Menu {
+      Toggle("Fit", isOn: Binding(get: { zoom.isFit }, set: { _ in model.zoomToFit() }))
+      Divider()
+      ForEach(CanvasZoom.stops, id: \.self) { stop in
+        Toggle(ZoomState.title(stop: stop),
+               isOn: Binding(get: { zoom.stop == stop }, set: { _ in model.zoom(toStop: stop) }))
+          .disabled(!zoom.allows(stop: stop))
+      }
+    } label: {
+      Image(systemName: symbol)
+    }
+    .menuStyle(.button)
+    .buttonStyle(SlotButtonStyle())
+    .menuIndicator(.hidden)
+    .fixedSize()
+    .help(title)
+    .accessibilityLabel(title)
+  }
+}
+
+private struct BeforeButton: View {
+  let model: EditorModel
+
+  var body: some View {
+    let on = model.before.shown
+    Button { model.toggleBefore() } label: {
+      Image(systemName: on ? "square.lefthalf.filled" : "square.split.2x1")
+    }
+    .buttonStyle(SlotButtonStyle())
+    .disabled(!model.canShowBefore)
+    .help("Before/After (\\)")
+    .accessibilityLabel("Before/After")
+    .accessibilityAddTraits(on ? .isSelected : [])
   }
 }
 

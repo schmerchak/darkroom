@@ -354,6 +354,12 @@ case "rotate":
 case "zoom":
   report(request(["cmd": "zoom", "to": args.first ?? ""]), what: "zoom \(args.first ?? "")")
 
+case "before":
+  // before [on|off]
+  var c: [String: Any] = ["cmd": "before"]
+  if let to = args.first { c["shown"] = to == "on" }
+  report(request(c), what: "before \(args.first ?? "")")
+
 case "mode":
   // mode [adjust|crop|modules|preview] [--press] [--stall] [--after s]
   let stall = flag("--stall"), press = flag("--press")

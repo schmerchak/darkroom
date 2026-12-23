@@ -105,14 +105,6 @@ struct RawClippingTexture: @unchecked Sendable {
   let size: CGSize
 }
 
-/// what the zoom commands can do now, for the menu bar
-struct ZoomState: Equatable {
-  var canZoomIn = false
-  var canZoomOut = false
-  var isActualSize = false
-  var hasImage = false
-}
-
 /// shows frames on a CAMetalLayer in extended linear sRGB, so the OS does
 /// the display transform, and lets the image be zoomed and panned. a
 /// gesture moves the frames already on screen at once, on the GPU, and
@@ -134,6 +126,16 @@ final class MetalImageView: NSView {
   private let metalLayer = CAMetalLayer()
   /// the frames on screen, for the histogram
   var frames: [UploadedFrame] { [whole, detail].compactMap { $0 } }
+
+  /// frames kept from before (frames), in place of those on screen: the
+  /// view stays where it is
+  func show(_ frames: [UploadedFrame]) {
+    guard let last = frames.last else { return }
+    whole = frames.first { $0.region.isWhole }
+    detail = last.region.isWhole ? nil : last
+    textureGeneration = last.generation
+    setNeedsRedraw()
+  }
   /// mark clipped highlights and crushed shadows (DisplayClipping). the
   /// frames on screen are drawn again, not rendered again
   var markedClipping: ClippingEnds = [] {
@@ -968,8 +970,7 @@ final class MetalImageView: NSView {
     guard z != old else { return }
     if old?.request != z.request { onZoom?(z.request) }
     if old?.fitting != z.fitting { window?.invalidateCursorRects(for: self) }
-    onZoomState?(ZoomState(canZoomIn: z.canZoomIn, canZoomOut: z.canZoomOut,
-                           isActualSize: z.isActualSize, hasImage: true))
+    onZoomState?(ZoomState(z))
     setNeedsRedraw()
   }
 
@@ -988,6 +989,7 @@ final class MetalImageView: NSView {
   func zoomOut() { change { $0.zoomOut() } }
   func zoomToFit() { change { $0.fit() } }
   func actualSize() { change { $0.actualSize() } }
+  func zoom(toStop stop: Double) { change { $0.zoom(toStop: stop) } }
   /// what a pinch and a two-finger scroll do, in canvas pixels
   func zoom(by factor: Double, about p: CGPoint) { change { $0.zoom(by: factor, about: p) } }
   func pan(by delta: CGVector) { change { $0.pan(by: delta) } }

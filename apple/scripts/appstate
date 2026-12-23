@@ -86,6 +86,9 @@
 #                                field, which is in Modules
 #   appstate undo | redo | rotate left|right|flipH|flipV
 #   appstate zoom in|out|fit|actual            the View menu's items
+#   appstate zoom 50%             a percentage in the bottom bar's zoom menu
+#   appstate before [on|off]     the bottom bar's Before/After button (in the
+#                                state too: asked for, and on the canvas)
 #   appstate mode [adjust|crop|modules|info|preview] [--press] [--stall] [--after s]
 #                                the inspector's mode, by the toolbar's
 #                                buttons: clicks that mode's unless it is

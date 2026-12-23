@@ -148,6 +148,8 @@ private final class Retired: @unchecked Sendable {
   private var session: EditSession?
   /// its last texts and tags are written first
   var writer: MetadataWriter?
+  /// of the photo before the edit
+  var before: BeforeAfter.Render?
 
   init(loop: RenderLoop?, session: EditSession?) {
     self.loop = loop
@@ -157,6 +159,7 @@ private final class Retired: @unchecked Sendable {
   func release() {
     writer?.flush()
     writer = nil
+    before = nil
     loop = nil
     session = nil
   }
@@ -428,6 +431,10 @@ final class EditorModel {
   private(set) var passTimes: [(render: Duration, upload: Duration, hop: Duration)] = []
   private var session: EditSession?
   private var loop: RenderLoop?
+  /// the open image's, of the edit
+  @ObservationIgnored private var live: LiveHistogram?
+  /// the photo without the edit, on the canvas instead of it
+  let before = BeforeAfter()
   /// the window's, for Edit > Undo and Redo
   @ObservationIgnored weak var undoManager: UndoManager? {
     didSet {
@@ -446,14 +453,14 @@ final class EditorModel {
     self.view = view
     view.onPixelSize = { [weak self] size in
       self?.session?.setViewport(width: Int(size.width), height: Int(size.height))
-      self?.loop?.kick()
+      self?.kickShown { $0.setViewport(width: Int(size.width), height: Int(size.height)) }
     }
     view.onPresented = { [weak self] generation in self?.presented(generation) }
     // only the latest view is rendered: a request replaces one the engine
     // has not started on
     view.onZoom = { [weak self] request in
       self?.session?.setZoom(request)
-      self?.loop?.kick()
+      self?.kickShown { $0.setZoom(request) }
     }
     view.onPick = { [weak self] area in self?.picked(area) }
     view.onCancelPick = { [weak self] in self?.cancelPick() }
@@ -483,14 +490,46 @@ final class EditorModel {
     }
   }
 
-  /// what View > Zoom In and the others can do now. it changes only when
-  /// one of them becomes available or not, never per gesture event
+  /// the canvas shows another part or size: what is on it renders again,
+  /// the edit or the photo before it (`change`). the edit follows as it
+  /// comes back
+  private func kickShown(_ change: (EditSession) -> Void) {
+    if before.shown { before.kick(change) } else { loop?.kick() }
+  }
+
+  /// what the bottom bar and View > Zoom In and the others show and can do
   private(set) var zoomState = ZoomState()
 
   func zoomIn() { view?.zoomIn() }
   func zoomOut() { view?.zoomOut() }
   func zoomToFit() { view?.zoomToFit() }
   func actualSize() { view?.actualSize() }
+  func zoom(toStop stop: Double) { view?.zoom(toStop: stop) }
+
+  /// not in crop mode, which shows the photo uncropped, nor while an area
+  /// is to be drawn on the edit
+  var canShowBefore: Bool { imageOpen && busy == nil && !cropping && picking == nil }
+
+  /// the bar's button, \\ and View > Before/After. the edit goes on as it
+  /// is, and an edit made meanwhile shows the edit again
+  func toggleBefore() {
+    if before.shown { return showEdit() }
+    guard canShowBefore, let session, let view else { return }
+    before.show(of: session, on: view, histogram: histogram)
+  }
+
+  /// back from the photo before the edit, if it is shown. `editing`: a
+  /// change asks for the frame itself
+  private func showEdit(editing: Bool = false) {
+    guard before.shown, let view else { return }
+    before.end(on: view)
+    if let live {
+      histogram.follow(live)
+      for frame in view.frames { frame.count(in: live) }
+    }
+    // where the canvas was moved meanwhile
+    if !editing, let session, lastFrameGeneration < session.generation { loop?.renderSharpNext() }
+  }
 
   /// a mode's button, key or menu item: switches it on, or off to Preview
   func press(_ mode: InspectorMode) {
@@ -692,6 +731,7 @@ final class EditorModel {
     let retired = Retired(loop: loop, session: self.session)
     let lastAutosave = autosave
     loop?.stop()
+    retired.before = before.close()
     endTyping()
     // undo is per image: the steps hold the last image's session. crop
     // mode ends with it, its changes kept, as Done keeps them: they are in
@@ -782,12 +822,15 @@ final class EditorModel {
     } show: { [weak self] live, reading in
       self?.histogram.show(reading, of: live)
     }
+    self.live = live
     histogram.follow(live)
     loop = RenderLoop(session: session) { [weak self] frame, took in
       let clock = ContinuousClock()
       let start = clock.now
       guard let uploaded = uploader.texture(for: frame) else { return }
       let uploaded_at = clock.now
+      // out of sight while the photo before the edit is shown: showEdit()
+      // counts it
       uploaded.count(in: live)
       // a counter read without a lock: drafts leave it where it was
       let histograms = session.histogramSerial
@@ -795,7 +838,7 @@ final class EditorModel {
       Task { @MainActor in
         if self?.atDefaults != atDefaults { self?.atDefaults = atDefaults }
         self?.readHistograms(at: histograms)
-        self?.view?.show(uploaded)
+        if self?.before.takes(edited: uploaded) != true { self?.view?.show(uploaded) }
         self?.framesArrived += 1
         self?.arrivedFrames?.append((uploaded.region, took))
         self?.lastFrameGeneration = uploaded.generation
@@ -1120,6 +1163,7 @@ final class EditorModel {
   private func beginCrop() {
     guard !cropping, canCrop, let session else { return }
     if picking != nil { cancelPick() }
+    showEdit(editing: true)
     undo?.beginTask()
     session.setCropEditing(true)
     cropping = true
@@ -1518,6 +1562,7 @@ final class EditorModel {
   func arm(_ pick: NegativePick, _ module: ModuleState) {
     guard session != nil, !measuringNegative else { return }
     focusEdited(module)
+    showEdit()
     picking = pick
     pickingModule = module
     view?.picking = true
@@ -2184,6 +2229,7 @@ final class EditorModel {
 
   private func edited() {
     guard let session else { return }
+    showEdit(editing: true)
     // the canvas turns what it shows at once, ahead of the render
     let shown = shownOrientation
     if let view, view.orientation != shown {
@@ -2210,6 +2256,7 @@ final class EditorModel {
   /// frame, not a draft
   var settled: Bool {
     guard let session, let view else { return false }
+    if before.shown { return before.settled && view.showsFullResolution }
     return framesArrived > 0 && lastFrameGeneration >= session.generation && view.showsFullResolution
   }
 
@@ -2708,7 +2755,8 @@ final class EditorModel {
       launch.framePresented()
       launch.finish()
     }
-    guard let last = edits.last(where: { $0.generation <= generation }) else { return }
+    // its frames have numbers of their own
+    guard !before.shown, let last = edits.last(where: { $0.generation <= generation }) else { return }
     latency = .now - last.at
     latencies.append(.now - last.at)
     framesPresented += 1
@@ -2752,6 +2800,7 @@ struct CanvasArea: View {
       }
       .overlay(alignment: .bottom) { CropPrompt(model: model) }
       .overlay(alignment: .bottom) { MarkBadge(current: model.marks) }
+      .overlay(alignment: .top) { BeforeLabel(before: model.before) }
       .overlay(alignment: .bottomTrailing) { if !model.interfaceHidden { ExportProgress(export: model.export) } }
       .overlay {
         if let busy = model.busy {
@@ -2911,6 +2960,10 @@ struct ZoomCommands: Commands {
       Button("Actual Size") { model.actualSize() }
         .keyboardShortcut("1")
         .disabled(!model.zoomState.hasImage || model.zoomState.isActualSize)
+      Divider()
+      Toggle("Before/After", isOn: Binding(get: { model.before.shown }, set: { _ in model.toggleBefore() }))
+        .keyboardShortcut("\\", modifiers: [])
+        .disabled(!model.canShowBefore)
       Divider()
       // both ends; a dash while Adjust's triangles have one of them on
       Toggle("Show Clipping", sources: [$showHighlights, $showShadows], isOn: \.self)

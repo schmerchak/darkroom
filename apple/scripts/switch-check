@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""switch-check <image> [modules] [modes] [marks]: all of it, or the parts
+"""switch-check <image> [modules] [modes] [marks] [before]: all of it, or the parts
 named, each under a minute, through the app's automation channel, in the
 background.
 modules: what a module header's switch does to the inspector. On opens the
@@ -11,12 +11,15 @@ Inspector, a search result, and which module commands the menu bar offers.
 marks: the photo's stars, flag and label: their keys in each mode, over the
 hidden interface, in crop mode and in a text field, a click in the bottom bar,
 and undo.
+before: the photo before the edit, by its button, key and menu item, told by
+Adjust's histogram, zoomed and in crop mode; what ends it, and that a killed
+app keeps the edit; the bottom bar's zoom.
 Works on a copy of the image. The preferences it needs or changes are put back.
 Prints only what is wrong, then one line."""
 import json, os, re, shutil, subprocess, sys, tempfile, time
 
 appstate = os.path.join(os.path.dirname(os.path.abspath(__file__)), "appstate")
-PARTS = ["modules", "modes", "marks"]
+PARTS = ["modules", "modes", "marks", "before"]
 parts = sys.argv[2:] or PARTS
 if len(sys.argv) < 2 or not os.path.isfile(sys.argv[1]) or not set(parts) <= set(PARTS):
     sys.exit(f"usage: {sys.argv[0]} <image> [{'] ['.join(PARTS)}]")
@@ -232,6 +235,93 @@ try:
         marks("both undone", 0, "none")
         run("menu", "Image", "Reject")
         marks("Image > Reject", 0, "reject")
+    def shows(what, before, zoom="fit"):
+        """whether the canvas shows the photo before the edit, which is darker, and
+        the zoom control that is pressed in"""
+        global checks
+        checks += 1
+        run("wait", "settled", "--timeout", "30")
+        for _ in range(30):
+            h = channel("histogram")
+            h = h.get("histogram", h)
+            if h.get("idle", True):
+                break
+            time.sleep(0.1)
+        s = channel("state")
+        z = s["zoom"]
+        got = (s["before"]["shown"], s["before"]["onCanvas"], "fit" if z["fit"] else z["stop"])
+        if got != (before, before, zoom):
+            failures.append(f"{what}: want {(before, before, zoom)}, got {got}")
+        return h
+
+    if "before" in parts:
+        run("mode", "adjust")
+        time.sleep(0.6)
+        run("wait", "settled", "--timeout", "30")
+        first = shows("opened", False)["means"]
+        run("adjust", "exposure", "2")
+        edited = shows("edited", False)["means"]
+
+        def near(a, b):
+            return max(abs(x - y) for x, y in zip(a, b)) < 1
+
+        if near(first, edited):
+            failures.append("the histogram does not tell the two apart")
+        for how, args in [("the button", ("before",)), ("the key", ("key", "\\")), ("the menu", ("menu", "View", "Before/After"))]:
+            on = args + ("on",) if args == ("before",) else args
+            off = args + ("off",) if args == ("before",) else args
+            run(*on)
+            if not near(shows(f"{how}, on", True)["means"], first):
+                failures.append(f"{how}: not the photo as it opened")
+            run(*off)
+            if not near(shows(f"{how}, off", False)["means"], edited):
+                failures.append(f"{how}: not the edit again")
+        # zoomed while it is shown, the edit comes back there
+        run("before", "on")
+        run("zoom", "actual")
+        shows("100% before", True, 1)
+        run("before", "off")
+        shows("100% after", False, 1)
+        run("zoom", "50%")
+        shows("50%", False, 0.5)
+        run("before", "on")
+        shows("50% before", True, 0.5)
+        run("zoom", "fit")
+        shows("fit before", True)
+        # an edit, undo, crop mode and a turn show the edit
+        for what, args in [("an edit", ("adjust", "exposure", "1")), ("undo", ("undo",)), ("a turn", ("rotate", "left"))]:
+            run("before", "on")
+            shows(f"before {what}", True)
+            run(*args)
+            shows(what, False)
+        run("before", "on")
+        shows("turned", True)
+        run("mode", "crop")
+        time.sleep(0.6)
+        shows("crop mode", False)
+        if not subprocess.run([appstate, "before", "on"], capture_output=True).returncode:
+            failures.append("Before/After could be clicked in crop mode")
+        run("crop", "done")
+        time.sleep(0.6)
+        run("key", "4")
+        run("before", "on")
+        shows("after crop mode", True)
+        if channel("marks")["marks"]["stars"] != 4:
+            failures.append("the stars went")
+        # a mark leaves it, and the marks are the photo's
+        run("key", "z")
+        shows("a flag given", True)
+        time.sleep(1.5)
+        exe = os.path.join(os.path.dirname(os.path.dirname(appstate)), ".build/Darkroom.app/Contents/MacOS/Darkroom")
+        subprocess.run(["pkill", "-9", "-f", "^" + exe], check=True)
+        run("launch", copy)
+        run("mode", "adjust")
+        time.sleep(0.6)
+        shows("after a crash", False)
+        value = channel("get", module="exposure", field="exposure")
+        marks_now = channel("marks")["marks"]
+        if value["fields"]["exposure"] != 2 or (marks_now["stars"], marks_now["flag"]) != (4, "pick"):
+            failures.append(f"after a crash: {value}, {marks_now}")
     beeps = channel("state")["beeps"]
     if beeps:
         failures.append(f"{beeps} alert sounds, swallowed")
