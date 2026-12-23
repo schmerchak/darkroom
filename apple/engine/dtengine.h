@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -701,6 +702,36 @@ void dte_photos_free(dte_photo *photos, int count);
 /* for tests: change the library with SQL. 0 on success. only one in memory,
    never a user's, which has a file */
 int dte_library_exec(const char *sql);
+
+/* what a photo looks like, for a thumbnail kept elsewhere: one of the same
+   path, edit and orientation is still right */
+typedef struct dte_look
+{
+  char *path;
+  /* names the edit the library has; NULL for a photo without one */
+  char *edit;
+  /* how the file is to be turned, darktable's dt_image_orientation_t */
+  int orientation;
+  /* its embedded preview does not show it: dte_photo_render() */
+  int render;
+} dte_look;
+
+/* 1, or 0 for no such photo. release with dte_look_free() */
+int dte_photo_look(int image, dte_look *look);
+void dte_look_free(dte_look *look);
+/* the largest picture a camera left in a file, encoded, most often a JPEG,
+   and not turned. NULL without one. release with dte_free() */
+unsigned char *dte_embedded_preview(const char *path, size_t *size);
+/* the photo with its edit as the library has it, no side longer than `size`:
+   Display P3, four bytes a pixel, the fourth unused. it decodes the photo and
+   runs a pipe of its own, on the GPU if there is one: one at a time, while
+   the canvas has nothing to render. it writes nothing. NULL if it cannot be
+   decoded. release with dte_free() */
+unsigned char *dte_photo_render(int image, int size, int *width, int *height);
+
+/* for tests: whether a photo is decoded in memory, or being decoded. with
+   `forget` it is dropped first */
+int dte_image_decoded(int image, int forget);
 
 #ifdef __cplusplus
 }

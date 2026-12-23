@@ -218,4 +218,16 @@ struct SpektrafilmPackTests {
     // an edit made with a pack that is not here renders with this one
     #expect(Fixture.engine.spektrafilmPack(pack: 0x1234_5678)?.state == .substitute)
   }
+
+  // after the first, which links the pack
+  @Test func aThumbnailWithFilmIsAsOnTheCanvas() async throws {
+    guard FileManager.default.fileExists(atPath: Self.installed.path) else { return }
+    let tests = ThumbnailTests()
+    let s = try tests.open(), plain = try tests.open()
+    #expect(s.set(op: "exposure", field: "exposure", value: 1) && plain.set(op: "exposure", field: "exposure", value: 1))
+    #expect(s.setEnabled(op: "sigmoid", false) && s.setEnabled(op: "spektrafilm", true))
+    let (canvas, thumbnail) = try await tests.compare(s)
+    #expect(tests.difference(canvas, thumbnail) < 0.005)
+    #expect(tests.difference(canvas, tests.values(try #require(plain.render()))) > 0.02)
+  }
 }
