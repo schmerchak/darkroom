@@ -82,7 +82,7 @@ struct AdjustTests {
     #expect(A.controls(in: .light) == [.exposure, .contrast, .highlights, .shadows, .whites, .blacks])
     #expect(A.controls(in: .color) == [.vibrance, .saturation])
     #expect(A.controls(in: .film) == [.film, .filmStock, .paper, .filmFormat, .filmDevelopment,
-                                      .paperDevelopment, .filmExposure, .grain, .grainAmount])
+                                      .paperDevelopment, .filmExposure, .grain])
     // undo steps are named for the control
     #expect(A.Control.whiteBalancePreset.undoName == "White Balance")
     #expect(A.Control.shadows.undoName == "Shadows")
@@ -100,7 +100,8 @@ struct AdjustTests {
     #expect(number(.vibrance) == ("colorbalancergb", "vibrance", 100, "%"))
     #expect(number(.saturation) == ("colorbalancergb", "saturation_global", 100, "%"))
     #expect(number(.filmExposure) == ("spektrafilm", "exposure_ev", 1, " EV"))
-    #expect(number(.grainAmount) == ("spektrafilm", "grain_amount", 1, ""))
+    // Lightroom's Grain Amount: the strength, its switch set along (Adjust.grain)
+    #expect(number(.grain) == ("spektrafilm", "grain_amount", 1, ""))
 
     #expect(A.backing(of: .whiteBalancePreset, toneMapper: nil) == .init(op: "temperature", binding: .menu("preset")))
     #expect(A.backing(of: .temperature, toneMapper: nil) == .init(op: "temperature", binding: .whiteBalance(.temperature)))
@@ -113,7 +114,6 @@ struct AdjustTests {
             == .init(op: "spektrafilm", binding: .menu("development_min")))
     #expect(A.backing(of: .paperDevelopment, toneMapper: nil)
             == .init(op: "spektrafilm", binding: .menu("print_development_min")))
-    #expect(A.backing(of: .grain, toneMapper: nil) == .init(op: "spektrafilm", binding: .toggle("grain_on")))
   }
 
   @Test func highlightsAndShadowsSwitchBetweenTheirTwoBackings() {
@@ -328,7 +328,7 @@ struct AdjustTests {
       Self.pipe([Self.sigmoid(on: false)], film: Self.spektrafilm(values))
     }
     let negative = film([("film_hash", 0, 4e9, 0, 11), ("paper_hash", 0, 4e9, 0, 21), ("scan_film", 0, 1, 0, 0)])
-    for c in [A.Control.filmStock, .paper, .filmFormat, .filmDevelopment, .filmExposure, .grain, .grainAmount] {
+    for c in [A.Control.filmStock, .paper, .filmFormat, .filmDevelopment, .filmExposure, .grain] {
       #expect(visibility(c, negative) == .shown)
     }
     // the paper is characterized at one time (StockPickers, SpektrafilmControls.swift)
@@ -340,10 +340,10 @@ struct AdjustTests {
     #expect(visibility(.paper, slide) == .hidden(because: "Slide film isn't printed."))
     let scanned = film([("film_hash", 0, 4e9, 0, 11), ("scan_film", 0, 1, 0, 1)])
     #expect(visibility(.paperDevelopment, scanned) == .hidden(because: "Doesn't apply while the film is scanned."))
-    // spektrafilm's own rule: strength applies with grain on
+    // Grain stays with grain off, at 0: it is the switch too, where
+    // spektrafilm's strength applies with grain on only
     let noGrain = film([("film_hash", 0, 4e9, 0, 11), ("grain_on", 0, 1, 1, 0)])
     #expect(visibility(.grain, noGrain) == .shown)
-    #expect(visibility(.grainAmount, noGrain) == .hidden(because: "Applies when grain is on."))
   }
 
   // the stock rules on their own, as the module's pickers ask them too

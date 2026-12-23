@@ -1127,6 +1127,13 @@ final class Automation {
         o["field"] = .string(name)
         o["value"] = .number(field.value)
         if case .number = backing.binding { o.merge(presentation(m, field, adjust: (control, mapper))) { $1 } }
+        // the strength while grain is on, else 0, as GrainControl shows it
+        if control == .grain {
+          let amount = Adjust.grainAmount(m.values)
+          o["value"] = .number(amount)
+          o["shown"] = .string(ValueFormat.of(field.info, display: nil).format(amount))
+          o["grainOn"] = .bool(m.field(named: "grain_on")?.value != 0)
+        }
       }
       // film's menus, as they read
       if let pack = model.film, pack.usable {

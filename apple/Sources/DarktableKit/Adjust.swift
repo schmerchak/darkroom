@@ -25,15 +25,16 @@ public enum Adjust {
     case vibrance, saturation
     /// spektrafilm's switch, in the Film header
     case film
-    case filmStock, paper, filmFormat, filmDevelopment, paperDevelopment, filmExposure, grain, grainAmount
+    case filmStock, paper, filmFormat, filmDevelopment, paperDevelopment, filmExposure
+    /// Lightroom's Grain Amount: spektrafilm's strength and its switch (Adjust.grain)
+    case grain
 
     public var group: Group {
       switch self {
       case .whiteBalancePreset, .temperature, .tint: .whiteBalance
       case .exposure, .contrast, .highlights, .shadows, .whites, .blacks: .light
       case .vibrance, .saturation: .color
-      case .film, .filmStock, .paper, .filmFormat, .filmDevelopment, .paperDevelopment, .filmExposure, .grain,
-           .grainAmount: .film
+      case .film, .filmStock, .paper, .filmFormat, .filmDevelopment, .paperDevelopment, .filmExposure, .grain: .film
       }
     }
 
@@ -59,7 +60,6 @@ public enum Adjust {
       case .paperDevelopment: "Paper development"
       case .filmExposure: "Film exposure"
       case .grain: "Grain"
-      case .grainAmount: "Grain strength"
       }
     }
 
@@ -70,7 +70,6 @@ public enum Adjust {
       case .filmStock: "Film"
       case .filmDevelopment, .paperDevelopment: "Development"
       case .filmExposure: "Film Exposure"
-      case .grainAmount: "Grain"
       default: label
       }
     }
@@ -238,8 +237,8 @@ public enum Adjust {
     case .paperDevelopment: return Backing(op: film, binding: .menu("print_development_min"))
     // spektrafilm.c:202, :247-248
     case .filmExposure: return number(film, "exposure_ev", Transform(), " EV")
-    case .grain: return Backing(op: film, binding: .toggle("grain_on"))
-    case .grainAmount: return number(film, "grain_amount", Transform(), "")
+    // the strength; Adjust.grain sets grain_on along with it
+    case .grain: return number(film, "grain_amount", Transform(), "")
     }
   }
 
@@ -380,7 +379,10 @@ public enum Adjust {
     // control. one darktable shows with a control of its own (.never)
     // is shown here too
     switch bound.binding {
-    case .number(let name, _, _), .toggle(let name):
+    case .number(var name, _, _), .toggle(var name):
+      // Grain is the switch too: spektrafilm's strength shows with grain on
+      // only, the switch always
+      if control == .grain { name = "grain_on" }
       let context = ParamRules.Context(values: values, image: image, pipe: PipeOrder(modules), module: instance.id,
                                        others: others, film: film)
       let v = ParamRules.rules[instance.op]?.visible(name, context) ?? .shown
@@ -399,7 +401,7 @@ extension Adjust {
   public static let inPanel: [Control] = [.whiteBalancePreset, .temperature, .tint, .exposure, .contrast,
                                           .highlights, .shadows, .whites, .blacks, .vibrance, .saturation,
                                           .film, .filmStock, .paper, .filmDevelopment, .paperDevelopment,
-                                          .filmExposure, .grain, .grainAmount]
+                                          .filmExposure, .grain]
 
   /// how a control's slider shows its parameter: as the module's row
   /// does, or for a control shown as an offset from the default (Whites
@@ -427,6 +429,20 @@ extension Adjust {
                                   toneMapper: ToneMapper?) -> Double? {
     guard control == .blacks, toneMapper == .sigmoid, op == ToneMapper.sigmoid.op else { return nil }
     return ParamRules.display(of: field, op: op, values: values)?.defaultValue ?? field.defaultValue
+  }
+
+  /// Grain as Lightroom's Amount shows it: spektrafilm's strength while
+  /// grain is on, else 0. `values` are spektrafilm's
+  public static func grainAmount(_ values: [String: Double]) -> Double {
+    (values["grain_on"] ?? 0) != 0 ? values["grain_amount"] ?? 0 : 0
+  }
+
+  /// what Grain set to `amount` sets: 0 turns grain off, keeping the
+  /// strength the module's switch brings back; more turns it on at that
+  /// strength (spektrafilm.c:247-248; it renders grain only with both,
+  /// :2579)
+  public static func grain(_ amount: Double) -> [String: Double] {
+    amount > 0 ? ["grain_on": 1, "grain_amount": amount] : ["grain_on": 0]
   }
 
   /// a sub-group as the panel lists it: its header, and while open the  /// a sub-group as the panel lists it: its header, and while open the
@@ -574,6 +590,7 @@ extension Adjust {
       return .fields(["film_hash", "development_min", "scan_film", "scan_black_correction", "scan_white_correction",
                       "print_development_min"])
     case .paper: return .fields(["paper_hash", "scan_film", "print_development_min"])
+    case .grain: return .fields(["grain_on", "grain_amount"])
     default: return backing(of: control, toneMapper: toneMapper)?.field.map { .fields([$0]) } ?? .nothing
     }
   }

@@ -54,7 +54,7 @@
 #                                vibrance, saturation,
 #                                temperature, tint, film, filmStock, paper,
 #                                filmDevelopment, paperDevelopment,
-#                                filmExposure, grain, grainAmount), set as
+#                                filmExposure, grain), set as
 #                                its control sets it: the parameter's value,
 #                                kelvin, the signed tint, on|off, minutes,
 #                                or a stock by name (paper also automatic,

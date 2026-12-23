@@ -15,15 +15,14 @@ struct AdjustPanelTests {
   @Test func thePanelHasWhiteBalanceLightColorAndFilm() {
     #expect(A.inPanel == [.whiteBalancePreset, .temperature, .tint, .exposure, .contrast, .highlights, .shadows,
                           .whites, .blacks, .vibrance, .saturation,
-                          .film, .filmStock, .paper, .filmDevelopment, .paperDevelopment, .filmExposure, .grain,
-                          .grainAmount])
+                          .film, .filmStock, .paper, .filmDevelopment, .paperDevelopment, .filmExposure, .grain])
     let listed = A.listed(visible: { _ in true }, open: { _ in true })
     #expect(listed.map(\.group) == [.whiteBalance, .light, .color, .film])
     #expect(listed.map(\.controls) == [[.whiteBalancePreset, .temperature, .tint],
                                        [.exposure, .contrast, .highlights, .shadows, .whites, .blacks],
                                        [.vibrance, .saturation],
                                        [.film, .filmStock, .paper, .filmDevelopment, .paperDevelopment,
-                                        .filmExposure, .grain, .grainAmount]])
+                                        .filmExposure, .grain]])
   }
 
   // the menus Adjust draws itself, and the switch in Film's header; the
@@ -31,7 +30,7 @@ struct AdjustPanelTests {
   @Test func filmMenusAreDrawnByThePickers() {
     #expect(A.Control.film.ownControl && A.Control.filmStock.ownControl && A.Control.paper.ownControl)
     #expect(A.Control.filmDevelopment.ownControl && A.Control.paperDevelopment.ownControl)
-    #expect(!A.Control.filmExposure.ownControl && !A.Control.grain.ownControl && !A.Control.grainAmount.ownControl)
+    #expect(!A.Control.filmExposure.ownControl && !A.Control.grain.ownControl)
     #expect(!A.Control.exposure.ownControl)
   }
 
@@ -128,7 +127,20 @@ struct AdjustPanelTests {
     #expect(listed.first?.open == false)
     #expect(listed.map(\.rows) == [1])
     let open = A.listed(visible: { $0 != .tint }, open: { _ in true })
-    #expect(open.map(\.rows) == [3, 7, 3, 9])
+    #expect(open.map(\.rows) == [3, 7, 3, 8])
+  }
+
+  // F77: Grain is one Amount slider, as Lightroom's: 0 is grain off, and
+  // moving it up turns grain on at that strength, in one step "Grain"
+  @Test func grainIsOneAmountSlider() {
+    #expect(A.Control.grain.label == "Grain")
+    #expect(A.Control.grain.undoName == "Grain")
+    #expect(A.grainAmount(["grain_on": 1, "grain_amount": 0.7]) == 0.7)
+    #expect(A.grainAmount(["grain_on": 0, "grain_amount": 0.7]) == 0)
+    #expect(A.grain(0.5) == ["grain_on": 1, "grain_amount": 0.5])
+    // off keeps the strength, which the module's switch brings back
+    #expect(A.grain(0) == ["grain_on": 0])
+    #expect(A.grain(-1) == ["grain_on": 0])
   }
 
   // while the list fills, a sub-group goes in a few controls at a time,
@@ -169,7 +181,7 @@ struct AdjustPanelTests {
     #expect(A.owned(by: .exposure, toneMapper: nil) == .fields(["exposure"]))
     #expect(A.owned(by: .whites, toneMapper: .filmicrgb) == .fields(["white_point_source"]))
     #expect(A.owned(by: .whites, toneMapper: nil) == .nothing)
-    #expect(A.owned(by: .grainAmount, toneMapper: nil) == .fields(["grain_amount"]))
+    #expect(A.owned(by: .grain, toneMapper: nil) == .fields(["grain_on", "grain_amount"]))
     #expect(A.owned(by: .film, toneMapper: nil) == .nothing)
   }
 

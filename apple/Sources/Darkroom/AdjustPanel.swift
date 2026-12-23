@@ -62,7 +62,11 @@ extension EditorModel {
           let module = adjustModule(control, in: infos), let field = module.field(named: name) else { return false }
     // held to the parameter's limits, as a slider or a typed value is
     let held = min(max(value, field.info.min ?? value), field.info.max ?? value)
-    set(module, field, value: held, action: control.undoName)
+    if control == .grain {
+      set(module, Adjust.grain(held), action: control.undoName)
+    } else {
+      set(module, field, value: held, action: control.undoName)
+    }
     return true
   }
 
@@ -250,8 +254,12 @@ struct AdjustRows: View {
         let entry = entries[control]
         let why: String? = if case .hidden(let why) = entry?.visibility { why } else { nil }
         Group {
-          if let entry, let module = module(entry.module), let name = entry.field,
-             let field = module.field(named: name) {
+          if control == .grain, let entry, let module = module(entry.module),
+             let on = module.field(named: "grain_on"), let amount = module.field(named: "grain_amount") {
+            let row = GrainControl(model: model, module: module, on: on, amount: amount, entry: entry)
+            if let why { grayed(row.disabled(true), why) } else { row }
+          } else if let entry, let module = module(entry.module), let name = entry.field,
+                    let field = module.field(named: name) {
             // the control alone watches its value: a view here reading the
             // module's settings was redrawn on each tick of a drag, and with
             // it the whole list (F73)
@@ -284,6 +292,28 @@ struct AdjustRows: View {
     }
     // the row's width, as a control's, for the search's highlight
     .frame(maxWidth: .infinity, alignment: .leading)
+  }
+}
+
+/// Grain as Lightroom's Amount: one slider over spektrafilm's strength
+/// that reads 0 while grain is off, and sets the switch along with the
+/// strength (Adjust.grain). it reads both settings, so it alone redraws
+/// when either changes
+private struct GrainControl: View {
+  let model: EditorModel
+  let module: ModuleState
+  let on: FieldState
+  let amount: FieldState
+  let entry: AdjustEntry
+
+  var body: some View {
+    // the strength as Grain shows it, for the slider and the field
+    let shown = FieldState(amount.info)
+    let _ = shown.value = Adjust.grainAmount(["grain_on": on.value, "grain_amount": amount.value])
+    FieldControl(field: shown, choices: [], label: Adjust.Control.grain.label, display: entry.display,
+                 range: entry.range) {
+      model.set(module, Adjust.grain($0), action: Adjust.Control.grain.undoName)
+    }
   }
 }
 
