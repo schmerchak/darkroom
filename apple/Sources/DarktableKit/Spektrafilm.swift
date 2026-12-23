@@ -76,6 +76,9 @@ public struct SpektrafilmPack: Decodable, Sendable, Hashable {
   public let table: String
   /// in the menus' order: by name, numbers compared as numbers
   public let stocks: [Stock]
+  /// each stock's lightest and darkest tone, by its hash: read apart, as
+  /// they take longer (Engine.spektrafilmTones()). empty until then
+  public var tones: [UInt32: StockTones] = [:]
 
   public init(state: State, directory: String, table: String, stocks: [Stock]) {
     self.state = state

@@ -207,6 +207,132 @@ char *dte_spektrafilm_pack_json(const uint32_t pack_hash, const uint32_t lut_has
   return json;
 }
 
+// the lightest and the darkest tone a stock can give, as spektrafilm
+// renders it, in linear luminance, 1 being display white: a paper as a
+// film printed on it leaves it unexposed or fully exposed, a film scanned.
+// slides are scanned with the black and white point corrections the menus
+// set with them (spektrafilm.c _film_changed())
+static gboolean _tones(const sf_pack_t *pack, const sf_profile_t *film, const sf_profile_t *paper,
+                       double *light, double *dark)
+{
+  sf_sim_params_t p;
+  sf_sim_params_defaults(&p);
+  sf_sim_params_set_output_srgb(&p);
+  const char *type = sf_profile_type(film);
+  p.scan_film = !paper;
+  p.scan_black_correction = p.scan_white_correction = !paper && type && !strcmp(type, "positive");
+  // these are spektrafilm's own defaults (iop/spektrafilm.c params)
+  p.scan_black_level = 0.01;
+  p.scan_white_level = 0.98;
+  // two pixels: exact, without the tables a render builds
+  p.lut_steps = 0;
+  char *err = NULL;
+  sf_sim_t *sim = sf_sim_build(pack, film, paper, &p, &err);
+  free(err);
+  if(!sim) return FALSE;
+  // far below and far above any exposure the curves cover
+  const float exposure[6] = { -10.0f, -10.0f, -10.0f, 10.0f, 10.0f, 10.0f };
+  float cmy[6], rgb[6];
+  sf_sim_develop(sim, exposure, NULL, cmy, 2, 3, 3);
+  if(paper)
+  {
+    // the film's densest and clearest parts are what the paper gets: the
+    // densest still lets enough light through to gray some papers a little
+    float print[6];
+    sf_sim_print_expose(sim, cmy, print, 2, 3, 3);
+    sf_sim_print_develop(sim, print, cmy, 2, 3, 3);
+  }
+  sf_sim_scan(sim, cmy, NULL, rgb, 2, 3, 3);
+  sf_sim_free(sim);
+  double y[2];
+  for(int i = 0; i < 2; i++)
+    y[i] = 0.2126 * rgb[3 * i] + 0.7152 * rgb[3 * i + 1] + 0.0722 * rgb[3 * i + 2];
+  *light = MAX(y[0], y[1]);
+  *dark = MAX(0.0, MIN(y[0], y[1]));
+  return isfinite(*light) && isfinite(*dark);
+}
+
+// the negative to print with for _tones(): one made for the paper, else a
+// black and white one for such a paper, else any. what other films and
+// development times leave differs by a few levels
+static const sf_profile_t *_negative_for(const GPtrArray *profiles, const sf_profile_t *paper)
+{
+  const char *stock = sf_profile_stock(paper);
+  const sf_profile_t *same = NULL, *any = NULL;
+  for(guint i = 0; i < profiles->len; i++)
+  {
+    const sf_profile_t *prof = g_ptr_array_index(profiles, i);
+    const char *type = sf_profile_type(prof), *target = sf_profile_target_print(prof);
+    if(!type || strcmp(type, "negative") || !strcmp(sf_profile_stage(prof), "printing")) continue;
+    if(target && !strcmp(target, stock)) return prof;
+    if(!same && !g_strcmp0(sf_profile_channel_model(prof), sf_profile_channel_model(paper))) same = prof;
+    if(!any) any = prof;
+  }
+  return same ? same : any;
+}
+
+char *dte_spektrafilm_tones_json(const uint32_t pack_hash, const uint32_t lut_hash,
+                                 const uint32_t upsampling_hash)
+{
+  char dir[PATH_MAX];
+  if(_edit_pack(pack_hash, lut_hash, upsampling_hash, dir, sizeof dir) == DTE_SPEKTRAFILM_PACK_NONE)
+    return NULL;
+  char *err = NULL;
+  sf_pack_t *pack = sf_pack_load(dir, &err, NULL);
+  free(err);
+  if(!pack) return NULL;
+
+  GPtrArray *profiles = g_ptr_array_new_with_free_func((GDestroyNotify)sf_profile_free);
+  gchar *profdir = g_build_filename(dir, "profiles", NULL);
+  GDir *d = g_dir_open(profdir, 0, NULL);
+  const char *fn;
+  while(d && (fn = g_dir_read_name(d)))
+  {
+    if(!g_str_has_suffix(fn, ".json")) continue;
+    gchar *path = g_build_filename(profdir, fn, NULL);
+    err = NULL;
+    // at its default development time, which moves these tones little
+    sf_profile_t *prof = sf_profile_load(path, 0.0f, &err);
+    free(err);
+    if(prof && sf_profile_stock(prof) && sf_profile_stage(prof))
+      g_ptr_array_add(profiles, prof);
+    else if(prof)
+      sf_profile_free(prof);
+    g_free(path);
+  }
+  if(d) g_dir_close(d);
+  g_free(profdir);
+
+  JsonBuilder *b = json_builder_new();
+  json_builder_begin_array(b);
+  for(guint i = 0; i < profiles->len; i++)
+  {
+    const sf_profile_t *prof = g_ptr_array_index(profiles, i);
+    const char *stock = sf_profile_stock(prof);
+    const gboolean printing = !strcmp(sf_profile_stage(prof), "printing");
+    const sf_profile_t *film = printing ? _negative_for(profiles, prof) : prof;
+    double light, dark;
+    if(!film || !_tones(pack, film, printing ? prof : NULL, &light, &dark)) continue;
+    json_builder_begin_object(b);
+    json_builder_set_member_name(b, "hash");
+    json_builder_add_int_value(b, _name_hash(stock));
+    json_builder_set_member_name(b, "light");
+    json_builder_add_double_value(b, light);
+    json_builder_set_member_name(b, "dark");
+    json_builder_add_double_value(b, dark);
+    json_builder_end_object(b);
+  }
+  json_builder_end_array(b);
+  g_ptr_array_unref(profiles);
+  sf_pack_free(pack);
+
+  JsonNode *root = json_builder_get_root(b);
+  char *json = json_to_string(root, FALSE);
+  json_node_unref(root);
+  g_object_unref(b);
+  return json;
+}
+
 int dte_spektrafilm_download(const uint32_t pack_hash, const uint32_t lut_hash,
                              const uint32_t upsampling_hash)
 {

@@ -11,10 +11,11 @@ struct AdjustTests {
   typealias Spec = (name: String, min: Double, max: Double, default: Double, value: Double)
 
   /// a module as the engine lists it, decoded the same way
-  static func module(_ op: String, instance: Int = 0, enabled: Bool = false, deprecated: Bool = false,
-                     _ fields: [Spec] = []) -> ModuleInfo {
+  static func module(_ op: String, instance: Int = 0, multiName: String? = nil, enabled: Bool = false,
+                     deprecated: Bool = false, _ fields: [Spec] = []) -> ModuleInfo {
     let json: [String: Any] = [
-      "op": op, "instance": instance, "name": op, "multi_name": "", "multi_name_hand_edited": false,
+      "op": op, "instance": instance, "name": op, "multi_name": multiName ?? "",
+      "multi_name_hand_edited": multiName != nil,
       "iop_order": 0, "can_new_instance": true, "can_move_earlier": true, "can_move_later": true,
       "enabled": enabled, "can_disable": true, "hidden": false, "deprecated": deprecated,
       "fields": fields.map { f in

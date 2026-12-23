@@ -136,6 +136,9 @@ struct dte_session
   // _gui_delete_callback): history items in checkpoints name them, and
   // an undo brings them back. only the render thread touches it
   GList *retired;
+  // what dte_session_new_instance() made last: DTE_NEWEST_INSTANCE. only
+  // the render thread touches it
+  dt_iop_module_t *newest;
 
   // guards everything below; never held across a render
   GMutex lock;
@@ -1023,6 +1026,13 @@ static dt_iop_module_t *_module(dte_session *s, const char *op, const int instan
   return m;
 }
 
+// the module whose params a queued change is checked against: an instance,
+// or for the newest, which may not be made yet, the first
+static dt_iop_module_t *_checked_module(dte_session *s, const char *op, const int instance)
+{
+  return _module(s, op, instance == DTE_NEWEST_INSTANCE ? 0 : instance);
+}
+
 static gboolean _is_number(const dt_introspection_type_t t)
 {
   switch(t)
@@ -1312,7 +1322,7 @@ int dte_session_set_value(dte_session *s, const char *op, const int instance,
                           const char *field, double *value)
 {
   if(!s || !value) return 1;
-  dt_introspection_field_t *f = _field(_module(s, op, instance), field);
+  dt_introspection_field_t *f = _field(_checked_module(s, op, instance), field);
   if(!f || !_valid(f, value)) return 1;
   _queue(s, op, instance, field, *value, NULL);
   return 0;
@@ -1336,7 +1346,7 @@ int dte_session_get_value(dte_session *s, const char *op, const int instance,
 int dte_session_set_enabled(dte_session *s, const char *op, const int instance, int enabled)
 {
   if(!s) return 1;
-  dt_iop_module_t *m = _module(s, op, instance);
+  dt_iop_module_t *m = _checked_module(s, op, instance);
   // modules darktable keeps on, such as rawprepare, have no switch
   if(!m || (m->hide_enable_button && !enabled)) return 1;
   _queue(s, op, instance, NULL, enabled ? 1.0 : 0.0, NULL);
@@ -2777,6 +2787,7 @@ static void _new_instance(dte_session *s, dt_iop_module_t *m, const gboolean dup
   }
   dt_dev_add_history_item_ext(dev, n, TRUE, FALSE);
   dev->full.pipe->changed |= DT_DEV_PIPE_REMOVE;
+  s->newest = n;
 }
 
 // the instance that takes m's place when m is deleted, as
@@ -2966,7 +2977,7 @@ int dte_session_rename_instance(dte_session *s, const char *op, const int instan
                                 const char *name)
 {
   if(!s || !name) return 1;
-  dt_iop_module_t *m = _module(s, op, instance);
+  dt_iop_module_t *m = _checked_module(s, op, instance);
   if(!m || strlen(name) >= sizeof(m->multi_name)) return 1;
   _queue_action(s, op, instance, NULL, 0.0, name, _ACTION_RENAME);
   return 0;
@@ -3025,6 +3036,10 @@ static void _write_pending(dte_session *s, GList *pending)
       continue;
     }
     dt_iop_module_t *m = _module(s, p->op, p->instance);
+    // unless it was deleted or undone since
+    if(p->instance == DTE_NEWEST_INSTANCE && s->newest && !strcmp(s->newest->op, p->op)
+       && g_list_find(dev->iop, s->newest))
+      m = s->newest;
     if(!m) continue;
     if(p->action)
     {

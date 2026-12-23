@@ -124,6 +124,15 @@ int dte_session_get_enabled(dte_session *session, const char *op, int instance, 
    its defaults or (duplicate) with this one's settings, switched on. not
    for modules darktable keeps to one instance (can_new_instance) */
 int dte_session_new_instance(dte_session *session, const char *op, int instance, int duplicate);
+/* the instance that the last dte_session_new_instance() applied by then
+   made, for dte_session_set_value(), dte_session_set_enabled() and
+   dte_session_rename_instance(): a new instance can be named and set in
+   the batch that makes it, before its number is known. of another module,
+   or undone since, changes to it are dropped */
+enum
+{
+  DTE_NEWEST_INSTANCE = -1,
+};
 /* remove an instance, unless it is the module's only one. as in
    darktable, removing instance 0 makes the next instance 0, so that
    every module keeps one: the others keep their numbers */
@@ -387,6 +396,13 @@ enum
    table is the default spectral table's id. it parses every profile,
    tens of ms: call it from a worker. release with dte_free() */
 char *dte_spektrafilm_pack_json(uint32_t pack_hash, uint32_t lut_hash, uint32_t upsampling_hash);
+/* the lightest and the darkest tone each stock of that pack renders, a
+   paper with a film printed on it, a film scanned (a slide with the point
+   corrections its menu sets): a JSON array of { hash, light, dark }, in
+   linear luminance, 1 being display white. it simulates every stock, some
+   200 ms: call it from a worker. NULL without a pack. release with
+   dte_free() */
+char *dte_spektrafilm_tones_json(uint32_t pack_hash, uint32_t lut_hash, uint32_t upsampling_hash);
 /* the hash spektrafilm's film_hash and paper_hash name a stock by: its
    profile's file name ("kodak_doublex") hashed, so no pack is needed */
 uint32_t dte_spektrafilm_stock_hash(const char *stock);

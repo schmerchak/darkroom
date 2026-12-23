@@ -206,6 +206,15 @@ struct SpektrafilmPackTests {
     #expect(paper.stock == "kodak_2302" && paper.name == "Kodak Print Film 2302")
     #expect(pack.filmGroups.map(\.title)
             == ["Color negative", "Black and white negative", "Color slide", "Black and white slide"])
+    // each stock's tones, as spektrafilm rendered them on the ARW far over
+    // and far under exposed: 224.6 and 9.1 of 255 for Double-X on 2302,
+    // 218.5 for a color paper's white
+    let tones = Fixture.engine.spektrafilmTones()
+    #expect(tones.count == pack.stocks.count)
+    let print = try #require(tones[paper.hash])
+    #expect(abs(print.light - 0.749) < 0.005 && abs(print.dark - 0.0028) < 0.0005)
+    let endura = try #require(pack.stocks.first { $0.stock == "kodak_portra_endura" })
+    #expect(abs((tones[endura.hash]?.light ?? 0) - 0.705) < 0.005)
     // an edit made with a pack that is not here renders with this one
     #expect(Fixture.engine.spektrafilmPack(pack: 0x1234_5678)?.state == .substitute)
   }

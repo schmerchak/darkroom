@@ -196,6 +196,10 @@ public final class EditSession: @unchecked Sendable {
     dte_session_new_instance(handle, op, Int32(instance), duplicate ? 1 : 0) == 0
   }
 
+  /// the instance newInstance() made last, for set(), setEnabled() and
+  /// renameInstance(): to name it and set it in the batch that makes it
+  public static let newest = Int(DTE_NEWEST_INSTANCE)
+
   /// queue removing an instance; false for a module's only one. removing
   /// instance 0 makes the next instance 0
   @discardableResult
