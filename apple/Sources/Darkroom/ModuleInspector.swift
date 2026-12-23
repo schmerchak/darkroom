@@ -2023,7 +2023,12 @@ struct SearchField: NSViewRepresentable {
   func updateNSView(_ field: NSSearchField, context: Context) {
     context.coordinator.parent = self
     if field.stringValue != text { field.stringValue = text }
-    guard focusRequested, let field = field as? PanelSearchField else { return }
+    // once a request: the change of focus itself updates this view, in the
+    // same layout. taking the focus again there changed it again, without
+    // end, and `focused`, which ends the request, waits for the layout
+    let taken = context.coordinator.requestTaken
+    context.coordinator.requestTaken = focusRequested
+    guard focusRequested, !taken, let field = field as? PanelSearchField else { return }
     // at once when it can: keys typed straight after ⌘F otherwise reached
     // the canvas, where J shows clipping. one shown by the same request
     // has no window yet, and takes the focus when it gets one
@@ -2036,6 +2041,8 @@ struct SearchField: NSViewRepresentable {
 
   @MainActor final class Coordinator: NSObject, NSSearchFieldDelegate {
     var parent: SearchField
+    /// the focus was taken for the request now standing
+    var requestTaken = false
     init(_ parent: SearchField) { self.parent = parent }
     @objc func changed(_ sender: NSSearchField) { parent.text = sender.stringValue }
 
