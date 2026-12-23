@@ -649,6 +649,59 @@ int dte_image_marks(int image, dte_marks *marks);
    and -1 for no such image or marks. off the main thread */
 int dte_image_set_marks(int image, const dte_marks *marks);
 
+/* a folder of the library that has photos (darktable's film roll) */
+typedef struct dte_folder
+{
+  int id;
+  /* how many photos the library has of it */
+  int count;
+  char *path;
+} dte_folder;
+
+/* the library's folders, by path. it waits for a write to the library: off
+   the main thread, as everything below. release with dte_folders_free() */
+dte_folder *dte_library_folders(int *count);
+void dte_folders_free(dte_folder *folders, int count);
+
+/* which photos: all, those picked, those rejected, those added since a time
+   (seconds since 1970), or those of a folder, by its id. rejected photos are
+   in all of them but the picked */
+enum { DTE_PHOTOS_ALL = 0, DTE_PHOTOS_PICKED = 1, DTE_PHOTOS_REJECTED = 2, DTE_PHOTOS_ADDED_SINCE = 3,
+       DTE_PHOTOS_FOLDER = 4 };
+/* by time of capture, file name, time added, or stars, a rejected photo
+   below one without any. as darktable sorts: those that are equal by name,
+   in the same direction, then a photo's duplicates in their order */
+enum { DTE_SORT_CAPTURED = 0, DTE_SORT_NAME = 1, DTE_SORT_ADDED = 2, DTE_SORT_STARS = 3 };
+/* a time the library does not have */
+#define DTE_NO_TIME (-1e18)
+
+typedef struct dte_photo
+{
+  int id;
+  /* its dte_folder's id */
+  int folder;
+  /* 0, or a duplicate's number */
+  int version;
+  dte_marks marks;
+  /* has an edit of the user's */
+  int edited;
+  /* seconds since 1970. a camera tells no time zone: what its clock showed,
+     as if that was UTC */
+  double captured;
+  double added;
+  /* the file's */
+  char *name;
+} dte_photo;
+
+/* the photos of a source, sorted. `value` is the source's time or folder.
+   NULL for no such source or sort. release with dte_photos_free() */
+dte_photo *dte_library_photos(int source, int64_t value, int sort, int descending, int *count);
+void dte_photos_free(dte_photo *photos, int count);
+
+/* for tests: change the library with SQL. 0 on success. only one in memory,
+   never a user's, which has a file */
+int dte_library_exec(const char *sql);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1,0 +1,147 @@
+import CDTEngine
+import Foundation
+
+/// a folder the library has photos of
+public struct LibraryFolder: Identifiable, Equatable, Sendable {
+  public let id: Int
+  public let path: String
+  /// how many photos the library has of it
+  public let count: Int
+
+  public var name: String { (path as NSString).lastPathComponent }
+}
+
+public struct LibraryPhoto: Identifiable, Equatable, Sendable {
+  public let id: Int
+  /// its LibraryFolder's id
+  public let folder: Int
+  /// the file's name
+  public let name: String
+  /// 0, or a duplicate's number
+  public let version: Int
+  public let marks: PhotoMarks
+  public let isEdited: Bool
+  /// what the camera's clock showed, to be formatted as GMT: it tells no
+  /// time zone
+  public let captured: Date?
+  public let added: Date?
+}
+
+/// a row of the navigator's library part
+public enum PhotoSource: Hashable, Codable, Sendable {
+  case all, picked, rejected
+  /// in the last 30 days
+  case recentlyAdded
+  /// a LibraryFolder's id
+  case folder(Int)
+
+  static let recentDays = 30.0
+}
+
+public struct PhotoOrder: Hashable, Codable, Sendable {
+  public enum Key: Int, CaseIterable, Codable, Sendable {
+    case captured, name, added, stars
+
+    public var title: String {
+      switch self {
+      case .captured: "Capture Time"
+      case .name: "File Name"
+      case .added: "Date Added"
+      case .stars: "Rating"
+      }
+    }
+  }
+  public var key: Key
+  public var descending: Bool
+
+  public init(key: Key = .captured, descending: Bool = false) {
+    (self.key, self.descending) = (key, descending)
+  }
+}
+
+/// what darktable's library holds, read off the main thread: a list can
+/// wait behind a save, and a folder's disk can take seconds to answer
+public enum PhotoLibrary {
+  private static let queue = DispatchQueue(label: "photo-library", qos: .userInitiated)
+  /// a disk that does not answer holds up only these
+  private static let disks = DispatchQueue(label: "photo-library.disks", qos: .userInitiated)
+
+  /// by name, as the Finder sorts
+  public static func folders() async -> [LibraryFolder] {
+    await run(on: queue) {
+      var count: Int32 = 0
+      guard let list = dte_library_folders(&count) else { return [] }
+      defer { dte_folders_free(list, count) }
+      return UnsafeBufferPointer(start: list, count: Int(count)).map {
+        LibraryFolder(id: Int($0.id), path: String(cString: $0.path), count: Int($0.count))
+      }.sorted {
+        switch $0.name.localizedStandardCompare($1.name) {
+        case .orderedAscending: true
+        case .orderedDescending: false
+        case .orderedSame: $0.path < $1.path
+        }
+      }
+    }
+  }
+
+  public static func photos(in source: PhotoSource, by order: PhotoOrder = PhotoOrder(),
+                            now: Date = .now) async -> [LibraryPhoto] {
+    await run(on: queue) {
+      let (kind, value): (Int, Int64) = switch source {
+      case .all: (DTE_PHOTOS_ALL, 0)
+      case .picked: (DTE_PHOTOS_PICKED, 0)
+      case .rejected: (DTE_PHOTOS_REJECTED, 0)
+      case .recentlyAdded: (DTE_PHOTOS_ADDED_SINCE,
+                            Int64(now.timeIntervalSince1970 - PhotoSource.recentDays * 86400))
+      case .folder(let id): (DTE_PHOTOS_FOLDER, Int64(id))
+      }
+      let sort = switch order.key {
+      case .captured: DTE_SORT_CAPTURED
+      case .name: DTE_SORT_NAME
+      case .added: DTE_SORT_ADDED
+      case .stars: DTE_SORT_STARS
+      }
+      var count: Int32 = 0
+      guard let list = dte_library_photos(Int32(kind), value, Int32(sort), order.descending ? 1 : 0, &count)
+      else { return [] }
+      defer { dte_photos_free(list, count) }
+      func date(_ seconds: Double) -> Date? {
+        seconds == DTE_NO_TIME ? nil : Date(timeIntervalSince1970: seconds)
+      }
+      return UnsafeBufferPointer(start: list, count: Int(count)).map {
+        LibraryPhoto(id: Int($0.id), folder: Int($0.folder), name: String(cString: $0.name),
+                     version: Int($0.version), marks: PhotoMarks($0.marks), isEdited: $0.edited != 0,
+                     captured: date($0.captured), added: date($0.added))
+      }
+    }
+  }
+
+  /// whether each folder can be read now
+  public static func states(of folders: [LibraryFolder]) async -> [LibraryFolder.ID: FileState] {
+    await run(on: disks) {
+      Dictionary(folders.map { ($0.id, FileState(path: $0.path)) }, uniquingKeysWith: { a, _ in a })
+    }
+  }
+
+  private static func run<T: Sendable>(on queue: DispatchQueue, _ work: @escaping @Sendable () -> T) async -> T {
+    await withCheckedContinuation { done in queue.async { done.resume(returning: work()) } }
+  }
+}
+
+/// a photo's file, or its folder
+public enum FileState: Sendable, Equatable {
+  case present
+  /// gone from a disk that is there
+  case missing
+  /// on a disk that is not connected
+  case offline
+
+  /// it asks the disk: off the main thread
+  init(path: String, volumes: String = "/Volumes") {
+    if FileManager.default.fileExists(atPath: path) { self = .present; return }
+    let parts = path.dropFirst(volumes.count).split(separator: "/")
+    let mounted = path.hasPrefix(volumes + "/") && !parts.isEmpty
+      ? FileManager.default.fileExists(atPath: volumes + "/" + parts[0]) : true
+    self = mounted ? .missing : .offline
+  }
+}

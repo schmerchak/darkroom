@@ -87,8 +87,12 @@ public struct PhotoMarks: Equatable, Sendable {
   public static func read(image: Int) -> PhotoMarks? {
     var m = dte_marks()
     guard dte_image_marks(Int32(image), &m) != 0 else { return nil }
-    return PhotoMarks(stars: Int(m.stars), flag: PhotoFlag(rawValue: Int(m.flag)) ?? .none,
-                      labels: Set(ColorLabel.allCases.filter { m.labels & (1 << $0.rawValue) != 0 }))
+    return PhotoMarks(m)
+  }
+
+  init(_ m: dte_marks) {
+    self.init(stars: Int(m.stars), flag: PhotoFlag(rawValue: Int(m.flag)) ?? .none,
+              labels: Set(ColorLabel.allCases.filter { m.labels & (1 << $0.rawValue) != 0 }))
   }
 
   /// to the library and the sidecar: off the main thread. false if either
