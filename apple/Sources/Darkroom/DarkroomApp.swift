@@ -521,12 +521,18 @@ final class EditorModel {
     }
     // in the slide's own animation when there is one: a change left
     // pending before it laid the window out twice, ~12 ms more. the panes
-    // themselves do not animate (Aside)
-    if !interface, c.inspectorPresented != inspectorPresented { withAnimation { swap() } } else { swap() }
+    // themselves do not animate (Aside). but crop mode's start, with its
+    // prompt and overlays, goes before the slide
+    let entersCrop = c.mode == .crop && !cropping
+    if !interface, !entersCrop, c.inspectorPresented != inspectorPresented {
+      withAnimation { swap() }
+    } else {
+      swap()
+    }
     saveChromeLater()
     if interface { withAnimation { showInterface(!c.allHidden) } }
     if !c.inspectorPresented { findWhenShown = false }
-    guard interface else { return slideInspector() }
+    guard interface || entersCrop else { return slideInspector() }
     // a few frames after the rest: in one update the two stalled the main
     // thread 50-70 ms, each alone 30-45
     Task { @MainActor in
