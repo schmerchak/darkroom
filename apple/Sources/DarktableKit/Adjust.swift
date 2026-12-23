@@ -50,7 +50,9 @@ public enum Adjust {
       case .blacks: "Blacks"
       case .vibrance: "Vibrance"
       case .saturation: "Saturation"
-      case .film, .filmStock: "Film"
+      case .film: "Film"
+      // in Film's sub-group, and found as "Adjust › Film › Stock"
+      case .filmStock: "Stock"
       case .paper: "Paper"
       case .filmFormat: "Format"
       case .filmDevelopment: "Film development"
@@ -65,6 +67,7 @@ public enum Adjust {
     public var undoName: String {
       switch self {
       case .whiteBalancePreset: "White Balance"
+      case .filmStock: "Film"
       case .filmDevelopment, .paperDevelopment: "Development"
       case .filmExposure: "Film Exposure"
       case .grainAmount: "Grain"

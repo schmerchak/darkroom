@@ -52,7 +52,8 @@ private struct StockPickers: View {
   var body: some View {
     let values = values
     let film = pack.film(values)
-    Picker(Adjust.Control.filmStock.label, selection: Binding(
+    // the module's own menu is darktable's "film"
+    Picker(adjust ? Adjust.Control.filmStock.label : "Film", selection: Binding(
       get: { film?.hash },
       set: { hash in
         guard let new = pack.stocks.first(where: { !$0.printing && $0.hash == hash }) else { return }

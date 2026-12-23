@@ -199,6 +199,8 @@ struct AdjustPanelTests {
     #expect(found.map(\.title) == ["Adjust › Light › Shadows"])
     #expect(A.target(module: found[0].module, setting: found[0].setting) == A.Target(group: .light, control: .shadows))
     #expect(A.target(module: "adjust.film", setting: nil) == A.Target(group: .film, control: nil))
+    let stock = InspectorSearch.results("stock", in: A.searchEntries(showHidden: false) { _ in .shown })
+    #expect(stock.map(\.title) == ["Adjust › Film › Stock"])
     #expect(A.target(module: "exposure#0", setting: "exposure") == nil)
   }
 
@@ -208,6 +210,10 @@ struct AdjustPanelTests {
     #expect(A.Control.named("Exposure") == .exposure)
     #expect(A.Control.named("whiteBalancePreset") == .whiteBalancePreset)
     #expect(A.Control.named("Film exposure") == .filmExposure)
+    // the switch is Film; its stock menu Stock, its step still Film
+    #expect(A.Control.named("Film") == .film)
+    #expect(A.Control.named("Stock") == .filmStock)
+    #expect(A.Control.filmStock.undoName == "Film")
     #expect(A.Control.named("nope") == nil)
   }
 }
