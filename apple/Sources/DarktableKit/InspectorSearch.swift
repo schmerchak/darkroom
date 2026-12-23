@@ -89,23 +89,24 @@ public enum InspectorSearch {
     return found ? .inside : nil
   }
 
-  /// what `filter` finds, best first: word starts before matches inside a
-  /// word, then what leads, then modules before settings, what is shown
-  /// before what is hidden, then in the order of `entries`
+  /// what `filter` finds, best first: what is shown before what is hidden
+  /// (a hidden control that leads is still one that can't be used now),
+  /// then word starts before matches inside a word, then what leads, then
+  /// modules before settings, then in the order of `entries`
   public static func results(_ filter: String, in entries: [Entry]) -> [Result] {
     guard !filter.isEmpty else { return [] }
     var ranked: [(key: (Int, Int, Int, Int, Int), result: Result)] = []
     for entry in entries {
       let lead = entry.leads ? 0 : 1
       if entry.nameCounts, let fit = fit(filter, in: entry.searchable) {
-        ranked.append(((fit.rawValue, lead, 0, entry.hidden == nil ? 0 : 1, ranked.count),
+        ranked.append(((entry.hidden == nil ? 0 : 1, fit.rawValue, lead, 0, ranked.count),
                        Result(module: entry.id, moduleName: entry.name, setting: nil, settingLabel: nil,
                               reason: entry.hidden)))
       }
       for (setting, label) in zip(entry.settings, distinctLabels(entry.settings)) {
         guard let fit = fit(filter, in: label) else { continue }
         let reason = setting.hidden ?? entry.hidden
-        ranked.append(((fit.rawValue, lead, 1, reason == nil ? 0 : 1, ranked.count),
+        ranked.append(((reason == nil ? 0 : 1, fit.rawValue, lead, 1, ranked.count),
                        Result(module: entry.id, moduleName: entry.name, setting: setting.name,
                               settingLabel: label, reason: reason)))
       }

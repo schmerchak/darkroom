@@ -127,6 +127,21 @@ struct InspectorSearchRankTests {
     ])
   }
 
+  // what is shown comes before what is hidden, even what leads and fits
+  // better: Adjust's hidden Whites follows tone equalizer's, and a hidden
+  // word start follows a shown match inside a word
+  @Test func shownComesBeforeHidden() {
+    let entries = [
+      Entry(id: "adjust.light", name: "Adjust › Light", searchable: "Light",
+            settings: [Setting(name: "whites", label: "Whites", hidden: "Needs a tone mapper.")], leads: true),
+      Entry(id: "toneequal#0", name: "Tone equalizer", settings: [Setting(name: "whites", label: "Whites")]),
+      Entry(id: "x#0", name: "X", settings: [Setting(name: "w", label: "Offwhites")]),
+    ]
+    #expect(InspectorSearch.results("whites", in: entries).map(\.title) == [
+      "Tone equalizer › Whites", "X › Offwhites", "Adjust › Light › Whites",
+    ])
+  }
+
   // the arrows move a selection through the list, stopping at its ends
   @Test func theSelectionMovesAndStops() {
     let ids = ["a", "b", "c"]
