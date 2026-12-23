@@ -894,6 +894,7 @@ struct ModuleSection: View {
       // cut long names and reasons short, so they wrap instead
       if isExpanded {
         Group { settings }
+          .settingRowSize()
           .padding(.leading, ModuleHeader.settingsIndent)
           .lineLimit(nil)
       }
@@ -1186,6 +1187,15 @@ struct DisclosureChevron: View {
   }
 }
 
+extension View {
+  /// a setting's row at macOS's small control size, its name and value in
+  /// the small controls' 11 pt: the user found the regular size too big
+  /// for an inspector of many sliders (F85). notes keep their caption size
+  func settingRowSize() -> some View {
+    controlSize(.small).font(.subheadline)
+  }
+}
+
 /// a header's name, and the room after it up to its slots, opening and
 /// closing it as its chevron does (ModuleHeader.nameClick). the switch
 /// and the slots keep their own clicks
@@ -1375,6 +1385,7 @@ struct SettingsDisclosure<Leading: View, Content: View>: View {
       // keeps its rows' text to one line
       if expandable, isExpanded {
         Group { content }
+          .settingRowSize()
           .padding(.leading, ModuleHeader.settingsIndent)
           .lineLimit(nil)
       }

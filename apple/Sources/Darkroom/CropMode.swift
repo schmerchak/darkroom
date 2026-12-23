@@ -262,6 +262,7 @@ struct CropPane: View {
             }
           }
           .readableLabel()
+          .settingRowSize()
           // the list's rows sit 2 pt in from its section headers
           .padding(.leading, ModuleHeader.settingsIndent + 2)
           .padding(.trailing, 2)
