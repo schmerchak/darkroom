@@ -224,6 +224,7 @@ final class MetalImageView: NSView {
       straightenGrid = false
       straightenArmed = false
       straightenLine = nil
+      readout = nil
       nudgeCommit?.cancel()
       window?.invalidateCursorRects(for: self)
       setNeedsRedraw()
@@ -313,6 +314,20 @@ final class MetalImageView: NSView {
   var onStraighten: ((CGPoint, CGPoint, Double) -> Void)?
   /// the tool was used, or put away
   var onStraightenDone: (() -> Void)?
+  /// the angle a line drawn in image pixels would give, as Angle shows
+  /// it; nil for a line shorter than the shortest taken
+  var straightenAngle: ((CGPoint, CGPoint, Double) -> Double?)?
+
+  /// the shortest line the tool takes, 25 points, in image pixels
+  private func straightenShortest(_ z: CanvasZoom) -> Double { 25 * metalLayer.contentsScale / z.scale }
+
+  /// the angle over the canvas, as the pane shows it: by a point in the
+  /// image, or over the box's middle
+  func showAngle(_ angle: Double, beside point: CGPoint? = nil) {
+    let text = Self.angleFormat.format(angle) + "\u{00B0}"
+    readout = (text, point.map { .beside($0) } ?? .center(cropBox ?? .zero))
+  }
+  private static let angleFormat = ValueFormat(fractionLength: 2)
 
   /// a press that draws the straighten tool's line: the tool chosen, or
   /// Command held in crop mode, as Lightroom's crop tool takes it
@@ -337,9 +352,9 @@ final class MetalImageView: NSView {
     straightenLine = nil
     straightenGrid = false
     straightenArmed = false
+    readout = nil
     setNeedsRedraw()
-    let shortest = zoom.map { 25 * metalLayer.contentsScale / $0.scale } ?? 0
-    onStraighten?(line.from, line.to, shortest)
+    onStraighten?(line.from, line.to, zoom.map(straightenShortest) ?? 0)
     onStraightenDone?()
   }
 
@@ -359,7 +374,8 @@ final class MetalImageView: NSView {
     nudgeCommit?.perform()
     cropDrag = (grab, box, p)
     if grab == .move { NSCursor.closedHand.push() }
-    // the thirds show while the box is held
+    // the thirds show while the box is held, and its size
+    showSize(of: box)
     setNeedsRedraw()
     return true
   }
@@ -375,13 +391,99 @@ final class MetalImageView: NSView {
                               bounds: bounds, ratio: ratio, aboutCenter: option)
     guard box != cropBox else { return }
     cropBox = box
+    showSize(of: box)
     setNeedsRedraw()
+  }
+
+  /// crop's ratio_d and ratio_n where they hold the box to a ratio; 0, 0
+  /// for none: what the size readout aligns to, as the commit does
+  var cropAligners: (() -> (d: Int, n: Int))?
+
+  private func showSize(of box: CGRect) {
+    let a = cropAligners?() ?? (d: 0, n: 0)
+    readout = (CropBox.sizeText(CropBox.pixelSize(box, d: a.d, n: a.n)), .center(box))
+  }
+
+  // MARK: the readout
+
+  /// where a readout sits: over the middle of a box in the image, kept on
+  /// the canvas, as darktable places its size (crop.c:1666-1673); or by a
+  /// point in the image, as Lightroom's angle follows its tool
+  enum ReadoutPlace: Equatable {
+    case center(CGRect)
+    case beside(CGPoint)
+  }
+
+  /// what floats over the canvas while the box or the angle is dragged:
+  /// the box's size, the angle. nil hides it
+  var readout: (text: String, place: ReadoutPlace)? {
+    didSet {
+      if let readout { lastReadout = readout.text }
+      placeReadout()
+    }
+  }
+  /// for test scripts: the last text the readout showed
+  private(set) var lastReadout: String?
+
+  /// a layer over the Metal layer rather than text drawn by a shader:
+  /// AppKit lays the text out, and only when it changes
+  private lazy var readoutLayer: (pill: CALayer, text: CATextLayer) = {
+    let pill = CALayer()
+    pill.backgroundColor = CGColor(gray: 0, alpha: 0.6)
+    pill.cornerRadius = 6
+    pill.isHidden = true
+    let text = CATextLayer()
+    text.foregroundColor = CGColor(gray: 1, alpha: 0.95)
+    text.alignmentMode = .center
+    pill.addSublayer(text)
+    metalLayer.addSublayer(pill)
+    return (pill, text)
+  }()
+  private static let readoutFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+
+  private func placeReadout() {
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    defer { CATransaction.commit() }
+    guard let readout, let zoom = shownZoom else {
+      if !readoutLayer.pill.isHidden { readoutLayer.pill.isHidden = true }
+      return
+    }
+    let (pill, layer) = readoutLayer
+    let scale = metalLayer.contentsScale
+    if (layer.string as? NSAttributedString)?.string != readout.text {
+      layer.string = NSAttributedString(string: readout.text, attributes: [
+        .font: Self.readoutFont, .foregroundColor: NSColor.white.withAlphaComponent(0.95),
+      ])
+      layer.contentsScale = scale
+    }
+    let size = (layer.string as? NSAttributedString)?.size() ?? .zero
+    let w = ceil(size.width) + 16, h = ceil(size.height) + 6
+    // in points, from the canvas's top left
+    var at: CGPoint
+    switch readout.place {
+    case let .center(box):
+      let c = zoom.canvasPoint(CGPoint(x: box.midX, y: box.midY))
+      at = CGPoint(x: c.x / scale - w / 2, y: c.y / scale - h / 2)
+    case let .beside(p):
+      let c = zoom.canvasPoint(p)
+      at = CGPoint(x: c.x / scale + 16, y: c.y / scale + 16)
+    }
+    let margin = 8.0
+    at.x = min(max(at.x, margin), bounds.width - w - margin)
+    at.y = min(max(at.y, margin), bounds.height - h - margin)
+    // the layer's y runs up unless AppKit flipped it with the view
+    let y = metalLayer.isGeometryFlipped ? at.y : bounds.height - at.y - h
+    pill.frame = CGRect(x: at.x, y: y, width: w, height: h)
+    layer.frame = CGRect(x: 0, y: 3, width: w, height: h - 6)
+    pill.isHidden = false
   }
 
   /// the press ended: the box goes to the engine if it moved
   func endCropDrag() {
     guard let drag = cropDrag else { return }
     cropDrag = nil
+    readout = nil
     if drag.grab == .move { NSCursor.pop() }
     setNeedsRedraw()
     if let box = cropBox, box != drag.start { commitCrop(box) }
@@ -815,7 +917,15 @@ final class MetalImageView: NSView {
       return
     }
     if let line = straightenLine, let zoom {
-      straightenLine = (line.from, zoom.imagePoint(canvasPoint(event)))
+      let to = zoom.imagePoint(canvasPoint(event))
+      straightenLine = (line.from, to)
+      // the angle the line would give, by the pointer, as Lightroom's
+      // tool shows it; nothing for a line too short to take
+      if let angle = straightenAngle?(line.from, to, straightenShortest(zoom)) {
+        showAngle(angle, beside: to)
+      } else {
+        readout = nil
+      }
       setNeedsRedraw()
       return
     }
@@ -1026,6 +1136,24 @@ final class MetalImageView: NSView {
                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
     else { return nil }
     ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+    // the readout floats over the canvas in a layer of its own
+    let pill = readoutLayer.pill
+    if !pill.isHidden {
+      let scale = metalLayer.contentsScale
+      let f = pill.frame
+      let top = metalLayer.isGeometryFlipped ? f.minY : bounds.height - f.maxY
+      ctx.saveGState()
+      ctx.translateBy(x: f.minX * scale, y: CGFloat(h) - (top + f.height) * scale)
+      ctx.scaleBy(x: scale, y: scale)
+      // on screen the flip comes from the Metal layer, which render(in:)
+      // does not draw through
+      if metalLayer.isGeometryFlipped {
+        ctx.translateBy(x: 0, y: f.height)
+        ctx.scaleBy(x: 1, y: -1)
+      }
+      pill.render(in: ctx)
+      ctx.restoreGState()
+    }
     return ctx.makeImage()
   }
 

@@ -106,4 +106,25 @@ struct CropBoxTests {
     #expect(lines.vertical == [100, 200])
     #expect(lines.horizontal == [30, 60])
   }
+
+  /// the readout while the box is held: whole pixels, brought down to a
+  /// small ratio's aligners as darktable's commit does (crop.c:1630-1647)
+  @Test func theSizeReadoutIsWhatTheCropWillBe() {
+    let box = CGRect(x: 10.5, y: 20.25, width: 6210.6, height: 4140.1)
+    // freehand: floored
+    #expect(CropBox.pixelSize(box, d: 0, n: 0) == (6210, 4140))
+    // 3:2 (ratio_d 3, ratio_n 2): 6210 is a multiple of 3, 4140 of 2
+    #expect(CropBox.pixelSize(box, d: 3, n: 2) == (6210, 4140))
+    // 16:9: down to multiples of 16 and 9
+    #expect(CropBox.pixelSize(CGRect(x: 0, y: 0, width: 1601, height: 901), d: 16, n: 9) == (1600, 900))
+    // 65:24 has aligners past 16: as is
+    #expect(CropBox.pixelSize(CGRect(x: 0, y: 0, width: 6501, height: 2401), d: 65, n: 24) == (6501, 2401))
+    // 4:3 on 1001 x 751: down to 1000 x 750
+    #expect(CropBox.pixelSize(CGRect(x: 0, y: 0, width: 1001.9, height: 751.2), d: 4, n: 3) == (1000, 750))
+    // portrait: the aligners swap (width < height)
+    #expect(CropBox.pixelSize(CGRect(x: 0, y: 0, width: 751, height: 1001), d: 4, n: 3) == (750, 1000))
+    // a negative ratio_d (portrait in crop's params) aligns as its size
+    #expect(CropBox.pixelSize(CGRect(x: 0, y: 0, width: 751, height: 1001), d: -4, n: 3) == (750, 1000))
+    #expect(CropBox.sizeText((6210, 4140)) == "6210 \u{00D7} 4140")
+  }
 }

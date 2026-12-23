@@ -118,6 +118,35 @@ public enum CropBox {
     dragged(.move, start: box, by: d, bounds: bounds)
   }
 
+  /// the size in whole pixels a box will crop to, as darktable shows it
+  /// while the box is held (crop.c:1621-1647): floored, and for a ratio
+  /// whose small aligners divide the size exactly, brought down to them,
+  /// as _commit_box does. `d`, `n` are crop's ratio_d, ratio_n; 0 for none
+  public static func pixelSize(_ box: CGRect, d: Int, n: Int) -> (width: Int, height: Int) {
+    let width = Int(max(box.width, 0).rounded(.down)), height = Int(max(box.height, 0).rounded(.down))
+    let (aw, ah) = aligners(width >= height ? d : n, width >= height ? n : d)
+    guard aw <= 16, ah <= 16, aw > 1 || ah > 1 else { return (width, height) }
+    return (width - width % aw, height - height % ah)
+  }
+
+  /// crop.c _reduce_aligners: the ratio's terms with their common small
+  /// factors taken out
+  static func aligners(_ w: Int, _ h: Int) -> (Int, Int) {
+    var w = max(1, abs(w)), h = max(1, abs(h))
+    for i in stride(from: 7, to: 1, by: -1) {
+      while w % i == 0, h % i == 0 {
+        w /= i
+        h /= i
+      }
+    }
+    return (w, h)
+  }
+
+  /// the size as the canvas shows it, width first
+  public static func sizeText(_ size: (width: Int, height: Int)) -> String {
+    "\(size.width) \u{00D7} \(size.height)"
+  }
+
   /// where the rule-of-thirds lines cross the box
   public static func thirds(_ box: CGRect) -> (vertical: [Double], horizontal: [Double]) {
     ([box.minX + box.width / 3, box.minX + box.width * 2 / 3],

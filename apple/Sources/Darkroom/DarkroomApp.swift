@@ -361,7 +361,12 @@ final class EditorModel {
     view.onEndCrop = { [weak self] done in self?.endCrop(done: done) }
     view.onCropBox = { [weak self] box in self?.commitCropBox(box) }
     view.cropRatio = { [weak self] size in self?.cropRatio(for: size) }
+    view.cropAligners = { [weak self] in self?.cropAligners ?? (0, 0) }
     view.onStraighten = { [weak self] a, b, shortest in self?.straighten(from: a, to: b, shortest: shortest) }
+    view.straightenAngle = { [weak self] a, b, shortest in
+      guard let self, let by = Straighten.levelling(from: a, to: b, shortest: shortest) else { return nil }
+      return clamped(cropAngle + by)
+    }
     view.onStraightenDone = { [weak self] in
       if self?.straightening == true { self?.straightening = false }
     }
@@ -887,6 +892,17 @@ final class EditorModel {
                             input: (size.width, size.height))
   }
 
+  /// crop's ratio_d and ratio_n where they hold the box to a ratio, 0, 0
+  /// where they do not: what the box is aligned to on commit
+  var cropAligners: (d: Int, n: Int) {
+    guard let crop = cropModule else { return (0, 0) }
+    let d = crop.field(named: "ratio_d")?.value ?? 0, n = crop.field(named: "ratio_n")?.value ?? 0
+    // freehand, the original ratio (n is 0) and the default -1:-1 are not
+    // aligned (crop.c:364); -1:-1 would otherwise read as square
+    let held = CropAspect.preset(d: d, n: n) != CropAspect.freehand && n != 0
+    return held ? (d: Int(d), n: Int(n)) : (d: 0, n: 0)
+  }
+
   /// the box drawn on the canvas becomes crop's params, as darktable's
   /// crop GUI commits it when a drag ends (crop.c _commit_box): one step
   /// inside crop mode's task. the params are worked out on a worker, as
@@ -897,11 +913,7 @@ final class EditorModel {
       view?.releaseCropHold(after: 0)
       return
     }
-    let d = crop.field(named: "ratio_d")?.value ?? 0, n = crop.field(named: "ratio_n")?.value ?? 0
-    // freehand, the original ratio (n is 0) and the default -1:-1 are not
-    // aligned (crop.c:364); -1:-1 would otherwise read as square
-    let held = CropAspect.preset(d: d, n: n) != CropAspect.freehand && n != 0
-    let ratio = held ? (d: Int(d), n: Int(n)) : (d: 0, n: 0)
+    let ratio = cropAligners
     let previous = cropCommit
     cropCommits += 1
     let id = cropCommits
@@ -1011,6 +1023,7 @@ final class EditorModel {
     angleStart = nil
     angleTurned = false
     view?.cropPreview = nil
+    view?.readout = nil
     dragging(false)
     view?.straightenGrid = false
   }
@@ -1070,6 +1083,8 @@ final class EditorModel {
       angleEdits += 1
       angleTurned = true
     }
+    // the angle over the box, as the slider moves it
+    view?.showAngle(shown)
   }
 
   /// ashift's rotation and crop's box for the angle `shown`, in one batch
@@ -1702,6 +1717,7 @@ final class EditorModel {
   var drawnZoom: CanvasZoom? { view?.drawnZoom }
   var canvasAnimating: Bool { view?.animating ?? false }
   var cropPromptHeightShown: CGFloat? { view?.cropPromptHeight }
+  var lastCanvasReadout: String? { view?.lastReadout }
   /// the canvas's frame on screen in points, top-left origin
   var canvasOnScreen: CGRect? {
     guard let view, let window = view.window, let screen = window.screen ?? NSScreen.screens.first else { return nil }

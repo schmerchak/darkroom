@@ -789,6 +789,8 @@ final class Automation {
                             "animating": .bool(model.canvasAnimating)])
     }
     if let h = model.cropPromptHeightShown { c["promptHeight"] = .number(Double(h)) }
+    // the readout shown over the canvas during the last drag
+    if let text = model.lastCanvasReadout { c["lastReadout"] = .string(text) }
     if let a = model.ashiftModule {
       c["ashift"] = .object(["enabled": .bool(a.enabled),
                              "rotation": .number(a.field(named: Straighten.field)?.value ?? .nan),
