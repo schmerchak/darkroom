@@ -718,6 +718,40 @@ static int _save(dte_session *s, const uint64_t checkpoint)
   return failed;
 }
 
+dt_imgid_t dte_session_image_id(const dte_session *s)
+{
+  return s->imgid;
+}
+
+int dte_session_write(dte_session *s, gboolean (*write)(dt_imgid_t imgid, gconstpointer data), gconstpointer data)
+{
+  g_mutex_lock(&dte_library_write_lock);
+  int failed = 0;
+  dt_database_start_transaction(darktable.db);
+  if(write(s->imgid, data))
+    dt_database_release_transaction(darktable.db);
+  else
+  {
+    dt_database_rollback_transaction(darktable.db);
+    failed = 1;
+  }
+  if(!sqlite3_get_autocommit(dt_database_get(darktable.db)))
+  {
+    // the commit failed, and left its transaction open
+    sqlite3_exec(dt_database_get(darktable.db), "ROLLBACK", NULL, NULL, NULL);
+    failed = 1;
+  }
+  if(failed)
+    dt_print(DT_DEBUG_ALWAYS, "[dtengine] could not write to the library");
+  else if(_write_sidecar(s->imgid))
+  {
+    failed = 2;
+    s->saved = _UNSAVED;
+  }
+  g_mutex_unlock(&dte_library_write_lock);
+  return failed;
+}
+
 int dte_session_save(dte_session *s)
 {
   return s ? _save(s, 0) : 1;

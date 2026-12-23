@@ -574,6 +574,30 @@ int dte_session_crop_params(dte_session *session, const double box[4], int ratio
                             double params[4]);
 void dte_frame_release(dte_frame *frame);
 
+/* what the library and the file's own EXIF say of the session's image, as
+   a JSON object (dte_free() it): how it was taken, its size, dates as
+   "YYYY:MM:DD HH:MM:SS" as the camera wrote them ("captured") or in
+   seconds since 1970 ("imported", "exported"), its place in degrees, the
+   text fields it has a value in ("texts": key, name, value), and its
+   "tags", whole paths with "|" between their levels, without darktable's
+   own. what is not known is left out. it waits for a write to the library:
+   call it off the main thread */
+char *dte_session_metadata_json(dte_session *session);
+/* set one of darktable's text fields, by its XMP key ("Xmp.dc.title"), in
+   the library and the image's sidecar; an empty value removes it. spaces
+   around the text go, and characters XML cannot hold. 0 on success, as
+   dte_session_save() on failure, and -1 for no such field. off the main
+   thread: it writes files */
+int dte_session_set_text_field(dte_session *session, const char *key, const char *value);
+/* attach a tag to the image or take it off, in the library and the
+   sidecar. a new tag is made. the image's other tags stay. as
+   dte_session_set_text_field(), with -1 for a tag darktable cannot keep:
+   empty, with a comma, too long, or one of its own ("darktable|...") */
+int dte_session_set_tag(dte_session *session, const char *tag, int attached);
+/* the tags on any image of the library, a JSON array of names, the most
+   used first; without darktable's own */
+char *dte_tags_json(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -66,7 +66,7 @@ public struct HistoryItem: Decodable, Equatable, Sendable {
 /// one image open for editing. setters may be called from any thread;
 /// render() blocks and belongs on a worker
 public final class EditSession: @unchecked Sendable {
-  fileprivate let handle: OpaquePointer
+  let handle: OpaquePointer
 
   init(_ handle: OpaquePointer) { self.handle = handle }
   deinit { dte_session_close(handle) }
