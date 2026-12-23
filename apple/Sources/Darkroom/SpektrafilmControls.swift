@@ -10,8 +10,8 @@ struct SpektrafilmControls: View {
   let module: ModuleState
   /// View > Show Hidden Settings is on
   let showHidden: Bool
-  /// in the Adjust panel: no format menu, and each step named for its
-  /// menu rather than for the module
+  /// in the Adjust panel: each step named for its menu rather than for
+  /// the module
   var adjust = false
   /// the Adjust control opened from the search a moment ago, highlighted
   var highlighted: Adjust.Control? = nil
@@ -86,7 +86,8 @@ private struct StockPickers: View {
     development("print_development_min", .paperDevelopment, stock: pack.paper(values), values: values)
       .modifier(SettingHighlight(on: highlighted == .paperDevelopment))
 
-    if !adjust { formatPicker(values: values) }
+    formatPicker(values: values)
+      .modifier(SettingHighlight(on: highlighted == .filmFormat))
   }
 
   private func paperPicker(film: SpektrafilmPack.Stock?, values: [String: Double]) -> some View {
@@ -144,7 +145,7 @@ private struct StockPickers: View {
       get: { preset?.millimeters ?? -1 },
       set: { mm in
         customFormat = mm < 0
-        if mm > 0 { model.set(module, ["film_format_mm": mm]) }
+        if mm > 0 { model.set(module, ["film_format_mm": mm], action: action(.filmFormat)) }
       })) {
       Section("Still") { ForEach(FilmFormat.still) { Text($0.label).tag($0.millimeters) } }
       Section("Cine") { ForEach(FilmFormat.cine) { Text($0.label).tag($0.millimeters) } }
@@ -156,7 +157,7 @@ private struct StockPickers: View {
     if preset == nil, let field = module.fields.first(where: { $0.info.name == "film_format_mm" }) {
       FieldControl(field: field, choices: [],
                    range: ParamRules.sliderRange(of: field.info, op: module.info.op, values: values)) {
-        model.set(module, field, value: $0)
+        model.set(module, field, value: $0, action: action(.filmFormat))
       }
     }
   }

@@ -1146,6 +1146,9 @@ final class Automation {
           case .automatic: o["shown"] = .string("Automatic" + (pack.autoPaper(for: pack.film(values)).map { " (\($0.name))" } ?? ""))
           case .stock: if let s = pack.paper(values) { o["shown"] = .string(s.name) }
           }
+        case .filmFormat:
+          let mm = values["film_format_mm"] ?? 36
+          o["shown"] = .string(FilmFormat.preset(for: mm)?.label ?? "Custom (\(mm) mm)")
         case .filmDevelopment, .paperDevelopment:
           let stock = control == .filmDevelopment ? pack.film(values) : pack.paper(values)
           if let stock { o["choices"] = .array(stock.developmentTimes.map { .number($0) }) }
@@ -1207,6 +1210,13 @@ final class Automation {
         // as the menu offers them: the stock's times
         let time = stock.development(at: value)
         model.set(m, [name: time], action: control.undoName)
+      case .filmFormat:
+        // a preset's size, or any other, as the menu and its Custom size set it
+        guard let m = model.adjustModule(control, in: modules), let field = m.field(named: "film_format_mm") else {
+          return .failure("no spektrafilm module")
+        }
+        let held = min(max(value, field.info.min ?? value), field.info.max ?? value)
+        model.set(m, ["film_format_mm": held], action: control.undoName)
       case .filmStock, .paper:
         return .failure("pick \(control.label.lowercased()) by name: adjust \(control.rawValue) <name>")
       case .temperature, .tint:

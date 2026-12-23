@@ -54,9 +54,10 @@
 #                                vibrance, saturation,
 #                                temperature, tint, film, filmStock, paper,
 #                                filmDevelopment, paperDevelopment,
-#                                filmExposure, grain), set as
+#                                filmFormat, filmExposure, grain), set as
 #                                its control sets it: the parameter's value,
 #                                kelvin, the signed tint, on|off, minutes,
+#                                a format's long edge in mm,
 #                                or a stock by name (paper also automatic,
 #                                scan)
 #   appstate adjust reset <group>   a sub-group's reset (whiteBalance, light,

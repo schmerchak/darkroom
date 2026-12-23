@@ -15,14 +15,15 @@ struct AdjustPanelTests {
   @Test func thePanelHasWhiteBalanceLightColorAndFilm() {
     #expect(A.inPanel == [.whiteBalancePreset, .temperature, .tint, .exposure, .contrast, .highlights, .shadows,
                           .whites, .blacks, .vibrance, .saturation,
-                          .film, .filmStock, .paper, .filmDevelopment, .paperDevelopment, .filmExposure, .grain])
+                          .film, .filmStock, .paper, .filmDevelopment, .paperDevelopment, .filmFormat,
+                          .filmExposure, .grain])
     let listed = A.listed(visible: { _ in true }, open: { _ in true })
     #expect(listed.map(\.group) == [.whiteBalance, .light, .color, .film])
     #expect(listed.map(\.controls) == [[.whiteBalancePreset, .temperature, .tint],
                                        [.exposure, .contrast, .highlights, .shadows, .whites, .blacks],
                                        [.vibrance, .saturation],
                                        [.film, .filmStock, .paper, .filmDevelopment, .paperDevelopment,
-                                        .filmExposure, .grain]])
+                                        .filmFormat, .filmExposure, .grain]])
   }
 
   // the menus Adjust draws itself, and the switch in Film's header; the
@@ -127,7 +128,7 @@ struct AdjustPanelTests {
     #expect(listed.first?.open == false)
     #expect(listed.map(\.rows) == [1])
     let open = A.listed(visible: { $0 != .tint }, open: { _ in true })
-    #expect(open.map(\.rows) == [3, 7, 3, 8])
+    #expect(open.map(\.rows) == [3, 7, 3, 9])
   }
 
   // F77: Grain is one Amount slider, as Lightroom's: 0 is grain off, and
@@ -141,6 +142,20 @@ struct AdjustPanelTests {
     // off keeps the strength, which the module's switch brings back
     #expect(A.grain(0) == ["grain_on": 0])
     #expect(A.grain(-1) == ["grain_on": 0])
+  }
+
+  // F77: Film's format is in the panel, a menu of its own (StockPickers),
+  // shown with any stock: none of the pack's profiles names its formats,
+  // and darktable offers every still and cine format with each
+  // (spektrafilm.c:549-562)
+  @Test func filmsFormatIsAMenuOfTheFilmGroup() throws {
+    #expect(A.inPanel.contains(.filmFormat))
+    #expect(A.Control.filmFormat.ownControl)
+    #expect(A.Control.filmFormat.undoName == "Format")
+    #expect(A.owned(by: .filmFormat, toneMapper: nil) == .fields(["film_format_mm"]))
+    #expect(FilmFormat.still.count + FilmFormat.cine.count > 1)
+    let found = InspectorSearch.results("format", in: A.searchEntries(showHidden: false) { _ in .shown })
+    #expect(found.map(\.title) == ["Adjust › Film › Format"])
   }
 
   // while the list fills, a sub-group goes in a few controls at a time,

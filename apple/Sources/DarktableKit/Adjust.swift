@@ -397,11 +397,14 @@ public enum Adjust {
 
 extension Adjust {
   /// the controls the panel has (design-adjust.md 5, A2-A6). film's
-  /// format stays in the module: a frame size is set once, not per edit
+  /// format is offered with every stock: the pack's profiles name no
+  /// formats of their own, and darktable lists every still and cine
+  /// format for each (spektrafilm.c:549-562), so there is always more
+  /// than one to choose (design-adjust.md 2d)
   public static let inPanel: [Control] = [.whiteBalancePreset, .temperature, .tint, .exposure, .contrast,
                                           .highlights, .shadows, .whites, .blacks, .vibrance, .saturation,
                                           .film, .filmStock, .paper, .filmDevelopment, .paperDevelopment,
-                                          .filmExposure, .grain]
+                                          .filmFormat, .filmExposure, .grain]
 
   /// how a control's slider shows its parameter: as the module's row
   /// does, or for a control shown as an offset from the default (Whites
