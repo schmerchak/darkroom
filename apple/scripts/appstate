@@ -38,9 +38,8 @@
 #   appstate instance hide|show <module>   Hide Module / Show Module (by op)
 #   appstate instance favorite|unfavorite <module>   Add to / Remove from
 #                                Favorites (by op)
-#   appstate listed [active|all]   the inspector's list by group, hidden and
-#                                lingering modules marked; active/all picks
-#                                the segment first
+#   appstate listed              the inspector's list by group, hidden
+#                                modules marked
 #   appstate favorites [move <module> <index>]   the favorite ops in order;
 #                                move: as a drag among them
 #   appstate pipeline [open|close]   the Image Pipeline group's disclosure

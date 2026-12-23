@@ -11,13 +11,11 @@ public enum HiddenModules {
   /// how the search marks a hidden module and its settings
   public static let reason = "Hidden module"
 
-  /// whether the list shows a module: where it would be without hiding,
-  /// if it is not hidden, View > Show Hidden Modules is on, or it is on
-  /// or opened from the search (`pinned`). hiding never hides an edit
-  /// that changes the image
-  public static func listed(hidden: Bool, enabled: Bool, pinned: Bool, showAll: Bool, showHidden: Bool) -> Bool {
-    guard showAll || enabled || pinned else { return false }
-    return !hidden || showHidden || enabled || pinned
+  /// whether the list shows a module: if it is not hidden, View > Show
+  /// Hidden Modules is on, or it is on or opened from the search
+  /// (`pinned`). hiding never hides an edit that changes the image
+  public static func listed(hidden: Bool, enabled: Bool, pinned: Bool, showHidden: Bool) -> Bool {
+    !hidden || showHidden || enabled || pinned
   }
 
   public static func load(from defaults: UserDefaults = .standard) -> Set<String> {

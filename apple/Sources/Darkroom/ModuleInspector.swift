@@ -187,18 +187,11 @@ final class InspectorState {
   var filter = "" {
     didSet { if filter != oldValue { selection = nil } }
   }
-  var showAll = false {
-    didSet {
-      guard showAll != oldValue else { return }
-      pinned = []
-      lingering.reset()
-    }
-  }
   var expanded: Set<String> = ["exposure#0"]
   /// the search result picked with the arrow keys
   var selection: String?
-  /// modules opened from the search while off: listed under Active too,
-  /// until the list is switched
+  /// modules opened from the search while off: listed even if hidden,
+  /// until another image opens
   var pinned: Set<String> = []
   /// the setting opened from the search last, by result id: shown even
   /// while hidden, and highlighted for a moment
@@ -214,8 +207,6 @@ final class InspectorState {
   /// makes the model, before this run has written any default
   private static let usedBefore = Favorites.usedBefore(
     UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? ""))
-  /// modules switched off in the Active view, still listed in place
-  private(set) var lingering = ModuleGroups.Lingering()
   /// the Image Pipeline group's open state as the user left it, and their
   /// choice for this image while it had opened itself (PipelineSection)
   private(set) var pipelineStored = UserDefaults.standard.bool(forKey: PipelineSection.key)
@@ -278,16 +269,10 @@ final class InspectorState {
     Favorites.save(favorites)
   }
 
-  /// a module's switch flipped: switched off in the Active view, it stays
-  /// listed until the view is switched or another image opens
-  func switched(_ module: ModuleState, on: Bool) {
-    lingering.switched(module.id, on: on, showAll: showAll)
-  }
-
-  /// another image opened: what lingered goes, and the Image Pipeline group
-  /// follows its own rule again
+  /// another image opened: what the search opened goes, and the Image
+  /// Pipeline group follows its own rule again
   func imageOpened() {
-    lingering.reset()
+    pinned = []
     pipelineOverride = nil
     sectionOverride = [:]
     adjustOverride = [:]
@@ -379,10 +364,9 @@ final class InspectorState {
       // values here would redraw the whole list on each edit
       ModuleGroups.Item(id: s.id, op: s.info.op, enabled: s.enabled, canDisable: s.info.canDisable,
                         modified: !s.info.canDisable && !s.atDefaults, hidden: hiddenOps.contains(s.info.op),
-                        pinned: pinned.contains(s.id), lingering: lingering.ids.contains(s.id))
+                        pinned: pinned.contains(s.id))
     }
-    let groups = ModuleGroups.partition(items, favorites: favorites, showAll: showAll,
-                                        showHiddenModules: showHiddenModules)
+    let groups = ModuleGroups.partition(items, favorites: favorites, showHiddenModules: showHiddenModules)
     let modified = ModuleGroups.pipelineModified(items, favorites: favorites)
     return Listed(groups: groups, byID: Dictionary(uniqueKeysWithValues: candidates.map { ($0.id, $0) }),
                   favoritesOpen: sectionOpen(.favorites), restOpen: sectionOpen(.rest),
@@ -498,21 +482,6 @@ struct ModuleInspector: View {
                   })
         .padding(.horizontal)
         .padding(.top, 8)
-      // it filters the modules, not the search's results: hidden while
-      // they show. a first show adds it with the list's headers, a frame
-      // after the inspector starts sliding in
-      if sized, !searching {
-        Picker("Show", selection: $state.showAll) {
-          Text("Active").tag(false)
-          Text("All").tag(true)
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .tint(.neutralSelection)
-        .modifier(OutOfKeyLoopWhileCropping(model: model))
-        .padding(.horizontal)
-        .padding(.top, 8)
-      }
       ZStack {
         modules
           // kept while searching, only hidden: building its rows again

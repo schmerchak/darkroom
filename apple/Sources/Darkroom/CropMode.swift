@@ -182,18 +182,6 @@ struct CropPaneSwap: ViewModifier {
   }
 }
 
-/// one of the panel's controls outside its list, disabled while the crop
-/// pane covers it: all but transparent, it was still a stop of Tab's in
-/// crop mode. a modifier of its own, so that the mode changing evaluates
-/// only it
-struct OutOfKeyLoopWhileCropping: ViewModifier {
-  let model: EditorModel
-
-  func body(content: Content) -> some View {
-    content.disabled(model.cropping)
-  }
-}
-
 /// the inspector's lists (its modules, a search's results) taken out of
 /// the window's key view loop while the crop pane covers them. all but
 /// transparent, the module list was still Tab's next stop from the canvas

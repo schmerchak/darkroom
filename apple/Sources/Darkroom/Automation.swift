@@ -58,7 +58,7 @@ final class Automation {
     ping | state | modules | get <module> [field] | set <module> <field> <value> |
     enable <module> on|off | toggle <module> | instance new|duplicate|delete|up|down <module> |
     open <path> [stall] | wait <what> [timeout] |
-    search <text> | results | listed [active|all] | select <id|index|title> | undo | redo | instance hide|show|favorite|unfavorite <module> |
+    search <text> | results | listed | select <id|index|title> | undo | redo | instance hide|show|favorite|unfavorite <module> |
     favorites [move <module> <index>] | pipeline open|close | section favorites|modules|adjust[.<group>] [open|close] |
     adjust [<control> [value]] | adjust reset <group> |
     rotate left|right|flipH|flipV | zoom in|out|fit|actual | menu <path...> [stall] [after] |
@@ -485,15 +485,8 @@ final class Automation {
   }
 
   /// the inspector's list: each module with whether the user hid it, as
-  /// its header shows ("Hidden", grayed with Show Hidden Modules). "view"
-  /// active or all picks the list's Active/All segment first
+  /// its header shows ("Hidden", grayed with Show Hidden Modules)
   private func listing(_ r: AutomationRequest) -> AutomationResponse {
-    switch r.string("view") {
-    case "active": model.inspector.showAll = false
-    case "all": model.inspector.showAll = true
-    case nil: break
-    default: return .failure("listed takes \"view\": active or all")
-    }
     let hidden = model.inspector.hiddenOps
     let g = model.inspector.groups(model, showHidden: showHidden, showHiddenModules: showHiddenModules)
     return .success([
@@ -501,7 +494,6 @@ final class Automation {
         var o: [String: JSONValue] = ["id": .string(m.id), "enabled": .bool(m.enabled),
                                       "group": .string(g.groups.group(of: m.id)?.rawValue ?? "")]
         if hidden.contains(m.info.op) { o["hidden"] = true; o["grayed"] = .bool(showHiddenModules) }
-        if model.inspector.lingering.ids.contains(m.id) { o["lingering"] = true }
         return .object(o)
       }),
       "favorites": .array(model.inspector.favorites.map { .string($0) }),
@@ -511,7 +503,6 @@ final class Automation {
       "modulesOpen": .bool(g.restOpen),
       "hiddenOps": .array(hidden.sorted().map { .string($0) }),
       "showHiddenModules": .bool(showHiddenModules),
-      "view": .string(model.inspector.showAll ? "all" : "active"),
     ])
   }
 

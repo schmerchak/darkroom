@@ -1630,7 +1630,6 @@ final class EditorModel {
   /// nil: an Adjust switch's name for it
   func setEnabled(_ module: ModuleState, _ enabled: Bool, action: String? = nil) {
     guard let session, module.enabled != enabled else { return }
-    inspector.switched(module, on: enabled)
     let fresh = module.untouched
     let changed = step(action ?? "\(enabled ? "Turn On" : "Turn Off") \(module.title)") {
       guard session.setEnabled(op: module.info.op, instance: module.info.instance, enabled) else { return false }

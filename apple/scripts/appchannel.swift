@@ -180,18 +180,15 @@ case "open":
 
 case "listed":
   // the inspector's list as shown: hidden modules marked
-  var c: [String: Any] = ["cmd": "listed"]
-  if let view = args.first { c["view"] = view }
-  let answer = request(c)
+  let answer = request(["cmd": "listed"])
   guard (answer["ok"] as? Bool) == true else { report(answer, what: "listed") }
-  print("hidden: \((answer["hiddenOps"] as? [String] ?? []).joined(separator: " ")); show hidden modules: \(answer["showHiddenModules"] ?? ""); view: \(answer["view"] ?? "")")
+  print("hidden: \((answer["hiddenOps"] as? [String] ?? []).joined(separator: " ")); show hidden modules: \(answer["showHiddenModules"] ?? "")")
   print("favorites \((answer["favoritesOpen"] as? Bool) == false ? "closed" : "open"), modules \((answer["modulesOpen"] as? Bool) == false ? "closed" : "open")")
   print("favorites: \((answer["favorites"] as? [String] ?? []).joined(separator: " ")); image pipeline \((answer["pipelineOpen"] as? Bool) == true ? "open" : "closed"): \((answer["pipeline"] as? [String] ?? []).joined(separator: " "))")
   var group = ""
   for m in answer["listed"] as? [[String: Any]] ?? [] {
     if let g = m["group"] as? String, g != group { group = g; print("-- \(g)") }
-    var mark = (m["hidden"] as? Bool) == true ? ((m["grayed"] as? Bool) == true ? "  (hidden, grayed)" : "  (hidden)") : ""
-    if (m["lingering"] as? Bool) == true { mark += "  (lingering)" }
+    let mark = (m["hidden"] as? Bool) == true ? ((m["grayed"] as? Bool) == true ? "  (hidden, grayed)" : "  (hidden)") : ""
     print("\((m["enabled"] as? Bool) == true ? "[x]" : "[ ]") \(m["id"] ?? "")\(mark)")
   }
 

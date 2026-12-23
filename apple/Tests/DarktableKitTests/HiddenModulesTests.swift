@@ -3,31 +3,26 @@ import Testing
 @testable import DarktableKit
 
 struct HiddenModulesTests {
-  // a hidden module leaves the list, in either view, while it is off
+  // a hidden module leaves the list while it is off
   @Test func aHiddenModuleThatIsOffIsNotListed() {
-    #expect(!HiddenModules.listed(hidden: true, enabled: false, pinned: false, showAll: true, showHidden: false))
-    #expect(!HiddenModules.listed(hidden: true, enabled: false, pinned: false, showAll: false, showHidden: false))
-    #expect(HiddenModules.listed(hidden: false, enabled: false, pinned: false, showAll: true, showHidden: false))
+    #expect(!HiddenModules.listed(hidden: true, enabled: false, pinned: false, showHidden: false))
+    #expect(HiddenModules.listed(hidden: false, enabled: false, pinned: false, showHidden: false))
   }
 
   // hiding never hides an edit that changes the image: a module that is
-  // on stays listed, in Active and in All
+  // on stays listed
   @Test func aHiddenModuleThatIsOnStaysListed() {
-    #expect(HiddenModules.listed(hidden: true, enabled: true, pinned: false, showAll: false, showHidden: false))
-    #expect(HiddenModules.listed(hidden: true, enabled: true, pinned: false, showAll: true, showHidden: false))
+    #expect(HiddenModules.listed(hidden: true, enabled: true, pinned: false, showHidden: false))
   }
 
-  // opened from the search, it shows until the view is switched
+  // opened from the search, it shows until another image opens
   @Test func aHiddenModuleOpenedFromTheSearchIsListed() {
-    #expect(HiddenModules.listed(hidden: true, enabled: false, pinned: true, showAll: false, showHidden: false))
+    #expect(HiddenModules.listed(hidden: true, enabled: false, pinned: true, showHidden: false))
   }
 
-  // View > Show Hidden Modules brings them back where they would be, and
-  // no further: Active still lists only what is on
+  // View > Show Hidden Modules brings them back where they would be
   @Test func showHiddenModulesListsThemWhereTheyWouldBe() {
-    #expect(HiddenModules.listed(hidden: true, enabled: false, pinned: false, showAll: true, showHidden: true))
-    #expect(!HiddenModules.listed(hidden: true, enabled: false, pinned: false, showAll: false, showHidden: true))
-    #expect(!HiddenModules.listed(hidden: false, enabled: false, pinned: false, showAll: false, showHidden: true))
+    #expect(HiddenModules.listed(hidden: true, enabled: false, pinned: false, showHidden: true))
   }
 
   // the set is kept per user, by op, across launches

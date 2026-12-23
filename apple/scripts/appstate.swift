@@ -160,7 +160,6 @@ func modals() -> [Modal] {
 struct Inspector {
   var search: AXUIElement?
   var searchText = ""
-  var show = ""
   var rows: [String] = []
   var moduleCount = 0
   /// the search's results list, while it shows: nil otherwise
@@ -191,10 +190,6 @@ func readInspector(_ pane: AXUIElement, maxRows: Int) -> Inspector {
   var ins = Inspector()
   ins.search = first(pane) { isSearchField($0) }
   if let s = ins.search { ins.searchText = valueText(s) ?? "" }
-  if let g = first(pane, { role($0) == "AXRadioGroup" }) {
-    let sel = children(g).first { valueText($0) == "1" }
-    ins.show = "\(label(g)): \(sel.map(label) ?? "?")"
-  }
   // while searching, a flat list of results stands in for the modules
   if let list = first(pane, { ident($0) == "search-results" }) {
     var count = 0
@@ -360,9 +355,9 @@ func printState(_ st: State, verbose: Bool) {
   if st.hasInspector {
     let i = st.ins
     if let n = i.resultCount {
-      print("inspector search \"\(i.searchText)\"\(i.show.isEmpty ? "" : ", \(i.show)"), \(n) results listed (the modules are hidden)")
+      print("inspector search \"\(i.searchText)\", \(n) results listed (the modules are hidden)")
     } else {
-      print("inspector search \"\(i.searchText)\"\(i.show.isEmpty ? "" : ", \(i.show)"), \(i.moduleCount) module rows visible, expanded: \(i.expanded.isEmpty ? "none" : i.expanded.joined(separator: ", "))")
+      print("inspector search \"\(i.searchText)\", \(i.moduleCount) module rows visible, expanded: \(i.expanded.isEmpty ? "none" : i.expanded.joined(separator: ", "))")
     }
     if !i.placeholder.isEmpty { print("          shows: \(i.placeholder)") }
     if verbose { for r in i.rows { print("          \(r)") } }

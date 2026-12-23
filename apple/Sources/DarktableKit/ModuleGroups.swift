@@ -20,11 +20,9 @@ public enum ModuleGroups {
     public var hidden = false
     /// opened from the search while off
     public var pinned = false
-    /// switched off in the Active view a moment ago (Lingering)
-    public var lingering = false
 
     public init(id: String, op: String, enabled: Bool, canDisable: Bool, modified: Bool = false,
-                hidden: Bool = false, pinned: Bool = false, lingering: Bool = false) {
+                hidden: Bool = false, pinned: Bool = false) {
       self.id = id
       self.op = op
       self.enabled = enabled
@@ -32,7 +30,6 @@ public enum ModuleGroups {
       self.modified = modified
       self.hidden = hidden
       self.pinned = pinned
-      self.lingering = lingering
     }
 
     /// always on, with no switch. one without a switch that is off does
@@ -69,11 +66,9 @@ public enum ModuleGroups {
   /// `items` in list order (the last applied first); `favorites` the
   /// favorite ops in the user's order. a favorite is listed even while
   /// off, with every instance of it together in its place, in list order.
-  /// the user's choice wins over the pipeline group. the rest follows
-  /// HiddenModules.listed, a lingering module counting as one opened from
-  /// the search
-  public static func partition(_ items: [Item], favorites: [String], showAll: Bool,
-                               showHiddenModules: Bool) -> Groups {
+  /// the user's choice wins over the pipeline group. the rest, on or off,
+  /// follows HiddenModules.listed
+  public static func partition(_ items: [Item], favorites: [String], showHiddenModules: Bool) -> Groups {
     var groups = Groups()
     let rank = Dictionary(favorites.enumerated().map { ($1, $0) }) { first, _ in first }
     groups.favorites = items.enumerated()
@@ -83,8 +78,8 @@ public enum ModuleGroups {
     for item in items where rank[item.op] == nil {
       if item.setsUpTheImage {
         groups.pipeline.append(item.id)
-      } else if HiddenModules.listed(hidden: item.hidden, enabled: item.enabled, pinned: item.pinned || item.lingering,
-                                     showAll: showAll, showHidden: showHiddenModules) {
+      } else if HiddenModules.listed(hidden: item.hidden, enabled: item.enabled, pinned: item.pinned,
+                                     showHidden: showHiddenModules) {
         groups.rest.append(item.id)
       }
     }
@@ -102,24 +97,6 @@ public enum ModuleGroups {
   /// opens itself
   public static func pipelineModified(_ items: [Item], favorites: [String]) -> Bool {
     items.contains { $0.setsUpTheImage && $0.modified && !favorites.contains($0.op) }
-  }
-
-  /// modules switched off in the Active view: they stay listed, dimmed,
-  /// until the view is switched or another image opens, as Mail keeps a
-  /// message read under its Unread filter. switched on again meanwhile,
-  /// they keep their place
-  public struct Lingering: Equatable, Sendable {
-    public private(set) var ids: Set<String> = []
-
-    public init() {}
-
-    public mutating func switched(_ id: String, on: Bool, showAll: Bool) {
-      if !on && !showAll { ids.insert(id) }
-    }
-
-    public mutating func reset() {
-      ids = []
-    }
   }
 }
 

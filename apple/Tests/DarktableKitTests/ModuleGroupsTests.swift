@@ -20,20 +20,12 @@ struct ModuleGroupsTests {
   ]
 
   // favorites first in the user's order, every instance of one together
-  // in its slot and listed even when off; the rest in pipe order; the
-  // modules without a switch in the pipeline group
-  @Test func activeView() {
-    let g = ModuleGroups.partition(Self.items, favorites: ["exposure", "bilat"], showAll: false, showHiddenModules: false)
-    #expect(g.favorites == ["exposure#1", "exposure#0", "bilat#0"])
-    #expect(g.rest == ["sigmoid#0", "highlights#0"])
-    #expect(g.pipeline == ["colorout#0", "colorin#0", "demosaic#0"])
-  }
-
-  // All adds what is off. a module without a switch that is off does not
-  // apply to the image (rawdenoise on a non-raw): it stays where it was,
-  // in the rest, not with the always-on ones
-  @Test func allView() {
-    let g = ModuleGroups.partition(Self.items, favorites: ["exposure", "bilat"], showAll: true, showHiddenModules: false)
+  // in its slot and listed even when off; the rest in pipe order, on or
+  // off; the modules without a switch in the pipeline group. a module
+  // without a switch that is off does not apply to the image (rawdenoise
+  // on a non-raw): it stays where it was, in the rest
+  @Test func everyModuleIsListedInItsGroup() {
+    let g = ModuleGroups.partition(Self.items, favorites: ["exposure", "bilat"], showHiddenModules: false)
     #expect(g.favorites == ["exposure#1", "exposure#0", "bilat#0"])
     #expect(g.rest == ["sigmoid#0", "vignette#0", "highlights#0", "rawdenoise#0"])
     #expect(g.pipeline == ["colorout#0", "colorin#0", "demosaic#0"])
@@ -41,7 +33,7 @@ struct ModuleGroupsTests {
 
   // a favorite the image does not have takes no place
   @Test func favoritesTheImageLacksAreSkipped() {
-    let g = ModuleGroups.partition(Self.items, favorites: ["channelmixerrgb", "sigmoid"], showAll: false, showHiddenModules: false)
+    let g = ModuleGroups.partition(Self.items, favorites: ["channelmixerrgb", "sigmoid"], showHiddenModules: false)
     #expect(g.favorites == ["sigmoid#0"])
     #expect(!g.rest.contains("sigmoid#0"))
   }
@@ -49,7 +41,7 @@ struct ModuleGroupsTests {
   // the user's choice wins: an always-on module made a favorite is listed
   // there, not in the pipeline group
   @Test func aFavoriteWithoutASwitchIsAFavorite() {
-    let g = ModuleGroups.partition(Self.items, favorites: ["colorin"], showAll: false, showHiddenModules: false)
+    let g = ModuleGroups.partition(Self.items, favorites: ["colorin"], showHiddenModules: false)
     #expect(g.favorites == ["colorin#0"])
     #expect(g.pipeline == ["colorout#0", "demosaic#0"])
   }
@@ -59,21 +51,20 @@ struct ModuleGroupsTests {
     var items = Self.items
     items[4].hidden = true // vignette, off
     items[2].hidden = true // sigmoid, on
-    let all = ModuleGroups.partition(items, favorites: [], showAll: true, showHiddenModules: false)
+    let all = ModuleGroups.partition(items, favorites: [], showHiddenModules: false)
     #expect(!all.rest.contains("vignette#0"))
     #expect(all.rest.contains("sigmoid#0"))
-    let shown = ModuleGroups.partition(items, favorites: [], showAll: true, showHiddenModules: true)
+    let shown = ModuleGroups.partition(items, favorites: [], showHiddenModules: true)
     #expect(shown.rest.contains("vignette#0"))
   }
 
-  // a module switched off in the Active view stays in place, and one
-  // opened from the search is listed while off
-  @Test func lingeringAndPinnedStayInActive() {
+  // a hidden module opened from the search is listed while off
+  @Test func aHiddenModuleOpenedFromTheSearchIsListed() {
     var items = Self.items
-    items[4].lingering = true // vignette
-    items[1].pinned = true // bilat, not a favorite here
-    let g = ModuleGroups.partition(items, favorites: [], showAll: false, showHiddenModules: false)
-    #expect(g.rest == ["bilat#0", "sigmoid#0", "exposure#1", "vignette#0", "highlights#0"])
+    items[4].hidden = true // vignette, off
+    items[4].pinned = true
+    let g = ModuleGroups.partition(items, favorites: [], showHiddenModules: false)
+    #expect(g.rest.contains("vignette#0"))
   }
 
   @Test func ordered() {
@@ -97,27 +88,6 @@ struct ModuleGroupsTests {
     items[6].modified = true // colorin
     #expect(ModuleGroups.pipelineModified(items, favorites: []))
     #expect(!ModuleGroups.pipelineModified(items, favorites: ["colorin"]))
-  }
-}
-
-struct LingeringTests {
-  // switched off in Active it stays; switching it on again keeps it in
-  // place; switching the view or opening another image lets it go
-  @Test func offStaysUntilTheViewChanges() {
-    var l = ModuleGroups.Lingering()
-    l.switched("vignette#0", on: false, showAll: false)
-    #expect(l.ids == ["vignette#0"])
-    l.switched("vignette#0", on: true, showAll: false)
-    #expect(l.ids == ["vignette#0"])
-    l.reset()
-    #expect(l.ids.isEmpty)
-  }
-
-  // in All nothing leaves the list, so nothing lingers
-  @Test func allKeepsNothing() {
-    var l = ModuleGroups.Lingering()
-    l.switched("vignette#0", on: false, showAll: true)
-    #expect(l.ids.isEmpty)
   }
 }
 
