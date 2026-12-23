@@ -39,7 +39,7 @@ public enum InspectorMode: String, CaseIterable, Sendable {
 /// what the window shows around the image: the inspector while a mode is
 /// on, and the interface as a whole, hidden for a while to see the image
 /// alone. a launch starts in Preview; only the last of Adjust and Modules
-/// is kept, for Show Inspector and Edit > Find
+/// is kept, for Show Inspector
 public struct ChromeVisibility: Equatable, Sendable {
   /// the last of Adjust and Modules, a mode's name in the user's defaults
   public static let panelKey = "inspectorPanel"
@@ -113,9 +113,8 @@ public struct ChromeVisibility: Equatable, Sendable {
     go(to: mode)
   }
 
-  /// Edit > Find: the field is in Adjust and Modules, and `panel` is the
-  /// one that is on, or the last
-  public mutating func revealSearch() { reveal(panel) }
+  /// Edit > Find: the field is in Modules
+  public mutating func revealSearch() { reveal(.modules) }
 
   /// Esc: shows everything that was hidden; false when nothing was, so
   /// that the key goes on to whatever else it does

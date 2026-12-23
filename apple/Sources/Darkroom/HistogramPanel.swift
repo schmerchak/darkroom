@@ -58,7 +58,7 @@ extension UploadedFrame {
 
 /// Adjust's top: the photo's histogram, with a triangle in each upper
 /// corner for the end that clips there, over a line of how it was taken.
-/// it stays put over the search field while the settings scroll
+/// it stays put while the settings scroll
 struct HistogramPanel: View {
   let model: EditorModel
 
@@ -70,12 +70,12 @@ struct HistogramPanel: View {
   private static let gap = 8.0
 
   /// what it takes of the pane, the space under it included. fixed, so
-  /// that the field and the settings are in place before it is made
+  /// that the settings are in place before it is made
   static func height(_ model: EditorModel) -> CGFloat {
     guard model.imageOpen else { return 0 }
     return top + graph + gap + (model.exposure.items.isEmpty ? 0 : line + gap)
   }
-  /// from the pane's top, as the search field
+  /// from the pane's top, as the search field in Modules
   private static let top = 8.0
 
   var body: some View {
@@ -237,29 +237,6 @@ final class HistogramView: NSView {
   override func viewDidChangeBackingProperties() {
     super.viewDidChangeBackingProperties()
     needsDisplay = true
-  }
-}
-
-/// room for the histogram over what is under it in Adjust. an offset: laid
-/// out again, the module list under Adjust would size more rows with each
-/// change of mode
-struct UnderHistogram: ViewModifier {
-  let model: EditorModel
-
-  func body(content: Content) -> some View {
-    let shown = model.pane == .adjust
-    content
-      .offset(y: shown ? HistogramPanel.height(model) : 0)
-      .animation(nil, value: shown)
-  }
-}
-
-/// the search's results: less tall in Adjust, not moved past the bottom
-struct BelowHistogram: ViewModifier {
-  let model: EditorModel
-
-  func body(content: Content) -> some View {
-    content.padding(.top, model.pane == .adjust ? HistogramPanel.height(model) : 0)
   }
 }
 

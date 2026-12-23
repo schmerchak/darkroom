@@ -70,7 +70,8 @@
 #                                a click on that triangle
 #   appstate profile input|work|export [name]  a profile menu's choices
 #                                (✓ selected), or pick one by its name
-#   appstate search <text> | results | select <index|id|title>
+#   appstate search <text> | results | select <index|id|title>   the search
+#                                field, which is in Modules
 #   appstate undo | redo | rotate left|right|flipH|flipV
 #   appstate zoom in|out|fit|actual            the View menu's items
 #   appstate mode [adjust|crop|modules|preview] [--press] [--stall] [--after s]

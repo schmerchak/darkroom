@@ -143,14 +143,13 @@ struct ChromeVisibilityTests {
     #expect(c.allHidden && c.mode == nil)
   }
 
-  // Edit > Find: the search field is in Adjust and Modules
-  @Test func findOpensTheLastPanel() {
-    var c = chrome(nil, panel: .modules)
+  // Edit > Find: the search field is in Modules alone, whatever was on or
+  // last on
+  @Test(arguments: [nil] + Mode.allCases, [false, true])
+  func findOpensModules(from: Mode?, hidden: Bool) {
+    var c = chrome(from, hidden: hidden)
     c.revealSearch()
-    #expect(c.mode == .modules)
-    var hidden = chrome(.adjust, panel: .modules, hidden: true)
-    hidden.revealSearch()
-    #expect(!hidden.allHidden && hidden.mode == .adjust)
+    #expect(!c.allHidden && c.mode == .modules && c.pane == .modules && c.panel == .modules)
   }
 
   // a search result opens the mode that holds it

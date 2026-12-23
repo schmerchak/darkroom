@@ -458,8 +458,8 @@ struct InspectorRoot: View {
   var body: some View { ModuleInspector(model: model) }
 }
 
-/// the inspector: a search field over Adjust's pane or the modules', and
-/// crop's in place of all three
+/// the inspector: the modules' pane, with its search field, and Adjust's
+/// and crop's over it
 struct ModuleInspector: View {
   @Bindable var model: EditorModel
   @AppStorage(HiddenSettings.key) private var showHidden = false
@@ -497,7 +497,7 @@ struct ModuleInspector: View {
             Image(systemName: "camera.aperture").foregroundStyle(.readableTertiary)
           }
         }
-      } else if searching && results.isEmpty && model.pane != .crop {
+      } else if searching && results.isEmpty && model.pane == .modules {
         ContentUnavailableView {
           Label { Text("No Results for “\(state.filter)”").foregroundStyle(.readableSecondary) } icon: {
             Image(systemName: "magnifyingglass").foregroundStyle(.readableTertiary)
@@ -511,39 +511,42 @@ struct ModuleInspector: View {
 
   private func panel(_ results: [InspectorSearch.Result]) -> some View {
     @Bindable var state = state
-    return VStack(spacing: 0) {
-      // in the panel it filters, as a sidebar's filter field is, not in the
-      // window's toolbar. read here, so that a request redraws the field
-      SearchField(model: model, text: $state.filter, prompt: "Adjustments and modules", focusRequested: model.findRequested,
-                  focused: { model.findRequested = false },
-                  move: { state.selection = InspectorSearch.move(state.selection, by: $0, in: results.map(\.id)) },
-                  submit: {
-                    guard let r = results.first(where: { $0.id == state.selection }) ?? results.first else { return false }
-                    open(r)
-                    return true
-                  })
-        .padding(.horizontal)
+    return ZStack {
+      VStack(spacing: 0) {
+        // in the pane it filters, as a sidebar's filter field is, not in the
+        // window's toolbar. read here, so that a request redraws the field
+        SearchField(model: model, text: $state.filter, prompt: "Adjustments and modules",
+                    focusRequested: model.findRequested,
+                    focused: { model.findRequested = false },
+                    move: { state.selection = InspectorSearch.move(state.selection, by: $0, in: results.map(\.id)) },
+                    submit: {
+                      guard let r = results.first(where: { $0.id == state.selection }) ?? results.first else { return false }
+                      open(r)
+                      return true
+                    })
+          .padding(.horizontal)
+          .padding(.top, 8)
+        ZStack {
+          // its room, so that the field is at the top
+          Color.clear
+          if fill.list {
+            ModuleList(model: model, fill: fill, showHidden: showHidden)
+              // kept while searching, only hidden: building its rows again
+              // after each search cost the main thread 100 ms. at opacity 0
+              // it is out of the accessibility tree, and the results above
+              // take the clicks. switching its hit testing or accessibility
+              // as well reloaded every row, 40-50 ms a keystroke
+              .opacity(searching ? 0 : 1)
+          }
+          if searching { SearchResults(results: results, selection: $state.selection, open: open) }
+        }
         .padding(.top, 8)
-        .modifier(UnderHistogram(model: model))
-        // over the panes' own backgrounds, which take the clicks
-        .zIndex(1)
-      ZStack {
-        // its room, so that the field is at the top
-        Color.clear
-        if fill.list {
-          ModuleList(model: model, fill: fill, showHidden: showHidden)
-            .modifier(UnderPane(model: model))
-        }
-        // always as when it is shown: only its offset changes with the mode
-        AdjustPane(model: model, fill: fill, showHidden: showHidden)
-          .padding(.top, HistogramPanel.height(model))
-          .modifier(OverPane(model: model))
-        if searching {
-          SearchResults(results: results, selection: $state.selection, open: open)
-            .modifier(BelowHistogram(model: model))
-        }
       }
-      .padding(.top, 8)
+      .modifier(UnderPane(model: model))
+      // always as when it is shown: only its offset changes with the mode
+      AdjustPane(model: model, fill: fill, showHidden: showHidden)
+        .padding(.top, HistogramPanel.height(model))
+        .modifier(OverPane(model: model))
     }
     .modifier(WithHistogram(model: model, fill: fill))
     .modifier(CountsHistogram(model: model))
@@ -2098,6 +2101,8 @@ final class PanelSearchField: NSSearchField {
   private var wantsFocus = false
 
   func takeFocus() {
+    // it has it: taking it again ended its editing, which gave it up
+    if let editor = currentEditor() { return editor.selectAll(nil) }
     refusesFirstResponder = false
     wantsFocus = window?.makeFirstResponder(self) != true
   }

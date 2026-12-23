@@ -126,8 +126,21 @@ try:
     run("chrome", "inspector")
     mode("Show Inspector", "modules")
     run("chrome", "inspector")
-    run("menu", "Edit", "Find…")
-    mode("Find from Preview", "modules")
+    for start in ["preview", *names]:
+        run("mode", start)
+        time.sleep(0.6)
+        run("menu", "Edit", "Find…")
+        mode(f"Find from {start}", "modules")
+        focus = channel("state")["window"]["focusedView"] or {"class": "nothing"}
+        if focus["class"] != "PanelSearchField":
+            failures.append(f"Find from {start}: the focus is on {focus['class']}")
+    run("key", "vib")
+    run("key", "esc")
+    mode("Esc clears the search", "modules")
+    if channel("state")["search"]["text"]:
+        failures.append("Esc did not clear the search")
+    run("key", "esc")
+    mode("Esc leaves the field", "modules")
     run("search", "vibrance")
     run("select", "0")
     mode("a result of Adjust", "adjust")

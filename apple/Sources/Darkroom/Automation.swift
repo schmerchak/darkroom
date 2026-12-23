@@ -484,8 +484,9 @@ final class Automation {
                      "worstStallEndedMs": .number(milliseconds(worstAt))])
   }
 
-  /// typed into the inspector's search field
+  /// typed into the search field, which is in Modules
   private func search(_ r: AutomationRequest) -> AutomationResponse {
+    guard model.pane == .modules else { return .failure("no search field in \(model.pane.title); it is in Modules") }
     model.inspector.filter = r.string("text") ?? ""
     return .success(results())
   }

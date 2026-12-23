@@ -10,7 +10,7 @@ import SwiftUI
 /// that switching to them finds them made. then they stay
 @MainActor @Observable
 final class InspectorFill {
-  /// the search field
+  /// the search field, and the panes around it
   private(set) var field = false
   /// Adjust's histogram
   private(set) var histogram = false
@@ -146,20 +146,15 @@ struct Aside: ViewModifier {
   }
 }
 
-/// the module list while another pane is over it: it stays where it is,
-/// all but transparent, as the panel does under the crop pane
+/// the Modules pane while another is over it: it stays where it is, all but
+/// transparent, as the panel does under the crop pane
 struct UnderPane: ViewModifier {
   let model: EditorModel
 
   func body(content: Content) -> some View {
     let shown = model.pane == .modules
     content
-      // kept while searching, only hidden: building its rows again after
-      // each search cost the main thread 100 ms. at opacity 0 it is out of
-      // the accessibility tree, and the results above take the clicks.
-      // switching its hit testing or accessibility as well reloaded every
-      // row, 40-50 ms a keystroke
-      .opacity(model.inspector.searching ? 0 : shown ? 1 : 0.001)
+      .opacity(shown ? 1 : 0.001)
       .animation(nil, value: shown)
       .accessibilityHidden(!shown)
   }
@@ -170,7 +165,7 @@ struct OverPane: ViewModifier {
   let model: EditorModel
 
   func body(content: Content) -> some View {
-    content.modifier(Aside(shown: model.pane == .adjust && !model.inspector.searching))
+    content.modifier(Aside(shown: model.pane == .adjust))
   }
 }
 

@@ -49,10 +49,8 @@ struct DarkroomApp: App {
       }
       ChromeCommands(model: model)
       CommandGroup(after: .textEditing) {
-        // the search field is under the crop pane in crop mode
         Button("Find…") { model.find() }
           .keyboardShortcut("f")
-          .disabled(model.cropping)
       }
       HiddenSettingsCommands()
       ZoomCommands(model: model)
@@ -277,12 +275,12 @@ final class EditorModel {
   /// Edit > Find: the search field takes the keyboard focus before this
   /// returns, so that keys typed straight after ⌘F reach it. through
   /// findRequested, the next SwiftUI update, they reached the canvas when
-  /// typed quickly. a hidden inspector is shown first, and its field
-  /// takes the focus when it appears
+  /// typed quickly. the field is in Modules, which any other mode gives way
+  /// to first, crop as with Done; a hidden inspector is shown, and its
+  /// field takes the focus when it appears
   func find() {
-    guard chrome.mode != .crop else { return }
     let wasShown = chrome.inspectorPresented
-    if !wasShown { changeChrome { $0.revealSearch() } }
+    changeChrome { $0.revealSearch() }
     if !inspectorPresented {
       // not sliding in yet: one still sliding out would take the focus out
       // with it
@@ -525,6 +523,8 @@ final class EditorModel {
       if c.mode == .crop, !cropping { beginCrop() }
       if c.mode != .crop, cropping { leaveCrop(done: keepCrop) }
       if pane != c.pane {
+        // typing goes on in no field that is out of sight
+        if window?.firstResponder is NSText { window?.makeFirstResponder(nil) }
         pane = c.pane
         paneMoved()
       }
