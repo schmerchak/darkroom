@@ -2262,12 +2262,9 @@ struct CanvasArea: View {
         if showStats, !model.interfaceHidden, !model.cropping { StatsView(model: model) }
       }
       .overlay(alignment: .bottom) {
-        if let pick = model.picking {
-          PickPrompt(model: model, pick: pick)
-        } else if model.cropping {
-          CropPrompt(model: model)
-        }
+        if let pick = model.picking { PickPrompt(model: model, pick: pick) }
       }
+      .overlay(alignment: .bottom) { CropPrompt(model: model) }
       .overlay(alignment: .bottomTrailing) { if !model.interfaceHidden { ExportProgress(export: model.export) } }
       .overlay {
         if let busy = model.busy {

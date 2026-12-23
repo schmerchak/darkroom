@@ -29,11 +29,14 @@ struct WindowToolbar: ToolbarContent {
 /// tool has it and as PickPrompt is: Cancel takes back what the mode
 /// changed, Done keeps it, with Esc and Return (design-adjust.md 4). on the
 /// canvas rather than in the toolbar: changing the toolbar stalled the
-/// main thread 15-25 ms, and the buttons stay with the interface hidden
+/// main thread 15-25 ms, and the buttons stay with the interface hidden.
+/// made once and kept, below the window and disabled outside crop mode:
+/// made as the mode started, it cost each entry about 10 ms
 struct CropPrompt: View {
   let model: EditorModel
 
   var body: some View {
+    let shown = model.cropping && model.picking == nil
     HStack(spacing: 12) {
       Button("Cancel") { model.endCrop(done: false) }
         .keyboardShortcut(.cancelAction)
@@ -49,7 +52,14 @@ struct CropPrompt: View {
     .padding(.bottom, 16)
     // the canvas fits the image above it, so it covers none of the box
     .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { model.cropPromptHeight($0) }
+    // disabled, its buttons leave Return and Esc to the window
+    .disabled(!shown)
+    .offset(y: shown ? 0 : Self.away)
+    .accessibilityHidden(!shown)
   }
+
+  /// far enough down to be out of the window
+  private static let away: CGFloat = 400
 }
 
 /// crop mode's pane in place of the inspector's panel. both are always
