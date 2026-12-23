@@ -509,6 +509,7 @@ struct ModuleInspector: View {
         .pickerStyle(.segmented)
         .labelsHidden()
         .tint(.neutralSelection)
+        .modifier(OutOfKeyLoopWhileCropping(model: model))
         .padding(.horizontal)
         .padding(.top, 8)
       }

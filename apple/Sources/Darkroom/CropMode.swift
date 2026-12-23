@@ -95,6 +95,50 @@ struct CropPaneSwap: ViewModifier {
   }
 }
 
+/// one of the panel's controls outside its list, disabled while the crop
+/// pane covers it: all but transparent, it was still a stop of Tab's in
+/// crop mode. a modifier of its own, so that the mode changing evaluates
+/// only it
+struct OutOfKeyLoopWhileCropping: ViewModifier {
+  let model: EditorModel
+
+  func body(content: Content) -> some View {
+    content.disabled(model.cropping)
+  }
+}
+
+/// the inspector's lists (its modules, a search's results) taken out of
+/// the window's key view loop while the crop pane covers them. all but
+/// transparent, the module list was still Tab's next stop from the canvas
+/// or the pane. the panel disabled instead reloaded every row: crop mode's
+/// entry and Done stalled 60-110 ms. the pane has no table of its own
+@MainActor
+final class CoveredPanel {
+  /// the tables taken out, to be put back as they were
+  private let tables = NSHashTable<NSTableView>.weakObjects()
+
+  func cover(_ covered: Bool, in window: NSWindow?) {
+    if !covered {
+      for table in tables.allObjects { table.refusesFirstResponder = false }
+      tables.removeAllObjects()
+      return
+    }
+    guard let content = window?.contentView else { return }
+    // the rows' own views are not searched
+    var stack = [content]
+    while let view = stack.popLast() {
+      if let table = view as? NSTableView {
+        if !table.refusesFirstResponder {
+          table.refusesFirstResponder = true
+          tables.add(table)
+        }
+        continue
+      }
+      stack.append(contentsOf: view.subviews)
+    }
+  }
+}
+
 /// the inspector in crop mode: the crop's aspect, its angle, the image's
 /// orientation and a reset, in place of Adjust and the modules (design-adjust.md 4),
 /// set out as the panel's list sets out a group and its settings. a stack,

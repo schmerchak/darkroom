@@ -39,8 +39,10 @@ struct DarkroomApp: App {
       }
       ChromeCommands(model: model)
       CommandGroup(after: .textEditing) {
+        // the search field is under the crop pane in crop mode
         Button("Find…") { model.find() }
           .keyboardShortcut("f")
+          .disabled(model.cropping)
       }
       HiddenSettingsCommands()
       ZoomCommands(model: model)
@@ -223,6 +225,7 @@ final class EditorModel {
   /// typed quickly. a hidden inspector is shown first, and its field
   /// takes the focus when it appears
   func find() {
+    guard !cropping else { return }
     // the search field is in the inspector
     if !chrome.inspectorPresented {
       changeChrome { $0.revealInspector() }
@@ -519,6 +522,7 @@ final class EditorModel {
     undo = nil
     cropping = false
     view?.cropping = false
+    coveredPanel.cover(false, in: view?.window)
     self.session = session
     view?.reset()
     picking = nil
@@ -865,6 +869,8 @@ final class EditorModel {
   /// crop mode: the canvas shows the whole image and the inspector the
   /// Crop pane, until Done or Cancel (design-adjust.md 4)
   private(set) var cropping = false
+  /// the panel under the crop pane, out of Tab's way meanwhile
+  @ObservationIgnored private let coveredPanel = CoveredPanel()
 
   /// crop's instance, which crop mode edits: crop has one
   /// (crop.c flags(), IOP_FLAGS_ONE_INSTANCE)
@@ -888,6 +894,7 @@ final class EditorModel {
     session.setCropEditing(true)
     cropping = true
     view?.cropping = true
+    coveredPanel.cover(true, in: view?.window)
     loop?.renderSharpNext()
   }
 
@@ -913,6 +920,7 @@ final class EditorModel {
     session.setCropEditing(false)
     cropping = false
     view?.cropping = false
+    coveredPanel.cover(false, in: view?.window)
     loop?.renderSharpNext()
   }
 
