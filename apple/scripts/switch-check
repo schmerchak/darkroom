@@ -2,9 +2,11 @@
 """switch-check <image>: what a module header's switch does to the inspector,
 through the app's automation channel, in the background. On opens the module and
 off closes it, with the module focus; undo, redo, Reset All Settings, Adjust's
-film switch and a module replaced by another leave what is open alone.
+film switch and a module replaced by another leave what is open alone. Then
+the inspector's modes: each to and from the others and Preview, Find, Show
+Inspector, a search result, and which module commands the menu bar offers.
 Works on a copy of the image. Prints only what is wrong, then one line."""
-import json, os, shutil, subprocess, sys, tempfile
+import json, os, shutil, subprocess, sys, tempfile, time
 
 appstate = os.path.join(os.path.dirname(os.path.abspath(__file__)), "appstate")
 if len(sys.argv) != 2 or not os.path.isfile(sys.argv[1]):
@@ -74,6 +76,60 @@ try:
     run("menu", "Image", "Reset All Settings")
     check("Reset All", {"spektrafilm": False, "sigmoid": True},
           ["exposure", "sigmoid", "spektrafilm"], "spektrafilm")
+
+    def mode(what, want, commands=None):
+        """the mode, that the inspector shows it, and the canvas beside it"""
+        global checks
+        checks += 1
+        time.sleep(0.6)
+        s = channel("state")
+        c = s["chrome"]
+        got = (c["mode"], c["shown"], c["canvas"][0] < 1700, s["crop"]["mode"])
+        if got != (want, want != "preview", want != "preview", want == "crop"):
+            failures.append(f"{what}: want {want}, got mode, inspector, canvas beside it, cropping: {got}")
+        if commands is not None:
+            items = {i["title"]: i["enabled"] for i in channel("menu", path=["Module"])["items"]}
+            if any(items.values()) != commands:
+                failures.append(f"{what}: module commands {'missing' if commands else 'offered'}")
+
+    # which module has the focus was tested above; the menu needs one
+    run("expand", "exposure", "on")
+    names = ["adjust", "crop", "modules"]
+    mode("a launch", "preview", commands=False)
+    for a in names:
+        run("mode", a)
+        mode(f"preview to {a}", a, commands=a == "modules")
+        for b in names:
+            if b != a:
+                run("mode", b)
+                mode(f"{a} to {b}", b)
+                run("mode", a)
+                mode(f"{b} to {a}", a)
+        run("mode", a, "--press")
+        mode(f"{a} pressed again", "preview", commands=False)
+    for start in ["preview", "adjust", "modules"]:
+        for leave in ["done", "cancel"]:
+            run("mode", start)
+            run("mode", "crop")
+            run("crop", leave)
+            mode(f"crop from {start}, {leave}", start)
+    run("chrome", "inspector")
+    mode("Hide Inspector", "preview")
+    run("chrome", "inspector")
+    mode("Show Inspector", "modules")
+    run("chrome", "inspector")
+    run("menu", "Edit", "Find…")
+    mode("Find from Preview", "modules")
+    run("search", "vibrance")
+    run("select", "0")
+    mode("a result of Adjust", "adjust")
+    for key, want in [("e", "preview"), ("m", "modules"), ("r", "crop"), ("esc", "modules"), ("r", "crop"),
+                      ("r", "preview"), ("e", "adjust")]:
+        run("key", key)
+        mode(f"the key {key}", want)
+    beeps = channel("state")["beeps"]
+    if beeps:
+        failures.append(f"{beeps} alert sounds, swallowed")
 finally:
     run("kill")
     shutil.rmtree(work, ignore_errors=True)

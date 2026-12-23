@@ -3,8 +3,8 @@
 # its automation channel, with the app in the background the whole time.
 # It works on a copy of the image (darktable writes an .xmp beside it) and
 # fails if any step fails or our app ever becomes the frontmost app.
-#   open, set exposure, toggle spektrafilm, search and select a result,
-#   undo, rotate, zoom to 100%, snapshot of the canvas
+#   open, set exposure, toggle spektrafilm, the inspector's modes, search
+#   and select a result, undo, rotate, zoom to 100%, snapshot of the canvas
 # Snapshots and the frontmost log go to $OUT (default a new temp directory).
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
@@ -26,21 +26,40 @@ step() {
   "$appstate" "$@" || { echo "STOPPED at: $*"; exit 1; }
 }
 
+# the inspector's mode as the app has it, and that it shows as it should
+expect() {
+  state=$("$appstate" json '{"cmd":"chrome"}' | tr -d ' \n')
+  shown=true; [ "$1" = preview ] && shown=false
+  case $state in *"\"mode\":\"$1\""*"\"shown\":$shown"*) echo "== in $1" ;; *) echo "STOPPED: not in $1: $state"; exit 1 ;; esac
+}
+
 step launch "$copy"
+expect preview
 step set exposure exposure 1.0
 step wait settled
 step snapshot "$out/1-exposure.png"
 step toggle spektrafilm
 step wait settled --timeout 30
+step mode modules
+step mode crop
+expect crop
+step crop done
+expect modules
 step search exposure
 step select 0
+# Adjust's Exposure comes first
+expect adjust
 step undo
 step wait settled --timeout 30
 step rotate left
 step wait settled --timeout 30
+step mode preview
+expect preview
 step zoom actual
 step wait settled --timeout 30
 step snapshot "$out/2-rotated-100.png"
+beeps=$("$appstate" json '{"cmd":"state"}' | sed -n 's/.*"beeps" : \([0-9]*\).*/\1/p')
+[ "$beeps" = 0 ] || { echo "FAILED: $beeps alert sounds, swallowed"; exit 1; }
 "$appstate" quit >/dev/null
 sleep 1
 kill $watcher 2>/dev/null || true
