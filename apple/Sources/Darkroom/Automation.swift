@@ -533,7 +533,19 @@ final class Automation {
       loop.append(.object(o))
       view = v
     }
-    return .success(["loop": .array(loop)])
+    // what could take the focus out of sight: SwiftUI moves it among its
+    // own views without AppKit's loop, so the loop alone misses these
+    var away: [JSONValue] = []
+    if let content = window.contentView {
+      var stack = [content]
+      while let v = stack.popLast() {
+        if v.canBecomeKeyView, !v.convert(v.bounds, to: nil).intersects(content.bounds) {
+          away.append(.object(describe(v, in: window)))
+        }
+        stack.append(contentsOf: v.subviews)
+      }
+    }
+    return .success(["loop": .array(loop), "away": .array(away)])
   }
 
   private func describe(_ view: NSView, in window: NSWindow) -> [String: JSONValue] {

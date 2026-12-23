@@ -127,7 +127,9 @@
 #   appstate json '{"cmd":"keyloop"}'   the window's key view loop as Tab
 #                                walks it from the focus (class, frame in
 #                                points from the content's top left); the
-#                                state's window.focusedView is the focus
+#                                state's window.focusedView is the focus;
+#                                "away": views out of the window's sight
+#                                that could still take the focus
 #   appstate film missing|read   spektrafilm's data pack: act as if none
 #                                were installed (the installed one is left
 #                                alone), or read it again as a download does
