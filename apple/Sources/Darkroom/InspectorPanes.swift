@@ -44,12 +44,6 @@ final class InspectorFill {
     guard shown else { return }
     if model.pane == .crop { await fillCrop(model) }
     if !field, await frame() { field = true }
-    if let x = UserDefaults.standard.string(forKey: "X92") {
-      if x.contains("a") { await fillAdjust(model) }
-      if x.contains("m") { await fillModules(model) }
-      if x.contains("c") { await fillCrop(model) }
-      return
-    }
     if model.pane != .modules { await fillAdjust(model) }
     await fillModules(model)
     await fillAdjust(model)
