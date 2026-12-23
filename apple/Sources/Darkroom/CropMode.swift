@@ -12,10 +12,6 @@ struct WindowToolbar: ToolbarContent {
       Button("Open", systemImage: "folder") { model.importing = true }
         .help("Open an image")
     }
-    ToolbarItem {
-      Button("Inspector", systemImage: "sidebar.trailing") { model.toggleInspector() }
-        .help(model.inspectorPresented ? "Hide the inspector" : "Show the inspector")
-    }
     // a group of its own (F85, user): an editing tool, not one of the
     // window's. a fixed spacer splits the shared glass capsule in two
     ToolbarSpacer(.fixed)
@@ -24,6 +20,13 @@ struct WindowToolbar: ToolbarContent {
       Button("Crop", systemImage: "crop") { model.toggleCrop() }
         .disabled(!model.canCrop)
         .help("Crop the image")
+    }
+    // at the trailing edge, over the inspector it shows, as Apple's apps
+    // place theirs
+    ToolbarSpacer(.fixed)
+    ToolbarItem {
+      Button("Inspector", systemImage: "sidebar.trailing") { model.toggleInspector() }
+        .help(model.inspectorPresented ? "Hide the inspector" : "Show the inspector")
     }
   }
 }
