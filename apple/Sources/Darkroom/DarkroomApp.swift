@@ -474,29 +474,34 @@ final class EditorModel {
   /// an image was asked for during the launch: it ends once that is on
   /// screen
   @ObservationIgnored private var openRequested = false
-  /// opens asked for: one asked for while darktable starts replaces those
-  /// still waiting for it
-  @ObservationIgnored private var openRequests = 0
+  /// opens asked for, one at a time: the last asked for is the one shown.
+  /// two at once could both finish, the earlier last
+  @ObservationIgnored private let opens = OpenQueue()
 
   func open(_ url: URL) {
     if !launch.over { openRequested = true }
-    Task { await openAsync(url) }
+    start()
+    busy = "Opening \(url.lastPathComponent)…"
+    opens.enqueue { [weak self] latest in await self?.openAsync(url, latest: latest) }
   }
 
-  private func openAsync(_ url: URL) async {
-    start()
-    openRequests += 1
-    let request = openRequests
-    busy = "Opening \(url.lastPathComponent)…"
+  private func openAsync(_ url: URL, latest: () -> Bool) async {
     guard let engine = await engine?.value else {
-      busy = nil
+      if latest() { busy = nil }
       return
     }
     await waitUntilClosed()
-    guard request == openRequests else { return }
-    let session = await engine.openAsync(path: url.path)
+    // asked for since: this one is not wanted any more
+    guard latest() else { return }
+    let made = await engine.openAsync(path: url.path)
+    guard latest() else {
+      // closing saves its sidecar: on a worker, as a shown one's is
+      let retired = Retired(loop: nil, session: made)
+      closing = Task.detached(priority: .userInitiated) { retired.release() }
+      return
+    }
     busy = nil
-    guard let session else {
+    guard let session = made else {
       launch.finish()
       fail("The file “\(url.lastPathComponent)” could not be opened.",
            "darktable could not read this file as an image.")
