@@ -179,11 +179,15 @@ private extension View {
 private struct FilmDataStatus: View {
   let model: EditorModel
   let pack: SpektrafilmPack
+  @Environment(\.isEnabled) private var isEnabled
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       Label(title, systemImage: pack.state == .substitute ? "info.circle" : "exclamationmark.triangle")
         .font(.headline)
+        // in the setting names' colors (SettingsDisclosure's title): left
+        // to the list, it faded to about 3:1 while the window was inactive
+        .foregroundStyle(isEnabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.readableTertiary))
       Text(message)
         .font(.caption)
         .foregroundStyle(.readableSecondary)
