@@ -3,8 +3,17 @@ import DarktableKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// the spike's app: open a raw, drag exposure, see it at display rate
 @main
+enum Main {
+  @MainActor static func main() {
+    // AppKit's own Edit > Emoji & Symbols has the key 🌐E, and took a plain
+    // E before View > Adjust got it
+    UserDefaults.standard.register(defaults: ["NSDisabledCharacterPaletteMenuItem": true])
+    DarkroomApp.main()
+  }
+}
+
+/// the spike's app: open a raw, drag exposure, see it at display rate
 struct DarkroomApp: App {
   @NSApplicationDelegateAdaptor private var delegate: AppDelegate
   // the delegate's, not the window's: the menu bar's commands act on it
@@ -61,8 +70,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   func applicationWillFinishLaunching(_ notification: Notification) {
     model.start()
     automation = Automation.start(model: model)
+    // a key is looked up in the menus before they are up to date
+    NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+      MainActor.assumeIsolated {
+        if event.modifierFlags.contains(.command) || !(event.window?.firstResponder is NSText) {
+          Self.updateMenus(for: event.charactersIgnoringModifiers ?? "")
+        }
+      }
+      return event
+    }
     NotificationCenter.default.addObserver(self, selector: #selector(windowWillClose), name: NSWindow.willCloseNotification,
                                            object: nil)
+  }
+
+  /// SwiftUI brings its menu items up to date as their menu opens. until
+  /// then R, disabled at launch with no image open, still was with one, and
+  /// AppKit played the alert sound for it. only the menus with such an
+  /// item: all of them took up to 25 ms
+  static func updateMenus(for key: String) {
+    let key = key.lowercased()
+    for menu in NSApp.mainMenu?.items.compactMap(\.submenu) ?? []
+    where menu.items.contains(where: { !$0.isEnabled && !key.isEmpty && $0.keyEquivalent.lowercased() == key }) {
+      menu.delegate?.menuNeedsUpdate?(menu)
+    }
   }
 
   // the edit is safe once the user turns away from it
