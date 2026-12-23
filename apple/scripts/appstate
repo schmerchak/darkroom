@@ -74,6 +74,11 @@
 #                                inspector, interface and view before and
 #                                after; --stall: the main thread's worst
 #                                stall until s (default 1) past the action
+#   appstate crop [enter|done|cancel|toggle|reset] [--stall] [--after s]
+#                                crop mode: the toolbar's Crop, Done, Cancel,
+#                                Image > Crop, the pane's Reset; no action:
+#                                the mode, whether the canvas shows the image
+#                                uncropped, crop's params; --stall as chrome
 #   appstate pinch to <scale> | by <factor> [events]   a pinch about the
 #                                canvas's center, as trackpad events at 120 Hz
 #   appstate pan <dx> <dy> [events]   a two-finger scroll moving the image

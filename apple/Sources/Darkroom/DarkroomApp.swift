@@ -358,6 +358,7 @@ final class EditorModel {
     view.onCancelPick = { [weak self] in self?.cancelPick() }
     view.onPickWhole = { [weak self] in self?.pickWholeImage() }
     view.onEscape = { [weak self] in self?.escapeInterface() ?? false }
+    view.onEndCrop = { [weak self] done in self?.endCrop(done: done) }
     view.onZoomState = { [weak self] state in
       if self?.zoomState != state { self?.zoomState = state }
     }
@@ -488,9 +489,13 @@ final class EditorModel {
     title = url.lastPathComponent
     let retired = Retired(loop: loop, session: self.session)
     loop?.stop()
-    // undo is per image: the steps hold the last image's session
+    // undo is per image: the steps hold the last image's session. crop
+    // mode ends with it, its changes kept, as Done keeps them: they are in
+    // that session's history already
     undoManager?.removeAllActions()
     undo = nil
+    cropping = false
+    view?.cropping = false
     self.session = session
     view?.reset()
     picking = nil
@@ -804,6 +809,54 @@ final class EditorModel {
     let change = cropInput.map { CropAspect.turning(values: module.values, input: $0) }
       ?? ["ratio_d": -(module.field(named: "ratio_d")?.value ?? 0)]
     set(module, change, action: "\(module.title) Aspect")
+  }
+
+  /// crop mode: the canvas shows the whole image and the inspector the
+  /// Crop pane, until Done or Cancel (design-adjust.md 4)
+  private(set) var cropping = false
+
+  /// crop's instance, which crop mode edits: crop has one
+  /// (crop.c flags(), IOP_FLAGS_ONE_INSTANCE)
+  var cropModule: ModuleState? { modules.first { $0.info.op == CropAspect.op && $0.info.instance == 0 } }
+
+  /// Image > Crop can enter crop mode, or leave it
+  var canCrop: Bool { imageOpen && cropModule != nil }
+
+  /// Image > Crop: enter crop mode, or leave it as Done does
+  func toggleCrop() {
+    if cropping { endCrop(done: true) } else { startCrop() }
+  }
+
+  /// crop mode starts: what it changes until it ends is one step of undo.
+  /// the canvas keeps the frame it shows until a sharp frame of the whole
+  /// image replaces it, with no draft between (RenderLoop.renderSharpNext)
+  func startCrop() {
+    guard !cropping, canCrop, let session else { return }
+    if picking != nil { cancelPick() }
+    undo?.beginTask()
+    session.setCropEditing(true)
+    cropping = true
+    view?.cropping = true
+    loop?.renderSharpNext()
+  }
+
+  /// crop mode ends: Done keeps what it changed as one step named "Crop",
+  /// Cancel takes it all back. the canvas returns to the cropped image as
+  /// it entered: one sharp frame
+  func endCrop(done: Bool) {
+    guard cropping, let session else { return }
+    if done { undo?.endTask("Crop") } else { undo?.cancelTask() }
+    session.setCropEditing(false)
+    cropping = false
+    view?.cropping = false
+    loop?.renderSharpNext()
+  }
+
+  /// the Crop pane's Reset: no crop and no aspect, as a new image has.
+  /// orientation stays: it is not a crop
+  func resetCrop() {
+    guard let crop = cropModule else { return }
+    reset(crop)
   }
 
   /// the size of the image crop is given, as the last render laid it
@@ -1390,6 +1443,9 @@ final class EditorModel {
 
   /// the canvas: the frame on top, its size and scale
   var shownFrame: String { view?.shownFrame ?? "-" }
+  /// the frame on top was rendered in crop mode: the image uncropped, the
+  /// crop's box in it
+  var canvasCrop: CropFrame? { view?.shownCrop }
 
   /// the canvas drawn into an image instead of the screen
   func canvasSnapshot() async -> CGImage? { await view?.snapshot() }
@@ -1815,7 +1871,11 @@ struct CanvasArea: View {
       .ignoresSafeArea(.container, edges: model.interfaceHidden ? .top : [])
       .overlay(alignment: .topLeading) { if showStats, !model.interfaceHidden { StatsView(model: model) } }
       .overlay(alignment: .bottom) {
-        if let pick = model.picking { PickPrompt(model: model, pick: pick) }
+        if let pick = model.picking {
+          PickPrompt(model: model, pick: pick)
+        } else if model.cropping {
+          CropPrompt(model: model)
+        }
       }
       .overlay(alignment: .bottomTrailing) { if !model.interfaceHidden { ExportProgress(export: model.export) } }
       .overlay {
@@ -1869,12 +1929,7 @@ struct ContentView: View {
           .inspectorColumnWidth(min: 260, ideal: 320)
       }
       .navigationTitle(model.title)
-      .toolbar {
-        Button("Open", systemImage: "folder") { model.importing = true }
-          .help("Open an image")
-        Button("Inspector", systemImage: "sidebar.trailing") { model.toggleInspector() }
-          .help(model.inspectorPresented ? "Hide the inspector" : "Show the inspector")
-      }
+      .toolbar { WindowToolbar(model: model) }
       .alert(model.error?.title ?? "", isPresented: $model.showingError) {
         Button("OK") {}
       } message: {

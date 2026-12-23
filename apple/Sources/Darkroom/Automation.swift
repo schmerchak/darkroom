@@ -62,7 +62,7 @@ final class Automation {
     favorites [move <module> <index>] | pipeline open|close | section favorites|modules|adjust[.<group>] [open|close] |
     adjust [<control> [value]] | adjust reset <group> |
     rotate left|right|flipH|flipV | zoom in|out|fit|actual | menu <path...> |
-    chrome [inspector|interface|esc] [stall] [after] |
+    chrome [inspector|interface|esc] [stall] [after] | crop [enter|done|cancel|toggle|reset] [stall] [after] |
     pinch to <scale> | by <factor> [events] | pan <dx> <dy> [events] |
     snapshot <path> | draft hold|release | window minimized|onscreen|behind | appearance light|dark|system |
     pick filmBase|autoAdjust [area x y w h | whole | cancel] | film missing|read |
@@ -97,6 +97,7 @@ final class Automation {
     case "rotate": return rotate(r)
     case "zoom": return zoom(r)
     case "chrome": return await chrome(r)
+    case "crop": return await crop(r)
     case "pinch": return await pinch(r)
     case "pan": return await pan(r)
     case "menu": return menu(r)
@@ -188,6 +189,7 @@ final class Automation {
     if let r = inspector.revealed { s["revealed"] = .string(r.id) }
     s["export"] = exportState()
     s["chrome"] = chromeState()
+    s["crop"] = cropState()
     if let u = model.undoManager {
       s["undo"] = .object(["canUndo": .bool(u.canUndo), "undoName": .string(u.undoActionName),
                            "canRedo": .bool(u.canRedo), "redoName": .string(u.redoActionName)])
@@ -658,6 +660,66 @@ final class Automation {
       act()
       return .success(["before": before, "chrome": chromeState()])
     }
+    var answer = await measuringStall(after: r.number("after") ?? 1, act)
+    answer["before"] = before
+    answer["chrome"] = chromeState()
+    return .success(answer)
+  }
+
+  /// crop mode as a person enters and leaves it: Image > Crop (toggle), the
+  /// toolbar's Crop, Done and Cancel, the pane's Reset. no action: where it
+  /// stands. with "stall", the main thread's worst stall from the action
+  /// until "after" seconds past it
+  private func crop(_ r: AutomationRequest) async -> AutomationResponse {
+    let act: () -> Void
+    switch r.string("action") ?? "" {
+    case "enter":
+      guard model.canCrop else { return .failure("Crop is disabled: no image, or no crop module") }
+      guard !model.cropping else { return .failure("already in crop mode") }
+      act = { self.model.startCrop() }
+    case "toggle":
+      guard model.canCrop else { return .failure("Image > Crop is disabled") }
+      act = { self.model.toggleCrop() }
+    case "done", "cancel":
+      guard model.cropping else { return .failure("not in crop mode") }
+      let done = r.string("action") == "done"
+      act = { self.model.endCrop(done: done) }
+    case "reset":
+      guard model.cropping else { return .failure("the Crop pane's Reset shows in crop mode only") }
+      act = { self.model.resetCrop() }
+    case "": return .success(["crop": cropState()])
+    default: return .failure("crop needs \"action\": enter, done, cancel, toggle or reset")
+    }
+    guard r.bool("stall") == true else {
+      act()
+      return .success(["crop": cropState()])
+    }
+    var answer = await measuringStall(after: r.number("after") ?? 1, act)
+    answer["crop"] = cropState()
+    return .success(answer)
+  }
+
+  private func cropState() -> JSONValue {
+    var c: [String: JSONValue] = ["mode": .bool(model.cropping), "canCrop": .bool(model.canCrop)]
+    func rect(_ r: CGRect) -> JSONValue { .array([r.minX, r.minY, r.width, r.height].map { .number(($0 * 10).rounded() / 10) }) }
+    // what the canvas shows: the uncropped image (a frame of crop mode) or
+    // not, whatever the mode is: the two differ until a frame arrives
+    if let f = model.canvasCrop {
+      c["canvas"] = .object(["uncropped": .bool(true), "box": rect(f.box), "bounds": rect(f.bounds)])
+    } else {
+      c["canvas"] = .object(["uncropped": .bool(false)])
+    }
+    if let m = model.cropModule {
+      c["params"] = .object(m.values.filter { CropAspect.boxFields.contains($0.key) || $0.key.hasPrefix("ratio") }
+        .mapValues { .number($0) })
+      c["enabled"] = .bool(m.enabled)
+    }
+    return .object(c)
+  }
+
+  /// the main thread's worst stall while `act` runs and until `after`
+  /// seconds past it, from a 4 ms heartbeat on the main actor
+  private func measuringStall(after: Double, _ act: () -> Void) async -> [String: JSONValue] {
     let clock = ContinuousClock()
     var worst = Duration.zero
     var worstAt = Duration.zero
@@ -682,12 +744,11 @@ final class Automation {
     start = clock.now
     act()
     let acted = clock.now - start
-    try? await Task.sleep(for: .seconds(r.number("after") ?? 1))
+    try? await Task.sleep(for: .seconds(after))
     beating = false
     await heartbeat.value
-    return .success(["before": before, "chrome": chromeState(), "worstStallMs": .number(milliseconds(worst)),
-                     "worstStallEndedMs": .number(milliseconds(worstAt)), "actionMs": .number(milliseconds(acted)),
-                     "late": .array(late)])
+    return ["worstStallMs": .number(milliseconds(worst)), "worstStallEndedMs": .number(milliseconds(worstAt)),
+            "actionMs": .number(milliseconds(acted)), "late": .array(late)]
   }
 
   /// a pinch about the canvas's center, as trackpad events at 120 Hz

@@ -18,6 +18,7 @@ final class RenderLoop: @unchecked Sendable {
   private var rendered: UInt64 = .max
   private let stopped = ManagedAtomicFlag()
   private let holding = ManagedAtomicFlag()
+  private let sharp = ManagedAtomicFlag()
   private let onFrame: @Sendable (Frame, Duration) -> Void
   private let onHistograms: @Sendable () -> Void
 
@@ -42,6 +43,17 @@ final class RenderLoop: @unchecked Sendable {
   /// that a draft and the frame that replaces it can be compared
   func holdDrafts(_ hold: Bool) {
     if hold { holding.set() } else { holding.clear() }
+    wake.signal()
+  }
+
+  /// render the next change at full resolution, with no draft first: a
+  /// change of what the canvas shows (crop mode) rather than a drag. the
+  /// frame on screen stays until the sharp one replaces it, where a draft
+  /// would blur it for a pass. on the ARW at fit the first entry into crop
+  /// mode costs a draft pass about as long as the full one (every cache
+  /// line misses either way), so the draft gains nothing there either
+  func renderSharpNext() {
+    sharp.set()
     wake.signal()
   }
 
@@ -73,8 +85,9 @@ final class RenderLoop: @unchecked Sendable {
       // changes that arrive during a pass are picked up by the next one,
       // so a drag gets a frame per pass and the last value always lands
       while !stopped.isSet && session.generation != rendered {
-        session.setDraft(Self.draft)
-        drafted = true
+        let full = sharp.take()
+        session.setDraft(full ? 1 : Self.draft)
+        drafted = !full
         guard pass() else { break }
       }
     }
@@ -147,4 +160,11 @@ final class ManagedAtomicFlag: @unchecked Sendable {
   var isSet: Bool { lock.withLock { value } }
   func set() { lock.withLock { value = true } }
   func clear() { lock.withLock { value = false } }
+  /// whether it was set, clearing it
+  func take() -> Bool {
+    lock.withLock {
+      defer { value = false }
+      return value
+    }
+  }
 }

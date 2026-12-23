@@ -526,6 +526,7 @@ struct ModuleInspector: View {
       }
       .padding(.top, 8)
     }
+    .modifier(CropPaneSwap(model: model))
     .task(id: [model.opened, isPresented ? 1 : 0]) { await fill() }
     // negadoctor's picked areas show on the canvas while it is open
     .onChange(of: negadoctorOpen, initial: true) { model.showsPickedAreas = negadoctorOpen }
@@ -548,7 +549,7 @@ struct ModuleInspector: View {
             Image(systemName: "camera.aperture").foregroundStyle(.readableTertiary)
           }
         }
-      } else if searching && results.isEmpty {
+      } else if searching && results.isEmpty && !model.cropping {
         ContentUnavailableView {
           Label { Text("No Results for “\(state.filter)”").foregroundStyle(.readableSecondary) } icon: {
             Image(systemName: "magnifyingglass").foregroundStyle(.readableTertiary)
@@ -1943,6 +1944,14 @@ struct ImageCommands: Commands {
       item(.rotateRight).keyboardShortcut("r")
       item(.flipHorizontal)
       item(.flipVertical)
+      Divider()
+      // Lightroom's key for its crop tool, with a checkmark while the mode
+      // is on. a plain key, so it does not reach the menu while a text
+      // field is being typed in. ⌘R turns the image, which the crop
+      // pane does too: the two are related
+      Toggle("Crop", isOn: Binding(get: { model.cropping }, set: { _ in model.toggleCrop() }))
+        .keyboardShortcut("r", modifiers: [])
+        .disabled(!model.canCrop)
     }
   }
 

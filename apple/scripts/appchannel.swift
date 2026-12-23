@@ -106,6 +106,11 @@ func printState(_ s: [String: Any]) {
       print("inspector search \"\(text)\", \(search["results"] ?? 0) results\(search["selection"].map { ", selected \($0)" } ?? "")")
     }
   }
+  if let c = s["crop"] as? [String: Any], (c["mode"] as? Bool) == true || ((c["canvas"] as? [String: Any])?["uncropped"] as? Bool) == true {
+    let canvas = c["canvas"] as? [String: Any]
+    func rect(_ v: Any?) -> String { ((v as? [Any]) ?? []).map { "\($0)" }.joined(separator: " ") }
+    print("crop      mode \((c["mode"] as? Bool) == true ? "ON" : "off"); canvas shows the image \((canvas?["uncropped"] as? Bool) == true ? "uncropped, box \(rect(canvas?["box"])) (x y w h) of \(rect(canvas?["bounds"]))" : "cropped")")
+  }
   if let u = s["undo"] as? [String: Any] {
     print("undo      \((u["canUndo"] as? Bool) == true ? "Undo \(u["undoName"] ?? "")" : "nothing to undo"); \((u["canRedo"] as? Bool) == true ? "Redo \(u["redoName"] ?? "")" : "nothing to redo")")
   }
@@ -357,6 +362,15 @@ case "chrome":
   if stall { c["stall"] = true }
   if let after { c["after"] = after }
   report(request(c), what: "chrome \(args.first ?? "")")
+
+case "crop":
+  // crop [enter|done|cancel|toggle|reset] [--stall] [--after s]
+  let stall = flag("--stall")
+  let after = option("--after").flatMap(Double.init)
+  var c: [String: Any] = ["cmd": "crop", "action": args.first ?? ""]
+  if stall { c["stall"] = true }
+  if let after { c["after"] = after }
+  report(request(c), what: "crop \(args.first ?? "")")
 
 case "pinch":
   // pinch to <scale> | by <factor> [events]

@@ -1,0 +1,111 @@
+import DarktableKit
+import SwiftUI
+
+/// the window's toolbar. its items never change: SwiftUI rebuilt the
+/// toolbar for an item that came or went, or changed its content, a
+/// 15-25 ms stall on the main thread each time
+struct WindowToolbar: ToolbarContent {
+  let model: EditorModel
+
+  var body: some ToolbarContent {
+    ToolbarItem {
+      Button("Open", systemImage: "folder") { model.importing = true }
+        .help("Open an image")
+    }
+    ToolbarItem {
+      Button("Inspector", systemImage: "sidebar.trailing") { model.toggleInspector() }
+        .help(model.inspectorPresented ? "Hide the inspector" : "Show the inspector")
+    }
+    // in crop mode as Image > Crop is: it leaves, keeping the crop
+    ToolbarItem {
+      Button("Crop", systemImage: "crop") { model.toggleCrop() }
+        .disabled(!model.canCrop)
+        .help("Crop the image")
+    }
+  }
+}
+
+/// crop mode's way out, over the bottom of the canvas as Lightroom's crop
+/// tool has it and as PickPrompt is: Cancel takes back what the mode
+/// changed, Done keeps it, with Esc and Return (design-adjust.md 4). on the
+/// canvas rather than in the toolbar: changing the toolbar stalled the
+/// main thread 15-25 ms, and the buttons stay with the interface hidden
+struct CropPrompt: View {
+  let model: EditorModel
+
+  var body: some View {
+    HStack(spacing: 12) {
+      Button("Cancel") { model.endCrop(done: false) }
+        .keyboardShortcut(.cancelAction)
+        .help("Leave crop mode, taking back its changes")
+      Button("Done") { model.endCrop(done: true) }
+        .keyboardShortcut(.defaultAction)
+        .help("Leave crop mode, keeping its changes")
+    }
+    .padding(.horizontal, 14)
+    .padding(.vertical, 10)
+    .background(OverlayBackground(), in: .rect(cornerRadius: 12))
+    .environment(\.colorScheme, .dark)
+    .padding(.bottom, 16)
+  }
+}
+
+/// crop mode's pane in place of the inspector's panel. both are always
+/// there, with every control in them: one slides out of view and the other
+/// in, a frame's move. the panel's field and picker taken away resized its
+/// list and re-laid out every row (40-60 ms); either one at opacity 0 had
+/// its AppKit controls taken out of the window and put back when shown
+/// again, 40-60 ms more. a modifier of its own, so that the mode changing
+/// does not evaluate the panel's body again
+struct CropPaneSwap: ViewModifier {
+  let model: EditorModel
+
+  func body(content: Content) -> some View {
+    GeometryReader { proxy in
+      let away = proxy.size.width + 100
+      ZStack {
+        content
+          .offset(x: model.cropping ? away : 0)
+          .accessibilityHidden(model.cropping)
+        CropPane(model: model)
+          .offset(x: model.cropping ? 0 : away)
+          .accessibilityHidden(!model.cropping)
+      }
+    }
+    .clipped()
+  }
+}
+
+/// the inspector in crop mode: the crop's aspect, the image's orientation
+/// and a reset, in place of Adjust and the modules (design-adjust.md 4),
+/// set out as the panel's list sets out a group and its settings. a stack,
+/// not a List: a List's rows were sized cold the first time the pane
+/// slid in, a 70-100 ms stall
+struct CropPane: View {
+  let model: EditorModel
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 7) {
+        Text("Crop")
+          .font(.subheadline.weight(.semibold))
+          .foregroundStyle(.readableSecondary)
+        if let crop = model.cropModule {
+          VStack(alignment: .leading, spacing: 8) {
+            CropAspectControls(model: model, module: crop)
+            LabeledContent("Rotate & Flip") { OrientationControls(model: model) }
+            Button("Reset") { model.resetCrop() }
+              .help("Take the crop and its aspect away; the orientation stays")
+          }
+          .readableLabel()
+          // the list's rows sit 2 pt in from its section headers
+          .padding(.leading, ModuleHeader.settingsIndent + 2)
+          .padding(.trailing, 2)
+        }
+      }
+      .padding(.horizontal, 14)
+      .padding(.top, 12.5)
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+  }
+}

@@ -27,6 +27,15 @@ public final class EditUndo<State> {
   /// changed something
   private var gesture: (before: Step, name: String?)?
 
+  /// what a modal task's steps are registered with, so that they can be
+  /// taken off the stacks together when it ends
+  private final class Owner {}
+
+  /// a modal task under way (crop mode): the edit as it began, the owner
+  /// of its steps, how many of them are on the undo stack, and whether it
+  /// changed anything at all
+  private var task: (before: Step, owner: Owner, depth: Int, touched: Bool)?
+
   /// `capture` returns what the controls show now; `apply` shows a
   /// captured state again
   public init(session: EditSession, capture: @escaping () -> State, apply: @escaping (State) -> Void) {
@@ -51,10 +60,11 @@ public final class EditUndo<State> {
       // after it, and a pass must not render them half moved
       let changed = session.batch(body)
       if changed, gesture?.name == nil { gesture?.name = name }
+      if changed { task?.touched = true }
       return changed
     }
     let (before, changed) = session.batch { (now(), body()) }
-    if changed { register(before, name) }
+    if changed { register(before, name, owner) }
     return changed
   }
 
@@ -75,7 +85,7 @@ public final class EditUndo<State> {
 
   /// register a prepared change as one step named `name`
   public func commit(_ pending: Pending, _ name: String) {
-    register(pending.before, name)
+    register(pending.before, name, owner)
   }
 
   /// a drag starts: what it changes until endGesture() is one step
@@ -88,7 +98,7 @@ public final class EditUndo<State> {
   public func endGesture() {
     guard let gesture else { return }
     self.gesture = nil
-    if let name = gesture.name { register(gesture.before, name) }
+    if let name = gesture.name { register(gesture.before, name, owner) }
   }
 
   /// take back what the gesture changed, as if it had not happened: the
@@ -102,21 +112,63 @@ public final class EditUndo<State> {
     apply(gesture.before.state)
   }
 
-  private func register(_ step: Step, _ name: String) {
+  /// a modal task starts: until endTask(_:) or cancelTask(), each of its
+  /// edits is a step of its own, which undo and redo step through as any
+  /// other; once it ends, they are one step. as darktable's crop: one
+  /// session, one history item (crop.c:697-703)
+  public func beginTask() {
+    endGesture()
+    task = (now(), Owner(), 0, false)
+  }
+
+  public var inTask: Bool { task != nil }
+
+  /// the task is done: its changes still in effect become one step named
+  /// `name`, and none if it has none left
+  public func endTask(_ name: String) {
+    endGesture()
+    guard let task else { return }
+    self.task = nil
+    undoManager?.removeAllActions(withTarget: task.owner)
+    if task.depth > 0 { register(task.before, name, self) }
+  }
+
+  /// take back everything the task changed: the edit and its history
+  /// return to where it began, and none of its steps is left
+  public func cancelTask() {
+    gesture = nil
+    guard let task else { return }
+    self.task = nil
+    undoManager?.removeAllActions(withTarget: task.owner)
+    guard task.touched else { return }
+    session.restore(task.before.checkpoint)
+    apply(task.before.state)
+  }
+
+  /// whom a step is registered with now: a task's own steps go apart
+  private var owner: AnyObject { task?.owner ?? self }
+
+  private func register(_ step: Step, _ name: String, _ target: AnyObject) {
+    if let task, target === task.owner {
+      self.task?.touched = true
+      // an undo takes one of the task's steps off the undo stack, and
+      // registers its redo: the count is of those left to undo
+      if undoManager?.isUndoing != true { self.task?.depth += 1 }
+    }
     guard let undoManager else { return }
     // a window's manager groups by event, which needs the main run loop;
     // one that does not gets a group per step, except while undoing or
     // redoing, which group what they register themselves
     let group = !undoManager.groupsByEvent && !undoManager.isUndoing && !undoManager.isRedoing
     if group { undoManager.beginUndoGrouping() }
-    undoManager.registerUndo(withTarget: self) { $0.restore(step, name) }
+    undoManager.registerUndo(withTarget: target) { [weak self] _ in self?.restore(step, name, target) }
     undoManager.setActionName(name)
     if group { undoManager.endUndoGrouping() }
   }
 
   /// undo, or redo: go back to `step`, and register going back to where
   /// the edit is now, under the same name
-  private func restore(_ step: Step, _ name: String) {
+  private func restore(_ step: Step, _ name: String, _ target: AnyObject) {
     endGesture()
     let current = session.batch {
       let current = now()
@@ -124,6 +176,14 @@ public final class EditUndo<State> {
       return current
     }
     apply(step.state)
-    register(current, name)
+    if let task, target === task.owner, undoManager?.isUndoing == true { self.task?.depth -= 1 }
+    register(current, name, target)
+    // a step from before the task, undone or redone during it: its own
+    // steps are all undone by then (they lie above it), so the task starts
+    // again from here, or its step would bring the undone change back
+    if let task, target !== task.owner {
+      undoManager?.removeAllActions(withTarget: task.owner)
+      self.task = (now(), task.owner, 0, false)
+    }
   }
 }

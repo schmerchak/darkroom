@@ -66,7 +66,8 @@ final class FrameUploader: @unchecked Sendable {
       cmd.commit()
     }
     return UploadedFrame(texture: tex, generation: frame.generation, region: frame.region,
-                         geometry: frame.geometry, orientation: frame.orientation, mipmaps: mipmaps)
+                         geometry: frame.geometry, orientation: frame.orientation, crop: frame.crop,
+                         mipmaps: mipmaps)
   }
 }
 
@@ -82,6 +83,8 @@ struct UploadedFrame: @unchecked Sendable {
   let region: FrameRegion
   let geometry: UInt64
   let orientation: Orientation
+  /// where the crop lies, for a frame rendered in crop mode
+  let crop: CropFrame?
   let mipmaps: Mipmaps
 
   var canvasFrame: CanvasFrame {
@@ -166,6 +169,9 @@ final class MetalImageView: NSView {
   }
   /// the geometry of the frame on top, which the raw mask must match
   var shownGeometry: UInt64? { (detail ?? whole)?.geometry }
+  /// the frame on top shows the image uncropped, with its crop here: what
+  /// tells a frame of crop mode from one rendered before it was entered
+  var shownCrop: CropFrame? { (detail ?? whole)?.crop }
 
   /// how the edit turns the image. a change turns the view at once, as
   /// Preview does: the frames on screen are drawn turned until frames
@@ -206,7 +212,7 @@ final class MetalImageView: NSView {
       guard interfaceHidden != oldValue else { return }
       if interfaceHidden {
         window?.makeFirstResponder(self)
-      } else if !picking, window?.firstResponder === self {
+      } else if !picking, !cropping, window?.firstResponder === self {
         window?.makeFirstResponder(nil)
       }
     }
@@ -217,14 +223,30 @@ final class MetalImageView: NSView {
   var onCancelPick: (() -> Void)?
   /// Return while picking: the whole image instead of an area
   var onPickWhole: (() -> Void)?
+  /// crop mode: the canvas takes the keyboard, as it does while picking,
+  /// so that Return and Esc reach it with the toolbar hidden too
+  var cropping = false {
+    didSet {
+      guard cropping != oldValue else { return }
+      if cropping {
+        window?.makeFirstResponder(self)
+      } else if !picking, !interfaceHidden, window?.firstResponder === self {
+        window?.makeFirstResponder(nil)
+      }
+    }
+  }
+  /// Return (true) or Esc in crop mode: Done or Cancel
+  var onEndCrop: ((Bool) -> Void)?
 
-  override var acceptsFirstResponder: Bool { picking || interfaceHidden }
+  override var acceptsFirstResponder: Bool { picking || interfaceHidden || cropping }
 
   // picking comes first: its prompt stays on the canvas with the interface
   // hidden, and Esc ends the pick before it shows the interface
   override func cancelOperation(_ sender: Any?) {
     if picking {
       onCancelPick?()
+    } else if cropping {
+      onEndCrop?(false)
     } else if onEscape?() != true {
       super.cancelOperation(sender)
     }
@@ -235,6 +257,8 @@ final class MetalImageView: NSView {
       onPickWhole?()
     } else if picking, event.keyCode == 53 {
       onCancelPick?()
+    } else if cropping, event.keyCode == 36 || event.keyCode == 76 || event.keyCode == 53 {
+      onEndCrop?(event.keyCode != 53)
     } else if event.keyCode == 53, onEscape?() == true {
       // the interface is back
     } else {
@@ -432,7 +456,7 @@ final class MetalImageView: NSView {
   override func mouseDown(with event: NSEvent) {
     // a click on the image leaves the search or a number field, so that
     // keys reach the canvas's shortcuts (J, ⇧J) again
-    if !picking, !interfaceHidden { window?.makeFirstResponder(nil) }
+    if !picking, !interfaceHidden, !cropping { window?.makeFirstResponder(nil) }
     if picking, let zoom {
       pickFrom = zoom.imagePoint(canvasPoint(event))
       pickTo = pickFrom

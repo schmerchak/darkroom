@@ -277,3 +277,116 @@ struct EditUndoTests {
     #expect(e.session.get(op: "exposure", field: "exposure") != 1.0)
   }
 }
+
+/// a modal task (crop mode) as one step of undo: its edits are steps of
+/// their own while it lasts, and one step named for the task once it is
+/// done (design-adjust.md 4, Undo)
+@Suite(.serialized) @MainActor
+struct EditUndoTaskTests {
+  func editor() throws -> (FakeEditor, UndoManager) {
+    try EditUndoTests().editor()
+  }
+
+  @Test func aTaskDoneIsOneStepNamedForIt() throws {
+    let (e, m) = try editor()
+    e.set("exposure", 1.0)
+    let before = e.values
+    e.undo.beginTask()
+    #expect(e.undo.inTask)
+    e.set("exposure", 1.5, name: "Crop Aspect")
+    e.set("black", 0.01, name: "Black Level")
+    e.undo.endTask("Crop")
+    #expect(!e.undo.inTask)
+    #expect(m.undoActionName == "Crop")
+    m.undo()
+    #expect(e.values == before)
+    // the step before the session is still there, apart
+    #expect(m.undoActionName == "Exposure")
+    m.redo()
+    #expect(e.values["exposure"] == 1.5)
+    #expect(e.values["black"] == 0.01)
+    #expect(!m.canRedo)
+  }
+
+  @Test func undoInsideATaskStepsThroughItsOwnChanges() throws {
+    let (e, m) = try editor()
+    let start = e.values
+    e.undo.beginTask()
+    e.set("exposure", 1.5, name: "Crop Aspect")
+    e.set("black", 0.01, name: "Black Level")
+    #expect(m.undoActionName == "Black Level")
+    m.undo()
+    #expect(m.undoActionName == "Crop Aspect")
+    #expect(e.values["black"] == start["black"])
+    e.undo.endTask("Crop")
+    // the undone change is not part of the step
+    #expect(m.undoActionName == "Crop")
+    #expect(!m.canRedo)
+    m.undo()
+    #expect(e.values == start)
+    #expect(!m.canUndo)
+  }
+
+  @Test func aTaskWhoseChangesWereAllUndoneIsNoStep() throws {
+    let (e, m) = try editor()
+    e.undo.beginTask()
+    e.set("exposure", 1.5)
+    m.undo()
+    e.undo.endTask("Crop")
+    #expect(!m.canUndo)
+    #expect(!m.canRedo)
+  }
+
+  @Test func aCanceledTaskLeavesNoStepAndNoChange() throws {
+    let (e, m) = try editor()
+    e.set("exposure", 1.0)
+    _ = try #require(e.session.render())
+    let values = e.values
+    let history = e.session.history
+    e.undo.beginTask()
+    e.set("exposure", 1.5)
+    e.undo.beginGesture()
+    e.set("black", 0.01)
+    e.undo.endGesture()
+    e.undo.cancelTask()
+    #expect(!e.undo.inTask)
+    #expect(e.values == values)
+    _ = try #require(e.session.render())
+    #expect(e.session.history == history)
+    #expect(m.undoActionName == "Exposure")
+    #expect(!m.canRedo)
+  }
+
+  /// undo past the session's start undoes what came before it: the
+  /// session then starts from there, and its step never brings it back
+  @Test func undoPastTheTasksStartMovesItsStart() throws {
+    let (e, m) = try editor()
+    let start = e.values
+    e.set("exposure", 1.0)
+    e.undo.beginTask()
+    e.set("black", 0.01, name: "Black Level")
+    m.undo()
+    m.undo()
+    #expect(e.values == start)
+    e.set("black", 0.02, name: "Black Level")
+    e.undo.endTask("Crop")
+    m.undo()
+    #expect(e.values == start)
+    #expect(!m.canUndo)
+  }
+
+  @Test func aDragInsideATaskIsOneOfItsSteps() throws {
+    let (e, m) = try editor()
+    let start = e.values
+    e.undo.beginTask()
+    e.undo.beginGesture()
+    for ev in stride(from: 0.1, through: 1.0, by: 0.1) { e.set("exposure", ev) }
+    e.undo.endGesture()
+    #expect(e.undo.inTask)
+    #expect(m.undoActionName == "Exposure")
+    e.undo.endTask("Crop")
+    m.undo()
+    #expect(e.values == start)
+    #expect(!m.canUndo)
+  }
+}
