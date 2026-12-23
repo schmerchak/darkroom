@@ -241,6 +241,9 @@ final class EditorModel {
   }
   /// the inspector's search and open modules
   let inspector = InspectorState()
+  /// the instance being renamed, its sheet up, and the name typed so far
+  var renaming: ModuleState?
+  var newName = ""
   /// what the window shows around the image: the View menu's Hide
   /// Inspector and Hide Interface
   private(set) var chrome = ChromeVisibility.load()
@@ -546,6 +549,7 @@ final class EditorModel {
       (session.modules(), session.inputProfiles(), session.whiteBalance())
     }.value
     modules = infos.map(ModuleState.init)
+    renaming = nil
     inspector.imageOpened()
     opened += 1
     nameInstances()
@@ -2411,6 +2415,7 @@ struct ContentView: View {
       .sheet(isPresented: Bindable(model.export).showingSheet) {
         ExportSheet(export: model.export, profiles: model.outputProfiles, imageCount: 1)
       }
+      .modifier(RenameSheetHost(model: model))
       .alert(model.export.failure?.title ?? "", isPresented: Bindable(model.export).showingFailure) {
         Button("OK") {}
       } message: {

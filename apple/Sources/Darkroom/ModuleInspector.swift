@@ -447,9 +447,6 @@ struct ModuleInspector: View {
   @Binding var isPresented: Bool
   @AppStorage(HiddenSettings.key) private var showHidden = false
   @AppStorage(HiddenModules.showKey) private var showHiddenModules = false
-  /// the instance being renamed, and the name typed so far
-  @State private var renaming: ModuleState?
-  @State private var newName = ""
   /// the rows let into the list so far, for the image opened
   /// `listedFor`: an opened image's go in a few rows a frame
   @State private var allowed = 0
@@ -506,10 +503,6 @@ struct ModuleInspector: View {
       guard let id = model.openedInstance else { return }
       state.expanded.insert(id)
       model.openedInstance = nil
-    }
-    // a sheet, not an alert: an alert's text field did not take the focus
-    .sheet(item: $renaming) { module in
-      RenameSheet(title: module.title, name: $newName) { model.renameInstance(module, to: newName) }
     }
     .overlay {
       // in the readable colors: the system's own left the title at 3:1
@@ -639,10 +632,7 @@ struct ModuleInspector: View {
                   expand: { open, all in
                     state.expanded = ModuleHeader.expanded(state.expanded, setting: module.id, open: open,
                                                            listed: visible.map(\.id), all: all)
-                  }) { renaming in
-      newName = renaming.label.named ? renaming.label.suffix ?? "" : ""
-      self.renaming = renaming
-    }
+                  })
   }
 
   /// what the list shows while it fills
@@ -850,8 +840,6 @@ struct ModuleSection: View {
   /// opens (true) or closes the module; with the second true, every
   /// module listed
   let expand: (Bool, Bool) -> Void
-  /// asks for a new name for the instance
-  let rename: (ModuleState) -> Void
 
   var body: some View {
     // the header is a row, not a section's header: a sidebar list gives a
@@ -928,7 +916,8 @@ struct ModuleSection: View {
   }
 
   /// the switch and the name, then reset and the disclosure, each in its
-  /// own slot (ModuleHeader.Slot). the instance menu is the context menu
+  /// own slot (ModuleHeader.Slot). its commands are the context menu's
+  /// (ModuleCommandItems)
   private var header: some View {
     let name = module.name
     return HStack(spacing: ModuleHeader.nameSpacing) {
@@ -1001,14 +990,14 @@ struct ModuleSection: View {
     // reach past its row's layout, or its edges take no clicks
     .padding(.top, afterOpen ? 14 - Self.slotOverhang : 0)
     .padding(.bottom, afterOpen ? 4 - Self.slotOverhang : 0)
-    .contextMenu { instanceActions }
+    .contextMenu { ModuleCommandItems(model: model, module: module, menu: .context) }
     // VoiceOver reaches each control in the row; the header's actions
     // are offered on each of them too
     .accessibilityAction(named: isExpanded ? "Collapse" : "Expand") { disclose(!isExpanded, all: false) }
     .accessibilityAction(named: "Reset \(name)") { model.reset(module) }
     .accessibilityAction(named: "New Instance") { model.newInstance(of: module, duplicate: false) }
     .accessibilityAction(named: "Duplicate") { model.newInstance(of: module, duplicate: true) }
-    .accessibilityAction(named: "Rename") { rename(module) }
+    .accessibilityAction(named: "Rename") { model.askForName(of: module) }
     .accessibilityAction(named: "Delete") { model.deleteInstance(module) }
     .accessibilityAction(named: favorite ? "Remove from Favorites" : "Add to Favorites") {
       model.inspector.setFavorite(module.info.op, !favorite)
@@ -1042,36 +1031,6 @@ struct ModuleSection: View {
 
   private func disclose(_ open: Bool, all: Bool) {
     withAnimation(.easeInOut(duration: 0.2)) { expand(open, all) }
-  }
-
-  /// the instance menu's items: the header's context menu. what does not
-  /// apply is dimmed, as menus do, not left out. up the list is later in
-  /// the pipe
-  @ViewBuilder private var instanceActions: some View {
-    let busy = model.changingInstances
-    Button("New Instance") { model.newInstance(of: module, duplicate: false) }
-      .disabled(busy || !module.info.canMultiInstance)
-    Button("Duplicate") { model.newInstance(of: module, duplicate: true) }
-      .disabled(busy || !module.info.canMultiInstance)
-    Button("Rename…") { rename(module) }
-      .disabled(busy)
-    Divider()
-    Button("Move Up") { model.moveInstance(module, up: true) }
-      .disabled(busy || !module.info.canMoveLater)
-    Button("Move Down") { model.moveInstance(module, up: false) }
-      .disabled(busy || !module.info.canMoveEarlier)
-    Divider()
-    Button("Delete") { model.deleteInstance(module) }
-      .disabled(busy || module.instances < 2)
-    Divider()
-    // every instance of the module: both lists are kept by op. adding a
-    // hidden module shows it again; hiding a favorite removes it
-    Button(favorite ? "Remove from Favorites" : "Add to Favorites") {
-      model.inspector.setFavorite(module.info.op, !favorite)
-    }
-    Button(hiddenModule ? "Show Module" : "Hide Module") {
-      model.inspector.setHidden(module.info.op, !hiddenModule)
-    }
   }
 
   /// as the header shows it: read from the layout, not from every setting
