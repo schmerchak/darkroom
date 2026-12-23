@@ -5,7 +5,8 @@ off closes it, with the module focus; undo, redo, Reset All Settings, Adjust's
 film switch and a module replaced by another leave what is open alone. Then
 the inspector's modes: each to and from the others and Preview, Find, Show
 Inspector, a search result, and which module commands the menu bar offers.
-Works on a copy of the image. Prints only what is wrong, then one line."""
+Works on a copy of the image. The preferences it needs or changes are put back.
+Prints only what is wrong, then one line."""
 import json, os, shutil, subprocess, sys, tempfile, time
 
 appstate = os.path.join(os.path.dirname(os.path.abspath(__file__)), "appstate")
@@ -45,8 +46,15 @@ def check(what, on, opened, focus, undo=None):
         failures.append(f"{what}: undo is \"{s['undo']['undoName']}\", not \"{undo}\"")
 
 
-run("launch", copy)
+# a module in a closed group is not listed, and has no focus: the groups
+# start open. inspectorPanel changes with the modes
+DOMAIN = "local.darktable.darkroom"
+found = {k: subprocess.run(["defaults", "read", DOMAIN, k], capture_output=True, text=True)
+         for k in ("favoritesOpen", "modulesOpen", "inspectorPanel")}
+for k in ("favoritesOpen", "modulesOpen"):
+    subprocess.run(["defaults", "write", DOMAIN, k, "-bool", "true"], check=True)
 try:
+    run("launch", copy)
     check("opened", {"exposure": True, "sigmoid": True, "spektrafilm": False}, ["exposure"], "exposure")
     run("enable", "exposure", "off")
     check("off closes", {"exposure": False}, [], None, "Turn Off Exposure")
@@ -132,6 +140,11 @@ try:
         failures.append(f"{beeps} alert sounds, swallowed")
 finally:
     run("kill")
+    for k, was in found.items():
+        text = was.stdout.strip()
+        value = ["write", DOMAIN, k, "-bool", {"1": "true"}.get(text, "false")] if text in "01" else \
+                ["write", DOMAIN, k, "-string", text]
+        subprocess.run(["defaults", *(["delete", DOMAIN, k] if was.returncode else value)], capture_output=True)
     shutil.rmtree(work, ignore_errors=True)
 print("\n".join(failures))
 print(f"{'FAILED' if failures else 'PASSED'}: {checks} states, {len(failures)} wrong")

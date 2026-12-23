@@ -7,7 +7,8 @@
 # in the background (open -g) and does not take the keyboard focus; an
 # automation run also neither restores nor saves the window's state
 # (-ApplePersistenceIgnoreState), so a test's window never becomes the
-# user's
+# user's. DARKROOM_HOME=<directory> is its home instead of the user's: a
+# library and preferences of its own, for tests
 set -e
 cd "$(dirname "$0")"
 config=${CONFIG:-release}
@@ -68,9 +69,11 @@ if [ -n "$1" ]; then
     ${DTENGINE_OPENCL:+--env DTENGINE_OPENCL="$DTENGINE_OPENCL"} \
     ${DARKROOM_STARTUP:+--env DARKROOM_STARTUP="$DARKROOM_STARTUP"} \
     ${DARKROOM_AUTOMATION:+--env DARKROOM_AUTOMATION="$DARKROOM_AUTOMATION"} \
+    ${DARKROOM_HOME:+--env CFFIXED_USER_HOME="$DARKROOM_HOME"} \
     ${DTENGINE_DEBUG:+--env DTENGINE_DEBUG="$DTENGINE_DEBUG" --stdout "$DARKROOM_LOG" --stderr "$DARKROOM_LOG"} \
     $appargs
 else
   open $bg -a "$PWD/$app" ${DARKROOM_STARTUP:+--env DARKROOM_STARTUP="$DARKROOM_STARTUP"} \
-    ${DARKROOM_AUTOMATION:+--env DARKROOM_AUTOMATION="$DARKROOM_AUTOMATION"} $appargs
+    ${DARKROOM_AUTOMATION:+--env DARKROOM_AUTOMATION="$DARKROOM_AUTOMATION"} \
+    ${DARKROOM_HOME:+--env CFFIXED_USER_HOME="$DARKROOM_HOME"} $appargs
 fi

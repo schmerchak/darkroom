@@ -1180,7 +1180,7 @@ final class EditorModel {
   /// they wait on the history lock; the canvas keeps the box it drew
   /// until a frame with the params arrives
   func commitCropBox(_ box: CGRect) {
-    guard cropping, let session, let crop = cropModule else {
+    guard cropping, let session, cropModule != nil else {
       view?.releaseCropHold(after: 0)
       return
     }
