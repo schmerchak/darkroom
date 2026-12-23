@@ -1213,8 +1213,6 @@ struct ModifiedDot: View {
   /// half the header font's x-height above the baseline
   static let headerCenter = NSFont.systemFont(ofSize: NSFont.preferredFont(forTextStyle: .subheadline).pointSize,
                                               weight: .bold).xHeight / 2
-  /// the same for a sub-group's title, in the body font
-  static let bodyCenter = NSFont.preferredFont(forTextStyle: .body).xHeight / 2
   var center = headerCenter
 
   var body: some View {
@@ -1369,11 +1367,14 @@ struct SettingsDisclosure<Leading: View, Content: View>: View {
       HStack(spacing: 6) {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
           // in the setting names' colors (ReadableLabeledContentStyle): left
-          // to the list, it faded to 3:1 while the window was inactive
+          // to the list, it faded to 3:1 while the window was inactive.
+          // with a module header's slots (Adjust's sub-groups), in a module
+          // name's font too: the list's 13 pt stood out beside them
           Text(title)
+            .font(reset != nil ? .subheadline.bold() : nil)
             .foregroundStyle(isEnabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.readableTertiary))
             .accessibilityLabel(ModuleHeader.spokenName(title, modified: reset != nil && modified))
-          if reset != nil, modified { ModifiedDot(center: ModifiedDot.bodyCenter) }
+          if reset != nil, modified { ModifiedDot() }
         }
         Spacer(minLength: 0)
       }
