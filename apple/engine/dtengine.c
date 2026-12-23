@@ -6,6 +6,8 @@
 #include "common/colormatrices.c"
 #include "common/dng_opcode.h"
 #include "common/darktable.h"
+#include "common/debug.h"
+#include "common/exif.h"
 #include "common/file_location.h"
 #include "common/film.h"
 #include "common/history.h"
@@ -24,6 +26,7 @@
 #include "develop/pixelpipe_hb.h"
 #include "imageio/imageio_common.h"
 
+#include <glib/gstdio.h>
 #include <inttypes.h>
 #include <json-glib/json-glib.h>
 #include <locale.h>
@@ -101,6 +104,8 @@ typedef struct _checkpoint_t
   _instance_t *instances;
   int n_instances;
   gboolean taken;
+  // dte_session.change then
+  uint64_t change;
 } _checkpoint_t;
 
 struct dte_session
@@ -171,12 +176,29 @@ struct dte_session
   // read beside the render thread (_geometry)
   int full_crop_bypass;
 
+  // names the edit as it stands: each change gives it a new number,
+  // restoring a checkpoint gives it the checkpoint's. 0: as it opened.
+  // guarded by render_lock
+  uint64_t change, last_change;
+  // the change the library and the sidecar hold, _UNSAVED if neither
+  // does. written with library_lock held
+  uint64_t saved;
+  // serializes _save(). the locks are taken in the order save_lock,
+  // render_lock, library_lock
+  GMutex save_lock;
+  // held while the image's history in the library is written: by _save()
+  // after it let go of render_lock, and by _discard_history(), which reads
+  // it back
+  GMutex library_lock;
+
   // serializes dte_session_render() itself
   GMutex render_lock;
   // serializes dte_session_render_histograms(), which does not take the
   // render lock
   GMutex hist_lock;
 };
+
+#define _UNSAVED UINT64_MAX
 
 static gboolean _initialized = FALSE;
 
@@ -318,6 +340,12 @@ int dte_init(const char *root, const char *configdir, const char *library)
       .format = DT_FRAME_FLOAT };
   dt_colorspaces_set_window_output(DT_COLORSPACE_DISPLAY, &output);
 
+  // darktable keeps the rollback journal in memory (database.c), where a
+  // process killed while it commits can leave the library corrupt. with
+  // saves while editing, one can be: keep it on disk. main only, the
+  // edits' database
+  sqlite3_exec(dt_database_get(darktable.db), "PRAGMA main.journal_mode = TRUNCATE", NULL, NULL, NULL);
+
   _initialized = TRUE;
   g_mutex_unlock(&lock);
   return 0;
@@ -414,10 +442,8 @@ int dte_session_at_defaults(dte_session *s)
   return at;
 }
 
-dte_session *dte_session_open(const char *path)
+static dte_session *_open(const char *path)
 {
-  if(!_initialized || !path || !g_file_test(path, G_FILE_TEST_IS_REGULAR))
-    return NULL;
 
   // dt_film_new() needs a zeroed film: it holds a mutex
   dt_film_t film;
@@ -445,6 +471,8 @@ dte_session *dte_session_open(const char *path)
   g_mutex_init(&s->lock);
   g_mutex_init(&s->render_lock);
   g_mutex_init(&s->hist_lock);
+  g_mutex_init(&s->save_lock);
+  g_mutex_init(&s->library_lock);
 
   // as dt_dev_image() does: the pipes exist, but nothing signals a GUI
   dt_develop_t *dev = &s->dev;
@@ -499,6 +527,25 @@ dte_session *dte_session_open(const char *path)
   return s;
 }
 
+dte_session *dte_session_open(const char *path)
+{
+  if(!_initialized || !path || !g_file_test(path, G_FILE_TEST_IS_REGULAR))
+    return NULL;
+
+  // darktable writes a sidecar for what it imports, and again as it first
+  // reads the history (image.c, dt_image_synch_all_xmp in the import;
+  // develop.c, dt_dev_read_history_ext). an image that had none is left
+  // without: it gets one with its first edit, _save()'s. darktable's own
+  // setting for that, write_sidecar_files "after edit", would delete the
+  // sidecar of an image without an edit, and what others wrote in it
+  gchar *sidecar = g_strconcat(path, ".xmp", NULL);
+  const gboolean had = g_file_test(sidecar, G_FILE_TEST_EXISTS);
+  dte_session *s = _open(path);
+  if(!had) g_unlink(sidecar);
+  g_free(sidecar);
+  return s;
+}
+
 static void _pending_free(gpointer data)
 {
   _pending_t *p = data;
@@ -508,29 +555,167 @@ static void _pending_free(gpointer data)
   g_free(p);
 }
 
-// apply what is queued, then write the history to the library and the
-// sidecar, as darktable's darkroom saves (develop.c, the autosave in
-// dt_dev_add_history_item). call with s->render_lock held
-static void _save(dte_session *s)
+// apply what is queued. a batch being queued is applied whole: holds are
+// brief, as a batch is queued at once. call with s->render_lock held
+static void _apply_queued(dte_session *s)
 {
   g_mutex_lock(&s->lock);
+  while(s->held)
+  {
+    g_mutex_unlock(&s->lock);
+    g_usleep(1000);
+    g_mutex_lock(&s->lock);
+  }
   GList *pending = _take_pending(s);
   g_mutex_unlock(&s->lock);
   _apply_pending(s, pending);
+}
 
+// the library holds this history. darktable's writers do not say whether
+// they could write (a full disk)
+static gboolean _library_holds(const dt_imgid_t imgid, const dt_develop_t *dev)
+{
+  sqlite3_stmt *stmt;
+  DT_DEBUG_SQLITE3_PREPARE_V2
+    (dt_database_get(darktable.db),
+     "SELECT h.operation, h.enabled, h.op_params, h.blendop_params, i.history_end"
+     " FROM main.history AS h JOIN main.images AS i ON i.id = h.imgid"
+     " WHERE h.imgid = ?1 ORDER BY h.num", -1, &stmt, NULL);
+  DT_DEBUG_SQLITE3_BIND_INT(stmt, 1, imgid);
+  gboolean same = stmt != NULL;
+  const GList *l = dev->history;
+  for(; same && l; l = g_list_next(l))
+  {
+    const dt_dev_history_item_t *h = l->data;
+    same = sqlite3_step(stmt) == SQLITE_ROW
+           && !g_strcmp0((const char *)sqlite3_column_text(stmt, 0), h->module->op)
+           && sqlite3_column_int(stmt, 1) == h->enabled
+           && sqlite3_column_bytes(stmt, 2) == h->module->params_size
+           && !memcmp(sqlite3_column_blob(stmt, 2), h->params, h->module->params_size)
+           && sqlite3_column_bytes(stmt, 3) == sizeof(dt_develop_blend_params_t)
+           && !memcmp(sqlite3_column_blob(stmt, 3), h->blend_params, sizeof(dt_develop_blend_params_t))
+           && sqlite3_column_int(stmt, 4) == dev->history_end;
+  }
+  if(same) same = sqlite3_step(stmt) == SQLITE_DONE;
+  sqlite3_finalize(stmt);
+  return same;
+}
+
+// write the image's sidecar from what the library holds, so that a crash
+// or a full disk leaves the old one or the new one, whole.
+// dt_exif_xmp_write() truncates the file it writes and does not notice a
+// failed write: it is given a copy beside the sidecar, which then takes
+// its place. a copy, as it keeps what other applications wrote there.
+// TRUE on failure
+static gboolean _write_sidecar(const dt_imgid_t imgid)
+{
+  char path[PATH_MAX] = { 0 };
+  gboolean from_cache = FALSE;
+  dt_image_full_path(imgid, path, sizeof(path), &from_cache);
+  dt_image_path_append_version(imgid, path, sizeof(path));
+  g_strlcat(path, ".xmp", sizeof(path));
+  gchar *directory = g_path_get_dirname(path);
+  gchar *name = g_path_get_basename(path);
+  gchar *temp = g_strdup_printf("%s/.%s.part", directory, name);
+
+  gchar *before = NULL, *after = NULL;
+  gboolean failed = FALSE;
+  // left by a crash
+  g_unlink(temp);
+  if(g_file_get_contents(path, &before, NULL, NULL))
+  {
+    GFile *from = g_file_new_for_path(path), *to = g_file_new_for_path(temp);
+    failed = !g_file_copy(from, to, G_FILE_COPY_OVERWRITE | G_FILE_COPY_ALL_METADATA, NULL, NULL, NULL, NULL);
+    g_object_unref(from);
+    g_object_unref(to);
+  }
+  failed = failed || dt_exif_xmp_write(imgid, temp, FALSE)
+           || !g_file_get_contents(temp, &after, NULL, NULL)
+           || !g_str_has_suffix(g_strchomp(after), "</x:xmpmeta>");
+  if(!failed && before && !strcmp(g_strchomp(before), after))
+    g_unlink(temp);
+  else if(!failed)
+    failed = g_rename(temp, path) != 0;
+  if(failed)
+  {
+    g_unlink(temp);
+    dt_print(DT_DEBUG_ALWAYS, "[dtengine] could not write %s", path);
+  }
+  g_free(before);
+  g_free(after);
+  g_free(temp);
+  g_free(name);
+  g_free(directory);
+  return failed;
+}
+
+// write the edit, or a checkpoint's if one is named, to the library and
+// the sidecar, as darktable's darkroom saves (develop.c, _dev_auto_save()),
+// if they do not hold it yet. only a copy of the history is made with the
+// render and history locks held, in under 0.1 ms; writing takes 2 ms, and
+// 20 for a history of 300 items
+static int _save(dte_session *s, const uint64_t checkpoint)
+{
+  g_mutex_lock(&s->save_lock);
+  g_mutex_lock(&s->render_lock);
+  _apply_queued(s);
+  // what dt_dev_write_history() reads of a develop
+  dt_develop_t *copy = NULL;
+  uint64_t change = s->saved;
   dt_pthread_mutex_lock(&s->dev.history_mutex);
-  dt_dev_write_history(&s->dev);
+  g_mutex_lock(&s->lock);
+  const _checkpoint_t *c = checkpoint ? g_hash_table_lookup(s->checkpoints, &checkpoint) : NULL;
+  if(!checkpoint) change = s->change;
+  else if(c && c->taken) change = c->change;
+  if(change != s->saved)
+  {
+    copy = calloc(1, sizeof(dt_develop_t));
+    copy->image_storage = s->dev.image_storage;
+    copy->iop_order_version = s->dev.iop_order_version;
+    copy->history = dt_history_duplicate(c ? c->history : s->dev.history);
+    copy->history_end = c ? c->history_end : s->dev.history_end;
+    copy->iop_order_list = dt_ioppr_iop_order_copy_deep(c ? c->iop_order_list : s->dev.iop_order_list);
+  }
+  g_mutex_unlock(&s->lock);
   dt_pthread_mutex_unlock(&s->dev.history_mutex);
-  dt_image_synch_xmp(s->imgid);
+  // free: only another _save() holds it for long
+  g_mutex_lock(&s->library_lock);
+  g_mutex_unlock(&s->render_lock);
+
+  int failed = 0;
+  if(copy)
+  {
+    // the items' modules live as long as the session
+    dt_dev_write_history(copy);
+    if(!_library_holds(s->imgid, copy))
+    {
+      dt_print(DT_DEBUG_ALWAYS, "[dtengine] could not write the edit to the library");
+      // a failed commit leaves its transaction open, and the next would
+      // join it
+      if(!sqlite3_get_autocommit(dt_database_get(darktable.db)))
+        sqlite3_exec(dt_database_get(darktable.db), "ROLLBACK", NULL, NULL, NULL);
+      failed = 1;
+    }
+    else if(_write_sidecar(s->imgid))
+      failed = 2;
+    s->saved = failed ? _UNSAVED : change;
+    g_list_free_full(copy->history, dt_dev_free_history_item);
+    g_list_free_full(copy->iop_order_list, free);
+    free(copy);
+  }
+  g_mutex_unlock(&s->library_lock);
+  g_mutex_unlock(&s->save_lock);
+  return failed;
 }
 
 int dte_session_save(dte_session *s)
 {
-  if(!s) return 1;
-  g_mutex_lock(&s->render_lock);
-  _save(s);
-  g_mutex_unlock(&s->render_lock);
-  return 0;
+  return s ? _save(s, 0) : 1;
+}
+
+int dte_session_save_checkpoint(dte_session *s, const uint64_t checkpoint)
+{
+  return s && checkpoint ? _save(s, checkpoint) : 1;
 }
 
 void dte_session_close(dte_session *s)
@@ -538,8 +723,8 @@ void dte_session_close(dte_session *s)
   if(!s) return;
   // a histogram pass ends first
   g_mutex_lock(&s->hist_lock);
+  _save(s, 0);
   g_mutex_lock(&s->render_lock);
-  _save(s);
   // before the modules its nodes belong to are gone
   dt_dev_pixelpipe_cleanup(s->draft_port.pipe);
   free(s->draft_port.pipe);
@@ -556,6 +741,8 @@ void dte_session_close(dte_session *s)
   g_hash_table_destroy(s->histograms);
   g_mutex_clear(&s->lock);
   g_mutex_clear(&s->render_lock);
+  g_mutex_clear(&s->save_lock);
+  g_mutex_clear(&s->library_lock);
   g_mutex_unlock(&s->hist_lock);
   g_mutex_clear(&s->hist_lock);
   free(s);
@@ -1199,6 +1386,7 @@ static void _take_checkpoint(dte_session *s, const uint64_t id)
       dt_iop_module_t *m = l->data;
       c->instances[i] = (_instance_t){ m, m->multi_priority };
     }
+    c->change = s->change;
     c->taken = TRUE;
   }
   g_mutex_unlock(&s->lock);
@@ -1238,6 +1426,7 @@ static void _restore(dte_session *s, const uint64_t id)
     history = dt_history_duplicate(c->history);
     order = dt_ioppr_iop_order_copy_deep(c->iop_order_list);
     end = c->history_end;
+    s->change = c->change;
     for(int i = c->n_instances - 1; i >= 0; i--)
     {
       dt_iop_module_t *m = c->instances[i].module;
@@ -2477,18 +2666,7 @@ void dte_session_sync(dte_session *s)
 {
   if(!s) return;
   g_mutex_lock(&s->render_lock);
-  g_mutex_lock(&s->lock);
-  // a batch being queued is applied whole: holds are brief, as a batch is
-  // queued at once
-  while(s->held)
-  {
-    g_mutex_unlock(&s->lock);
-    g_usleep(1000);
-    g_mutex_lock(&s->lock);
-  }
-  GList *pending = _take_pending(s);
-  g_mutex_unlock(&s->lock);
-  _apply_pending(s, pending);
+  _apply_queued(s);
   g_mutex_unlock(&s->render_lock);
 }
 
@@ -2786,7 +2964,14 @@ static void _write_pending(dte_session *s, GList *pending)
       if(p->restore)
         _restore(s, p->checkpoint);
       else if(p->discard)
+      {
+        // it writes the library too: not beside a save, which it waits for
+        g_mutex_lock(&s->library_lock);
         _discard_history(s);
+        s->saved = _UNSAVED;
+        g_mutex_unlock(&s->library_lock);
+        s->change = ++s->last_change;
+      }
       else if(p->forget)
       {
         g_mutex_lock(&s->lock);
@@ -2802,6 +2987,7 @@ static void _write_pending(dte_session *s, GList *pending)
     if(p->action)
     {
       _apply_action(s, m, p);
+      s->change = ++s->last_change;
       continue;
     }
     if(p->field)
@@ -2820,6 +3006,7 @@ static void _write_pending(dte_session *s, GList *pending)
       if(!same) synch |= _colorin_synchs(m, p->field, before);
       g_free(before);
       if(same) continue;
+      s->change = ++s->last_change;
       s->edited = m;
       // as in darktable, changing a module's setting switches it on
       dt_dev_add_history_item_ext(dev, m, TRUE, FALSE);
@@ -2828,6 +3015,7 @@ static void _write_pending(dte_session *s, GList *pending)
     {
       const gboolean enabled = p->value != 0.0;
       if(m->enabled == enabled) continue;
+      s->change = ++s->last_change;
       s->edited = m;
       m->enabled = enabled;
       // enable FALSE leaves m->enabled as set here

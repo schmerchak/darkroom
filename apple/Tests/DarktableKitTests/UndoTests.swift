@@ -114,18 +114,20 @@ struct EngineUndoTests {
   @Test func savingAfterUndoWritesTheEarlierHistory() throws {
     let path = Fixture.raw
     let session = try #require(Fixture.engine.open(path: path))
-    _ = session.render()
+    // an edit first: an image without one has no sidecar
+    session.set(op: "exposure", field: "exposure", value: 0.5)
     #expect(session.save())
     let saved = try SaveTests().historyEnd(path)
     let before = session.checkpoint()
-    session.set(op: "exposure", field: "exposure", value: 1.5)
+    session.set(op: "crop", field: "cx", value: 0.25)
     #expect(session.save())
     #expect(try SaveTests().historyEnd(path) == saved + 1)
     session.restore(before)
     #expect(session.save())
     #expect(try SaveTests().historyEnd(path) == saved)
     let reopened = try #require(Fixture.engine.open(path: path))
-    #expect(reopened.get(op: "exposure", field: "exposure") != 1.5)
+    #expect(reopened.get(op: "exposure", field: "exposure") == 0.5)
+    #expect(reopened.get(op: "crop", field: "cx") == 0)
   }
 }
 

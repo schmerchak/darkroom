@@ -72,9 +72,17 @@ public final class EditSession: @unchecked Sendable {
   deinit { dte_session_close(handle) }
 
   /// write the edit, queued changes included, to the library and the
-  /// image's XMP sidecar. it waits for a render pass in progress
+  /// image's XMP sidecar, if they do not hold it yet. it waits for a
+  /// render pass in progress; a pass does not wait while it writes. false
+  /// if either could not be written: the next save tries again
   @discardableResult
   public func save() -> Bool { dte_session_save(handle) == 0 }
+
+  /// save the edit as it was at a checkpoint, not what changed since
+  @discardableResult
+  public func save(at checkpoint: Checkpoint) -> Bool {
+    checkpoint.session === self && dte_session_save_checkpoint(handle, checkpoint.id) == 0
+  }
 
   public func setViewport(width: Int, height: Int) {
     dte_session_set_viewport(handle, Int32(width), Int32(height))

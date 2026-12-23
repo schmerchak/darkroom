@@ -43,9 +43,15 @@ void dte_shutdown(void);
    failure */
 dte_session *dte_session_open(const char *path);
 /* apply what is queued, then write the edit to the library and the
-   image's XMP sidecar, as darktable's darkroom saves. it waits for a
-   render pass in progress. 0 on success */
+   image's XMP sidecar, as darktable's darkroom saves, unless they hold it:
+   an image that was only opened gets no sidecar. it waits for a render
+   pass in progress; a pass does not wait while it writes. 0 on success, 1
+   if the library could not be written, 2 if the sidecar could not: the
+   next save writes both again */
 int dte_session_save(dte_session *session);
+/* save the edit as it was at a checkpoint (dte_session_checkpoint())
+   instead of as it stands, which a later save writes */
+int dte_session_save_checkpoint(dte_session *session, uint64_t checkpoint);
 /* save, then release the session */
 void dte_session_close(dte_session *session);
 

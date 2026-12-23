@@ -14,10 +14,9 @@ struct SaveTests {
   @Test func savingKeepsAQueuedEdit() throws {
     let path = Fixture.raw
     let s = try #require(Fixture.engine.open(path: path))
-    let before = try historyEnd(path)
     #expect(s.set(op: "exposure", field: "exposure", value: 1.5))
     #expect(s.save())
-    #expect(try historyEnd(path) > before)
+    #expect(try historyEnd(path) > 0)
     let reopened = try #require(Fixture.engine.open(path: path))
     #expect(reopened.get(op: "exposure", field: "exposure") == 1.5)
     // still open, it keeps the edit for its next render
@@ -32,5 +31,142 @@ struct SaveTests {
     }
     let reopened = try #require(Fixture.engine.open(path: path))
     #expect(reopened.get(op: "exposure", field: "exposure") == -0.5)
+  }
+
+  func sidecar(_ path: String) -> Data? { FileManager.default.contents(atPath: path + ".xmp") }
+
+  @Test func anImageOnlyOpenedGetsNoSidecar() throws {
+    let path = Fixture.raw
+    do {
+      let s = try #require(Fixture.engine.open(path: path))
+      s.setViewport(width: 200, height: 200)
+      _ = s.render()
+      #expect(s.save())
+    }
+    #expect(sidecar(path) == nil)
+    // nor on a second open, from the library
+    do { _ = try #require(Fixture.engine.open(path: path)) }
+    #expect(sidecar(path) == nil)
+  }
+
+  // darktable's "after edit" deletes the sidecar of an unedited image, and
+  // with it a rating another application gave
+  @Test func openingKeepsASidecarWithoutAnEdit() throws {
+    let path = Fixture.raw
+    let xmp = """
+      <?xml version="1.0" encoding="UTF-8"?>
+      <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+      <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4"
+       xmlns:other="http://example.com/other/" other:note="kept"/></rdf:RDF></x:xmpmeta>
+      """
+    try xmp.write(toFile: path + ".xmp", atomically: true, encoding: .utf8)
+    let s = try #require(Fixture.engine.open(path: path))
+    #expect(String(decoding: sidecar(path) ?? Data(), as: UTF8.self).contains("Rating=\"4\""))
+    #expect(s.set(op: "exposure", field: "exposure", value: 1.25))
+    #expect(s.save())
+    let saved = String(decoding: sidecar(path) ?? Data(), as: UTF8.self)
+    #expect(saved.contains("Rating=\"4\"") && saved.contains("kept") && saved.contains("history_end"))
+  }
+
+  @Test func savingAgainWritesNothingUntilAChange() throws {
+    let path = Fixture.raw
+    let s = try #require(Fixture.engine.open(path: path))
+    #expect(s.set(op: "exposure", field: "exposure", value: 1.5))
+    #expect(s.save())
+    // gone, a save that writes would bring it back
+    try FileManager.default.removeItem(atPath: path + ".xmp")
+    #expect(s.save())
+    #expect(sidecar(path) == nil)
+    #expect(s.set(op: "exposure", field: "exposure", value: 1.75))
+    #expect(s.save())
+    #expect(sidecar(path) != nil)
+  }
+
+  @Test func anUndoneEditIsSavedAsItStands() throws {
+    let path = Fixture.raw
+    let s = try #require(Fixture.engine.open(path: path))
+    #expect(s.set(op: "exposure", field: "exposure", value: 1.5))
+    let first = s.checkpoint()
+    #expect(s.set(op: "exposure", field: "exposure", value: 2.5))
+    #expect(s.save())
+    s.restore(first)
+    #expect(s.save())
+    let reopened = try #require(Fixture.engine.open(path: path))
+    #expect(reopened.get(op: "exposure", field: "exposure") == 1.5)
+  }
+
+  // the reset writes the library itself: the edit before it, saved once,
+  // is not there any more when undo brings it back
+  @Test func anUndoneResetIsSavedAgain() throws {
+    let path = Fixture.raw
+    let s = try #require(Fixture.engine.open(path: path))
+    #expect(s.set(op: "exposure", field: "exposure", value: 1.5))
+    #expect(s.save())
+    let before = s.checkpoint()
+    #expect(s.discardHistory())
+    s.sync()
+    s.restore(before)
+    #expect(s.save())
+    let reopened = try #require(Fixture.engine.open(path: path))
+    #expect(reopened.get(op: "exposure", field: "exposure") == 1.5)
+  }
+
+  // crop mode: what the crop changed stays out until it is done
+  @Test func savingACheckpointLeavesOutWhatChangedSince() throws {
+    let path = Fixture.raw
+    let s = try #require(Fixture.engine.open(path: path))
+    #expect(s.set(op: "exposure", field: "exposure", value: 1.5))
+    let start = s.checkpoint()
+    #expect(s.set(op: "crop", field: "cx", value: 0.25))
+    #expect(s.save(at: start))
+    do {
+      let reopened = try #require(Fixture.engine.open(path: path))
+      #expect(reopened.get(op: "exposure", field: "exposure") == 1.5)
+      #expect(reopened.get(op: "crop", field: "cx") == 0)
+    }
+    #expect(s.get(op: "crop", field: "cx") == 0.25)
+    #expect(s.save())
+    let reopened = try #require(Fixture.engine.open(path: path))
+    #expect(reopened.get(op: "crop", field: "cx") == 0.25)
+  }
+
+  // a read-only folder: the sidecar there was stays whole, and the next
+  // save writes it
+  @Test func aFailedSaveIsToldAndTriedAgain() throws {
+    let folder = Fixture.scratch.appending(path: "locked-\(UUID().uuidString)")
+    let files = FileManager.default
+    try files.createDirectory(at: folder, withIntermediateDirectories: true)
+    let path = folder.appending(path: "a.cr2").path
+    try files.copyItem(atPath: Fixture.raw, toPath: path)
+    let s = try #require(Fixture.engine.open(path: path))
+    #expect(s.set(op: "exposure", field: "exposure", value: 1.5))
+    #expect(s.save())
+    let before = sidecar(path)
+    try files.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+    #expect(s.set(op: "exposure", field: "exposure", value: 2))
+    #expect(!s.save())
+    #expect(sidecar(path) == before)
+    try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+    #expect(s.save())
+    #expect(sidecar(path) != before)
+    #expect(try files.contentsOfDirectory(atPath: folder.path).sorted() == ["a.cr2", "a.cr2.xmp"])
+  }
+
+  // passes and edits go on while it writes
+  @Test func savesBesideRendersKeepTheLastEdit() async throws {
+    let path = Fixture.raw
+    let s = try #require(Fixture.engine.open(path: path))
+    s.setViewport(width: 300, height: 200)
+    let saver = Task.detached { for _ in 0..<40 { s.save() } }
+    let renderer = Task.detached { for _ in 0..<20 { _ = s.render() } }
+    for i in 0..<200 {
+      #expect(s.set(op: "exposure", field: "exposure", value: Double(i) / 100))
+      try await Task.sleep(for: .milliseconds(2))
+    }
+    await saver.value
+    await renderer.value
+    #expect(s.save())
+    let reopened = try #require(Fixture.engine.open(path: path))
+    #expect(reopened.get(op: "exposure", field: "exposure").map { abs($0 - 1.99) < 1e-6 } == true)
   }
 }
