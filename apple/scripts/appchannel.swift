@@ -426,7 +426,13 @@ case "pan":
   report(request(c), what: "pan \(args.joined(separator: " "))")
 
 case "menu":
-  let answer = request(["cmd": "menu", "path": args])
+  // menu <Menu> [Item] [--stall] [--after s]
+  let stall = flag("--stall")
+  let after = option("--after").flatMap(Double.init)
+  var c: [String: Any] = ["cmd": "menu", "path": args]
+  if stall { c["stall"] = true }
+  if let after { c["after"] = after }
+  let answer = request(c)
   if args.count == 1, (answer["ok"] as? Bool) == true {
     for i in answer["items"] as? [[String: Any]] ?? [] {
       print("  \((i["enabled"] as? Bool) == true ? " " : "-") \((i["checked"] as? Bool) == true ? "✓" : " ") \(i["title"] ?? "")\((i["key"] as? String).map { $0.isEmpty ? "" : "  \($0)" } ?? "")")

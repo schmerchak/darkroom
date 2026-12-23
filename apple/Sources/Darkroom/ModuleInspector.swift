@@ -1977,6 +1977,12 @@ struct ImageCommands: Commands {
       Button("Swap Crop Orientation") { model.swapCropOrientation() }
         .keyboardShortcut("x", modifiers: [])
         .disabled(!model.canSwapCropOrientation)
+      Divider()
+      // Lightroom Classic's name and key; ⌘R alone turns the image. grayed
+      // while cropping: crop mode's Cancel takes back its own changes
+      Button("Reset All Settings") { model.resetAll() }
+        .keyboardShortcut("r", modifiers: [.command, .shift])
+        .disabled(!model.canResetAll)
     }
   }
 

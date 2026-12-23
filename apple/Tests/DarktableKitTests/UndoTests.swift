@@ -129,6 +129,58 @@ struct EngineUndoTests {
   }
 }
 
+/// Reset All Settings: the history discarded as darktable's history
+/// reset discards it (libs/history.c gui_reset), undone by a checkpoint
+@Suite(.serialized) @MainActor
+struct DiscardHistoryTests {
+  @Test func discardingGoesBackToTheImagesStartAndUndoBringsTheEditBack() throws {
+    let path = Fixture.raw
+    let session = try #require(Fixture.engine.open(path: path))
+    session.setViewport(width: 400, height: 300)
+    let base = try #require(session.render())
+    let history = session.history
+    let ev = try #require(session.get(op: "exposure", field: "exposure"))
+    func instances(_ op: String) -> Int { session.modules().filter { $0.op == op }.count }
+
+    session.batch {
+      session.set(op: "exposure", field: "exposure", value: ev + 1)
+      session.setEnabled(op: "colorbalancergb", true)
+      session.set(op: "colorbalancergb", field: "chroma_global", value: 0.3)
+    }
+    #expect(session.newInstance(op: "exposure", duplicate: true))
+    session.sync()
+    #expect(instances("exposure") == 2)
+    let edited = try #require(session.render())
+    let editedHistory = session.history
+    #expect(session.save())
+
+    let before = session.checkpoint()
+    #expect(session.discardHistory())
+    session.sync()
+    // the start: the auto-applied presets, one instance of each module
+    #expect(session.history == history)
+    #expect(session.get(op: "exposure", field: "exposure") == ev)
+    #expect(session.isEnabled(op: "colorbalancergb") == false)
+    #expect(instances("exposure") == 1)
+    let reset = try #require(session.render())
+    #expect(abs(meanLevel(reset) - meanLevel(base)) < 1e-4)
+
+    // undo
+    session.restore(before)
+    session.sync()
+    #expect(session.history == editedHistory)
+    #expect(instances("exposure") == 2)
+    let undone = try #require(session.render())
+    #expect(abs(meanLevel(undone) - meanLevel(edited)) < 1e-4)
+
+    // a save after the reset writes the start's history
+    #expect(session.discardHistory())
+    #expect(session.save())
+    let reopened = try #require(Fixture.engine.open(path: path))
+    #expect(reopened.history == history)
+  }
+}
+
 /// what the app keeps of an edit for undo, in tests: a module's values
 @MainActor
 final class FakeEditor {

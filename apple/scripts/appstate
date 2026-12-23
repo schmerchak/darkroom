@@ -99,8 +99,9 @@
 #                                canvas's center, as trackpad events at 120 Hz
 #   appstate pan <dx> <dy> [events]   a two-finger scroll moving the image
 #                                by dx, dy canvas pixels, events at 120 Hz
-#   appstate menu <Menu> [Item]  list a menu (- disabled, ✓ checked), or
-#                                perform an item as a click on it would
+#   appstate menu <Menu> [Item] [--stall] [--after s]  list a menu (-
+#                                disabled, ✓ checked), or perform an item as
+#                                a click on it would; --stall as chrome
 #   appstate snapshot <png>      the canvas drawn offscreen (exact pixels)
 #   appstate draft hold|release   keep drafts on the canvas instead of
 #                                settling to full resolution; with `wait

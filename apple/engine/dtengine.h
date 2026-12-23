@@ -151,6 +151,12 @@ int dte_session_restore(dte_session *session, uint64_t checkpoint);
 /* release a checkpoint that will not be restored, once what is queued
    before is applied: a restore already queued still finds it */
 void dte_session_forget(dte_session *session, uint64_t checkpoint);
+/* queue discarding the image's history, as darktable's history reset
+   does: every module back to what the image starts with, the presets
+   darktable applies by itself applied again, one instance of each. it is
+   applied in line with other changes; a checkpoint taken before it brings
+   the edit back. 0 if queued */
+int dte_session_discard_history(dte_session *session);
 /* the history as applied, up to its end, oldest first: a JSON array of
    { op, instance, enabled, hash }, hash being of the item's params and
    blending, in hex. release with dte_free(). for tests */

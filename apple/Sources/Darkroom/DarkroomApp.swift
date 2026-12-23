@@ -1521,11 +1521,31 @@ final class EditorModel {
   /// the inspector clears once it opened it
   var openedInstance: String?
 
+  /// Image > Reset All Settings can take the edit back to the image's start
+  var canResetAll: Bool { imageOpen && !cropping && !changingInstances }
+
+  /// Image > Reset All Settings, as Lightroom's Reset: every module back to
+  /// what the image starts with, the presets darktable applies by itself
+  /// included, as darktable's history reset discards the history
+  /// (libs/history.c gui_reset). one step of undo. what spektrafilm
+  /// replaced is forgotten: the view transforms come back with the reset
+  func resetAll() {
+    guard canResetAll else { return }
+    let path = imagePath
+    changeInstances("Reset All Settings", values: true) { session in
+      guard session.discardHistory() else { return false }
+      if let path { replacedTransforms[path] = nil }
+      return true
+    }
+  }
+
   /// queue a change to the instances, as one step of undo named `name`,
   /// then read the modules back once the engine has applied it: on a
   /// worker, as it waits for a pass in progress. `open` names the op whose
-  /// new instance the inspector opens
-  private func changeInstances(_ name: String, open: String? = nil, _ queue: (EditSession) -> Bool) {
+  /// new instance the inspector opens. `values`: the change set values
+  /// too, which are read back with the modules
+  private func changeInstances(_ name: String, open: String? = nil, values: Bool = false,
+                               _ queue: (EditSession) -> Bool) {
     guard let session, !changingInstances else { return }
     if picking != nil { cancelPick() }
     let pending: EditUndo<EditorSnapshot>.Pending?
@@ -1545,7 +1565,8 @@ final class EditorModel {
       }.value
       guard session === self.session else { return }
       changingInstances = false
-      showInstances(infos)
+      showInstances(infos, renumbered: !values)
+      if values { showValues(infos) }
       if let open, let made = infos.first(where: { $0.op == open && !before.contains($0.id) }) {
         openedInstance = made.id
       }
@@ -1557,10 +1578,13 @@ final class EditorModel {
   /// the modules as the engine lists them after a change to instances.
   /// an instance keeps its state while it keeps its number and settings:
   /// one of the op that changed is read anew, as deleting instance 0
-  /// gives its number to another. undo keeps the old states
-  private func showInstances(_ infos: [ModuleInfo]) {
+  /// gives its number to another. undo keeps the old states.
+  /// `renumbered` false: the change kept every remaining instance's
+  /// number (a reset retires the others), so each keeps its state, and
+  /// an open module is not made again
+  private func showInstances(_ infos: [ModuleInfo], renumbered: Bool = true) {
     let kept = Dictionary(modules.map { ($0.id, $0) }) { first, _ in first }
-    let changed = Set(infos.filter { kept[$0.id] == nil }.map(\.op))
+    let changed = !renumbered ? [] : Set(infos.filter { kept[$0.id] == nil }.map(\.op))
       .union(modules.filter { m in !infos.contains { $0.id == m.id } }.map(\.info.op))
     modules = infos.map { info in
       guard !changed.contains(info.op), let state = kept[info.id] else { return ModuleState(info) }
@@ -1573,6 +1597,19 @@ final class EditorModel {
     }
     pipe = PipeOrder(infos)
     nameInstances()
+  }
+
+  /// the values the engine lists, where they differ from the controls'.
+  /// only what differs is set, so that only the controls that change
+  /// redraw
+  private func showValues(_ infos: [ModuleInfo]) {
+    for (module, info) in zip(modules, infos) where module.id == info.id {
+      if module.enabled != info.enabled { module.enabled = info.enabled }
+      for (field, f) in zip(module.fields, info.fields) where field.value != f.value { field.value = f.value }
+      for (field, f) in zip(module.arrays, info.arrayFields) where field.value != f.value { field.value = f.value }
+      let texts = Dictionary(uniqueKeysWithValues: info.textFields.map { ($0.name, $0.value) })
+      if module.texts != texts { module.texts = texts }
+    }
   }
 
   /// each instance's label, from the module list

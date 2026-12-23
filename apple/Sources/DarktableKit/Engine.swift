@@ -248,6 +248,15 @@ public final class EditSession: @unchecked Sendable {
     dte_session_restore(handle, checkpoint.id)
   }
 
+  /// queue discarding the image's history, as darktable's history reset
+  /// does: every module back to what the image starts with, its
+  /// auto-applied presets included, one instance of each. what
+  /// get(op:field:) and modules() read follows once it is applied (sync())
+  @discardableResult
+  public func discardHistory() -> Bool {
+    dte_session_discard_history(handle) == 0
+  }
+
   /// the history as applied, oldest first, up to its end: for tests
   public var history: [HistoryItem] {
     guard let json = dte_session_history_json(handle) else { return [] }

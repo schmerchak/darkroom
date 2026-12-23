@@ -68,7 +68,8 @@ typedef enum _action_t
 // change to its instances. a text field's value is in text, NULL for a
 // number. with op NULL, a mark for undo instead: checkpoint names the
 // checkpoint to take there (dte_session_checkpoint()), or with restore
-// set, the one to go back to, or with forget set, the one to release
+// set, the one to go back to, or with forget set, the one to release; or
+// with discard set, the history discarded (dte_session_discard_history())
 typedef struct _pending_t
 {
   gchar *op;
@@ -78,7 +79,7 @@ typedef struct _pending_t
   gchar *text;
   _action_t action;
   uint64_t checkpoint;
-  gboolean restore, forget;
+  gboolean restore, forget, discard;
 } _pending_t;
 
 // an instance as a checkpoint found it: its number is not in the history
@@ -1211,6 +1212,78 @@ static void _restore(dte_session *s, const uint64_t id)
   dev->full.pipe->changed |= _same_modules(before, dev->iop) ? DT_DEV_PIPE_SYNCH : DT_DEV_PIPE_REMOVE;
   g_list_free(before);
   // no one module was edited
+  s->edited = NULL;
+}
+
+int dte_session_discard_history(dte_session *s)
+{
+  if(!s) return 1;
+  g_mutex_lock(&s->lock);
+  _pending_t *p = g_new0(_pending_t, 1);
+  p->discard = TRUE;
+  s->pending = g_list_append(s->pending, p);
+  s->generation++;
+  g_mutex_unlock(&s->lock);
+  return 0;
+}
+
+// discard the history, as the history panel's reset does
+// (libs/history.c gui_reset): the library's history goes
+// (dt_history_delete_on_image_ext), the auto-applied presets are let
+// apply again, and dt_dev_reload_history_items() reads back what the
+// image starts with, without its GUI. instances beyond each module's
+// first are retired, as a fresh open of the image would not make them,
+// and come back with a checkpoint's undo. call with the history mutex
+// held
+static void _discard_history(dte_session *s)
+{
+  dt_develop_t *dev = &s->dev;
+  GList *before = g_list_copy(dev->iop);
+
+  // every module at its defaults, its name as darktable gives it
+  // (develop.c:1816-1829)
+  dt_dev_pop_history_items_ext(dev, 0);
+  for(GList *l = dev->history; l; l = g_list_next(l))
+  {
+    dt_dev_history_item_t *hist = l->data;
+    hist->module->multi_name_hand_edited = FALSE;
+    g_strlcpy(hist->module->multi_name, "", sizeof(hist->module->multi_name));
+  }
+  g_list_free_full(dev->history, dt_dev_free_history_item);
+  dev->history = NULL;
+  dev->history_end = 0;
+  dev->history_sealed = FALSE;
+  for(GList *l = before; l; l = g_list_next(l))
+  {
+    dt_iop_module_t *m = l->data;
+    if(m->multi_priority > 0)
+    {
+      dev->iop = g_list_remove(dev->iop, m);
+      _retire(s, m);
+    }
+  }
+
+  dt_history_delete_on_image_ext(s->imgid, FALSE, FALSE);
+  // its init_history step, _remove_preset_flag() (common/history.c:49),
+  // without the reload that goes with it there
+  dt_image_t *image = dt_image_cache_get(s->imgid, 'w');
+  if(image)
+  {
+    image->flags &= ~DT_IMAGE_AUTO_PRESETS_APPLIED;
+    dt_image_cache_write_release_info(image, DT_IMAGE_CACHE_SAFE, "dte_session_discard_history");
+  }
+
+  // as dt_dev_load_image() reads it (develop.c:1164-1168)
+  dt_pthread_mutex_lock(&darktable.dev_threadsafe);
+  dt_dev_read_history_ext(dev, s->imgid, FALSE);
+  dt_pthread_mutex_unlock(&darktable.dev_threadsafe);
+  dt_dev_pop_history_items_ext(dev, dev->history_end);
+  dt_ioppr_resync_iop_list(dev);
+  dt_ioppr_resync_modules_order(dev);
+
+  // other instances, or the same in another order, need new nodes
+  dev->full.pipe->changed |= _same_modules(before, dev->iop) ? DT_DEV_PIPE_SYNCH : DT_DEV_PIPE_REMOVE;
+  g_list_free(before);
   s->edited = NULL;
 }
 
@@ -2657,6 +2730,8 @@ static void _write_pending(dte_session *s, GList *pending)
     {
       if(p->restore)
         _restore(s, p->checkpoint);
+      else if(p->discard)
+        _discard_history(s);
       else if(p->forget)
       {
         g_mutex_lock(&s->lock);
@@ -2727,7 +2802,7 @@ static void _apply_pending(dte_session *s, GList *pending)
   for(GList *l = pending; l && !structural; l = g_list_next(l))
   {
     const _pending_t *p = l->data;
-    structural = p->action != _ACTION_NONE || (!p->op && p->restore);
+    structural = p->action != _ACTION_NONE || (!p->op && (p->restore || p->discard));
   }
   if(structural)
   {

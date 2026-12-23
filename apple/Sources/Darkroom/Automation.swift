@@ -61,7 +61,7 @@ final class Automation {
     search <text> | results | listed [active|all] | select <id|index|title> | undo | redo | instance hide|show|favorite|unfavorite <module> |
     favorites [move <module> <index>] | pipeline open|close | section favorites|modules|adjust[.<group>] [open|close] |
     adjust [<control> [value]] | adjust reset <group> |
-    rotate left|right|flipH|flipV | zoom in|out|fit|actual | menu <path...> |
+    rotate left|right|flipH|flipV | zoom in|out|fit|actual | menu <path...> [stall] [after] |
     chrome [inspector|interface|esc] [stall] [after] | crop [enter|done|cancel|toggle|reset] [stall] [after] |
     cropangle set|drag|line|tool [angle] [events] [x0 y0 x1 y1] [on] |
     pinch to <scale> | by <factor> [events] | pan <dx> <dy> [events] |
@@ -103,7 +103,7 @@ final class Automation {
     case "cropangle": return await cropAngle(r)
     case "pinch": return await pinch(r)
     case "pan": return await pan(r)
-    case "menu": return menu(r)
+    case "menu": return await menu(r)
     case "snapshot": return await snapshot(r)
     case "draft": return draft(r)
     case "window": return window(r)
@@ -947,7 +947,7 @@ final class Automation {
   /// a menu bar item by its titles, e.g. ["View", "Show Clipping"] or
   /// ["View", "Background", "White"], performed as a click on it would
   /// be; a menu's or submenu's title alone lists it
-  private func menu(_ r: AutomationRequest) -> AutomationResponse {
+  private func menu(_ r: AutomationRequest) async -> AutomationResponse {
     let path = r.arguments["path"]?.array?.compactMap(\.string) ?? []
     guard let main = NSApp.mainMenu, let top = path.first else { return .failure("menu needs a \"path\" of titles") }
     func plain(_ s: String) -> String { s.replacingOccurrences(of: "…", with: "").replacingOccurrences(of: "...", with: "") }
@@ -971,8 +971,16 @@ final class Automation {
         continue
       }
       guard n == path.count - 2 else { return .failure("\(shown) has no submenu") }
-      menu.performActionForItem(at: index)
-      return .success(["performed": .string(shown)])
+      // with "stall", the main thread's worst stall from the item until
+      // "after" seconds past it
+      guard r.bool("stall") == true else {
+        menu.performActionForItem(at: index)
+        return .success(["performed": .string(shown)])
+      }
+      let performing = menu
+      var answer = await measuringStall(after: r.seconds("after", default: 1)) { performing.performActionForItem(at: index) }
+      answer["performed"] = .string(shown)
+      return .success(answer)
     }
     menu.delegate?.menuNeedsUpdate?(menu)
     menu.update()
