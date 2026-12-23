@@ -102,6 +102,24 @@ struct EngineTests {
     #expect(session.get(op: "exposure", field: "exposure") == 18)
   }
 
+  @Test func aStoredValueIsTheOneTheFieldHolds() throws {
+    let session = try #require(Fixture.engine.open(path: Fixture.raw))
+    #expect(session.store(op: "exposure", field: "exposure", value: 1.25) == 1.25)
+    #expect(session.store(op: "exposure", field: "exposure", value: 1e300) == 18)
+    #expect(session.store(op: "exposure", field: "exposure", value: -.infinity) == -18)
+    #expect(session.get(op: "exposure", field: "exposure") == -18)
+    // an int rounds as it is written; past the type it is held to it
+    #expect(session.store(op: "crop", field: "ratio_d", value: 2.6) == 3)
+    #expect(session.store(op: "crop", field: "ratio_d", value: 1e300) == Double(Int32.max))
+    #expect(session.store(op: "crop", field: "ratio_d", value: -1e300) == Double(Int32.min))
+    #expect(session.store(op: "exposure", field: "compensate_exposure_bias", value: 0.5) == 1)
+    // what no field can hold is refused, and the queued value stays
+    #expect(session.store(op: "exposure", field: "exposure", value: .nan) == nil)
+    #expect(session.get(op: "exposure", field: "exposure") == -18)
+    #expect(session.store(op: "exposure", field: "mode", value: 99) == nil)
+    #expect(session.store(op: "exposure", field: "no_such_field", value: 1) == nil)
+  }
+
   @Test func aBatchOfChangesRendersWhole() throws {
     let session = try #require(Fixture.engine.open(path: Fixture.raw))
     session.setViewport(width: 400, height: 300)

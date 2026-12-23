@@ -120,7 +120,15 @@ public final class EditSession: @unchecked Sendable {
   /// is applied at the start of the next render
   @discardableResult
   public func set(op: String, instance: Int = 0, field: String, value: Double) -> Bool {
-    dte_session_set_value(handle, op, Int32(instance), field, value) == 0
+    store(op: op, instance: instance, field: field, value: value) != nil
+  }
+
+  /// set(), answering the value queued: held to the field's range, an
+  /// integer rounded, a bool 0 or 1, as the field will hold it. nil if
+  /// refused: no such field, NaN, or not one of an enum's values
+  public func store(op: String, instance: Int = 0, field: String, value: Double) -> Double? {
+    var value = value
+    return dte_session_set_value(handle, op, Int32(instance), field, &value) == 0 ? value : nil
   }
 
   /// the field's value, a queued one if there is one

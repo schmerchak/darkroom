@@ -905,18 +905,32 @@ static void _write(const dt_introspection_field_t *f, void *p, const double v)
   }
 }
 
-// a value the field can hold: in range, or one of the enum's values
+// a value the field can hold: in range, or one of the enum's values. *v
+// becomes the value as _write() stores it, so that what is queued is what
+// a read gives back once it is applied
 static gboolean _valid(const dt_introspection_field_t *f, double *v)
 {
+  if(isnan(*v)) return FALSE;
   if(f->header.type == DT_INTROSPECTION_TYPE_ENUM)
   {
     for(const dt_introspection_type_enum_tuple_t *e = f->Enum.values; e && e->name; e++)
-      if(e->value == lround(*v)) return TRUE;
+      if(e->value == round(*v))
+      {
+        *v = e->value;
+        return TRUE;
+      }
     return FALSE;
+  }
+  if(f->header.type == DT_INTROSPECTION_TYPE_BOOL)
+  {
+    *v = *v != 0.0 ? 1.0 : 0.0;
+    return TRUE;
   }
   double lo, hi, def;
   _range(f, &lo, &hi, &def);
   if(lo <= hi) *v = CLAMP(*v, lo, hi);
+  if(f->header.type != DT_INTROSPECTION_TYPE_FLOAT && f->header.type != DT_INTROSPECTION_TYPE_DOUBLE)
+    *v = round(*v);
   return TRUE;
 }
 
@@ -1009,12 +1023,12 @@ static gchar *_queued_text(dte_session *s, const char *op, const int instance, c
 }
 
 int dte_session_set_value(dte_session *s, const char *op, const int instance,
-                          const char *field, double value)
+                          const char *field, double *value)
 {
-  if(!s) return 1;
+  if(!s || !value) return 1;
   dt_introspection_field_t *f = _field(_module(s, op, instance), field);
-  if(!f || !_valid(f, &value)) return 1;
-  _queue(s, op, instance, field, value, NULL);
+  if(!f || !_valid(f, value)) return 1;
+  _queue(s, op, instance, field, *value, NULL);
   return 0;
 }
 

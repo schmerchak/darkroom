@@ -79,12 +79,14 @@ void dte_session_set_draft(dte_session *session, float fraction);
    a top-level array, named by its path: "name[index]" (negadoctor's
    "Dmin[1]", for one), and through nested arrays and structs
    "name[i][j].member" (tonecurve's "tonecurve[0][2].x"): a number is clamped
-   to the field's range, an enum must be one of its values. the module is
-   switched on, as darktable does when a setting changes. it takes effect
-   at the start of the next render pass, so a pass in progress is never
-   restarted and always delivers a frame. any thread. 0 on success */
+   to the field's range, an integer rounded and a bool made 0 or 1, as the
+   field will hold it; an enum must be one of its values, and NaN is
+   refused. *value is set to what was queued. the module is switched on,
+   as darktable does when a setting changes. it takes effect at the start
+   of the next render pass, so a pass in progress is never restarted and
+   always delivers a frame. any thread. 0 on success */
 int dte_session_set_value(dte_session *session, const char *op, int instance,
-                          const char *field, double value);
+                          const char *field, double *value);
 /* the field's value, a queued one if there is one. 0 on success */
 int dte_session_get_value(dte_session *session, const char *op, int instance,
                           const char *field, double *value);

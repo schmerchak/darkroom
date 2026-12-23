@@ -685,8 +685,11 @@ final class EditorModel {
     guard let session, field.value != value || !module.enabled else { return }
     let fresh = module.untouched
     let changed = step(action ?? module.title) {
-      guard session.set(op: module.info.op, instance: module.info.instance, field: field.info.name, value: value) else { return false }
-      field.value = value
+      // the value the engine keeps, held to the field's range: the model
+      // holds what the image does
+      guard let stored = session.store(op: module.info.op, instance: module.info.instance, field: field.info.name,
+                                       value: value) else { return false }
+      field.value = stored
       // as in the engine: changing a setting switches the module on
       switchOn(module, fresh: fresh, keeping: [field.info.name])
       return true
@@ -707,8 +710,9 @@ final class EditorModel {
     var changed = false
     for field in module.editable where field.value != module.startingValue(of: field) {
       let value = module.startingValue(of: field)
-      guard session.set(op: module.info.op, instance: module.info.instance, field: field.info.name, value: value) else { continue }
-      field.value = value
+      guard let stored = session.store(op: module.info.op, instance: module.info.instance, field: field.info.name,
+                                       value: value) else { continue }
+      field.value = stored
       changed = true
     }
     for text in module.info.textFields where module.texts[text.name] != text.defaultValue {
@@ -757,8 +761,9 @@ final class EditorModel {
         var touched = false
         for (name, value) in change {
           guard let field = module.field(named: name),
-                session.set(op: module.info.op, instance: module.info.instance, field: name, value: value) else { continue }
-          field.value = value
+                let stored = session.store(op: module.info.op, instance: module.info.instance, field: name, value: value)
+          else { continue }
+          field.value = stored
           touched = true
         }
         if whole {
@@ -808,8 +813,9 @@ final class EditorModel {
       var changed = false
       for (name, value) in values {
         guard let field = module.field(named: name),
-              session.set(op: module.info.op, instance: module.info.instance, field: name, value: value) else { continue }
-        field.value = value
+              let stored = session.store(op: module.info.op, instance: module.info.instance, field: name, value: value)
+        else { continue }
+        field.value = stored
         changed = true
       }
       if changed { switchOn(module, fresh: fresh, keeping: Set(values.keys)) }
@@ -1169,8 +1175,9 @@ final class EditorModel {
         var touched = false
         for (name, value) in values {
           guard let field = module.field(named: name), field.value != value || !module.enabled,
-                session.set(op: module.info.op, instance: module.info.instance, field: name, value: value) else { continue }
-          field.value = value
+                let stored = session.store(op: module.info.op, instance: module.info.instance, field: name, value: value)
+          else { continue }
+          field.value = stored
           touched = true
         }
         if touched { switchOn(module, fresh: fresh, keeping: Set(values.keys)) }
@@ -1609,9 +1616,9 @@ final class EditorModel {
     if on, op == ViewTransforms.film, fresh, !filmInUseAtOpen {
       for (name, value) in SpektrafilmPack.defaultFilm(hash: Engine.spektrafilmStockHash)
       where !keeping.contains(name) {
-        guard let field = module.field(named: name), session.set(op: op, field: name, value: value)
+        guard let field = module.field(named: name), let stored = session.store(op: op, field: name, value: value)
         else { continue }
-        field.value = value
+        field.value = stored
       }
     }
     let involved = viewTransformModules
@@ -1677,7 +1684,7 @@ final class EditorModel {
     guard v != [0, 0, 1, 1] else { return }
     let e = Orientation.cropEdges((v[0], v[1], v[2], v[3]), after: turn)
     for (field, value) in zip(fields, [e.left, e.top, e.right, e.bottom]) {
-      if session.set(op: crop.info.op, field: field.info.name, value: value) { field.value = value }
+      if let stored = session.store(op: crop.info.op, field: field.info.name, value: value) { field.value = stored }
     }
     // the engine switches a module on when a setting changes
     if !crop.enabled { _ = session.setEnabled(op: crop.info.op, false) }
