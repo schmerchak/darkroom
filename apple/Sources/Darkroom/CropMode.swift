@@ -103,7 +103,7 @@ final class AwayPane {
     while let view = stack.popLast() {
       // the inspector's list is in sight, and its rows many
       if view is NSTableView { continue }
-      if let control = view as? NSControl, !control.refusesFirstResponder,
+      if let control = view as? NSControl, !control.refusesFirstResponder, !(control is PanelSearchField),
          !control.convert(control.bounds, to: nil).intersects(content.bounds) {
         control.refusesFirstResponder = true
         controls.add(control)
@@ -113,8 +113,10 @@ final class AwayPane {
     if let focus, Self.outOfSight(focus, in: window) { window.makeFirstResponder(nil) }
   }
 
+  /// the search field is not the pane's: Edit > Find gives it the focus as
+  /// a hidden inspector starts to slide in, still beside the window
   private static func outOfSight(_ view: NSView, in window: NSWindow) -> Bool {
-    guard let content = window.contentView else { return false }
+    guard !(view is PanelSearchField), let content = window.contentView else { return false }
     return !view.convert(view.bounds, to: nil).intersects(content.bounds)
   }
 
