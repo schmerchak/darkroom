@@ -1501,6 +1501,9 @@ struct FieldControl: View {
   /// the stored value the slider is centered on, nil for one that runs
   /// straight (CenteredSlider)
   var center: Double? = nil
+  /// a slider's reset on a double-click of its name, as Lightroom's: one
+  /// step of undo, which may set more than the field (an Adjust control)
+  var reset: (() -> Void)? = nil
   let set: (Double) -> Void
 
   private var info: ParamField { field.info }
@@ -1560,7 +1563,7 @@ struct FieldControl: View {
       if let range = sliderRange {
         let label = title
         VStack(alignment: .leading, spacing: 2) {
-          LabeledContent(label) {
+          LabeledContent {
             if isEnabled {
               // an exact value is typed here; the slider is for feel. a
               // typed value may go past the slider, which stretches to
@@ -1575,6 +1578,8 @@ struct FieldControl: View {
             } else {
               disabledValue
             }
+          } label: {
+            Text(label).modifier(ResetOnDoubleClick(reset: isEnabled ? reset : nil))
           }
           .readableLabel()
           // labeled for VoiceOver; the label shows above
@@ -1708,6 +1713,23 @@ private struct ResetToDefault: View {
   var body: some View {
     if isEnabled, field.value != defaultValue {
       Button("Reset to Default") { set(defaultValue) }
+    }
+  }
+}
+
+/// a setting's reset on a double-click of its name, as Lightroom resets a
+/// slider. none: the name takes no clicks
+struct ResetOnDoubleClick: ViewModifier {
+  let reset: (() -> Void)?
+
+  func body(content: Content) -> some View {
+    if let reset {
+      content
+        .contentShape(.rect)
+        .onTapGesture(count: 2, perform: reset)
+        .accessibilityAction(named: "Reset", reset)
+    } else {
+      content
     }
   }
 }

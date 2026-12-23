@@ -20,6 +20,8 @@ struct WhiteBalanceControls: View {
   /// while the list fills: how many of the menu, temperature and tint
   /// show yet, as a sub-group's rows go in a few a frame. nil: all
   var rows: Int? = nil
+  /// Adjust's reset of temperature or tint, on a double-click of its name
+  var reset: ((Adjust.Control) -> Void)? = nil
   @State private var showsMultipliers: Bool?
   @Environment(\.sliderEditing) private var editing
 
@@ -174,7 +176,7 @@ struct WhiteBalanceControls: View {
     return VStack(alignment: .leading, spacing: 0) {
       labeledSlider("Temperature", value: temperature, format: ValueFormat(fractionLength: 0, unit: "K"), unit: "K",
                     range: mireds, slider: Binding(get: { -1e6 / temperature }, set: { _ = set(-1e6 / $0) }),
-                    commit: set)
+                    commit: set, reset: reset.map { reset in { reset(.temperature) } })
       ends("Cool", "Warm")
     }
     .help("The color temperature of the light, in kelvin: higher balances for bluer light and warms the image.")
@@ -194,7 +196,8 @@ struct WhiteBalanceControls: View {
     let span = min(slider.lowerBound, shown)...max(slider.upperBound, shown)
     return VStack(alignment: .leading, spacing: 0) {
       labeledSlider("Tint", value: shown, format: WhiteBalance.signedTintFormat(), range: span,
-                    slider: Binding(get: { shown }, set: { _ = set($0) }), commit: set)
+                    slider: Binding(get: { shown }, set: { _ = set($0) }), commit: set,
+                    reset: reset.map { reset in { reset(.tint) } })
       ends("Green", "Magenta")
     }
     .contextMenu {
@@ -241,15 +244,17 @@ struct WhiteBalanceControls: View {
 
   private func labeledSlider(_ label: String, value: Double, format: ValueFormat, unit: String? = nil,
                              range: ClosedRange<Double>, step: Double? = nil, slider: Binding<Double>,
-                             commit: @escaping (Double) -> Bool) -> some View {
+                             commit: @escaping (Double) -> Bool, reset: (() -> Void)? = nil) -> some View {
     VStack(alignment: .leading, spacing: 2) {
-      LabeledContent(label) {
+      LabeledContent {
         HStack(spacing: 2) {
           // a value the camera cannot represent is refused with a beep
           ValueField(label: label, value: value, format: format, accept: commit)
             .frame(width: 64)
           if let unit { Text(unit).foregroundStyle(.readableSecondary) }
         }
+      } label: {
+        Text(label).modifier(ResetOnDoubleClick(reset: reset))
       }
       .readableLabel()
       Group {

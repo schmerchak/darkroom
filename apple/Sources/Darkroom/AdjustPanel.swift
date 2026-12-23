@@ -248,7 +248,8 @@ struct AdjustRows: View {
       if let module = module(entries[.whiteBalancePreset]?.module) {
         WhiteBalanceControls(model: model, module: module,
                              showHidden: group.controls.contains { $0 != .whiteBalancePreset && showing($0) },
-                             essentials: true, highlighted: highlighted, rows: filling)
+                             essentials: true, highlighted: highlighted, rows: filling,
+                             reset: { model.resetAdjust($0) })
         // what they leave out without saying: a camera whose colors give
         // no temperature. color calibration's lock they say themselves
         ForEach(group.controls.filter { $0 != .whiteBalancePreset }, id: \.self) { control in
@@ -287,7 +288,8 @@ struct AdjustRows: View {
             // module's settings was redrawn on each tick of a drag, and with
             // it the whole list (F73)
             let row = FieldControl(field: field, choices: [], label: control.label, display: entry.display,
-                                   range: entry.range, center: entry.center) {
+                                   range: entry.range, center: entry.center,
+                                   reset: { model.resetAdjust(control) }) {
               model.set(module, field, value: $0, action: control.undoName)
             }
             if let why {
@@ -334,7 +336,7 @@ private struct GrainControl: View {
     let shown = FieldState(amount.info)
     let _ = shown.value = Adjust.grainAmount(["grain_on": on.value, "grain_amount": amount.value])
     FieldControl(field: shown, choices: [], label: Adjust.Control.grain.label, display: entry.display,
-                 range: entry.range) {
+                 range: entry.range, reset: { model.resetAdjust(.grain) }) {
       model.set(module, Adjust.grain($0), action: Adjust.Control.grain.undoName)
     }
   }
@@ -361,7 +363,7 @@ private struct AgxEndControl: View {
       FieldControl(field: shown, choices: [], label: control.label,
                    display: FieldDisplay(label: control.label, range: -1...1, defaultValue: 0, scale: 100,
                                          unit: "%", fractionLength: 0),
-                   range: Self.range) {
+                   range: Self.range, reset: { model.resetAdjust(control) }) {
         model.set(module, end.setting($0, values: module.values), action: control.undoName)
       }
     }
