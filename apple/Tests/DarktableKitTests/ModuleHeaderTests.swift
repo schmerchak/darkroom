@@ -40,10 +40,11 @@ struct ModuleHeaderTests {
   }
 
   // each trailing control has a slot of its own, in a fixed order, so
-  // none moves when another shows or hides: reset, the instance menu,
-  // then the disclosure on the trailing edge, as a Mac sidebar has it
+  // none moves when another shows or hides: reset, then the disclosure on
+  // the trailing edge, as a Mac sidebar has it. the instance menu has no
+  // slot since F85: it is the header's context menu
   @Test func trailingSlotsAreFixed() {
-    #expect(ModuleHeader.Slot.allCases == [.reset, .more, .disclosure])
+    #expect(ModuleHeader.Slot.allCases == [.reset, .disclosure])
     #expect(ModuleHeader.slotWidth >= 20)
   }
 
@@ -86,3 +87,18 @@ struct ModuleHeaderResetTests {
     #expect(ModuleHeader.spokenName("Exposure", modified: false) == "Exposure")
   }
 }
+
+struct ModuleHeaderNameClickTests {
+  // F85: a click on a header's name opens or closes it, as its chevron
+  // does, Option-click every module too; a Control-click is the context
+  // menu's, so it toggles nothing
+  @Test func aClickOnTheNameTogglesLikeTheChevron() {
+    #expect(ModuleHeader.nameClick([]) == .toggle(all: false))
+    #expect(ModuleHeader.nameClick([.option]) == .toggle(all: true))
+    #expect(ModuleHeader.nameClick([.control]) == nil)
+    #expect(ModuleHeader.nameClick([.control, .option]) == nil)
+    // Command and Shift add nothing of their own
+    #expect(ModuleHeader.nameClick([.command]) == .toggle(all: false))
+  }
+}
+

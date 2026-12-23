@@ -1,11 +1,11 @@
 /// a module header's disclosure and trailing controls in the inspector
 public enum ModuleHeader {
   /// the header's trailing controls, leading to trailing, each in a slot
-  /// of its own that stays when its control hides: reset, the instance
-  /// menu, then the disclosure on the trailing edge, where a Mac
-  /// sidebar's is. the chevron and reset show on hover only, so at rest
-  /// the menu sits a slot in from the margin
-  public enum Slot: CaseIterable, Sendable { case reset, more, disclosure }
+  /// of its own that stays when its control hides: reset, then the
+  /// disclosure on the trailing edge, where a Mac sidebar's is. both show
+  /// on hover only. the instance menu is the header's context menu
+  /// (right-click or Control-click), as the user asked (F85)
+  public enum Slot: CaseIterable, Sendable { case reset, disclosure }
 
   /// a slot's width, in points: room for a borderless icon button
   public static let slotWidth = 22.0
@@ -50,6 +50,28 @@ public enum ModuleHeader {
   /// module's name is drawn only
   public static func spokenName(_ name: String, modified: Bool) -> String {
     modified ? "\(name), modified" : name
+  }
+
+  /// the modifier keys held for a click on a header's name
+  public struct ClickModifiers: OptionSet, Sendable {
+    public let rawValue: Int
+    public init(rawValue: Int) { self.rawValue = rawValue }
+    public static let option = Self(rawValue: 1)
+    public static let control = Self(rawValue: 2)
+    public static let command = Self(rawValue: 4)
+    public static let shift = Self(rawValue: 8)
+  }
+
+  public enum NameClick: Equatable, Sendable {
+    /// open or close the header, with `all` every listed module as well
+    case toggle(all: Bool)
+  }
+
+  /// what a click on a header's name does: what a click on its chevron
+  /// does, Option for every module. nothing with Control: that click is
+  /// the context menu's, as a right-click is
+  public static func nameClick(_ modifiers: ClickModifiers) -> NameClick? {
+    modifiers.contains(.control) ? nil : .toggle(all: modifiers.contains(.option))
   }
 
   /// the open modules once `id` is opened or closed by its disclosure.

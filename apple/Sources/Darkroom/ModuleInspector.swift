@@ -952,8 +952,8 @@ struct ModuleSection: View {
     }
   }
 
-  /// the switch and the name, then the disclosure, reset and the instance
-  /// menu, each in its own slot (ModuleHeader.Slot)
+  /// the switch and the name, then reset and the disclosure, each in its
+  /// own slot (ModuleHeader.Slot). the instance menu is the context menu
   private var header: some View {
     let name = module.name
     return HStack(spacing: ModuleHeader.nameSpacing) {
@@ -969,38 +969,41 @@ struct ModuleSection: View {
         .disabled(!module.info.canDisable)
         .help(module.info.canDisable ? "Turn the module on or off" : "This module is always on")
       }
-      HStack(alignment: .firstTextBaseline, spacing: 4) {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-          // the size and weight a sidebar's section header has
-          Text(name)
-            .font(.subheadline.bold())
-            .foregroundStyle(hiddenModule && grayed ? AnyShapeStyle(.readableTertiary)
-                             : module.enabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.readableSecondary))
-            .accessibilityLabel(ModuleHeader.spokenName(name, modified: !atDefaults))
-          // a name given by hand stands for the module's: which one it is
-          // follows, quieter
-          if module.label.named {
-            Text(DisplayText.sentence(module.info.name))
-              .font(.subheadline)
-              .foregroundStyle(.readableSecondary)
+      // the name and the room after it open and close the module, as
+      // the chevron does (NameToggle)
+      HStack(spacing: ModuleHeader.nameSpacing) {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+          HStack(alignment: .firstTextBaseline, spacing: 6) {
+            // the size and weight a sidebar's section header has
+            Text(name)
+              .font(.subheadline.bold())
+              .foregroundStyle(hiddenModule && grayed ? AnyShapeStyle(.readableTertiary)
+                               : module.enabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.readableSecondary))
+              .accessibilityLabel(ModuleHeader.spokenName(name, modified: !atDefaults))
+            // a name given by hand stands for the module's: which one it is
+            // follows, quieter
+            if module.label.named {
+              Text(DisplayText.sentence(module.info.name))
+                .font(.subheadline)
+                .foregroundStyle(.readableSecondary)
+            }
           }
+          // set apart from the defaults. outside the names, which truncate
+          // before it does
+          if !atDefaults { ModifiedDot() }
         }
-        // set apart from the defaults. outside the names, which truncate
-        // before it does
-        if !atDefaults { ModifiedDot() }
+        // listed while hidden: on in the image, opened from the search, or
+        // shown with View > Show Hidden Modules
+        if hiddenModule {
+          Text("Hidden")
+            .font(.caption)
+            .foregroundStyle(.readableSecondary)
+            .layoutPriority(1)
+        }
+        Spacer(minLength: 0)
       }
-      // listed while hidden: on in the image, opened from the search, or
-      // shown with View > Show Hidden Modules
-      if hiddenModule {
-        Text("Hidden")
-          .font(.caption)
-          .foregroundStyle(.readableSecondary)
-          .layoutPriority(1)
-      }
-      Spacer(minLength: 0)
-      // the three in one color, at 4.5:1 (SlotHighlight): in a row, not a
-      // section's header, the instance menu's icon came out at 2.2:1. the
-      // chevron's ink lies on the rows' trailing margin, its slot past
+      .modifier(NameToggle(toggle: { disclose(!isExpanded, all: $0) }))
+      // the two in one color, at 4.5:1 (SlotHighlight). the chevron's ink lies on the rows' trailing margin, its slot past
       // it (ModuleHeader.trailingOverhang). the row takes no pointer
       // there: the outer part of the chevron's hover fill takes no click,
       // its glyph does. negative row insets did no better
@@ -1052,12 +1055,6 @@ struct ModuleSection: View {
         .help(module.info.otherFields > 0
               ? "Reset the settings shown here to their defaults"
               : "Reset the module's settings to their defaults")
-    case .more:
-      // the hover fill drawn around the menu: a menu takes no button
-      // style but its own, and shows no pressed state; the open menu is
-      // its own
-      MoreMenu { instanceActions }
-        .help("New instance, duplicate, rename, move, delete, favorite or hide")
     case .disclosure:
       // shown while the row is hovered or the chevron has the keyboard
       // focus, as a Mac sidebar's (ModuleHeader.disclosureShown)
@@ -1072,9 +1069,9 @@ struct ModuleSection: View {
     withAnimation(.easeInOut(duration: 0.2)) { expand(open, all) }
   }
 
-  /// the instance menu's items, in the header's menu and its context
-  /// menu. what does not apply is dimmed, as menus do, not left out. up
-  /// the list is later in the pipe
+  /// the instance menu's items: the header's context menu. what does not
+  /// apply is dimmed, as menus do, not left out. up the list is later in
+  /// the pipe
   @ViewBuilder private var instanceActions: some View {
     let busy = model.changingInstances
     Button("New Instance") { model.newInstance(of: module, duplicate: false) }
@@ -1189,30 +1186,23 @@ struct DisclosureChevron: View {
   }
 }
 
-/// a module header's ⋯ menu, shown as its chevron is: while the row is
-/// hovered or the menu has the keyboard focus (ModuleHeader.disclosureShown).
-/// hidden, it keeps its slot and VoiceOver still reaches it
-struct MoreMenu<Items: View>: View {
-  @ViewBuilder let items: () -> Items
-  @Environment(\.headerHovered) private var rowHovered
-  @FocusState private var focused: Bool
+/// a header's name, and the room after it up to its slots, opening and
+/// closing it as its chevron does (ModuleHeader.nameClick). the switch
+/// and the slots keep their own clicks
+struct NameToggle: ViewModifier {
+  /// with true, every listed module goes the same way (Option)
+  let toggle: (Bool) -> Void
 
-  var body: some View {
-    SlotHighlight(reveal: ModuleHeader.disclosureShown(rowHovered: rowHovered, focused: focused)) {
-      Menu {
-        items()
-      } label: {
-        Label("Instance", systemImage: "ellipsis.circle")
-          .frame(width: ModuleHeader.slotWidth, height: ModuleHeader.slotWidth)
-          .contentShape(.rect)
+  func body(content: Content) -> some View {
+    content
+      .contentShape(.rect)
+      .onTapGesture {
+        let flags = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
+        var held: ModuleHeader.ClickModifiers = []
+        if flags.contains(.option) { held.insert(.option) }
+        if flags.contains(.control) { held.insert(.control) }
+        if case .toggle(let all)? = ModuleHeader.nameClick(held) { toggle(all) }
       }
-      .menuStyle(.button)
-      .buttonStyle(.plain)
-      .menuIndicator(.hidden)
-      .labelStyle(.iconOnly)
-      .fixedSize()
-      .focused($focused)
-    }
   }
 }
 
@@ -1394,18 +1384,26 @@ struct SettingsDisclosure<Leading: View, Content: View>: View {
   private var header: some View {
     HStack(spacing: 6) {
       leading
-      HStack(alignment: .firstTextBaseline, spacing: 4) {
-        // in the setting names' colors (ReadableLabeledContentStyle): left
-        // to the list, it faded to 3:1 while the window was inactive
-        Text(title)
-          .foregroundStyle(isEnabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.readableTertiary))
-          .accessibilityLabel(ModuleHeader.spokenName(title, modified: reset != nil && modified))
-        if reset != nil, modified { ModifiedDot(center: ModifiedDot.bodyCenter) }
+      // the title and the room after it open and close the group, as a
+      // module's name does
+      HStack(spacing: 6) {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+          // in the setting names' colors (ReadableLabeledContentStyle): left
+          // to the list, it faded to 3:1 while the window was inactive
+          Text(title)
+            .foregroundStyle(isEnabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.readableTertiary))
+            .accessibilityLabel(ModuleHeader.spokenName(title, modified: reset != nil && modified))
+          if reset != nil, modified { ModifiedDot(center: ModifiedDot.bodyCenter) }
+        }
+        Spacer(minLength: 0)
       }
-      Spacer(minLength: 0)
+      .modifier(NameToggle { _ in
+        guard expandable else { return }
+        withAnimation(.easeInOut(duration: 0.2)) { isExpanded.toggle() }
+      })
       if let reset {
-        // the module header's slots (ModuleHeader.Slot): reset, the
-        // instance menu's, empty here, then the chevron
+        // the module header's slots (ModuleHeader.Slot): reset, then the
+        // chevron
         HStack(spacing: ModuleHeader.spacing) {
           ResetButton(name: title, modified: modified, reset: reset)
             .disabled(!modified)
@@ -1414,7 +1412,6 @@ struct SettingsDisclosure<Leading: View, Content: View>: View {
             .accessibilityHidden(!modified)
             .help("Reset these settings to their defaults")
             .frame(width: ModuleHeader.slotWidth)
-          Color.clear.frame(width: ModuleHeader.slotWidth, height: 1)
           if expandable {
             chevron
               // shown always, as before the reset came: only the reset
@@ -1988,7 +1985,7 @@ struct HiddenSettingsCommands: Commands {
       // Finder's shortcut for its hidden files
       Toggle("Show Hidden Settings", isOn: $showHidden)
         .keyboardShortcut(".", modifiers: [.command, .shift])
-      // the modules hidden from their ⋯ menus, grayed out. ⇧⌘, sits next
+      // the modules hidden from their context menus, grayed out. ⇧⌘, sits next
       // to Hidden Settings' ⇧⌘. and clashes with nothing (⌘, is Settings)
       Toggle("Show Hidden Modules", isOn: $showHiddenModules)
         .keyboardShortcut(",", modifiers: [.command, .shift])
