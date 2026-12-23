@@ -1400,8 +1400,6 @@ struct SettingsDisclosure<Leading: View, Content: View>: View {
         Text(title)
           .foregroundStyle(isEnabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.readableTertiary))
           .accessibilityLabel(ModuleHeader.spokenName(title, modified: reset != nil && modified))
-          // Lightroom resets a panel's group on a double-click of its name
-          .onTapGesture(count: 2) { if modified { reset?() } }
         if reset != nil, modified { ModifiedDot(center: ModifiedDot.bodyCenter) }
       }
       Spacer(minLength: 0)
