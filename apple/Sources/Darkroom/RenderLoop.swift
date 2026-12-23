@@ -114,7 +114,16 @@ final class HistogramWorker: @unchecked Sendable {
   static let shared = HistogramWorker()
 
   private let lock = NSLock()
-  private var job: (session: EditSession, done: @Sendable () -> Void)?
+  private struct Job {
+    let session: EditSession
+    /// Adjust's, while it wants a render of the whole image
+    var overview: LiveHistogram?
+    let done: @Sendable () -> Void
+  }
+  private var job: Job?
+  /// overviews start no closer together than this: a drag zoomed in asks
+  /// for one with each draft, and its drafts share the GPU with them
+  private static let overviewInterval = 0.1
   private let wake = DispatchSemaphore(value: 0)
 
   private init() {
@@ -130,8 +139,12 @@ final class HistogramWorker: @unchecked Sendable {
 
   /// bring the session's histograms up to date, then call done if they
   /// were collected again
-  func kick(_ session: EditSession, done: @escaping @Sendable () -> Void) {
-    lock.withLock { job = (session, done) }
+  /// `overview`: also hand it the whole image as edited
+  func kick(_ session: EditSession, overview: LiveHistogram? = nil, done: @escaping @Sendable () -> Void) {
+    lock.withLock {
+      let asked = job?.session === session ? job?.overview : nil
+      job = Job(session: session, overview: overview ?? asked, done: done)
+    }
     wake.signal()
   }
 
@@ -141,15 +154,25 @@ final class HistogramWorker: @unchecked Sendable {
   }
 
   private func run() {
+    var lastOverview = Date.distantPast
     while true {
       wake.wait()
+      if lock.withLock({ job?.overview != nil }) {
+        Thread.sleep(forTimeInterval: max(0, Self.overviewInterval + lastOverview.timeIntervalSinceNow))
+        lastOverview = Date()
+      }
       // the pass brings the edit as it stands: earlier kicks need no pass
       // of their own
-      guard let next = lock.withLock({ () -> (session: EditSession, done: @Sendable () -> Void)? in
+      guard let next = lock.withLock({ () -> Job? in
         defer { job = nil }
         return job
       }) else { continue }
-      if next.session.renderHistograms() { next.done() }
+      if let overview = next.overview, overview.wantsOverview {
+        overview.overview(next.session.renderOverview())
+        next.done()
+      } else if next.session.renderHistograms() {
+        next.done()
+      }
     }
   }
 }

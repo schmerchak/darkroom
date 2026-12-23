@@ -12,6 +12,8 @@ import SwiftUI
 final class InspectorFill {
   /// the search field
   private(set) var field = false
+  /// Adjust's histogram
+  private(set) var histogram = false
   /// the module list, then the groups' headers: its first rows are sized
   /// cold, about twice as slow as later
   private(set) var list = false
@@ -44,8 +46,12 @@ final class InspectorFill {
     guard shown else { return }
     if model.pane == .crop { await fillCrop(model) }
     if !field, await frame() { field = true }
-    if model.pane != .modules { await fillAdjust(model) }
+    if model.pane != .modules {
+      if !histogram, await frame() { histogram = true }
+      await fillAdjust(model)
+    }
     await fillModules(model)
+    if !histogram, await frame() { histogram = true }
     await fillAdjust(model)
     await fillCrop(model)
   }

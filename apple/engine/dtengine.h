@@ -360,6 +360,10 @@ unsigned dte_session_image_traits(dte_session *session);
 /* the orientation the camera recorded, as dt_image_orientation_t (0-7):
    what the orientation module's default, autodetect, applies */
 int dte_session_image_orientation(dte_session *session);
+/* how the camera took it, from its metadata: ISO, focal length in mm,
+   f-number and seconds; 0 for one the file does not have */
+void dte_session_exposure(const dte_session *session, float *iso, float *focal_length,
+                          float *aperture, float *shutter);
 
 /* spektrafilm's data pack (common/spektra_fetch.h): whether the pack an
    edit asks for is installed, and its stocks. an edit names its pack by
@@ -487,6 +491,15 @@ uint64_t dte_session_histogram_serial(const dte_session *session);
    on. a change that adds, removes or moves an instance, or restores a
    checkpoint, waits for a pass in progress. 1 if it rendered */
 int dte_session_render_histograms(dte_session *session);
+/* the whole image as edited, at every zoom, small: the frame of the pass
+   dte_session_render_histograms() makes, which it brings up to date too,
+   with a curve module on or not, and with changes waiting to be rendered.
+   without an edit since the last pass it renders nothing and hands that
+   one's frame out again. for measuring the image: its place in the canvas
+   (dte_frame_origin()) and its generation are not set. on the thread
+   dte_session_render_histograms() is called on. NULL before the full
+   pipe's first pass */
+dte_frame *dte_session_render_overview(dte_session *session);
 
 /* apply what was queued and render one pass, blocking. one render at a
    time per session; call it from a worker thread. NULL on failure */
@@ -516,6 +529,10 @@ void dte_frame_region(const dte_frame *frame, int *x, int *y, float *scale,
 void dte_frame_origin(const dte_frame *frame, double *left, double *top);
 /* the generation the frame was rendered at */
 uint64_t dte_frame_generation(const dte_frame *frame);
+/* names what the frame shows, whatever its size and region: two of a
+   session's frames with the same number show the same edit. an undo
+   brings the number back */
+uint64_t dte_frame_edit(const dte_frame *frame);
 /* the geometry the frame was rendered with: darktable's hash of the
    settings of every module that moves pixels (crop, rotation, lens
    correction...). frames, and a raw clipping mask, with the same

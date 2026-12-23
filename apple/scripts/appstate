@@ -64,6 +64,10 @@
 #                                scan)
 #   appstate adjust reset <group>   a sub-group's reset (whiteBalance, light,
 #                                color, film), as its header's button
+#   appstate json '{"cmd":"histogram"}'   Adjust's histogram: whether and how
+#                                often it counted, its means, what clips, the
+#                                line under it; "toggle":"shadows"|"highlights":
+#                                a click on that triangle
 #   appstate profile input|work|export [name]  a profile menu's choices
 #                                (✓ selected), or pick one by its name
 #   appstate search <text> | results | select <index|id|title>

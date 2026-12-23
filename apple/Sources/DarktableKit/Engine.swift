@@ -340,6 +340,13 @@ public final class EditSession: @unchecked Sendable {
 
   /// what kind of image this is: modules offer settings by it
   public var image: ImageTraits { ImageTraits(rawValue: dte_session_image_traits(handle)) }
+  /// how the camera took it
+  public var exposure: ExposureInfo {
+    var iso: Float = 0, focalLength: Float = 0, aperture: Float = 0, shutter: Float = 0
+    dte_session_exposure(handle, &iso, &focalLength, &aperture, &shutter)
+    return ExposureInfo(iso: Double(iso), focalLength: Double(focalLength), aperture: Double(aperture),
+                        shutter: Double(shutter))
+  }
   /// the orientation the camera recorded, which the orientation module
   /// applies by default
   public var imageOrientation: Orientation { Orientation(rawValue: dte_session_image_orientation(handle)) }
@@ -424,6 +431,12 @@ extension EditSession {
   /// rendered
   @discardableResult
   public func renderHistograms() -> Bool { dte_session_render_histograms(handle) != 0 }
+
+  /// the whole image as edited, small, at every zoom: the frame of the
+  /// pass renderHistograms() makes, which it brings up to date too. for
+  /// measuring the image, not for the canvas. on renderHistograms()'s
+  /// thread; nil before the first render()
+  public func renderOverview() -> Frame? { dte_session_render_overview(handle).map(Frame.init) }
 }
 
 /// one byte per pixel of the image as the pipe outputs it, 255 where the
@@ -489,6 +502,9 @@ public final class Frame: @unchecked Sendable {
   public let width: Int
   public let height: Int
   public let generation: UInt64
+  /// names what it shows, at any size and region: two frames of a session
+  /// with the same one show the same edit
+  public let edit: UInt64
   public let pixels: UnsafeBufferPointer<Float>
   /// where it lies in the image
   public let region: FrameRegion
@@ -511,6 +527,7 @@ public final class Frame: @unchecked Sendable {
     width = Int(dte_frame_width(handle))
     height = Int(dte_frame_height(handle))
     generation = dte_frame_generation(handle)
+    edit = dte_frame_edit(handle)
     geometry = dte_frame_geometry(handle)
     orientation = Orientation(rawValue: dte_frame_orientation(handle))
     var box = [Double](repeating: 0, count: 4), bounds = [Double](repeating: 0, count: 4)

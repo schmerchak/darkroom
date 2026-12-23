@@ -37,6 +37,8 @@ struct dte_frame
 {
   dt_frame_t *frame;
   uint64_t generation;
+  // dte_frame_edit()
+  uint64_t edit;
   // where it lies in the image: dte_frame_region()
   int x, y;
   float scale;
@@ -179,8 +181,12 @@ struct dte_session
 
   // names the edit as it stands: each change gives it a new number,
   // restoring a checkpoint gives it the checkpoint's. 0: as it opened.
-  // guarded by render_lock
+  // guarded by render_lock; written under the history mutex too, which
+  // is enough to read it
   uint64_t change, last_change;
+  // passes started over for new data (reprocess): what renders the edit
+  // differently without changing it. as change
+  uint64_t reprocessed;
   // the change the library and the sidecar hold, _UNSAVED if neither
   // does. guarded by dte_library_write_lock
   uint64_t saved;
@@ -3191,14 +3197,24 @@ int dte_session_histogram(dte_session *s, const char *op, const int instance, ui
   return h ? 0 : -1;
 }
 
+// what a pass of the edit as it stands shows (dte_frame_edit()). history
+// mutex held
+static uint64_t _shown_edit(const dte_session *s)
+{
+  return s->change + (s->reprocessed << 48);
+}
+
 uint64_t dte_session_histogram_serial(const dte_session *s)
 {
   return s ? __atomic_load_n(&s->histogram_serial, __ATOMIC_ACQUIRE) : 0;
 }
 
-int dte_session_render_histograms(dte_session *s)
+// a pass of the preview pipe, if the edit changed since its last. without
+// overview, only while a curve module is on and no change waits to be
+// rendered; with it, whatever is on, and the frame of the whole image it
+// left, which may be the last pass's, is handed out. TRUE if it rendered
+static gboolean _render_preview(dte_session *s, dte_frame **overview)
 {
-  if(!s) return 0;
   // not the render lock: the pass runs beside the full and draft pipes',
   // as darktable's preview job runs on a worker of its own
   // (DT_CTL_WORKER_ZOOM_FILL, dt_dev_process_preview). darktable's GUI
@@ -3215,19 +3231,20 @@ int dte_session_render_histograms(dte_session *s)
   g_mutex_unlock(&s->lock);
 
   dt_pthread_mutex_lock(&dev->history_mutex);
-  gboolean wanted = FALSE;
+  gboolean wanted = overview != NULL;
   for(GList *m = dev->iop; m && !wanted; m = g_list_next(m))
   {
     const dt_iop_module_t *module = m->data;
     wanted = module->enabled && _keeps_histogram(module);
   }
+  const uint64_t edit = _shown_edit(s);
   // what was applied since its last pass has marked it; without marks its
   // histograms are those of the edit as it stands
   const gboolean current = !pipe->loading && pipe->status == DT_DEV_PIXELPIPE_VALID
                            && pipe->changed == DT_DEV_PIPE_UNCHANGED;
   // the full pipe loads the image; a pass started before that renders
   // nothing (dt_dev_process_image_job)
-  const gboolean run = wanted && !current && !waiting && !dev->full.pipe->loading;
+  const gboolean run = wanted && !current && (!waiting || overview) && !dev->full.pipe->loading;
   if(run)
   {
     // the full pipe's first pass, without a GUI, takes the loading mark
@@ -3263,8 +3280,35 @@ int dte_session_render_histograms(dte_session *s)
   // none on: none to show, and the pipe catches up when one is switched on
   else if(!wanted)
     _keep_histograms(s, NULL);
+
+  if(overview && (run || current) && pipe->status == DT_DEV_PIXELPIPE_VALID)
+  {
+    dt_frame_t *frame = dt_dev_pixelpipe_frame(pipe);
+    if(frame)
+    {
+      dte_frame *out = g_new0(dte_frame, 1);
+      out->frame = frame;
+      out->edit = edit;
+      out->scale = dt_frame_geometry(frame)->scale;
+      out->image_width = pipe->processed_width;
+      out->image_height = pipe->processed_height;
+      *overview = out;
+    }
+  }
   g_mutex_unlock(&s->hist_lock);
   return run;
+}
+
+int dte_session_render_histograms(dte_session *s)
+{
+  return s ? _render_preview(s, NULL) : 0;
+}
+
+dte_frame *dte_session_render_overview(dte_session *s)
+{
+  dte_frame *overview = NULL;
+  if(s) _render_preview(s, &overview);
+  return overview;
 }
 
 dte_frame *dte_session_render(dte_session *s)
@@ -3341,6 +3385,7 @@ dte_frame *dte_session_render(dte_session *s)
       p->changed |= DT_DEV_PIPE_SYNCH;
       p->cache_obsolete_order = 0;
     }
+    s->reprocessed++;
     dt_pthread_mutex_unlock(&dev->history_mutex);
   }
 
@@ -3351,6 +3396,7 @@ dte_frame *dte_session_render(dte_session *s)
   dt_pthread_mutex_lock(&dev->history_mutex);
   dev->history_last_module = _cache_hint(s, pipe, port == draft_port);
   GArray *before_pass = _piece_rois(pipe);
+  const uint64_t edit = _shown_edit(s);
   dt_pthread_mutex_unlock(&dev->history_mutex);
   dt_dev_process_image_job(dev, port, pipe, -1, DT_DEVICE_NONE);
   if(pipe == dev->full.pipe)
@@ -3381,6 +3427,7 @@ dte_frame *dte_session_render(dte_session *s)
 
   out->frame = frame;
   out->generation = generation;
+  out->edit = edit;
   return out;
 }
 
@@ -3421,6 +3468,11 @@ uint64_t dte_frame_generation(const dte_frame *f)
   return f ? f->generation : 0;
 }
 
+uint64_t dte_frame_edit(const dte_frame *f)
+{
+  return f ? f->edit : 0;
+}
+
 uint64_t dte_frame_geometry(const dte_frame *f)
 {
   return f ? f->geometry : 0;
@@ -3452,6 +3504,16 @@ int dte_frame_crop_image(const dte_frame *f, double image[8])
 int dte_frame_orientation(const dte_frame *f)
 {
   return f ? f->orientation : 0;
+}
+
+void dte_session_exposure(const dte_session *s, float *iso, float *focal_length, float *aperture,
+                          float *shutter)
+{
+  const dt_image_t *img = s ? &s->dev.image_storage : NULL;
+  *iso = img ? img->exif_iso : 0.0f;
+  *focal_length = img ? img->exif_focal_length : 0.0f;
+  *aperture = img ? img->exif_aperture : 0.0f;
+  *shutter = img ? img->exif_exposure : 0.0f;
 }
 
 int dte_session_image_orientation(dte_session *s)

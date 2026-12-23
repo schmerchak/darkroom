@@ -42,6 +42,16 @@ public enum DisplayClipping {
   public static let shadowColor: SIMD4<Float> = [0, 0.25, 1, 1]
 }
 
+/// the ends of the range DisplayClipping judges: those marked on the
+/// canvas, or those where the photo clips
+public struct ClippingEnds: OptionSet, Sendable, Hashable {
+  public let rawValue: UInt32
+  public init(rawValue: UInt32) { self.rawValue = rawValue }
+  public static let highlights = ClippingEnds(rawValue: 1)
+  public static let shadows = ClippingEnds(rawValue: 2)
+  public static let both: ClippingEnds = [.highlights, .shadows]
+}
+
 /// where the sensor itself clipped, from the raw (EditSession.rawClipping()):
 /// what View > Show Raw Clipping marks, in magenta, apart from the red and
 /// blue of DisplayClipping. it is drawn over them: a photosite at its
@@ -58,11 +68,12 @@ public struct CanvasOverlay: Sendable {
   public var rawColor = RawClipping.color
   public var highlight = DisplayClipping.highlight
   public var shadow = DisplayClipping.shadow
-  /// 1 marks clipping, 0 shows the frame as it is
+  /// the ends marked, ClippingEnds' bits; 0 shows the frame as it is
   public var clipping: UInt32 = 0
   private var pad: UInt32 = 0
 
-  public init(clipping: Bool) { self.clipping = clipping ? 1 : 0 }
+  public init(clipping: Bool) { self.init(marking: clipping ? .both : []) }
+  public init(marking ends: ClippingEnds) { clipping = ends.rawValue }
 }
 
 /// the canvas's Metal shaders, here rather than in the app so that tests
@@ -212,8 +223,8 @@ public enum CanvasShader {
       }
       if (o.clipping != 0) {
         float3 m = clamp(c.rgb, lo.rgb, hi.rgb);
-        if (any(m >= o.highlight)) c = o.highlightColor;
-        else if (all(m <= o.shadow)) c = o.shadowColor;
+        if ((o.clipping & 1) != 0 && any(m >= o.highlight)) c = o.highlightColor;
+        else if ((o.clipping & 2) != 0 && all(m <= o.shadow)) c = o.shadowColor;
       }
       return half4(mix(im.backdrop, float4(c.rgb, 1), coverage));
     }

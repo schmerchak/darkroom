@@ -94,7 +94,7 @@ private struct PanelSeparator: View {
 
 /// a row's part of the panel, or the whole of it, reaching past the row's
 /// content to the panel's edges
-private struct PanelBackground: View {
+struct PanelBackground: View {
   let position: PanelStyle.Position
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.colorSchemeContrast) private var contrast

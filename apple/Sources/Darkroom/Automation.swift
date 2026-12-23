@@ -119,6 +119,7 @@ final class Automation {
     case "profile": return profile(r)
     case "tint": return tint(r)
     case "adjust": return adjust(r)
+    case "histogram": return histogram(r)
     case "choices": return choices(r)
     case "click": return click(r)
     case "key": return key(r)
@@ -1384,6 +1385,38 @@ final class Automation {
     return .success(["temperature": .number(t), "tint": .number(tint),
                      "signed": .number(WhiteBalance.signedTint(tint)),
                      "shown": .string(format.format(WhiteBalance.signedTint(tint)))])
+  }
+
+  /// Adjust's histogram as last shown: whether it is counted now and how
+  /// many frames were, the ends that clip and those marked on the canvas,
+  /// and the line under it. "toggle", shadows or highlights: a click on
+  /// that triangle
+  private func histogram(_ r: AutomationRequest) -> AutomationResponse {
+    let keys = ["shadows": ZoomCommands.shadowClippingKey, "highlights": ZoomCommands.highlightClippingKey]
+    let defaults = UserDefaults.standard
+    if let end = r.string("toggle") {
+      guard let key = keys[end] else { return .failure("shadows or highlights") }
+      defaults.set(!defaults.bool(forKey: key), forKey: key)
+    }
+    let h = model.histogram
+    var o: [String: JSONValue] = [
+      "shown": .bool(h.shown), "counted": .number(Double(h.counted)), "idle": .bool(h.isIdle),
+      "marked": .array(keys.keys.sorted().filter { defaults.bool(forKey: keys[$0]!) }.map { .string($0) }),
+      "exposure": .array(model.exposure.items.map { .string($0.text) }),
+    ]
+    if let reading = h.reading {
+      let c = reading.histogram.channels.map { $0.map(Double.init) }
+      o["means"] = .array(c.map { bins in
+        .number(bins.enumerated().reduce(0) { $0 + Double($1.offset) * $1.element } / max(1, bins.reduce(0, +)))
+      })
+      o["pixels"] = .number(c[0].reduce(0, +))
+      o["highlights"] = .number(Double(reading.histogram.highlights))
+      o["shadows"] = .number(Double(reading.histogram.shadows))
+      o["neutral"] = .bool(reading.drawing.neutral)
+      o["clips"] = .array([(ClippingEnds.highlights, "highlights"), (.shadows, "shadows")]
+        .filter { h.clipping.contains($0.0) }.map { .string($0.1) })
+    }
+    return .success(o)
   }
 
   /// the Adjust panel: with no control, its sub-groups as listed, each

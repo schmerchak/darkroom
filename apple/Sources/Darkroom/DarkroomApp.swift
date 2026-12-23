@@ -303,6 +303,15 @@ final class EditorModel {
   /// the instance being renamed, its sheet up, and the name typed so far
   var renaming: ModuleState?
   var newName = ""
+  /// Adjust's histogram, and the line under it
+  let histogram = HistogramModel()
+  private(set) var exposure = ExposureInfo()
+
+  func showHistogram(_ shown: Bool) {
+    // the frames on the canvas are the last image's until its first
+    histogram.setShown(shown, frames: framesArrived > 0 ? view?.frames ?? [] : [])
+  }
+
   /// what the window shows around the image: the inspector's modes, and
   /// the View menu's Hide Interface
   private(set) var chrome = ChromeVisibility.load()
@@ -710,6 +719,7 @@ final class EditorModel {
     spektrafilm?.startingValues = SpektrafilmPack.defaultFilm(hash: Engine.spektrafilmStockHash)
     pipe = PipeOrder(infos)
     image = session.image
+    exposure = session.exposure
     cameraOrientation = session.imageOrientation
     view?.orientation = shownOrientation
     let undo = EditUndo(session: session, capture: { [weak self] in self?.snapshot() ?? EditorSnapshot() },
@@ -724,11 +734,22 @@ final class EditorModel {
       session.setViewport(width: Int(size.width * scale), height: Int(size.height * scale))
     }
     guard let uploader = view?.uploader else { return }
+    let readCurves: @Sendable () -> Void = { [weak self] in
+      let histograms = session.histogramSerial
+      Task { @MainActor in self?.readHistograms(at: histograms) }
+    }
+    let live = LiveHistogram(device: uploader.device) { live in
+      HistogramWorker.shared.kick(session, overview: live, done: readCurves)
+    } show: { [weak self] live, reading in
+      self?.histogram.show(reading, of: live)
+    }
+    histogram.follow(live)
     loop = RenderLoop(session: session) { [weak self] frame, took in
       let clock = ContinuousClock()
       let start = clock.now
       guard let uploaded = uploader.texture(for: frame) else { return }
       let uploaded_at = clock.now
+      uploaded.count(in: live)
       // a counter read without a lock: drafts leave it where it was
       let histograms = session.histogramSerial
       let atDefaults = session.atDefaults
@@ -744,10 +765,7 @@ final class EditorModel {
         self?.renderTime = took
         self?.passTimes.append((took, uploaded_at - start, clock.now - uploaded_at))
       }
-    } onHistograms: { [weak self] in
-      let histograms = session.histogramSerial
-      Task { @MainActor in self?.readHistograms(at: histograms) }
-    }
+    } onHistograms: { readCurves() }
     loop?.kick()
     close(retired, autosave: lastAutosave)
   }
@@ -2509,7 +2527,8 @@ final class EditorModel {
 /// the root it updated the inspector's List as well, a 20-60 ms stall
 struct CanvasArea: View {
   let model: EditorModel
-  @AppStorage(ZoomCommands.clippingKey) private var showClipping = false
+  @AppStorage(ZoomCommands.highlightClippingKey) private var showHighlights = false
+  @AppStorage(ZoomCommands.shadowClippingKey) private var showShadows = false
   @AppStorage(ZoomCommands.rawClippingKey) private var showRawClipping = false
   @AppStorage(StatsView.key) private var showStats = true
   @AppStorage(ZoomCommands.backgroundKey) private var background = CanvasBackground.standard
@@ -2517,7 +2536,8 @@ struct CanvasArea: View {
   var body: some View {
     // with no image the canvas keeps its default gray: the empty state's
     // text is drawn for it, and would vanish on white or black
-    ImageView(model: model, showClipping: showClipping, showRawClipping: showRawClipping,
+    let marked = (showHighlights ? ClippingEnds.highlights : []).union(showShadows ? .shadows : [])
+    ImageView(model: model, markedClipping: marked, showRawClipping: showRawClipping,
               background: model.imageOpen ? background : .standard)
       .ignoresSafeArea(.container, edges: model.interfaceHidden ? .top : [])
       // not in crop mode: over the room crop mode keeps around the image,
@@ -2659,11 +2679,13 @@ struct PickPrompt: View {
 /// menu while a text field is being typed in: the field editor takes it
 /// first
 struct ZoomCommands: Commands {
-  static let clippingKey = "showClipping"
+  static let highlightClippingKey = "showHighlightClipping"
+  static let shadowClippingKey = "showShadowClipping"
   static let rawClippingKey = "showRawClipping"
   static let backgroundKey = "canvasBackground"
   let model: EditorModel
-  @AppStorage(clippingKey) private var showClipping = false
+  @AppStorage(highlightClippingKey) private var showHighlights = false
+  @AppStorage(shadowClippingKey) private var showShadows = false
   @AppStorage(rawClippingKey) private var showRawClipping = false
   @AppStorage(StatsView.key) private var showStats = true
   @AppStorage(backgroundKey) private var background = CanvasBackground.standard
@@ -2685,7 +2707,8 @@ struct ZoomCommands: Commands {
         .keyboardShortcut("1")
         .disabled(!model.zoomState.hasImage || model.zoomState.isActualSize)
       Divider()
-      Toggle("Show Clipping", isOn: $showClipping)
+      // both ends; a dash while Adjust's triangles have one of them on
+      Toggle("Show Clipping", sources: [$showHighlights, $showShadows], isOn: \.self)
         .keyboardShortcut("j", modifiers: [])
       // a JPEG or a camera-demosaiced raw has no photosites to read
       Toggle("Show Raw Clipping", isOn: $showRawClipping)

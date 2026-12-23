@@ -524,6 +524,9 @@ struct ModuleInspector: View {
                   })
         .padding(.horizontal)
         .padding(.top, 8)
+        .modifier(UnderHistogram(model: model))
+        // over the panes' own backgrounds, which take the clicks
+        .zIndex(1)
       ZStack {
         // its room, so that the field is at the top
         Color.clear
@@ -531,14 +534,19 @@ struct ModuleInspector: View {
           ModuleList(model: model, fill: fill, showHidden: showHidden)
             .modifier(UnderPane(model: model))
         }
+        // always as when it is shown: only its offset changes with the mode
         AdjustPane(model: model, fill: fill, showHidden: showHidden)
+          .padding(.top, HistogramPanel.height(model))
           .modifier(OverPane(model: model))
         if searching {
           SearchResults(results: results, selection: $state.selection, open: open)
+            .modifier(BelowHistogram(model: model))
         }
       }
       .padding(.top, 8)
     }
+    .modifier(WithHistogram(model: model, fill: fill))
+    .modifier(CountsHistogram(model: model))
   }
 
   private func open(_ r: InspectorSearch.Result) { state.open(r, in: model) }

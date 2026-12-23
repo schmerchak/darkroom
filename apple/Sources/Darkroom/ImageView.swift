@@ -65,7 +65,7 @@ final class FrameUploader: @unchecked Sendable {
       }
       cmd.commit()
     }
-    return UploadedFrame(texture: tex, generation: frame.generation, region: frame.region,
+    return UploadedFrame(texture: tex, generation: frame.generation, edit: frame.edit, region: frame.region,
                          geometry: frame.geometry, orientation: frame.orientation, crop: frame.crop,
                          cropInput: frame.cropInput, mipmaps: mipmaps)
   }
@@ -80,6 +80,8 @@ final class Mipmaps: Sendable {
 struct UploadedFrame: @unchecked Sendable {
   let texture: MTLTexture
   let generation: UInt64
+  /// names what it shows (Frame.edit)
+  let edit: UInt64
   let region: FrameRegion
   let geometry: UInt64
   let orientation: Orientation
@@ -130,10 +132,12 @@ final class MetalImageView: NSView {
   private var whole: UploadedFrame?
   private var detail: UploadedFrame?
   private let metalLayer = CAMetalLayer()
+  /// the frames on screen, for the histogram
+  var frames: [UploadedFrame] { [whole, detail].compactMap { $0 } }
   /// mark clipped highlights and crushed shadows (DisplayClipping). the
   /// frames on screen are drawn again, not rendered again
-  var showClipping = false {
-    didSet { if showClipping != oldValue { setNeedsRedraw() } }
+  var markedClipping: ClippingEnds = [] {
+    didSet { if markedClipping != oldValue { setNeedsRedraw() } }
   }
   /// the gray around the image: the pass is cleared to it and the image's
   /// edges blend with it, so both must be the one value
@@ -1312,7 +1316,7 @@ final class MetalImageView: NSView {
     if let zoom = shownZoom {
       p.image.draw(enc, canvas: canvas, zoom: zoom, orientation: orientation,
                    whole: whole?.canvasFrame, detail: detail?.canvasFrame,
-                   overlay: CanvasOverlay(clipping: showClipping), backdrop: background.rgba)
+                   overlay: CanvasOverlay(marking: markedClipping), backdrop: background.rgba)
       // a mask is of the frame on top's geometry, so it turns with it
       if showRawClipping, let mask = rawMask, let top = detail ?? whole, mask.geometry == top.geometry {
         let turn = orientation.relative(to: top.orientation)
@@ -1336,7 +1340,7 @@ final class MetalImageView: NSView {
 
 struct ImageView: NSViewRepresentable {
   let model: EditorModel
-  var showClipping = false
+  var markedClipping: ClippingEnds = []
   var showRawClipping = false
   var background = CanvasBackground.standard
 
@@ -1347,7 +1351,7 @@ struct ImageView: NSViewRepresentable {
   }
 
   func updateNSView(_ nsView: MetalImageView, context: Context) {
-    nsView.showClipping = showClipping
+    nsView.markedClipping = markedClipping
     nsView.showRawClipping = showRawClipping
     nsView.background = background
     model.showRawClipping(showRawClipping)
