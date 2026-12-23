@@ -102,7 +102,7 @@ try:
 
     # which module has the focus was tested above; the menu needs one
     run("expand", "exposure", "on")
-    names = ["adjust", "crop", "modules"]
+    names = ["adjust", "crop", "modules", "info"]
     mode("a launch", "preview", commands=False)
     for a in names:
         run("mode", a)
@@ -115,7 +115,7 @@ try:
                 mode(f"{b} to {a}", a)
         run("mode", a, "--press")
         mode(f"{a} pressed again", "preview", commands=False)
-    for start in ["preview", "adjust", "modules"]:
+    for start in ["preview", "adjust", "modules", "info"]:
         for leave in ["done", "cancel"]:
             run("mode", start)
             run("mode", "crop")
@@ -124,7 +124,7 @@ try:
     run("chrome", "inspector")
     mode("Hide Inspector", "preview")
     run("chrome", "inspector")
-    mode("Show Inspector", "modules")
+    mode("Show Inspector", "info")
     run("chrome", "inspector")
     for start in ["preview", *names]:
         run("mode", start)
@@ -145,7 +145,7 @@ try:
     run("select", "0")
     mode("a result of Adjust", "adjust")
     for key, want in [("e", "preview"), ("m", "modules"), ("r", "crop"), ("esc", "modules"), ("r", "crop"),
-                      ("r", "preview"), ("e", "adjust")]:
+                      ("r", "preview"), ("i", "info"), ("i", "preview"), ("i", "info"), ("e", "adjust")]:
         run("key", key)
         mode(f"the key {key}", want)
     beeps = channel("state")["beeps"]

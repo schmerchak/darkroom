@@ -157,6 +157,12 @@ public struct PhotoInfo: Equatable, Sendable {
     return "\(text(latitude, "N", "S")), \(text(longitude, "E", "W"))"
   }
 
+  /// the file, and when and where the photo was taken
+  public func file(locale: Locale = .current) -> [Row] {
+    [("File name", path.isEmpty ? nil : fileName), ("Captured", captured(locale: locale)), ("Location", location)]
+      .compactMap { label, value in value.map { Row(label: label, value: $0) } }
+  }
+
   /// the rest of what is known
   public func more(locale: Locale = .current) -> [Row] {
     func number(_ v: Double, _ digits: Int, sign: Bool = false) -> String {

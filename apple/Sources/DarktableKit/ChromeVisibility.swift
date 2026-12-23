@@ -3,22 +3,24 @@ import Foundation
 /// what the inspector is for, one at a time, in the order of the toolbar's
 /// group and the View menu. no mode is Preview: just the photo
 public enum InspectorMode: String, CaseIterable, Sendable {
-  case adjust, crop, modules
+  case adjust, crop, modules, info
 
   public var title: String {
     switch self {
     case .adjust: "Adjust"
     case .crop: "Crop"
     case .modules: "Modules"
+    case .info: "Info"
     }
   }
 
-  /// its plain key: E and R are Lightroom's for Edit and Crop
+  /// its plain key: E, R and I are Lightroom's for Edit, Crop and Info
   public var key: Character {
     switch self {
     case .adjust: "e"
     case .crop: "r"
     case .modules: "m"
+    case .info: "i"
     }
   }
 
@@ -27,6 +29,7 @@ public enum InspectorMode: String, CaseIterable, Sendable {
     case .adjust: "slider.horizontal.3"
     case .crop: "crop"
     case .modules: "plyometric.box"
+    case .info: "info.circle"
     }
   }
 
@@ -38,17 +41,17 @@ public enum InspectorMode: String, CaseIterable, Sendable {
 
 /// what the window shows around the image: the inspector while a mode is
 /// on, and the interface as a whole, hidden for a while to see the image
-/// alone. a launch starts in Preview; only the last of Adjust and Modules
-/// is kept, for Show Inspector
+/// alone. a launch starts in Preview; only the last mode but crop is kept,
+/// for Show Inspector
 public struct ChromeVisibility: Equatable, Sendable {
-  /// the last of Adjust and Modules, a mode's name in the user's defaults
+  /// the last mode but crop, by name in the user's defaults
   public static let panelKey = "inspectorPanel"
   /// what was stored when the inspector had a switch of its own
   private static let formerKey = "showInspector"
 
   /// nil: Preview
   public private(set) var mode: InspectorMode?
-  /// the last of Adjust and Modules
+  /// the last mode but crop
   public private(set) var panel: InspectorMode
   /// what the inspector holds: the mode's pane, and in Preview still the
   /// last one's, which slides out with it
@@ -59,7 +62,7 @@ public struct ChromeVisibility: Equatable, Sendable {
   public private(set) var allHidden = false
 
   public init(panel: InspectorMode = .adjust) {
-    self.panel = panel == .modules ? .modules : .adjust
+    self.panel = panel == .crop ? .adjust : panel
     pane = self.panel
   }
 
@@ -94,7 +97,7 @@ public struct ChromeVisibility: Equatable, Sendable {
     if mode == .crop { go(to: cropFrom) }
   }
 
-  /// between Preview and the last of Adjust and Modules. with everything
+  /// between Preview and the last mode but crop. with everything
   /// hidden it brings everything back, in the mode that was on: the
   /// inspector would make no sense alone beside an image without its toolbar
   public mutating func toggleInspector() { setInspector(!inspectorPresented) }

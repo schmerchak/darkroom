@@ -68,13 +68,14 @@
 #                                often it counted, its means, what clips, the
 #                                line under it; "toggle":"shadows"|"highlights":
 #                                a click on that triangle
+#   appstate json '{"cmd":"info"}'   what the Info pane shows
 #   appstate profile input|work|export [name]  a profile menu's choices
 #                                (✓ selected), or pick one by its name
 #   appstate search <text> | results | select <index|id|title>   the search
 #                                field, which is in Modules
 #   appstate undo | redo | rotate left|right|flipH|flipV
 #   appstate zoom in|out|fit|actual            the View menu's items
-#   appstate mode [adjust|crop|modules|preview] [--press] [--stall] [--after s]
+#   appstate mode [adjust|crop|modules|info|preview] [--press] [--stall] [--after s]
 #                                the inspector's mode, by the toolbar's
 #                                buttons: clicks that mode's unless it is
 #                                on (--press: also then, which switches it

@@ -458,8 +458,8 @@ struct InspectorRoot: View {
   var body: some View { ModuleInspector(model: model) }
 }
 
-/// the inspector: the modules' pane, with its search field, and Adjust's
-/// and crop's over it
+/// the inspector: the modules' pane, with its search field, and those of
+/// the other modes over it
 struct ModuleInspector: View {
   @Bindable var model: EditorModel
   @AppStorage(HiddenSettings.key) private var showHidden = false
@@ -546,7 +546,9 @@ struct ModuleInspector: View {
       // always as when it is shown: only its offset changes with the mode
       AdjustPane(model: model, fill: fill, showHidden: showHidden)
         .padding(.top, HistogramPanel.height(model))
-        .modifier(OverPane(model: model))
+        .modifier(OverPane(model: model, mode: .adjust))
+      InfoPane(model: model, fill: fill)
+        .modifier(OverPane(model: model, mode: .info))
     }
     .modifier(WithHistogram(model: model, fill: fill))
     .modifier(CountsHistogram(model: model))
@@ -1312,6 +1314,8 @@ struct DisclosureTitle<Leading: View>: View {
   @Binding var isExpanded: Bool
   /// false: without a chevron, as when there is nothing to disclose
   var expandable = true
+  /// over a panel of its own, as a title with a reset is
+  var titlesPanel = false
   /// a reset for what the group shows, in a module header's reset slot and
   /// shown as that is: on hover, while something is off its default. the
   /// dot after the title marks that, as a modified module's (F51)
@@ -1344,7 +1348,7 @@ struct DisclosureTitle<Leading: View>: View {
           // to the list, it faded to 3:1 while the window was inactive.
           // over a panel in a module name's font, in one in a setting's
           Text(title)
-            .font(reset != nil ? .subheadline.bold() : .subheadline)
+            .font(reset != nil || titlesPanel ? .subheadline.bold() : .subheadline)
             .foregroundStyle(isEnabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.readableTertiary))
             .accessibilityLabel(ModuleHeader.spokenName(title, modified: reset != nil && modified))
           if reset != nil, modified { ModifiedDot() }

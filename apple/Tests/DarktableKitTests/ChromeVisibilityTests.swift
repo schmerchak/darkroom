@@ -5,8 +5,8 @@ import Testing
 struct ChromeVisibilityTests {
   typealias Mode = InspectorMode
 
-  /// a launch that leaves `panel` as the last of Adjust and Modules, with
-  /// `mode` switched on
+  /// a launch that leaves `panel` as the last mode but crop, with `mode`
+  /// switched on
   private func chrome(_ mode: Mode?, panel: Mode = .adjust, hidden: Bool = false) -> ChromeVisibility {
     var c = ChromeVisibility(panel: panel)
     if let mode { c.press(mode) }
@@ -25,9 +25,9 @@ struct ChromeVisibilityTests {
 
   // the group's order in the toolbar and the View menu
   @Test func theModesAreInOrder() {
-    #expect(Mode.allCases == [.adjust, .crop, .modules])
-    #expect(Mode.allCases.map(\.title) == ["Adjust", "Crop", "Modules"])
-    #expect(Mode.allCases.map(\.key) == ["e", "r", "m"])
+    #expect(Mode.allCases == [.adjust, .crop, .modules, .info])
+    #expect(Mode.allCases.map(\.title) == ["Adjust", "Crop", "Modules", "Info"])
+    #expect(Mode.allCases.map(\.key) == ["e", "r", "m", "i"])
   }
 
   // a mode's button: on from anywhere, and off to Preview when it is on
@@ -42,7 +42,7 @@ struct ChromeVisibilityTests {
   }
 
   // Done and Cancel go back to where crop was entered from
-  @Test(arguments: [nil, Mode.adjust, .modules])
+  @Test(arguments: [nil, Mode.adjust, .modules, .info])
   func leavingCropGoesBack(from: Mode?) {
     var c = chrome(from)
     c.press(.crop)
@@ -66,7 +66,7 @@ struct ChromeVisibilityTests {
     #expect(c.mode == .modules)
   }
 
-  // ⌥⌘I: between Preview and the last of Adjust and Modules
+  // ⌥⌘I: between Preview and the last mode but crop
   @Test func theInspectorTogglesTheLastPanel() {
     var c = chrome(.modules)
     c.toggleInspector()
@@ -164,8 +164,8 @@ struct ChromeVisibilityTests {
     #expect(c.mode == .modules)
   }
 
-  // the last of Adjust and Modules is remembered, never the mode itself or
-  // that all was hidden; what earlier versions stored goes
+  // the last mode but crop is remembered, never that it was on or that
+  // all was hidden; what earlier versions stored goes
   @Test func onlyTheLastPanelIsSaved() throws {
     let suite = "ChromeVisibilityTests.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))
@@ -178,6 +178,9 @@ struct ChromeVisibilityTests {
     c.save(to: defaults)
     #expect(defaults.object(forKey: "showInspector") == nil)
     #expect(ChromeVisibility.load(from: defaults) == ChromeVisibility(panel: .modules))
+    c.press(.info)
+    c.save(to: defaults)
+    #expect(ChromeVisibility.load(from: defaults) == ChromeVisibility(panel: .info))
     // crop or nonsense stored is Adjust
     for stored in ["crop", "x"] {
       defaults.set(stored, forKey: ChromeVisibility.panelKey)

@@ -49,6 +49,8 @@ step search exposure
 step select 0
 # Adjust's Exposure comes first
 expect adjust
+step mode info
+expect info
 step undo
 step wait settled --timeout 30
 step rotate left

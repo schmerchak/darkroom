@@ -64,9 +64,9 @@ final class Automation {
     open <path> [stall] | wait <what> [timeout] |
     search <text> | results | listed | select <id|index|title> | undo | redo | instance hide|show|favorite|unfavorite <module> |
     favorites [move <module> <index>] | pipeline open|close | section favorites|modules|adjust.<group> [open|close] |
-    adjust [<control> [value]] | adjust reset <group> |
+    adjust [<control> [value]] | adjust reset <group> | info |
     rotate left|right|flipH|flipV | zoom in|out|fit|actual | menu <path...> [stall] [after] |
-    mode [adjust|crop|modules|preview] [stall] [after] | chrome [inspector|interface|esc] [stall] [after] | crop [enter|done|cancel|toggle|reset] [stall] [after] |
+    mode [adjust|crop|modules|info|preview] [stall] [after] | chrome [inspector|interface|esc] [stall] [after] | crop [enter|done|cancel|toggle|reset] [stall] [after] |
     cropangle set|drag|line|tool [angle] [events] [x0 y0 x1 y1] [on] |
     pinch to <scale> | by <factor> [events] | pan <dx> <dy> [events] | scroll <speed> [events] [pointer] |
     snapshot <path> | draft hold|release | window minimized|onscreen|behind | appearance light|dark|system |
@@ -120,6 +120,7 @@ final class Automation {
     case "tint": return tint(r)
     case "adjust": return adjust(r)
     case "histogram": return histogram(r)
+    case "info": return info(r)
     case "choices": return choices(r)
     case "click": return click(r)
     case "key": return key(r)
@@ -703,7 +704,7 @@ final class Automation {
     let name = r.string("mode") ?? ""
     if name.isEmpty { return .success(["chrome": chromeState()]) }
     let to = InspectorMode(rawValue: name)
-    guard to != nil || name == "preview" else { return .failure("mode takes adjust, crop, modules or preview") }
+    guard to != nil || name == "preview" else { return .failure("mode takes adjust, crop, modules, info or preview") }
     guard to != .crop || model.canCrop else { return .failure("Crop is disabled: no image, or no crop module") }
     let on = model.chrome.allHidden ? nil : model.chrome.mode
     var answer = await measuringStall(r) {
@@ -1416,6 +1417,25 @@ final class Automation {
       o["neutral"] = .bool(reading.drawing.neutral)
       o["clips"] = .array([(ClippingEnds.highlights, "highlights"), (.shadows, "shadows")]
         .filter { h.clipping.contains($0.0) }.map { .string($0.1) })
+    }
+    return .success(o)
+  }
+
+  /// what the Info pane shows, top down
+  private func info(_ r: AutomationRequest) -> AutomationResponse {
+    guard model.imageOpen else { return .failure("no image is open") }
+    let p = model.photo
+    func rows(_ rows: [PhotoInfo.Row]) -> JSONValue {
+      .array(rows.map { .array([.string($0.label), .string($0.value)]) })
+    }
+    var o: [String: JSONValue] = [
+      "shown": .bool(model.inspectorPresented && model.pane == .info),
+      "summary": rows(p.summary), "file": rows(p.file()), "more": rows(p.more()),
+      "tags": .array(p.tags.map { .string($0) }),
+      "fields": .object(Dictionary(uniqueKeysWithValues: PhotoInfo.Field.allCases.map { ($0.name.lowercased(), .string(p[$0])) })),
+    ]
+    for (key, value) in ["camera": p.camera, "lens": p.lens, "pixels": p.pixels, "size": p.fileSize, "type": p.fileType] {
+      if let value { o[key] = .string(value) }
     }
     return .success(o)
   }

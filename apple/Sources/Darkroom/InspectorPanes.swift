@@ -29,6 +29,8 @@ final class InspectorFill {
   /// the crop pane's pieces: its scroll view, then its rows
   private(set) var crop = 0
   private static let cropPieces = 5
+  /// the Info pane's panels let in so far
+  private(set) var info = 0
 
   /// rows the list sizes in one frame, about 7 ms each
   private static let rowsPerFrame = 2
@@ -45,6 +47,7 @@ final class InspectorFill {
     if listedFor != image { listedFor = image }
     guard shown else { return }
     if model.pane == .crop { await fillCrop(model) }
+    if model.pane == .info { await fillInfo(model) }
     if !field, await frame() { field = true }
     if model.pane != .modules {
       if !histogram, await frame() { histogram = true }
@@ -54,6 +57,7 @@ final class InspectorFill {
     if !histogram, await frame() { histogram = true }
     await fillAdjust(model)
     await fillCrop(model)
+    await fillInfo(model)
   }
 
   /// the next frame, unless the task has ended
@@ -97,6 +101,10 @@ final class InspectorFill {
 
   private func fillCrop(_ model: EditorModel) async {
     while crop < Self.cropPieces, model.cropModule != nil, await frame() { crop += 1 }
+  }
+
+  private func fillInfo(_ model: EditorModel) async {
+    while info < InfoPane.pieces, model.imageOpen, await frame() { info += 1 }
   }
 }
 
@@ -160,12 +168,13 @@ struct UnderPane: ViewModifier {
   }
 }
 
-/// Adjust's pane over the module list
+/// a mode's pane over the module list
 struct OverPane: ViewModifier {
   let model: EditorModel
+  let mode: InspectorMode
 
   func body(content: Content) -> some View {
-    content.modifier(Aside(shown: model.pane == .adjust))
+    content.modifier(Aside(shown: model.pane == mode))
   }
 }
 

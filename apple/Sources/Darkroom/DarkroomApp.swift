@@ -304,6 +304,8 @@ final class EditorModel {
   /// Adjust's histogram, and the line under it
   let histogram = HistogramModel()
   private(set) var exposure = ExposureInfo()
+  /// what the Info pane shows of the open image
+  private(set) var photo = PhotoInfo()
 
   func showHistogram(_ shown: Bool) {
     // the frames on the canvas are the last image's until its first
@@ -551,7 +553,7 @@ final class EditorModel {
     }
   }
 
-  /// the last of Adjust and Modules, stored once the inspector has slid and
+  /// the last mode but crop, stored once the inspector has slid and
   /// its rows are in: UserDefaults tells every view that reads a default,
   /// about 7 ms more of the frame that shows it
   @ObservationIgnored private var chromeSave: Task<Void, Never>?
@@ -694,8 +696,8 @@ final class EditorModel {
     curveHistograms = [:]
     histogramSerial = 0
     // describing every module takes milliseconds: more than a frame
-    let (infos, inputs, wb) = await Task.detached {
-      (session.modules(), session.inputProfiles(), session.whiteBalance())
+    let (infos, inputs, wb, info) = await Task.detached {
+      (session.modules(), session.inputProfiles(), session.whiteBalance(), session.photoInfo(path: url.path))
     }.value
     modules = infos.map(ModuleState.init)
     renaming = nil
@@ -720,6 +722,7 @@ final class EditorModel {
     pipe = PipeOrder(infos)
     image = session.image
     exposure = session.exposure
+    photo = info
     cameraOrientation = session.imageOrientation
     view?.orientation = shownOrientation
     let undo = EditUndo(session: session, capture: { [weak self] in self?.snapshot() ?? EditorSnapshot() },
