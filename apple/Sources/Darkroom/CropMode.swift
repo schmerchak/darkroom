@@ -62,6 +62,44 @@ struct CropPrompt: View {
   private static let away: CGFloat = 400
 }
 
+/// crop mode's pane while it waits beside the window, out of sight: its
+/// controls refuse the focus. they were still Tab's stops and the
+/// SwiftUI focus went there (the angle field, Straighten, the rotate and
+/// flip buttons). the pane disabled instead redrew its controls on each
+/// entry and Done, 54-64 ms (F76). AppKit's views, found by where they
+/// are: the pane is the window's only content laid out beyond its edge
+/// (the crop prompt below it is disabled)
+@MainActor
+final class AwayPane {
+  /// the controls taken out, to be put back as they were
+  private let controls = NSHashTable<NSControl>.weakObjects()
+
+  func away(_ away: Bool, in window: NSWindow?) {
+    if !away {
+      for control in controls.allObjects { control.refusesFirstResponder = false }
+      controls.removeAllObjects()
+      return
+    }
+    guard let window, let content = window.contentView else { return }
+    // the focus left in the pane at Done goes back to the window, where
+    // it is outside crop mode when no field has it
+    var focus = window.firstResponder as? NSView
+    if let editor = focus as? NSTextView, editor.isFieldEditor { focus = editor.delegate as? NSView }
+    var stack = [content]
+    while let view = stack.popLast() {
+      // the inspector's list is in sight, and its rows many
+      if view is NSTableView { continue }
+      if let control = view as? NSControl, !control.refusesFirstResponder,
+         !control.convert(control.bounds, to: nil).intersects(content.bounds) {
+        control.refusesFirstResponder = true
+        controls.add(control)
+        if control === focus { window.makeFirstResponder(nil) }
+      }
+      stack.append(contentsOf: view.subviews)
+    }
+  }
+}
+
 /// crop mode's pane in place of the inspector's panel. both are always
 /// there, with every control in them: the pane slides into view over the
 /// panel, which stays where it is, all but transparent. the panel's field
@@ -92,6 +130,7 @@ struct CropPaneSwap: ViewModifier {
       }
     }
     .clipped()
+    .onChange(of: model.cropping) { model.paneMoved() }
   }
 }
 
@@ -188,6 +227,8 @@ struct CropPane: View {
       .frame(maxWidth: .infinity, alignment: .leading)
     }
     .task(id: listed && model.cropModule != nil) { await fill() }
+    // a control let in out of sight is kept out of Tab's way too
+    .onChange(of: [shown, model.ashiftModule == nil ? 0 : 1]) { model.paneMoved() }
   }
 
   private func fill() async {

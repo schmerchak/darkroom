@@ -871,6 +871,18 @@ final class EditorModel {
   private(set) var cropping = false
   /// the panel under the crop pane, out of Tab's way meanwhile
   @ObservationIgnored private let coveredPanel = CoveredPanel()
+  /// the crop pane beside the window, out of Tab's way meanwhile
+  @ObservationIgnored private let awayPane = AwayPane()
+
+  /// the crop pane slid in or out, or let in a control: out of sight, its
+  /// controls refuse the focus. once the frame is drawn: only its layout
+  /// puts the pane's views where they go
+  func paneMoved() {
+    if cropping { return awayPane.away(false, in: view?.window) }
+    CATransaction.setCompletionBlock { [self] in
+      if !cropping { awayPane.away(true, in: view?.window) }
+    }
+  }
 
   /// crop's instance, which crop mode edits: crop has one
   /// (crop.c flags(), IOP_FLAGS_ONE_INSTANCE)
