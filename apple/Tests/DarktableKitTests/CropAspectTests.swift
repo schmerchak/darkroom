@@ -101,6 +101,84 @@ struct CropAspectTests {
     #expect(CropAspect.moving("cx", to: 0.2, values: full, input: landscape) == nil)
   }
 
+  /// a picture turned 10 degrees in the image crop is given, as
+  /// Straighten.turned lays it out, and what holds the box in it
+  private func turnedPicture(_ angle: Double) throws -> (picture: [CGPoint], bounds: CGRect) {
+    let r = CGRect(x: 0, y: 0, width: 6000, height: 4000)
+    let corners = [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY),
+                   CGPoint(x: r.maxX, y: r.maxY), CGPoint(x: r.minX, y: r.maxY)]
+    let t = Straighten.turned(Straighten.Start(image: corners, box: r, bounds: r, angle: 0), to: angle)
+    return (try #require(Straighten.picture(t.image)), t.bounds)
+  }
+
+  /// how far the box's furthest corner lies past the picture's edges, in
+  /// pixels: 0 or less is inside
+  private func past(_ v: [String: Double], _ picture: [CGPoint], _ bounds: CGRect) -> Double {
+    let b = CropAspect.Box(v)
+    let x0 = bounds.minX + b.x * bounds.width, y0 = bounds.minY + b.y * bounds.height
+    let x1 = x0 + b.w * bounds.width, y1 = y0 + b.h * bounds.height
+    let o = CGPoint(x: picture.map(\.x).reduce(0, +) / 4, y: picture.map(\.y).reduce(0, +) / 4)
+    var worst = -Double.infinity
+    for i in 0..<4 {
+      let a = picture[i], c = picture[(i + 1) % 4]
+      var nx = c.y - a.y, ny = -(c.x - a.x)
+      let len = (nx * nx + ny * ny).squareRoot()
+      nx /= len; ny /= len
+      if nx * (o.x - a.x) + ny * (o.y - a.y) > 0 { nx = -nx; ny = -ny }
+      for (x, y) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)] {
+        worst = max(worst, nx * (x - a.x) + ny * (y - a.y))
+      }
+    }
+    return worst
+  }
+
+  /// under a rotation, the aspect menu and X fit the box inside the turned
+  /// picture, as a drag is held there (CropBox.constrained): at its ratio,
+  /// about its middle. level, or already inside, the box is left as it is
+  @Test func aChosenOrTurnedBoxStaysInTheTurnedPicture() throws {
+    let (picture, bounds) = try turnedPicture(10)
+    let input = (width: Double(bounds.width), height: Double(bounds.height))
+    let threeTwo = try #require(CropAspect.presets.first { $0.d == 3 && $0.n == 2 })
+    let square = try #require(CropAspect.presets.first { $0.d == 1 && $0.n == 1 })
+    for preset in [threeTwo, square] {
+      // the box over the whole of the bounds, empty corners and all
+      let change = CropAspect.choosing(preset, values: full, input: input)
+      #expect(past(full.merging(change) { $1 }, picture, bounds) > 100)
+      let held = CropAspect.held(change, values: full, in: picture, bounds: bounds)
+      let v = full.merging(held) { $1 }
+      #expect(past(v, picture, bounds) <= 1e-6, "\(preset.name)")
+      #expect(past(v, picture, bounds) > -1, "\(preset.name): as large as fits")
+      let ratio = try #require(CropAspect.ratio(d: v["ratio_d"]!, n: v["ratio_n"]!, input: input))
+      #expect(abs(self.ratio(v, input) - ratio) < 1e-9)
+      // about the middle the menu gave it
+      let given = full.merging(change) { $1 }
+      #expect(abs((v["cx"]! + v["cw"]!) - (given["cx"]! + given["cw"]!)) < 1e-9)
+      #expect(abs((v["cy"]! + v["ch"]!) - (given["cy"]! + given["ch"]!)) < 1e-9)
+      #expect(held["ratio_d"] == change["ratio_d"] && held["ratio_n"] == change["ratio_n"])
+    }
+    // X: the box turned round, then held in
+    let chosen = full.merging(CropAspect.held(CropAspect.choosing(threeTwo, values: full, input: input),
+                                              values: full, in: picture, bounds: bounds)) { $1 }
+    let turn = CropAspect.turning(values: chosen, input: input)
+    #expect(past(chosen.merging(turn) { $1 }, picture, bounds) > 1)
+    let turned = chosen.merging(CropAspect.held(turn, values: chosen, in: picture, bounds: bounds)) { $1 }
+    #expect(turned["ratio_d"] == -3)
+    #expect(past(turned, picture, bounds) <= 1e-6)
+    #expect(abs(ratio(turned, input) - 2.0 / 3) < 1e-9)
+
+    // inside already: as it was
+    let small = ["cx": 0.4, "cy": 0.4, "cw": 0.6, "ch": 0.6, "ratio_d": 0, "ratio_n": 0]
+    let fourThree = try #require(CropAspect.presets.first { $0.d == 4 && $0.n == 3 })
+    let change = CropAspect.choosing(fourThree, values: small, input: input)
+    #expect(CropAspect.held(change, values: small, in: picture, bounds: bounds) == change)
+    // level: the bounds hold it, as before
+    let level = CropAspect.choosing(threeTwo, values: full, input: input)
+    #expect(CropAspect.held(level, values: full, in: nil, bounds: bounds) == level)
+    // freehand moves no edge: nothing to hold
+    let free = CropAspect.choosing(CropAspect.freehand, values: full, input: input)
+    #expect(CropAspect.held(free, values: full, in: picture, bounds: bounds) == free)
+  }
+
   /// the engine reports crop's input size, and a box fitted to 3:2 renders
   /// a 3:2 image
   @Test func rendersTheChosenRatio() throws {

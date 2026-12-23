@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// crop's aspect ratio (crop.c). params ratio_d and ratio_n hold it: 0 and
@@ -192,6 +193,35 @@ public enum CropAspect {
       out.merge(fitted(Box(values), ratio: ratio, input: input, keepWidth: keepWidth).params) { $1 }
     }
     return out
+  }
+
+  /// `change`, the aspect menu's params or X's, with its box held inside
+  /// `picture`: a turned picture's corners (Straighten.picture), in the
+  /// pixels of `bounds`, the image crop is given. a box reaching into the
+  /// empty corners is made smaller about its middle, at its shape, as
+  /// Straighten.turned holds it while the angle changes and a drag is held
+  /// (CropBox.constrained). no picture (level, where the bounds hold the
+  /// box), a box inside it, or a change that moves no edge: as it is
+  public static func held(_ change: [String: Double], values: [String: Double], in picture: [CGPoint]?,
+                          bounds: CGRect) -> [String: Double] {
+    guard let picture, change["cx"] != nil, bounds.width > 0, bounds.height > 0 else { return change }
+    let b = Box(values.merging(change) { $1 })
+    let box = CGRect(x: bounds.minX + b.x * bounds.width, y: bounds.minY + b.y * bounds.height,
+                     width: b.w * bounds.width, height: b.h * bounds.height)
+    let fit: CGRect
+    if let f = Straighten.fitted(box.size, at: CGPoint(x: box.midX, y: box.midY), in: picture) {
+      guard f.width < box.width * (1 - 1e-12) else { return change }
+      fit = f
+    } else if let f = Straighten.fitted(box.size, at: Straighten.centroid(picture), in: picture) {
+      // a middle outside the picture, which a box can hardly have: the
+      // picture's
+      fit = f
+    } else {
+      return change
+    }
+    let inside = Box(x: (fit.minX - bounds.minX) / bounds.width, y: (fit.minY - bounds.minY) / bounds.height,
+                     w: fit.width / bounds.width, h: fit.height / bounds.height)
+    return change.merging(inside.params) { $1 }
   }
 
   /// the params for one edge of the box moved to `value`, the box kept at

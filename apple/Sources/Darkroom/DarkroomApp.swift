@@ -820,16 +820,38 @@ final class EditorModel {
 
   /// crop's aspect ratio, the box fitted to it: one step of undo
   func setCropAspect(_ module: ModuleState, _ preset: CropAspect.Preset) {
-    let change = cropInput.map { CropAspect.choosing(preset, values: module.values, input: $0) }
+    let shown = cropFrameShown
+    let change = (shown.map { (Double($0.bounds.width), Double($0.bounds.height)) } ?? cropInput)
+      .map { CropAspect.choosing(preset, values: module.values, input: $0) }
       ?? ["ratio_d": Double(preset.d), "ratio_n": Double(preset.n)]
-    set(module, change, action: "\(module.title) Aspect")
+    set(module, held(change, module, in: shown), action: "\(module.title) Aspect")
   }
 
   /// crop's box turned from landscape to portrait or back, at its ratio
   func turnCrop(_ module: ModuleState) {
-    let change = cropInput.map { CropAspect.turning(values: module.values, input: $0) }
+    let shown = cropFrameShown
+    let change = (shown.map { (Double($0.bounds.width), Double($0.bounds.height)) } ?? cropInput)
+      .map { CropAspect.turning(values: module.values, input: $0) }
       ?? ["ratio_d": -(module.field(named: "ratio_d")?.value ?? 0)]
-    set(module, change, action: "\(module.title) Aspect")
+    set(module, held(change, module, in: shown), action: "\(module.title) Aspect")
+  }
+
+  /// the frame of crop mode on the canvas, turned as the edit is: the
+  /// image crop is given as it is now, and the picture's corners.
+  /// cropInput lagged an angle change: a 3:2 chosen a second after it came
+  /// out at the image's shape before the turn
+  private var cropFrameShown: CropFrame? {
+    guard cropping, let view, let crop = view.shownCrop, view.shownFrameOrientation == shownOrientation,
+          crop.bounds.width > 0, crop.bounds.height > 0 else { return nil }
+    return crop
+  }
+
+  /// under an angle, the box the aspect menu or X gives kept inside the
+  /// turned picture, as a drag keeps it. outside crop mode no frame has
+  /// the picture's corners, and the bounds hold the box as before
+  private func held(_ change: [String: Double], _ module: ModuleState, in shown: CropFrame?) -> [String: Double] {
+    guard let shown else { return change }
+    return CropAspect.held(change, values: module.values, in: Straighten.picture(shown.image), bounds: shown.bounds)
   }
 
   /// crop mode: the canvas shows the whole image and the inspector the
