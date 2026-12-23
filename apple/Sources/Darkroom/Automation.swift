@@ -1422,7 +1422,7 @@ final class Automation {
   }
 
   /// what the Info pane shows, top down. "focus" with a field's name puts
-  /// the keyboard there, as a click does
+  /// the keyboard there, as a click does; "remove" a tag, as its button
   private func info(_ r: AutomationRequest) -> AutomationResponse {
     guard model.imageOpen else { return .failure("no image is open") }
     if let name = r.string("focus") {
@@ -1438,9 +1438,13 @@ final class Automation {
         stack.append(contentsOf: view.subviews)
       }
       found.sort { $0.convert($0.bounds, to: nil).midY > $1.convert($1.bounds, to: nil).midY }
-      let names = PhotoInfo.Field.allCases.map { $0.name.lowercased() }
+      let names = PhotoInfo.Field.allCases.map { $0.name.lowercased() } + ["tags"]
       guard let i = names.firstIndex(of: name), i < found.count, window.makeFirstResponder(found[i])
       else { return .failure("no field \"\(name)\" among \(found.count)") }
+    }
+    if let tag = r.string("remove") {
+      guard model.details.photo.tags.contains(tag) else { return .failure("no tag \"\(tag)\"") }
+      model.details.remove(tag: tag)
     }
     let p = model.details.photo
     func rows(_ rows: [PhotoInfo.Row]) -> JSONValue {
@@ -1456,6 +1460,7 @@ final class Automation {
       // as the fields show them, and "stored" what the photo has
       "fields": texts { model.details.text($0) }, "stored": texts { p[$0] },
     ]
+    o["completions"] = .array(model.details.tagCompletions.map { .string($0) })
     if let editor = model.window?.firstResponder as? NSText { o["editing"] = .string(editor.string) }
     for (key, value) in ["camera": p.camera, "lens": p.lens, "pixels": p.pixels, "size": p.fileSize, "type": p.fileType] {
       if let value { o[key] = .string(value) }

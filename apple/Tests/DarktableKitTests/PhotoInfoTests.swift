@@ -316,4 +316,30 @@ private func dte_set(_ s: EditSession, _ key: String) -> Int32 { dte_session_set
     #expect(details.text(.caption) == "a")
     #expect(changes == ["a", "b", "a", "", "a"].map { .text(.caption, $0) })
   }
+
+  @Test func typedTagsAreAddedOnce() {
+    details.libraryTags = ["Dog", "places|Spain"]
+    details.typedTag = "dog, new,"
+    details.addTypedTags()
+    #expect(details.typedTag.isEmpty && details.photo.tags == ["Dog", "new"])
+    #expect(details.libraryTags.contains("new"))
+    details.typedTag = "DOG"
+    details.addTypedTags()
+    #expect(changes == [.tag("Dog", attached: true), .tag("new", attached: true)])
+    #expect(undo.undoActionName == "Add Tag")
+    undo.undo()
+    #expect(details.photo.tags == ["Dog"])
+    details.remove(tag: "Dog")
+    #expect(details.photo.tags.isEmpty)
+    undo.undo()
+    #expect(details.photo.tags == ["Dog"] && undo.redoActionName == "Remove Tag")
+  }
+
+  @Test func aHalfTypedTagGoesToItsOwnPhoto() {
+    details.typedTag = "half"
+    details.saveDrafts()
+    #expect(changes.isEmpty)
+    _ = details.open(PhotoInfo(), writer: MetadataWriter { _ in true })
+    #expect(changes == [.tag("half", attached: true)] && details.typedTag.isEmpty && details.photo.tags.isEmpty)
+  }
 }

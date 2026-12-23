@@ -705,8 +705,9 @@ final class EditorModel {
     curveHistograms = [:]
     histogramSerial = 0
     // describing every module takes milliseconds: more than a frame
-    let (infos, inputs, wb, info) = await Task.detached {
-      (session.modules(), session.inputProfiles(), session.whiteBalance(), session.photoInfo(path: url.path))
+    let (infos, inputs, wb, info, tags) = await Task.detached {
+      (session.modules(), session.inputProfiles(), session.whiteBalance(), session.photoInfo(path: url.path),
+       EditSession.libraryTags())
     }.value
     modules = infos.map(ModuleState.init)
     renaming = nil
@@ -733,6 +734,7 @@ final class EditorModel {
     exposure = session.exposure
     endTyping()
     retired.writer = details.open(info, writer: MetadataWriter(session: session))
+    details.libraryTags = tags
     cameraOrientation = session.imageOrientation
     view?.orientation = shownOrientation
     let undo = EditUndo(session: session, capture: { [weak self] in self?.snapshot() ?? EditorSnapshot() },

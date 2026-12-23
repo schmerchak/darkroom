@@ -122,7 +122,7 @@ struct CropPrompt: View {
 /// went there (the angle field, Straighten, the rotate and flip buttons).
 /// a pane disabled instead redrew its controls each time it came and went,
 /// 54-64 ms (F76). AppKit's views, found by where they are: the panes are
-/// the window's only content laid out beyond its edge (the crop prompt
+/// the only content laid out beside the window (the crop prompt
 /// below it is disabled)
 @MainActor
 final class AwayPane {
@@ -142,7 +142,7 @@ final class AwayPane {
     // back to the window, where it is when no field has it
     var focus = window.firstResponder as? NSView
     if let editor = focus as? NSTextView, editor.isFieldEditor { focus = editor.delegate as? NSView }
-    func inSight(_ view: NSView) -> Bool { view.convert(view.bounds, to: nil).intersects(content.bounds) }
+    func inSight(_ view: NSView) -> Bool { !Self.isAside(view, in: content) }
     for control in controls.allObjects where inSight(control) {
       control.refusesFirstResponder = false
       controls.remove(control)
@@ -165,7 +165,15 @@ final class AwayPane {
   /// a hidden inspector starts to slide in, still beside the window
   private static func outOfSight(_ view: NSView, in window: NSWindow) -> Bool {
     guard !(view is PanelSearchField), let content = window.contentView else { return false }
-    return !view.convert(view.bounds, to: nil).intersects(content.bounds)
+    return isAside(view, in: content)
+  }
+
+  /// beside the window, as the panes wait (Aside). above or below it is a
+  /// control scrolled out of view: that takes the focus, and the scroll
+  /// view brings it back
+  private static func isAside(_ view: NSView, in content: NSView) -> Bool {
+    let r = view.convert(view.bounds, to: nil)
+    return r.minX >= content.bounds.maxX || r.maxX <= content.bounds.minX
   }
 
   /// the panes' SwiftUI controls (the aspect menu, the angle slider) take

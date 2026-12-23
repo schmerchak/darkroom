@@ -11,6 +11,10 @@ public final class PhotoDetails {
   public private(set) var photo = PhotoInfo()
   /// texts typed and not stored yet
   private var drafts: [PhotoInfo.Field: String] = [:]
+  /// the tag being typed, or several with commas between them
+  public var typedTag = ""
+  /// the library's tags, the most used first, to complete a typed one from
+  public var libraryTags: [String] = []
   /// drafts written before they were done (saveDrafts)
   @ObservationIgnored private var ahead: Set<PhotoInfo.Field> = []
   @ObservationIgnored private var writer: MetadataWriter?
@@ -26,6 +30,7 @@ public final class PhotoDetails {
     undoManager?.removeAllActions(withTarget: self)
     defer { self.writer = writer }
     self.photo = photo
+    typedTag = ""
     return self.writer
   }
 
@@ -52,6 +57,27 @@ public final class PhotoDetails {
   /// everything typed so far is stored
   public func commit() {
     for field in PhotoInfo.Field.allCases { commit(field) }
+    addTypedTags()
+  }
+
+  /// the typed tags are the photo's, but for those it has
+  public func addTypedTags() {
+    let typed = typedTag
+    guard !typed.isEmpty else { return }
+    typedTag = ""
+    for tag in Tag.parse(typed, known: photo.tags + libraryTags) where !photo.tags.contains(tag) {
+      change(.tag(tag, attached: true), "Add Tag")
+      if !libraryTags.contains(tag) { libraryTags.append(tag) }
+    }
+  }
+
+  public func remove(tag: String) {
+    if photo.tags.contains(tag) { change(.tag(tag, attached: false), "Remove Tag") }
+  }
+
+  /// what the typed tag may be completed to
+  public var tagCompletions: [String] {
+    Tag.completions(of: typedTag, known: libraryTags, attached: photo.tags)
   }
 
   /// Esc: the photo's text again
@@ -61,7 +87,8 @@ public final class PhotoDetails {
   }
 
   /// writes what is being typed and lets the typing go on, as the app is
-  /// left: no step of undo yet
+  /// left: no step of undo yet. not a tag: half a word would stay among the
+  /// library's
   public func saveDrafts() {
     for (field, draft) in drafts {
       ahead.insert(field)

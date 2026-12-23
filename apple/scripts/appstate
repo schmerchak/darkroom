@@ -69,8 +69,9 @@
 #                                line under it; "toggle":"shadows"|"highlights":
 #                                a click on that triangle
 #   appstate json '{"cmd":"info"}'   what the Info pane shows; "focus":"title",
-#                                "caption", "copyright" or "creator": a click in
-#                                that field, for `key` to type in
+#                                "caption", "copyright", "creator" or "tags": a
+#                                click in that field, for `key` to type in;
+#                                "remove":<tag>: its button
 #   appstate profile input|work|export [name]  a profile menu's choices
 #                                (✓ selected), or pick one by its name
 #   appstate search <text> | results | select <index|id|title>   the search
