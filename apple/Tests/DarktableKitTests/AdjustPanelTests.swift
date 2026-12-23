@@ -78,6 +78,40 @@ struct AdjustPanelTests {
               == ParamRules.display(of: exField, op: "exposure", values: [:]))
   }
 
+  // F77: under sigmoid, Blacks' slider is centered on the image's default,
+  // as Lightroom's: its left half runs from the default down to the
+  // limit, its right half up to the slider's end, each linear
+  @Test func sigmoidBlacksAreCenteredOnTheDefault() throws {
+    let m = AdjustTests.sigmoid()
+    let field = try #require(m.fields.first { $0.name == "display_black_target" })
+    let center = try #require(A.sliderCenter(of: .blacks, field: field, op: "sigmoid", values: [:],
+                                             toneMapper: .sigmoid))
+    #expect(center == 0.0152)
+    // the other tone mappers' ends, and the other controls, run straight
+    let filmic = AdjustTests.filmic()
+    let black = try #require(filmic.fields.first { $0.name == "black_point_source" })
+    #expect(A.sliderCenter(of: .blacks, field: black, op: "filmicrgb", values: [:], toneMapper: .filmicrgb) == nil)
+    let ex = try #require(AdjustTests.exposure.fields.first { $0.name == "exposure" })
+    #expect(A.sliderCenter(of: .exposure, field: ex, op: "exposure", values: [:], toneMapper: .sigmoid) == nil)
+
+    let slider = CenteredSlider(center: center)
+    let span = 0.0...1.0
+    #expect(slider.position(of: center, in: span) == 0)
+    #expect(slider.position(of: 0, in: span) == -1)
+    #expect(slider.position(of: 1, in: span) == 1)
+    #expect(abs(slider.position(of: 0.0076, in: span) - -0.5) < 1e-12)
+    #expect(abs(slider.position(of: 0.5076, in: span) - 0.5) < 1e-12)
+    for p in [-1, -0.25, 0, 0.3, 1.0] {
+      #expect(abs(slider.position(of: slider.value(at: p, in: span), in: span) - p) < 1e-12)
+    }
+    #expect(slider.value(at: -1, in: span) == 0 && slider.value(at: 1, in: span) == 1)
+    // stretched to show a typed 4%: the right half reaches it
+    #expect(slider.value(at: 1, in: 0...4) == 4)
+    // a center at an end leaves that half nothing to span
+    #expect(CenteredSlider(center: 0).value(at: -0.5, in: span) == 0)
+    #expect(CenteredSlider(center: 0).position(of: 0, in: span) == 0)
+  }
+
   // A3 measured contrastntexture's cost on the ARW at 900x600 (about 9 ms
   // added to a draft pass) under the user's 10 ms rule: it backs them
   @Test func highlightsAndShadowsAreContrastAndTexture() {

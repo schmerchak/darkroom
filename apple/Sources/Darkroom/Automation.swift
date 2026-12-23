@@ -268,6 +268,12 @@ final class Automation {
       let range = adjust.map { Adjust.span(of: $0.0, row: row) } ?? row
       let span = range.span(showing: field.value)
       out["slider"] = .array([.number(span.lowerBound), .number(span.upperBound)])
+      // a centered slider's knob, -1...1 (CenteredSlider)
+      if let (control, mapper) = adjust,
+         let center = Adjust.sliderCenter(of: control, field: field.info, op: m.info.op, values: values,
+                                          toneMapper: mapper) {
+        out["position"] = .number(CenteredSlider(center: center).position(of: field.value, in: span))
+      }
       out["limits"] = .array([.number(range.limits.lowerBound), .number(range.limits.upperBound)])
     }
     return out

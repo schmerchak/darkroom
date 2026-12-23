@@ -1495,6 +1495,9 @@ struct FieldControl: View {
   /// what a number's slider spans and what can be typed; nil for the
   /// parameter's limits
   var range: SliderRange? = nil
+  /// the stored value the slider is centered on, nil for one that runs
+  /// straight (CenteredSlider)
+  var center: Double? = nil
   let set: (Double) -> Void
 
   private var info: ParamField { field.info }
@@ -1572,8 +1575,8 @@ struct FieldControl: View {
           }
           .readableLabel()
           // labeled for VoiceOver; the label shows above
-          FieldSlider(field: field, label: label, range: range, display: display, dragSpan: dragSpan,
-                      set: set, drag: drag)
+          FieldSlider(field: field, label: label, range: range, display: display, center: center,
+                      dragSpan: dragSpan, set: set, drag: drag)
           .labelsHidden()
           // not on the pop-ups: tinted, their text looked disabled
           .tint(.neutralControl)
@@ -1660,6 +1663,7 @@ private struct FieldSlider: View {
   let label: String
   let range: SliderRange
   let display: FieldDisplay?
+  let center: Double?
   /// the span the drag started with, kept while it lasts
   let dragSpan: ClosedRange<Double>?
   let set: (Double) -> Void
@@ -1668,7 +1672,12 @@ private struct FieldSlider: View {
   var body: some View {
     let span = dragSpan ?? range.span(showing: field.value)
     let binding = Binding(get: { field.value }, set: set)
-    if field.info.kind == .int, let step = SliderStops.step(for: span) {
+    if let center {
+      let slider = CenteredSlider(center: center)
+      Slider(value: Binding(get: { slider.position(of: field.value, in: span) },
+                            set: { set(slider.value(at: $0, in: span)) }),
+             in: -1...1) { Text(label) } onEditingChanged: { drag($0, span) }
+    } else if field.info.kind == .int, let step = SliderStops.step(for: span) {
       Slider(value: binding, in: span, step: step) { Text(label) } onEditingChanged: { drag($0, span) }
     } else if field.info.kind == .int {
       Slider(value: Binding(get: { field.value }, set: { set(SliderStops.snap($0, in: span)) }),

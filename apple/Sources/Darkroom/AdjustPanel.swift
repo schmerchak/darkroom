@@ -89,6 +89,8 @@ struct AdjustEntry: Equatable {
   /// limits, which some modules work out from their other settings
   var display: FieldDisplay?
   var range: SliderRange?
+  /// the stored value the slider is centered on (Adjust.sliderCenter)
+  var center: Double?
   let visibility: ParamRules.Visibility
   /// off its default: its sub-group can be reset
   var modified = false
@@ -113,6 +115,8 @@ extension EditorModel {
         let values = Dictionary(instance.fields.map { ($0.name, $0.value) }, uniquingKeysWith: { a, _ in a })
         entry.field = name
         entry.display = Adjust.display(of: control, field: field, op: instance.op, values: values, toneMapper: mapper)
+        entry.center = Adjust.sliderCenter(of: control, field: field, op: instance.op, values: values,
+                                           toneMapper: mapper)
         entry.range = ParamRules.sliderRange(of: field, op: instance.op, values: values)
           .map { Adjust.span(of: control, row: $0) }
       }
@@ -252,7 +256,9 @@ struct AdjustRows: View {
             // module's settings was redrawn on each tick of a drag, and with
             // it the whole list (F73)
             let row = FieldControl(field: field, choices: [], label: control.label, display: entry.display,
-                                   range: entry.range) { model.set(module, field, value: $0, action: control.undoName) }
+                                   range: entry.range, center: entry.center) {
+              model.set(module, field, value: $0, action: control.undoName)
+            }
             if let why {
               grayed(row.disabled(true), why)
             } else {

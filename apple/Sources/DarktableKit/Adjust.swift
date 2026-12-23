@@ -418,7 +418,18 @@ extension Adjust {
                         help: row?.help)
   }
 
-  /// a sub-group as the panel lists it: its header, and while open the
+  /// the stored value a control's slider is centered on, nil for a slider
+  /// that runs straight. under sigmoid, Blacks' everyday span is 0..1%
+  /// with the default 0.0152% at its far left; Lightroom's Blacks sit in
+  /// the middle, so its slider is centered on the image's default, as
+  /// Adjust.display shows 0 there
+  public static func sliderCenter(of control: Control, field: ParamField, op: String, values: [String: Double],
+                                  toneMapper: ToneMapper?) -> Double? {
+    guard control == .blacks, toneMapper == .sigmoid, op == ToneMapper.sigmoid.op else { return nil }
+    return ParamRules.display(of: field, op: op, values: values)?.defaultValue ?? field.defaultValue
+  }
+
+  /// a sub-group as the panel lists it: its header, and while open the  /// a sub-group as the panel lists it: its header, and while open the
   /// controls it shows
   public struct Listed: Equatable, Sendable {
     public let group: Group
@@ -583,5 +594,31 @@ extension Adjust {
       }
     }
     return change
+  }
+}
+
+/// a slider whose middle is a value inside its span rather than the span's
+/// middle: the left half runs from the span's start to it, the right half
+/// on to the span's end, each linear. positions run -1...1, 0 at the center
+public struct CenteredSlider: Sendable, Equatable {
+  public let center: Double
+
+  public init(center: Double) {
+    self.center = center
+  }
+
+  private func middle(_ span: ClosedRange<Double>) -> Double {
+    min(max(center, span.lowerBound), span.upperBound)
+  }
+
+  public func position(of value: Double, in span: ClosedRange<Double>) -> Double {
+    let c = middle(span)
+    let half = value >= c ? span.upperBound - c : c - span.lowerBound
+    return half > 0 ? min(max((value - c) / half, -1), 1) : 0
+  }
+
+  public func value(at position: Double, in span: ClosedRange<Double>) -> Double {
+    let c = middle(span)
+    return c + position * (position >= 0 ? span.upperBound - c : c - span.lowerBound)
   }
 }
