@@ -462,40 +462,28 @@ struct ModuleInspector: View {
   /// Adjust's rows are all in the list: they stay through the next open
   /// (listing)
   @State private var adjustIn = false
+  /// what of the panel is in it: the search field, then the list. a window
+  /// opened with the inspector hidden has neither until it is first shown,
+  /// and then one a frame: made along with the split view's expanding,
+  /// they were 30 ms more of that frame
+  @State private var built: Int
+  private static let field = 1, list = 2
+
+  init(model: EditorModel, isPresented: Binding<Bool>) {
+    self.model = model
+    _isPresented = isPresented
+    _built = State(initialValue: isPresented.wrappedValue ? Self.list : 0)
+  }
 
   private var state: InspectorState { model.inspector }
   private var searching: Bool { state.searching }
 
   var body: some View {
-    @Bindable var state = state
     let results = state.results(in: model, showHidden: showHidden)
-    VStack(spacing: 0) {
-      // in the panel it filters, as a sidebar's filter field is, not in the
-      // window's toolbar. read here, so that a request redraws the field
-      SearchField(model: model, text: $state.filter, prompt: "Modules and settings", focusRequested: model.findRequested,
-                  focused: { model.findRequested = false },
-                  move: { state.selection = InspectorSearch.move(state.selection, by: $0, in: results.map(\.id)) },
-                  submit: {
-                    guard let r = results.first(where: { $0.id == state.selection }) ?? results.first else { return false }
-                    open(r)
-                    return true
-                  })
-        .padding(.horizontal)
-        .padding(.top, 8)
-      ZStack {
-        modules
-          // kept while searching, only hidden: building its rows again
-          // after each search cost the main thread 100 ms. at opacity 0 it
-          // is out of the accessibility tree, and the results above take
-          // the clicks. switching its hit testing or accessibility as well
-          // reloaded every row, 40-50 ms a keystroke
-          .opacity(searching ? 0 : 1)
-        if searching {
-          SearchResults(results: results, selection: $state.selection, open: open)
-        }
-      }
-      .padding(.top, 8)
+    ZStack {
+      if built >= Self.field { panel(results) }
     }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
     // hidden, neither fills: the crop pane's controls let in then were all
     // sized in the frame the inspector was first shown, 35 ms more
     .modifier(CropPaneSwap(model: model, listed: listedFor == model.opened && allowed == .max))
@@ -527,6 +515,42 @@ struct ModuleInspector: View {
           Text("Check the spelling or try a new search.").foregroundStyle(.readableSecondary)
         }
       }
+    }
+  }
+
+  private func panel(_ results: [InspectorSearch.Result]) -> some View {
+    @Bindable var state = state
+    return VStack(spacing: 0) {
+      // in the panel it filters, as a sidebar's filter field is, not in the
+      // window's toolbar. read here, so that a request redraws the field
+      SearchField(model: model, text: $state.filter, prompt: "Modules and settings", focusRequested: model.findRequested,
+                  focused: { model.findRequested = false },
+                  move: { state.selection = InspectorSearch.move(state.selection, by: $0, in: results.map(\.id)) },
+                  submit: {
+                    guard let r = results.first(where: { $0.id == state.selection }) ?? results.first else { return false }
+                    open(r)
+                    return true
+                  })
+        .padding(.horizontal)
+        .padding(.top, 8)
+      ZStack {
+        if built >= Self.list {
+          modules
+            // kept while searching, only hidden: building its rows again
+            // after each search cost the main thread 100 ms. at opacity 0 it
+            // is out of the accessibility tree, and the results above take
+            // the clicks. switching its hit testing or accessibility as well
+            // reloaded every row, 40-50 ms a keystroke
+            .opacity(searching ? 0 : 1)
+        } else {
+          // its room, so that the field is at the top
+          Color.clear
+        }
+        if searching {
+          SearchResults(results: results, selection: $state.selection, open: open)
+        }
+      }
+      .padding(.top, 8)
     }
   }
 
@@ -713,6 +737,11 @@ struct ModuleInspector: View {
     allowed = ListBatches.start(allowed: allowed, listedFor: listedFor, image: image)
     listedFor = image
     guard isPresented else { return }
+    while built < Self.list {
+      try? await Task.sleep(for: .milliseconds(16))
+      guard !Task.isCancelled else { return }
+      built += 1
+    }
     let first = !sized
     if first {
       try? await Task.sleep(for: .milliseconds(16))
