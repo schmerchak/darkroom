@@ -200,7 +200,7 @@ struct dte_session
   uint64_t saved;
 
   // _geometry_of() the history the library holds. guarded as `saved`
-  uint32_t saved_geometry;
+  dt_hash_t saved_geometry;
 
   // dte_session_before(): never saved. how many items of its history are
   // the start's, and the geometry it follows (_follow_geometry)
@@ -560,17 +560,6 @@ static dt_imgid_t _import(const char *path, const char *sidecar)
   return imgid;
 }
 
-// the library's id of a photo it has, by its path
-static dt_imgid_t _known(const char *path)
-{
-  gchar *directory = g_path_get_dirname(path), *name = g_path_get_basename(path);
-  const dt_filmid_t film = dt_film_get_id(directory);
-  const dt_imgid_t imgid = dt_is_valid_filmid(film) ? dt_image_get_id(film, name) : NO_IMGID;
-  g_free(name);
-  g_free(directory);
-  return imgid;
-}
-
 static dte_session *_new_session(const dt_imgid_t imgid)
 {
   dte_session *s = calloc(1, sizeof(dte_session));
@@ -629,27 +618,27 @@ static void _ready(dte_session *s)
 
 // names what a history does to a photo's size: the last items of the modules
 // that change it
-static uint32_t _geometry_of(const GList *history, const int end)
+static dt_hash_t _geometry_of(const GList *history, const int end)
 {
   static const char *const ops[] = { "rawprepare", "flip", "ashift", "crop", "clipping", "borders", "enlargecanvas",
                                      "rotatepixels", "scalepixels" };
-  uint32_t all = 0;
+  dt_hash_t hash = DT_INITHASH;
   for(size_t i = 0; i < G_N_ELEMENTS(ops); i++)
   {
     // of several borders, the one changed last
-    uint32_t last = 0;
+    const dt_dev_history_item_t *last = NULL;
     const GList *l = history;
     for(int n = 0; l && n < end; l = g_list_next(l), n++)
     {
       const dt_dev_history_item_t *h = l->data;
-      if(strcmp(h->op_name, ops[i])) continue;
-      last = 5381 + h->enabled;
-      const uint8_t *params = h->params;
-      for(int b = 0; b < h->module->params_size; b++) last = last * 33 + params[b];
+      if(!strcmp(h->op_name, ops[i])) last = h;
     }
-    all = all * 31 + last;
+    if(!last) continue;
+    hash = dt_hash(hash, ops[i], strlen(ops[i]));
+    hash = dt_hash(hash, &last->enabled, sizeof(last->enabled));
+    hash = dt_hash(hash, last->params, last->module->params_size);
   }
-  return all;
+  return hash;
 }
 
 // its proportions without the sensor's margins, which only a decoded photo
@@ -725,7 +714,7 @@ dte_session *dte_session_open(const char *path)
   g_mutex_lock(&dte_library_write_lock);
   const dt_imgid_t known = dte_photo_at(path);
   char own[PATH_MAX] = { 0 };
-  if(dt_is_valid_imgid(known) && !dt_is_valid_imgid(_known(path)))
+  if(dt_is_valid_imgid(known) && !dt_is_valid_imgid(dt_image_get_id_full_path(path)))
   {
     // the library has it by another way there
     gboolean from_cache = FALSE;
@@ -996,7 +985,7 @@ static int _save(dte_session *s, const uint64_t checkpoint)
     else if(_write_sidecar(s->imgid))
       failed = 2;
     s->saved = failed ? _UNSAVED : change;
-    const uint32_t geometry = _geometry_of(copy->history, copy->history_end);
+    const dt_hash_t geometry = _geometry_of(copy->history, copy->history_end);
     if(failed != 1 && geometry != s->saved_geometry)
     {
       dte_set_final_size(s->imgid, 0, 0);
