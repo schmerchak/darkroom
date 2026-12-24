@@ -39,14 +39,13 @@ struct DarkroomApp: App {
       CommandGroup(replacing: .importExport) {
         Button("Export…") { model.export.present() }
           .keyboardShortcut("e", modifiers: [.command, .shift])
-          .disabled(!model.imageOpen || model.gridShown || model.export.running || model.export.showingSheet)
+          .disabled(!model.canExport)
         // the last used preset as it is, without the sheet
         Button(model.export.quickPreset.map { "Export with “\($0.name)”" } ?? "Export with Preset") {
           model.export.exportWithLastPreset()
         }
         .keyboardShortcut("e", modifiers: [.command, .shift, .option])
-        .disabled(!model.imageOpen || model.gridShown || model.export.running || model.export.showingSheet
-                  || model.export.quickPreset == nil)
+        .disabled(!model.canExport || model.export.quickPreset == nil)
       }
       ChromeCommands(model: model)
       CommandGroup(after: .textEditing) {
@@ -331,6 +330,8 @@ final class EditorModel {
   var showingError = false
   /// an image is open in the engine
   private(set) var imageOpen = false
+  /// it is in the window, and not the grid
+  var photoShown: Bool { imageOpen && !gridShown }
   /// the edit leaves the image as it starts (EditSession.atDefaults), as
   /// of the last frame: Reset All Settings has nothing to do
   private(set) var atDefaults = false
@@ -496,8 +497,13 @@ final class EditorModel {
   private(set) var pane = atLaunch.pane
   private(set) var interfaceHidden = false
   private(set) var barShown = true
+  /// the bottom bar. the marks are the library's: a photo whose file is gone
+  /// has them too
+  var showsBar: Bool { barShown && (gridShown || imageOpen || problem != nil) }
   /// File > Export, and an export running
   let export = ExportModel()
+  /// File > Export and the item after it, which needs a preset too
+  var canExport: Bool { photoShown && !export.running && !export.showingSheet }
   /// darktable is starting on a worker. the window is up meanwhile, and
   /// an image asked for opens once it has started
   private(set) var starting = true
@@ -689,6 +695,10 @@ final class EditorModel {
 
   /// what the bottom bar and View > Zoom In and the others show and can do
   private(set) var zoomState = ZoomState()
+  var canZoomIn: Bool { zoomState.canZoomIn && !gridShown }
+  /// Zoom to Fit too
+  var canZoomOut: Bool { zoomState.canZoomOut && !gridShown }
+  var canZoomToActual: Bool { zoomState.hasImage && !zoomState.isActualSize && !gridShown }
 
   func zoomIn() { view?.zoomIn() }
   func zoomOut() { view?.zoomOut() }
@@ -698,7 +708,7 @@ final class EditorModel {
 
   /// not in crop mode, which shows the photo uncropped, nor while an area
   /// is to be drawn on the edit
-  var canShowBefore: Bool { imageOpen && !gridShown && busy == nil && !cropping && picking == nil }
+  var canShowBefore: Bool { photoShown && busy == nil && !cropping && picking == nil }
 
   /// the bar's button, \\ and View > Before/After. the edit goes on as it
   /// is, and an edit made meanwhile shows the edit again
@@ -1970,7 +1980,7 @@ final class EditorModel {
 
   /// View > Show Raw Clipping can mark this image: the engine reads a
   /// 16-bit integer raw's photosites
-  var canShowRawClipping: Bool { imageOpen && !gridShown && image.contains(.integerRaw) }
+  var canShowRawClipping: Bool { photoShown && image.contains(.integerRaw) }
   @ObservationIgnored private var rawClippingOn = false
   /// a mask being made, off the main actor
   @ObservationIgnored private var mappingRawClipping = false
@@ -2968,7 +2978,7 @@ final class EditorModel {
 
   /// Image > Reset All Settings can take the edit back to the image's
   /// start, and the edit is not there already
-  var canResetAll: Bool { imageOpen && !gridShown && !cropping && !changingInstances && !atDefaults }
+  var canResetAll: Bool { photoShown && !cropping && !changingInstances && !atDefaults }
 
   /// Image > Reset All Settings, as Lightroom's Reset: every module back to
   /// what the image starts with, the presets darktable applies by itself
@@ -3243,7 +3253,7 @@ final class EditorModel {
   }
 
   /// Image > Rotate Left and the rest can turn the open image
-  var canTurn: Bool { imageOpen && !gridShown && orientationModule != nil }
+  var canTurn: Bool { photoShown && orientationModule != nil }
 
   /// how the edit turns the image
   var shownOrientation: Orientation {
@@ -3948,8 +3958,7 @@ struct CanvasArea: View {
         }
       }
       FilmstripPanel(model: model)
-      // the marks are the library's: a photo whose file is gone has them too
-      if model.barShown, model.gridShown || model.imageOpen || model.problem != nil { BottomBar(model: model) }
+      if model.showsBar { BottomBar(model: model) }
     }
   }
 
@@ -4145,16 +4154,16 @@ struct ZoomCommands: Commands {
     CommandGroup(before: .sidebar) {
       Button("Zoom In") { model.zoomIn() }
         .keyboardShortcut("+")
-        .disabled(!model.zoomState.canZoomIn || model.gridShown)
+        .disabled(!model.canZoomIn)
       Button("Zoom Out") { model.zoomOut() }
         .keyboardShortcut("-")
-        .disabled(!model.zoomState.canZoomOut || model.gridShown)
+        .disabled(!model.canZoomOut)
       Button("Zoom to Fit") { model.zoomToFit() }
         .keyboardShortcut("0")
-        .disabled(!model.zoomState.canZoomOut || model.gridShown)
+        .disabled(!model.canZoomOut)
       Button("Actual Size") { model.actualSize() }
         .keyboardShortcut("1")
-        .disabled(!model.zoomState.hasImage || model.zoomState.isActualSize || model.gridShown)
+        .disabled(!model.canZoomToActual)
       Divider()
       Toggle("Before/After", isOn: Binding(get: { model.before.shown }, set: { _ in model.toggleBefore() }))
         .keyboardShortcut("\\", modifiers: [])

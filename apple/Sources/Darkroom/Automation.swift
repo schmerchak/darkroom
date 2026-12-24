@@ -280,7 +280,7 @@ final class Automation {
     let m = model.marks.marks
     return .object(["stars": .number(Double(m.stars)), "flag": .string(String(describing: m.flag)),
                     "label": m.label.map { .string(String(describing: $0)) } ?? .null,
-                    "bar": .bool(model.barShown && (model.gridShown || model.imageOpen || model.problem != nil)),
+                    "bar": .bool(model.showsBar),
                     "badge": model.marks.badge.map { .string(String(describing: $0.content)) } ?? .null])
   }
 
@@ -1013,18 +1013,17 @@ final class Automation {
 
   /// the View menu's zoom items, refused when the menu disables them
   private func zoom(_ r: AutomationRequest) -> AutomationResponse {
-    let z = model.zoomState
     switch r.string("to") {
-    case "in": guard z.canZoomIn else { return .failure("Zoom In is disabled") }; model.zoomIn()
-    case "out": guard z.canZoomOut else { return .failure("Zoom Out is disabled") }; model.zoomOut()
-    case "fit": guard z.canZoomOut else { return .failure("Zoom to Fit is disabled") }; model.zoomToFit()
+    case "in": guard model.canZoomIn else { return .failure("Zoom In is disabled") }; model.zoomIn()
+    case "out": guard model.canZoomOut else { return .failure("Zoom Out is disabled") }; model.zoomOut()
+    case "fit": guard model.canZoomOut else { return .failure("Zoom to Fit is disabled") }; model.zoomToFit()
     case "actual":
-      guard z.hasImage, !z.isActualSize else { return .failure("Actual Size is disabled") }
+      guard model.canZoomToActual else { return .failure("Actual Size is disabled") }
       model.actualSize()
     // the bottom bar's menu, by a stop's title
     case let title?:
       guard let stop = CanvasZoom.stops.first(where: { ZoomState.title(stop: $0) == title }) else { fallthrough }
-      guard z.allows(stop: stop) else { return .failure("\(title) is disabled") }
+      guard model.zoomState.allows(stop: stop) else { return .failure("\(title) is disabled") }
       model.zoom(toStop: stop)
     default: return .failure("zoom needs \"to\": in, out, fit, actual or a percentage of the bar's menu")
     }
@@ -1552,8 +1551,7 @@ final class Automation {
     }
     if r.bool("lastPreset") == true {
       // File > Export with “<preset>”
-      guard model.imageOpen, export.quickPreset != nil, !export.running, !export.showingSheet
-      else { return .failure("export with the last preset is not available") }
+      guard model.canExport, export.quickPreset != nil else { return .failure("export with the last preset is not available") }
       export.exportWithLastPreset()
       return .success(["started": true])
     }
