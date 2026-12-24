@@ -2548,12 +2548,7 @@ final class Automation {
       thumbnails.want("bench", visible: [], pixels: 512)
     }
     defer { load?.cancel() }
-    let report = switch options.mode {
-    case "zoom": await model.benchmarkZoom(options)
-    case "settle": await model.benchmarkSettle(options)
-    default: await model.benchmark(options)
-    }
-    return .success(["report": .string(report)])
+    return .success(["report": .string(await model.runBenchmark(options))])
   }
 }
 
