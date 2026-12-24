@@ -3521,6 +3521,10 @@ struct ContentView: View {
         .navigationSplitViewColumnWidth(min: 180, ideal: 220, max: 400)
     } detail: {
       CanvasArea(model: model)
+        // a window 1120 wide, as a new one is, has room for this, the
+        // narrowest sidebar and the widest inspector. as the column's and not
+        // a frame's: the sidebar then gives way before the window grows
+        .navigationSplitViewColumnWidth(min: 460, ideal: 580)
     }
       .inspector(isPresented: inspectorPresented) {
         InspectorRoot(model: model)
