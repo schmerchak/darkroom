@@ -75,9 +75,11 @@ dt_imgid_t dte_photo_at(const char *path)
 }
 
 // a folder as the library names it, if it has it by another way: one folder
-// is not to be two of its
+// is not to be two of its. one it has by its real path too keeps that
 static gchar *_library_folder(const char *real)
 {
+  // most often: the others are asked of their disks, one by one
+  if(dt_is_valid_filmid(dt_film_get_id(real))) return g_strdup(real);
   gchar *found = NULL, *name = g_path_get_basename(real);
   sqlite3_stmt *stmt;
   DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db), "SELECT folder FROM main.film_rolls", -1, &stmt, NULL);

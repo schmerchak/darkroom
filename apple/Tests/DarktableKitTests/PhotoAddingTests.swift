@@ -321,6 +321,18 @@ struct PhotoFilesTests {
     #expect(all.first { $0.id == opened }?.folder == all.first { $0.id == added }?.folder)
   }
 
+  // opening a file takes its folder's path as given: the library can have one
+  // folder twice. a photo added goes to the one with the real path
+  @Test func ofAFolderTheLibraryHasTwiceTheRealPathIsTaken() async throws {
+    _ = try raw("one/both/1.cr2")
+    try FileManager.default.createSymbolicLink(atPath: root.path + "/another", withDestinationPath: root.path + "/one")
+    let byLink = try #require(Fixture.engine.open(path: root.path + "/another/both/1.cr2")).libraryID
+    let byPath = try #require(Fixture.engine.open(path: try raw("one/both/2.cr2"))).libraryID
+    let added = try #require(id(PhotoLibrary.add(try raw("one/both/3.cr2"))))
+    let folders = await Dictionary(uniqueKeysWithValues: PhotoLibrary.photos(in: .all).map { ($0.id, $0.folder) })
+    #expect(folders[byLink] != folders[byPath] && folders[added] == folders[byPath])
+  }
+
   @Test func whatIsNoPhotoLeavesNothingInTheLibrary() async throws {
     let photos = await PhotoLibrary.photos(in: .all).count
     let bad = [makeFile(root.appending(path: "bad/noise.arw"), String(repeating: "not a photo ", count: 999)),
