@@ -958,9 +958,10 @@ final class EditorModel {
     // in the slide's own animation when there is one: a change left
     // pending before it laid the window out twice, ~12 ms more. the panes
     // themselves do not animate (Aside). but crop mode's start, with its
-    // prompt and overlays, goes before the slide
+    // prompt and overlays, goes before the slide, and so does another pane
     let entersCrop = c.mode == .crop && !cropping
-    if !interface, !entersCrop, c.inspectorPresented != inspectorPresented {
+    let goesFirst = entersCrop || c.inspectorPresented && !inspectorPresented && pane != c.pane
+    if !interface, !goesFirst, c.inspectorPresented != inspectorPresented {
       withAnimation { swap() }
     } else {
       swap()
@@ -969,7 +970,7 @@ final class EditorModel {
     if !interface, filmstripShown != c.filmstripShown { withAnimation { slideFilmstrip() } }
     if interface { withAnimation { showInterface(!c.interfaceHidden) } }
     if !c.inspectorPresented { findWhenShown = false }
-    guard interface || entersCrop else {
+    guard interface || goesFirst else {
       slideSidebar()
       return slideInspector()
     }
