@@ -684,6 +684,9 @@ public struct ParamField: Decodable, Identifiable, Sendable, Hashable {
 
   public var id: String { name }
 
+  /// `value` within the parameter's own limits
+  public func held(_ value: Double) -> Double { Swift.min(Swift.max(value, min ?? value), max ?? value) }
+
   enum CodingKeys: String, CodingKey {
     case name, label, kind, min, max, value, options
     case defaultValue = "default"

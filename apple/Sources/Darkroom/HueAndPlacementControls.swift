@@ -46,7 +46,7 @@ struct AnchorHueControl: View {
   }
 
   private func setDegrees(_ d: Double) {
-    let d = min(max(d.rounded(), AnchorHue.range.lowerBound), AnchorHue.range.upperBound)
+    let d = SliderStops.snap(d, in: AnchorHue.range)
     guard d != degrees else { return }
     set(AnchorHue.stored(degrees: d))
   }

@@ -73,7 +73,7 @@ final class FrameUploader: @unchecked Sendable {
   /// the same of a large preview, which is a texture already
   func frame(of preview: LargePreview, side: Int?) -> UploadedFrame {
     let mipmaps = Mipmaps()
-    mipmaps.done.set()
+    mipmaps.done.store(true, ordering: .releasing)
     return previewFrame(preview.texture, side: side, mipmaps: mipmaps)
   }
 
@@ -99,7 +99,7 @@ final class FrameUploader: @unchecked Sendable {
       blit.endEncoding()
       let ready = onMipmaps
       cmd.addCompletedHandler { _ in
-        mipmaps.done.set()
+        mipmaps.done.store(true, ordering: .releasing)
         ready()
       }
       cmd.commit()
@@ -110,7 +110,7 @@ final class FrameUploader: @unchecked Sendable {
 
 /// whether a frame's mipmaps have been made
 final class Mipmaps: Sendable {
-  let done = ManagedAtomicFlag()
+  let done = Atomic(false)
 }
 
 /// a texture is not used again after it is handed to the main thread
@@ -133,7 +133,7 @@ struct UploadedFrame: @unchecked Sendable {
 
   var canvasFrame: CanvasFrame {
     CanvasFrame(texture: texture, region: region, orientation: orientation,
-                levels: mipmaps.done.isSet ? texture.mipmapLevelCount : 1, fillsImage: isPreview)
+                levels: mipmaps.done.load(ordering: .acquiring) ? texture.mipmapLevelCount : 1, fillsImage: isPreview)
   }
 }
 
@@ -280,7 +280,7 @@ final class MetalImageView: NSView {
       straightenArmed = false
       straightenLine = nil
       readout = nil
-      guideHide?.cancel()
+      guideHide.cancel()
       guideShown = false
       nudgeCommit.cancel()
       window?.invalidateCursorRects(for: self)
@@ -367,18 +367,15 @@ final class MetalImageView: NSView {
   }
   /// the guide shows a moment after it is chosen, so O shows what it chose
   private var guideShown = false
-  private var guideHide: DispatchWorkItem?
+  private let guideHide = DelayedWork(delay: 1)
 
   func flashGuide() {
-    guideHide?.cancel()
     guideShown = true
     setNeedsRedraw()
-    let hide = DispatchWorkItem { [weak self] in
+    guideHide.after { [weak self] in
       self?.guideShown = false
       self?.setNeedsRedraw()
     }
-    guideHide = hide
-    DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: hide)
   }
 
   /// the fine grid over the box, while the angle changes
@@ -604,14 +601,14 @@ final class MetalImageView: NSView {
   /// drawing it each time cost 1-8 ms on the main thread, so it is drawn
   /// at most 30 times a second, and once more when it stops changing
   private var readoutDrawnAt: CFTimeInterval = 0
-  private var readoutRedraw: DispatchWorkItem?
+  private let readoutRedraw = DelayedWork(delay: 1.0 / 30)
 
   // no transaction of its own: one committed here flushed the layer tree,
   // text drawing included, inside the drag's event. the run loop's commits
   // it with the frame
   private func placeReadout() {
     guard let readout, let zoom = shownZoom else {
-      readoutRedraw?.cancel()
+      readoutRedraw.cancel()
       if let (pill, text) = readoutLayerMade, !pill.isHidden {
         pill.isHidden = true
         text.string = nil
@@ -622,15 +619,13 @@ final class MetalImageView: NSView {
     let scale = metalLayer.contentsScale
     let now = CACurrentMediaTime()
     if layer.string as? String != readout.text {
-      readoutRedraw?.cancel()
+      readoutRedraw.cancel()
       if now - readoutDrawnAt >= 1.0 / 30 || layer.string == nil {
         layer.string = readout.text
         readoutDrawnAt = now
         if layer.contentsScale != scale { layer.contentsScale = scale }
       } else {
-        let redraw = DispatchWorkItem { [weak self] in self?.placeReadout() }
-        readoutRedraw = redraw
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 30, execute: redraw)
+        readoutRedraw.after { [weak self] in self?.placeReadout() }
       }
     }
     let size = readoutSize(readout.text)

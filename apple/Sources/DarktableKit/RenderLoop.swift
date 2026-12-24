@@ -15,9 +15,9 @@ public final class RenderLoop: @unchecked Sendable {
   let session: EditSession
   private let wake = DispatchSemaphore(value: 0)
   private var rendered: UInt64 = .max
-  private let stopped = ManagedAtomicFlag()
-  private let holding = ManagedAtomicFlag()
-  private let paused = ManagedAtomicFlag()
+  private let stopped = Atomic(false)
+  private let holding = Atomic(false)
+  private let paused = Atomic(false)
   /// the generation that was to be rendered sharp
   private let sharp = Mutex<UInt64?>(nil)
   private let onFrame: @Sendable (Frame, Duration) -> Void
@@ -48,18 +48,18 @@ public final class RenderLoop: @unchecked Sendable {
   /// rendering the view again at full resolution once changes stop, so
   /// that a draft and the frame that replaces it can be compared
   public func holdDrafts(_ hold: Bool) {
-    if hold { holding.set() } else { holding.clear() }
+    holding.store(hold, ordering: .releasing)
     wake.signal()
   }
 
   /// the canvas is out of sight: changes wait until resume(), which renders
   /// them at full resolution
-  public func pause() { paused.set() }
+  public func pause() { paused.store(true, ordering: .releasing) }
   public func resume() {
-    guard paused.isSet else { return }
+    guard paused.load(ordering: .acquiring) else { return }
     // first: the thread may be awake for a change made meanwhile
     renderSharpNext()
-    paused.clear()
+    paused.store(false, ordering: .releasing)
     wake.signal()
   }
 
@@ -85,7 +85,7 @@ public final class RenderLoop: @unchecked Sendable {
 
   /// end the thread after the pass in progress
   public func stop() {
-    stopped.set()
+    stopped.store(true, ordering: .releasing)
     wake.signal()
     HistogramWorker.shared.cancel(session)
   }
@@ -93,10 +93,10 @@ public final class RenderLoop: @unchecked Sendable {
   private func run() {
     // the last frame shown is a draft
     var drafted = false
-    while !stopped.isSet {
-      if drafted, !paused.isSet {
+    while !stopped.load(ordering: .acquiring) {
+      if drafted, !paused.load(ordering: .acquiring) {
         if wake.wait(timeout: .now() + Self.settle) == .timedOut {
-          if holding.isSet || paused.isSet { continue }
+          if holding.load(ordering: .acquiring) || paused.load(ordering: .acquiring) { continue }
           session.setDraft(1)
           drafted = false
           // the curves' histograms after the sharp frame is out: never
@@ -111,7 +111,7 @@ public final class RenderLoop: @unchecked Sendable {
       // changes that arrive during a pass are picked up by the next one,
       // so a drag gets a frame per pass and the last value always lands
       var sharpened = false
-      while !stopped.isSet && !paused.isSet && session.generation != rendered {
+      while !stopped.load(ordering: .acquiring) && !paused.load(ordering: .acquiring) && session.generation != rendered {
         let full = takeSharp()
         session.setDraft(full ? 1 : Self.draft)
         drafted = !full
@@ -120,7 +120,7 @@ public final class RenderLoop: @unchecked Sendable {
         sharpened = full
       }
       // no settling follows a sharp frame
-      if sharpened, !stopped.isSet { collect() }
+      if sharpened, !stopped.load(ordering: .acquiring) { collect() }
     }
   }
 
@@ -204,22 +204,6 @@ public final class HistogramWorker: @unchecked Sendable {
       } else if next.session.renderHistograms() {
         next.done()
       }
-    }
-  }
-}
-
-public final class ManagedAtomicFlag: @unchecked Sendable {
-  private let lock = NSLock()
-  private var value = false
-  public init() {}
-  public var isSet: Bool { lock.withLock { value } }
-  public func set() { lock.withLock { value = true } }
-  func clear() { lock.withLock { value = false } }
-  /// whether it was set, clearing it
-  func take() -> Bool {
-    lock.withLock {
-      defer { value = false }
-      return value
     }
   }
 }

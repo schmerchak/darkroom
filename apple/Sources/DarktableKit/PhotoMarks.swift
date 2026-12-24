@@ -67,7 +67,7 @@ public struct PhotoMarks: Equatable, Sendable {
   }
 
   public mutating func rate(_ stars: Int) {
-    self.stars = min(max(stars, Self.ratings.lowerBound), Self.ratings.upperBound)
+    self.stars = stars.held(to: Self.ratings)
     if flag == .reject { flag = .none }
   }
 

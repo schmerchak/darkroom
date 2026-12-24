@@ -68,7 +68,7 @@ public struct PhotoGridLayout: Sendable {
 
   private static func usable(_ aspect: Double?) -> Double {
     guard let aspect, aspect.isFinite, aspect > 0 else { return unknown }
-    return min(max(aspect, aspects.lowerBound), aspects.upperBound)
+    return aspect.held(to: aspects)
   }
 
   public var height: Double { rows.last.map { $0.y + $0.height + Self.gap } ?? 0 }

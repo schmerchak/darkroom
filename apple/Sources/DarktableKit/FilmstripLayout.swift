@@ -14,7 +14,7 @@ public struct FilmstripLayout: Equatable, Sendable {
   public static let margin = 4.0
   public static let marks = 12.0
 
-  public init(height: Double) { self.height = min(max(height, Self.heights.lowerBound), Self.heights.upperBound) }
+  public init(height: Double) { self.height = height.held(to: Self.heights) }
 
   /// the photo's square
   public var side: Double { height - 4 * Self.margin - Self.marks }

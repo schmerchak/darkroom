@@ -2033,8 +2033,7 @@ final class Automation {
         guard let m = model.adjustModule(control, in: modules), let field = m.field(named: "film_format_mm") else {
           return .failure("no spektrafilm module")
         }
-        let held = min(max(value, field.info.min ?? value), field.info.max ?? value)
-        model.set(m, ["film_format_mm": held], action: control.undoName, focus: false)
+        model.set(m, ["film_format_mm": field.info.held(value)], action: control.undoName, focus: false)
       case .filmStock, .paper:
         return .failure("pick \(control.label.lowercased()) by name: adjust \(control.rawValue) <name>")
       case .temperature, .tint:

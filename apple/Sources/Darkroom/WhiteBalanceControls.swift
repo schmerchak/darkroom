@@ -150,7 +150,7 @@ struct WhiteBalanceControls: View {
   private func fineTune(_ wb: WhiteBalance, _ camera: WhiteBalance.CameraPreset, tuning: Int) -> some View {
     let range = camera.tuningRange
     let set = { (value: Double) -> Bool in
-      let tuning = min(max(Int(value.rounded()), range.lowerBound), range.upperBound)
+      let tuning = Int(value.rounded()).held(to: range)
       guard let values = wb.values(for: .camera(position: camera.position, tuning: tuning), custom: []) else {
         return false
       }
@@ -170,7 +170,7 @@ struct WhiteBalanceControls: View {
   // end into a sliver (darktable steps its slider by mireds too)
   private func temperatureSlider(_ wb: WhiteBalance, temperature: Double, tint: Double) -> some View {
     let set = { (kelvin: Double) -> Bool in
-      let kelvin = min(max(kelvin, WhiteBalance.temperatures.lowerBound), WhiteBalance.temperatures.upperBound)
+      let kelvin = kelvin.held(to: WhiteBalance.temperatures)
       return setTemperature(wb, kelvin, tint, action: "Temperature")
     }
     let mireds = -1e6 / WhiteBalance.temperatures.lowerBound ... -1e6 / WhiteBalance.temperatures.upperBound
@@ -305,8 +305,7 @@ extension EditorModel {
   @discardableResult
   func setTint(_ module: ModuleState, _ wb: WhiteBalance, temperature: Double, signed: Double,
                focus: Bool = true) -> Bool {
-    let tint = min(max(WhiteBalance.tint(signed: signed), WhiteBalance.tints.lowerBound),
-                   WhiteBalance.tints.upperBound)
+    let tint = WhiteBalance.tint(signed: signed).held(to: WhiteBalance.tints)
     return setWhiteBalance(module, wb, temperature: temperature, tint: tint, action: "Tint", focus: focus)
   }
 }

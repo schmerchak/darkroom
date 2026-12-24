@@ -89,8 +89,8 @@ public struct ExportSettings: Codable, Equatable, Sendable {
     quality = try c.decodeIfPresent(Int.self, forKey: .quality) ?? d.quality
     bitDepth = try c.decodeIfPresent(Int.self, forKey: .bitDepth) ?? d.bitDepth
     sizeMode = (try? c.decodeIfPresent(SizeMode.self, forKey: .sizeMode)) ?? d.sizeMode
-    longEdge = Self.held(try c.decodeIfPresent(Int.self, forKey: .longEdge) ?? d.longEdge, in: Self.longEdges)
-    percent = Self.held(try c.decodeIfPresent(Int.self, forKey: .percent) ?? d.percent, in: Self.percents)
+    longEdge = (try c.decodeIfPresent(Int.self, forKey: .longEdge) ?? d.longEdge).held(to: Self.longEdges)
+    percent = (try c.decodeIfPresent(Int.self, forKey: .percent) ?? d.percent).held(to: Self.percents)
     allowEnlarging = try c.decodeIfPresent(Bool.self, forKey: .allowEnlarging) ?? d.allowEnlarging
     profileType = try c.decodeIfPresent(Int.self, forKey: .profileType) ?? d.profileType
     profileFilename = try c.decodeIfPresent(String.self, forKey: .profileFilename) ?? d.profileFilename
@@ -100,8 +100,6 @@ public struct ExportSettings: Codable, Equatable, Sendable {
     template = try c.decodeIfPresent(String.self, forKey: .template) ?? d.template
     conflict = (try? c.decodeIfPresent(Conflict.self, forKey: .conflict)) ?? d.conflict
   }
-
-  private static func held(_ value: Int, in range: ClosedRange<Int>) -> Int { min(max(value, range.lowerBound), range.upperBound) }
 
   /// the settings as the engine takes them (dtengine.h, export)
   public var engineJSON: String {
@@ -120,8 +118,8 @@ public struct ExportSettings: Codable, Equatable, Sendable {
     ]
     switch sizeMode {
     case .original: break
-    case .longEdge: o["max_size"] = .number(Double(Self.held(longEdge, in: Self.longEdges)))
-    case .percent: o["scale"] = .number(Double(Self.held(percent, in: Self.percents)) / 100)
+    case .longEdge: o["max_size"] = .number(Double(longEdge.held(to: Self.longEdges)))
+    case .percent: o["scale"] = .number(Double(percent.held(to: Self.percents)) / 100)
     }
     return JSONValue.object(o).text
   }

@@ -71,7 +71,7 @@ extension EditorModel {
       return true
     }
     // held to the parameter's limits, as a slider or a typed value is
-    let held = min(max(value, field.info.min ?? value), field.info.max ?? value)
+    let held = field.info.held(value)
     if control == .grain {
       set(module, Adjust.grain(held), action: control.undoName, focus: false)
     } else {

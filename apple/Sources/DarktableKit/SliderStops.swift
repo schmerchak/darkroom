@@ -15,6 +15,6 @@ public enum SliderStops {
 
   /// a continuous slider's value as the whole number it stands for
   public static func snap(_ value: Double, in range: ClosedRange<Double>) -> Double {
-    min(max(value.rounded(), range.lowerBound), range.upperBound)
+    value.rounded().held(to: range)
   }
 }

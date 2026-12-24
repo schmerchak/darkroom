@@ -657,7 +657,7 @@ final class EditorModel {
     view.onStraighten = { [weak self] a, b, shortest in self?.straighten(from: a, to: b, shortest: shortest) }
     view.straightenAngle = { [weak self] a, b, shortest in
       guard let self, let by = Straighten.levelling(from: a, to: b, shortest: shortest) else { return nil }
-      return clamped(cropAngle + by)
+      return (cropAngle + by).held(to: Straighten.range)
     }
     view.onStraightenDone = { [weak self] in
       if self?.straightening == true { self?.straightening = false }
@@ -1209,7 +1209,7 @@ final class EditorModel {
 
   private static func clamped(height: Double?) -> Double {
     guard let height, height.isFinite else { return PhotoGridLayout.standard }
-    return min(max(height, PhotoGridLayout.heights.lowerBound), PhotoGridLayout.heights.upperBound)
+    return height.held(to: PhotoGridLayout.heights)
   }
   func setGrid(height: Double) {
     let height = Self.clamped(height: height.rounded())
@@ -2527,15 +2527,11 @@ final class EditorModel {
     return values
   }
 
-  private func clamped(_ shown: Double) -> Double {
-    min(max(shown, Straighten.range.lowerBound), Straighten.range.upperBound)
-  }
-
   /// a tick of the Angle slider's drag: the angle only, and the box the
   /// canvas draws for each frame's angle
   private func rotate(to shown: Double, from start: Straighten.Start) {
     guard cropping, let ashift = ashiftModule else { return }
-    let shown = clamped(shown)
+    let shown = shown.held(to: Straighten.range)
     guard Straighten.turned(start, to: shown).box.width > 0 else { return }
     if view?.cropPreview == nil {
       view?.cropPreview = { crop in
@@ -2556,7 +2552,7 @@ final class EditorModel {
   /// and one step
   private func turnCrop(to shown: Double, from start: Straighten.Start, action: String) {
     guard cropping, let session, let ashift = ashiftModule, let crop = cropModule else { return }
-    let shown = clamped(shown)
+    let shown = shown.held(to: Straighten.range)
     let turned = Straighten.turned(start, to: shown)
     guard turned.box.width > 0, turned.box.height > 0 else { return }
     guard set([(ashift, rotation(shown, ashift)), (crop, turned.params)], action: action) else { return }

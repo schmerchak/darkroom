@@ -1,5 +1,10 @@
 import Foundation
 
+extension Comparable {
+  /// the nearest value in the range. NaN stays NaN
+  public func held(to range: ClosedRange<Self>) -> Self { min(max(self, range.lowerBound), range.upperBound) }
+}
+
 /// what a numeric setting's slider spans, and what can be typed into its
 /// field. the slider covers an everyday stretch, as darktable's do (its
 /// soft range, dt_bauhaus_slider_set_soft_range); a typed value may go
@@ -12,7 +17,7 @@ public struct SliderRange: Sendable, Equatable {
   public let limits: ClosedRange<Double>
 
   public init(everyday: ClosedRange<Double>, limits: ClosedRange<Double>) {
-    let lo = min(max(everyday.lowerBound, limits.lowerBound), limits.upperBound)
+    let lo = everyday.lowerBound.held(to: limits)
     let hi = max(min(everyday.upperBound, limits.upperBound), lo)
     self.everyday = lo < hi ? lo...hi : limits
     self.limits = limits
@@ -26,9 +31,7 @@ public struct SliderRange: Sendable, Equatable {
   }
 
   /// a typed value as it is set: kept exactly, but within the limits
-  public func typed(_ value: Double) -> Double {
-    min(max(value, limits.lowerBound), limits.upperBound)
-  }
+  public func typed(_ value: Double) -> Double { value.held(to: limits) }
 
   /// the slider of `field` of `op`: its everyday stretch from the table,
   /// within `display`'s range if it has one, else the parameter's. nil

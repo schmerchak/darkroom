@@ -609,18 +609,14 @@ public struct CenteredSlider: Sendable, Equatable {
     self.center = center
   }
 
-  private func middle(_ span: ClosedRange<Double>) -> Double {
-    min(max(center, span.lowerBound), span.upperBound)
-  }
-
   public func position(of value: Double, in span: ClosedRange<Double>) -> Double {
-    let c = middle(span)
+    let c = center.held(to: span)
     let half = value >= c ? span.upperBound - c : c - span.lowerBound
     return half > 0 ? min(max((value - c) / half, -1), 1) : 0
   }
 
   public func value(at position: Double, in span: ClosedRange<Double>) -> Double {
-    let c = middle(span)
+    let c = center.held(to: span)
     return c + position * (position >= 0 ? span.upperBound - c : c - span.lowerBound)
   }
 }
