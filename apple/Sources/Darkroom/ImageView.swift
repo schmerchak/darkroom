@@ -1365,9 +1365,11 @@ final class MetalImageView: NSView {
     draw()
   }
 
-  /// where a rectangle of the image lies on the canvas, in clip space
-  private func clipRect(_ imageRect: CGRect, _ z: CanvasZoom) -> SIMD4<Float> {
-    canvasClipRect(z.canvasRect(imageRect))
+  /// a rectangle of the canvas, in device pixels, by the pipeline that is set
+  private func drawQuad(_ enc: MTLRenderCommandEncoder, _ r: CGRect) {
+    var clip = CanvasLayout.clip(r, canvas: canvas)
+    enc.setVertexBytes(&clip, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
+    enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
   }
 
   /// the areas picked before, dashed, and the one being drawn. a point
@@ -1394,9 +1396,7 @@ final class MetalImageView: NSView {
       var style = PickOutline.Style(dash: picked ? Float(PickOutline.dash * line) : 0)
       enc.setFragmentBytes(&bars, length: MemoryLayout<SIMD4<Float>>.stride * bars.count, index: 0)
       enc.setFragmentBytes(&style, length: MemoryLayout<PickOutline.Style>.stride, index: 1)
-      var clip = canvasClipRect(r.insetBy(dx: -line - 1, dy: -line - 1))
-      enc.setVertexBytes(&clip, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
-      enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+      drawQuad(enc, r.insetBy(dx: -line - 1, dy: -line - 1))
     }
   }
 
@@ -1408,27 +1408,16 @@ final class MetalImageView: NSView {
                                         fine: straightenGrid, guide: cropGuide)
     enc.setRenderPipelineState(p.rect)
     for var e in elements {
-      var clip = canvasClipRect(e.quad)
-      enc.setVertexBytes(&clip, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
       enc.setFragmentBytes(&e, length: MemoryLayout<CropOverlay.Element>.stride, index: 0)
-      enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+      drawQuad(enc, e.quad)
     }
     guard let line = straightenLine else { return }
     enc.setRenderPipelineState(p.line)
     for var l in CropOverlay.straightenLine(from: z.canvasPoint(line.from), to: z.canvasPoint(line.to),
                                             point: metalLayer.contentsScale) {
-      var clip = canvasClipRect(l.quad)
-      enc.setVertexBytes(&clip, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
       enc.setFragmentBytes(&l, length: MemoryLayout<CropOverlay.Line>.stride, index: 0)
-      enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+      drawQuad(enc, l.quad)
     }
-  }
-
-  /// a rectangle of the canvas, in device pixels, in clip space
-  private func canvasClipRect(_ r: CGRect) -> SIMD4<Float> {
-    let w = canvas.width, h = canvas.height
-    return SIMD4(Float(r.minX / w * 2 - 1), Float(1 - r.minY / h * 2),
-                 Float(r.maxX / w * 2 - 1), Float(1 - r.maxY / h * 2))
   }
 
   /// for benchmarks: the longest nextDrawable() kept the main thread
@@ -1611,12 +1600,10 @@ final class MetalImageView: NSView {
         let size = turn.swapsAxes ? CGSize(width: mask.size.height, height: mask.size.width) : mask.size
         if size == zoom.image {
           enc.setRenderPipelineState(p.raw)
-          var rect = clipRect(CGRect(origin: .zero, size: size), zoom)
           var bits = UInt32(turn.rawValue)
-          enc.setVertexBytes(&rect, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
           enc.setVertexBytes(&bits, length: MemoryLayout<UInt32>.size, index: 1)
           enc.setFragmentTexture(mask.texture, index: 0)
-          enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+          drawQuad(enc, zoom.canvasRect(CGRect(origin: .zero, size: size)))
         }
       }
       drawCropBox(enc, zoom, p)

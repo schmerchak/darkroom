@@ -32,6 +32,14 @@ public enum CanvasLayout {
     z.canvasRect(CGRect(origin: .zero, size: z.image))
   }
 
+  /// a rectangle of a canvas of `canvas` pixels in clip space, as its left
+  /// top and its right bottom
+  public static func clip(_ r: CGRect, canvas: CGSize) -> SIMD4<Float> {
+    let w = canvas.width, h = canvas.height
+    return SIMD4(Float(r.minX / w * 2 - 1), Float(1 - r.minY / h * 2),
+                 Float(r.maxX / w * 2 - 1), Float(1 - r.maxY / h * 2))
+  }
+
   public static func placement(_ f: CanvasFrame, shown: Orientation, _ z: CanvasZoom) -> (rect: CGRect, turn: Orientation) {
     guard !f.fillsImage else { return (outline(z), shown.relative(to: f.orientation)) }
     return placement(f.region, rendered: f.orientation, shown: shown, z)
@@ -155,10 +163,7 @@ public final class CanvasImageRenderer {
     u.fade.x = Float(fade)
     var overlay = overlay
     // a pixel past the outline each way, for the partly covered ones
-    let r = CanvasLayout.outline(z).insetBy(dx: -1, dy: -1)
-    let w = canvas.width, h = canvas.height
-    var clip = SIMD4(Float(r.minX / w * 2 - 1), Float(1 - r.minY / h * 2),
-                     Float(r.maxX / w * 2 - 1), Float(1 - r.maxY / h * 2))
+    var clip = CanvasLayout.clip(CanvasLayout.outline(z).insetBy(dx: -1, dy: -1), canvas: canvas)
     enc.setRenderPipelineState(pipeline)
     enc.setVertexBytes(&clip, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
     enc.setFragmentBytes(&overlay, length: MemoryLayout<CanvasOverlay>.size, index: 0)
