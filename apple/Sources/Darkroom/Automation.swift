@@ -75,6 +75,7 @@ final class Automation {
     case "open": return r.bool("stall") == true ? await openMeasuringStall(r) : open(r)
     case "add": return await add(r)
     case "card": return card(r)
+    case "photosapp": return photosApp(r)
     case "photos": return await photos(r)
     case "photo": return photo(r)
     case "library": return library(r)
@@ -1552,6 +1553,42 @@ final class Automation {
   }
 
   // MARK: waiting
+
+  /// File > Import from Photos…, of the test's photos: "do" chooses the menu
+  /// item, "import", presses "start" or "cancel" in the sheet, "stop"s the
+  /// import or "close"s its note. "folder" sets the sheet's
+  private func photosApp(_ r: AutomationRequest) -> AutomationResponse {
+    if let folder = r.string("folder") { model.photosOffer?.to.settings.folder = folder }
+    switch r.string("do") {
+    case nil: break
+    case "import":
+      guard model.canImportPhotos else { return .failure("Import from Photos is disabled") }
+      model.importFromPhotos()
+    case "start":
+      guard let offer = model.photosOffer, offer.canImport else { return .failure("Import is disabled") }
+      model.importPhotos(offer)
+    case "cancel": model.closePhotos()
+    case "stop": model.photosImport.cancel()
+    case "close": model.photosImport.dismissNote()
+    default: return .failure("photosapp \"do\": import, start, cancel, stop or close")
+    }
+    var answer: [String: JSONValue] = [:]
+    if let offer = model.photosOffer {
+      let sheet: [String: JSONValue] = [
+        "photos": .number(Double(offer.ids?.count ?? 0)), "folder": .string(offer.to.settings.folder),
+        "canImport": .bool(offer.canImport), "problem": offer.to.problem.map { JSONValue.string($0) } ?? JSONValue.null]
+      answer["sheet"] = .object(sheet)
+    }
+    switch model.photosImport.phase {
+    case .idle: answer["phase"] = "idle"
+    case .running: answer["phase"] = "running"
+    case .finished(let report):
+      answer["phase"] = "finished"
+      answer["summary"] = .string(report.summary)
+      answer["problems"] = .array(report.problems.map { .object(["name": .string($0.name), "reason": .string($0.reason)]) })
+    }
+    return .success(answer)
+  }
 
   /// photos on a card: what the sheet shows, then the copy. "folder",
   /// "backup" (null for none) and "organize" set it, "do" presses "copy",

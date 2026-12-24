@@ -20,6 +20,7 @@ struct ExportSettingsTests {
     s.folder = "/tmp/out"
     s.template = "$(FILE_NAME)-web"
     s.conflict = .skip
+    s.toPhotos = true
     s.save(to: defaults)
     #expect(ExportSettings.load(from: defaults) == s)
   }

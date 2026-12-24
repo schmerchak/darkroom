@@ -20,17 +20,21 @@ public enum ExportProblem: Error, Equatable {
   case refused
   /// what was changed last is not in the library, which an export reads
   case notSaved
+  /// Photos is not to get new photos from the app
+  case noPhotos
 
   public var title: String {
     switch self {
     case .refused: "The export could not start."
     case .notSaved: "The photo was not exported."
+    case .noPhotos: "Darkroom isn’t allowed to add to Photos."
     }
   }
   public var message: String {
     switch self {
     case .refused: "Check the settings and try again."
     case .notSaved: "Its latest changes could not be saved, so the export would lack them. Make sure that the startup disk isn’t full, then try again."
+    case .noPhotos: "Open System Settings > Privacy & Security > Photos, and allow Darkroom to add photos."
     }
   }
 }

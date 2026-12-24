@@ -64,6 +64,8 @@ public struct ExportSettings: Codable, Equatable, Sendable {
   /// darktable's variables, without an extension: the format adds it
   public var template = "$(FILE_NAME)"
   public var conflict = Conflict.uniqueName
+  /// new photos in Photos, and no files in the folder
+  public var toPhotos = false
 
   /// darktable's DT_COLORSPACE_NONE: what the image's output color profile
   /// module sets
@@ -99,6 +101,7 @@ public struct ExportSettings: Codable, Equatable, Sendable {
     folder = try c.decodeIfPresent(String.self, forKey: .folder) ?? d.folder
     template = try c.decodeIfPresent(String.self, forKey: .template) ?? d.template
     conflict = (try? c.decodeIfPresent(Conflict.self, forKey: .conflict)) ?? d.conflict
+    toPhotos = try c.decodeIfPresent(Bool.self, forKey: .toPhotos) ?? d.toPhotos
   }
 
   /// the settings as the engine takes them (dtengine.h, export)

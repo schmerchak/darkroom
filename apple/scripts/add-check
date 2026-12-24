@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3 -B
-"""add-check <image> [folders] [crash] [card]: photos coming into the library, through
+"""add-check <image> [folders] [crash] [card] [photos]: photos coming into the library, through
 the app's automation channel, in the background, with a library and photos of
 its own; each part takes about a minute.
 folders: a tree of 300 small files added while photos are stepped through and
@@ -9,6 +9,9 @@ crash: killed in the middle, more than once, and started again; quit in the
 middle.
 card: a memory card and a backup drive, as disk images: copied, again, with the
 backup pulled out, the card pulled out, the app killed, and the backup full.
+photos: from Photos and back, with a folder of the test's own in its place: the
+raw of a shot, an edited one, one that can't be read, all again, an export,
+and both refused.
 After each step the library is checked, and that nothing was written beside
 the photos. The preferences it changes are put back.
 Prints only what is wrong, then one line.
@@ -17,7 +20,7 @@ import hashlib, json, os, random, re, shutil, sqlite3, subprocess, tempfile, tim
 import checks
 from checks import channel, counted, expect, failures, prefer, run, trouble, until
 
-photo, parts = checks.begin(["folders", "crash", "card"])
+photo, parts = checks.begin(["folders", "crash", "card", "photos"])
 # by its real path, as the library names it
 work = os.path.realpath(tempfile.mkdtemp(prefix="add-check-"))
 home = os.environ["DARKROOM_HOME"] = os.path.join(work, "home")
@@ -195,7 +198,7 @@ def strip_is_true(what):
 
 # by capture time, the default
 prefer(photoOrder=None, showFilmstrip=True, librarySelection="all")
-if "card" in parts:
+if {"card", "photos"} & set(parts):
     # never the user's own Pictures, not even for a moment
     support = os.path.join(home, "Library/Application Support/DarktableApple")
     os.makedirs(support)
@@ -332,6 +335,49 @@ with checks.checked(work, detach):
         got = add(root)
         expect("the rest after all that", (got["added"] + got["known"], got["failed"]), (count, []))
         expect("all of it", (under(root), sidecars(root)), (count, []))
+    if "photos" in parts:
+        photos, to = os.path.join(home, "test-photos"), os.path.join(work, "from-photos")
+        os.makedirs(to)
+        for name, source in [("a/IMG_1.jpg", small), ("a/IMG_1" + kind, copy), ("b/IMG_2.jpg", small), ("b/edited.jpg", small), ("c/IMG_3.mov", small)]:
+            os.makedirs(os.path.dirname(f"{photos}/library/{name}"), exist_ok=True)
+            shutil.copy(source, f"{photos}/library/{name}")
+        was = contents(photos)
+
+        def bring():
+            run("menu", "File", "Import from Photos…")
+            until("the import's sheet opens", lambda: "sheet" in channel("photosapp"), True)
+            channel("photosapp", folder=to)
+            until("it can import", lambda: channel("photosapp")["sheet"]["canImport"], True)
+            channel("photosapp", do="start")
+            until("the import ends", lambda: channel("photosapp")["phase"], "finished", 60)
+            return channel("photosapp")
+
+        got = bring()
+        expect("the originals", sorted(os.path.basename(p) for p in contents(to)), sorted(["IMG_1" + kind, "IMG_2.jpg"]))
+        expect("two of three", (got["summary"], len(got["problems"])), ("2 photos imported from Photos. 1 couldn’t be imported.", 1))
+        until("they are shown", lambda: (selection(), len(channel("library")["photos"])), ("lastImport", 2))
+        got = bring()
+        expect("again", (got["summary"], under(to)), ("2 were already there. 1 couldn’t be imported.", 2))
+        run("open", copy)
+        run("wait", "rendered", "--timeout", "60")
+        got = channel("export", settings={"toPhotos": True, "sizeMode": "longEdge", "longEdge": 400}, wait=True)
+        expect("an export", got["result"]["images"][0]["status"] if "images" in got["result"] else got["result"], "exported")
+        now = contents(photos)
+        expect("it is one new photo", [os.path.basename(p) for p in now if p not in was], ["first.jpg"])
+        expect("the others are as they were", {p: now.get(p) for p in was}, was)
+        open(os.path.join(photos, "refuses"), "w").close()
+        for words, act in [("full access", lambda: run("menu", "File", "Import from Photos…")), ("add photos", lambda: channel("export", settings={"toPhotos": True}))]:
+            act()
+            until("a refusal is told", lambda: words in str(channel("state").get("alert")), True)
+            run("dismiss")
+            until("the alert goes", lambda: bool(channel("state").get("alert")), False)
+        expect("nothing more is there", len(contents(photos)), len(now) + 1)
+        library()
+        trouble("photos")
+        # in a home it was first launched in, the app does not end by a signal
+        checks.quit_app()
+        run("launch", copy)
+
     if "card" in parts:
         image("card", "160m", "ExFAT")
         image("backup", "160m", "APFS")

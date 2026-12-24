@@ -4,6 +4,7 @@ import Testing
 struct QuitQuestionTests {
   @Test func onlyWhatQuittingWouldEndIsAskedAbout() throws {
     #expect(QuitQuestion(isExporting: false, card: nil) == nil)
+    #expect(QuitQuestion(isExporting: false, card: nil, isImporting: true)?.message.contains("the import will be canceled") == true)
     let export = try #require(QuitQuestion(isExporting: true, card: nil))
     #expect(export.message == "An export is in progress. If you quit now, the export will be canceled.")
     let copy = try #require(QuitQuestion(isExporting: false, card: "EOS"))

@@ -28,6 +28,7 @@
 #                                button; "stall" as chrome
 #   appstate json '{"cmd":"card","folder":"/p"}'   copying a card's photos
 #                                (Automation.swift, card)
+#   appstate json '{"cmd":"photosapp"}'            importing from Photos (photosApp)
 #   appstate json '{"cmd":"previews"}'   the large previews: "make" one of
 #                                every photo, "forget" those in memory
 #   appstate json '{"cmd":"placements","start":true}'   where the canvas puts

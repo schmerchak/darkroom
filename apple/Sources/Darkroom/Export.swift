@@ -25,6 +25,10 @@ final class ExportModel {
   private(set) var failure: (title: String, message: String)?
   var showingFailure = false
 
+  /// the export of `phase` goes to Photos
+  private(set) var isToPhotos = false
+  @ObservationIgnored var photos: (any PhotosGate)?
+
   /// the editor's: darktable, once it has started, and what is exported
   @ObservationIgnored var engine: (() async -> Engine?)?
   @ObservationIgnored var paths: () -> [String] = { [] }
@@ -164,11 +168,24 @@ final class ExportModel {
     presets.save()
     showingSheet = false
     dismissing?.cancel()
+    isToPhotos = settings.toPhotos
     exporting.start { [self] in
       let paths = paths()
       guard await save?() == true else { throw ExportProblem.notSaved }
-      guard !paths.isEmpty, let job = await engine?()?.export(settings, paths: paths) else { throw ExportProblem.refused }
-      return job
+      guard !paths.isEmpty else { throw ExportProblem.refused }
+      guard settings.toPhotos else {
+        guard let job = await engine?()?.export(settings, paths: paths) else { throw ExportProblem.refused }
+        return job
+      }
+      guard let photos, await photos.mayAdd() else { throw ExportProblem.noPhotos }
+      let folder = try PhotosExport.newFolder()
+      var own = settings
+      (own.folder, own.conflict) = (folder.path, .uniqueName)
+      guard let job = await engine?()?.export(own, paths: paths) else {
+        try? FileManager.default.removeItem(at: folder)
+        throw ExportProblem.refused
+      }
+      return PhotosExport(job, to: photos, by: folder)
     } finished: { [self] in finish($0) } failed: { [self] in fail($0.title, $0.message) }
   }
 
@@ -293,15 +310,25 @@ struct ExportSheet: View {
           Toggle("Include Location", isOn: $export.settings.includeLocation)
         }
         Section {
-          FolderChoice(title: "Folder", path: export.settings.folder) { choosingFolder = true }
+          Picker("Export to", selection: $export.settings.toPhotos) {
+            Text("Folder").tag(false)
+            Text("Photos").tag(true)
+          }
+          if !export.settings.toPhotos {
+            FolderChoice(title: "Folder", path: export.settings.folder) { choosingFolder = true }
+          }
           TextField("File Name", text: $export.settings.template)
-          Picker("If a File Exists", selection: $export.settings.conflict) {
-            Text("Keep Both").tag(ExportSettings.Conflict.uniqueName)
-            Text("Replace").tag(ExportSettings.Conflict.overwrite)
-            Text("Skip").tag(ExportSettings.Conflict.skip)
+          if !export.settings.toPhotos {
+            Picker("If a File Exists", selection: $export.settings.conflict) {
+              Text("Keep Both").tag(ExportSettings.Conflict.uniqueName)
+              Text("Replace").tag(ExportSettings.Conflict.overwrite)
+              Text("Skip").tag(ExportSettings.Conflict.skip)
+            }
           }
         } footer: {
-          if let note = nameNote { Footnote(text: note).textSelection(.enabled) }
+          if export.settings.toPhotos {
+            Footnote(text: "Added as a new photo. The original in Photos stays as it is.")
+          } else if let note = nameNote { Footnote(text: note).textSelection(.enabled) }
         }
       }
       .formStyle(.grouped)
@@ -562,6 +589,7 @@ struct ExportProgress: View {
     let skipped = result.images.filter { $0.status == .skipped }.count
     if result.canceled && written == 0 { return "Export stopped." }
     if written == 0 && skipped > 0 { return skipped == 1 ? "Skipped: the file exists." : "Skipped \(skipped) images: their files exist." }
+    if export.isToPhotos { return written == 1 ? "Added to Photos." : "\(written) images added to Photos." }
     let folder = result.files.first.map { URL(filePath: $0).deletingLastPathComponent().lastPathComponent } ?? ""
     return written == 1 ? "Exported to \(folder)." : "Exported \(written) images to \(folder)."
   }

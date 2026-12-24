@@ -48,6 +48,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleIconFile</key><string>Darkroom</string>
   <key>LSMinimumSystemVersion</key><string>27.3</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSPhotoLibraryUsageDescription</key><string>Darkroom copies the originals of the photos you choose. It doesn’t change or delete anything in Photos.</string>
+  <key>NSPhotoLibraryAddUsageDescription</key><string>Darkroom adds the photos you export to Photos as new photos.</string>
 </dict></plist>
 PLIST
 codesign --force --sign - "$app" >/dev/null 2>&1

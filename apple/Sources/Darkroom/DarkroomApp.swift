@@ -33,6 +33,8 @@ struct DarkroomApp: App {
         Button("Open…") { model.choose(.files) }
           .keyboardShortcut(.open)
         Button("Add Folder to Library…") { model.choose(.folder) }
+        Button("Import from Photos…") { model.importFromPhotos() }
+          .disabled(!model.canImportPhotos)
       }
       // ⇧⌘E, as Photos exports
       CommandGroup(replacing: .importExport) {
@@ -221,7 +223,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     // asked already
     guard model.quitAlert == nil else { return .terminateCancel }
-    guard let question = QuitQuestion(isExporting: model.export.isInterruptible, card: model.copying.copyingFrom) else {
+    guard let question = QuitQuestion(isExporting: model.export.isInterruptible, card: model.copying.copyingFrom,
+                                      isImporting: model.photosImport.isRunning && !model.photosImport.isStopping) else {
       return quit(sender)
     }
     let alert = NSAlert()
@@ -465,6 +468,10 @@ final class EditorModel {
   var card: CardOffer?
   /// a card on its way to the Mac
   let copying = CardCopying()
+  let photosGate = Photos.of(ProcessInfo.processInfo.environment, home: NSHomeDirectory())
+  /// photos being chosen in Photos, and where they are to go
+  var photosOffer: PhotosOffer?
+  @ObservationIgnored private(set) lazy var photosImport = PhotosImporting(from: photosGate, in: Paths.support)
   /// Edit > Find asked for the inspector's search field; it takes the
   /// keyboard focus and clears this
   var findRequested = false
@@ -612,6 +619,7 @@ final class EditorModel {
     guard engine == nil else { return }
     _ = adjustLayout
     _ = moduleCandidates
+    export.photos = photosGate
     export.engine = { [weak self] in await self?.engine?.value }
     export.paths = { [weak self] in
       guard let self, let photo else { return [] }
@@ -1023,7 +1031,7 @@ final class EditorModel {
 
   /// something of a photo is still to be saved, or to be opened
   var isBusyToQuit: Bool {
-    !closings.isEmpty || marks.isWriting || removing.isRunning || adding.isRunning || copying.isRunning || export.running || opening || (cropping && cropCommit != nil)
+    !closings.isEmpty || marks.isWriting || removing.isRunning || adding.isRunning || copying.isRunning || photosImport.isRunning || export.running || opening || (cropping && cropCommit != nil)
   }
 
   /// what quitting waits for. a crop goes on as it stands, as with Done
@@ -1032,6 +1040,7 @@ final class EditorModel {
     // what was added or copied stays
     adding.cancel()
     copying.cancel()
+    photosImport.cancel()
     export.cancel()
     // ends the one being made
     previews?.isCanvasBusy = true
@@ -1044,6 +1053,7 @@ final class EditorModel {
     await removing.finished()
     await adding.finished()
     await copying.finished()
+    await photosImport.finished()
     await export.finished()
   }
 
@@ -1179,6 +1189,8 @@ final class EditorModel {
     adding.onFinished = { [weak self] in self?.added($0, since: self?.lookingAtStart) }
     copying.onAdded = { [weak self] in self?.listSoon() }
     copying.onFinished = { [weak self] in self?.added($0.library, since: self?.lookingAtCopy) }
+    photosImport.onAdded = { [weak self] in self?.listSoon() }
+    photosImport.onFinished = { [weak self] in self?.added($0.library, since: self?.lookingAtPhotos) }
     if let last = LastImport(in: Paths.support) { library.imported(last.source) }
     Task {
       await library.load()
@@ -1891,6 +1903,38 @@ final class EditorModel {
     if copying.copy(files, by: offer.settings, card: offer.name) { closeCard() }
   }
 
+  var canImportPhotos: Bool { photosOffer == nil && !photosImport.isRunning }
+
+  /// File > Import from Photos…: the first time, macOS asks whether the app may
+  /// see them
+  func importFromPhotos() {
+    guard canImportPhotos else { return }
+    let offer = PhotosOffer(settingsIn: Paths.support)
+    Task {
+      guard await photosGate.mayRead() else {
+        return fail("Darkroom isn’t allowed to see your photos.",
+                    "To import from Photos, open System Settings > Privacy & Security > Photos, and allow full access for Darkroom. Darkroom only copies photos: it doesn’t change or delete any.")
+      }
+      guard canImportPhotos else { return }
+      if let chosen = photosGate.chosen { offer.choose(chosen) }
+      photosOffer = offer
+    }
+  }
+
+  func closePhotos() { photosOffer = nil }
+
+  func importPhotos(_ offer: PhotosOffer) {
+    guard offer.canImport, let ids = offer.ids, !photosImport.isRunning else { return }
+    closePhotos()
+    start()
+    Task {
+      // what they are is read with darktable
+      guard await engine?.value != nil else { return }
+      lookingAtPhotos = looking
+      photosImport.start(ids, by: offer.to.settings)
+    }
+  }
+
   func addWithoutCopying(_ offer: CardOffer) {
     closeCard()
     openInPlace(offer.urls)
@@ -1917,6 +1961,7 @@ final class EditorModel {
   private var looking: Looking { Looking(photo: photo, source: library.selection, edit: session?.generation, selected: gridShown ? selection : nil) }
   @ObservationIgnored private var lookingAtStart: Looking?
   @ObservationIgnored private var lookingAtCopy: Looking?
+  @ObservationIgnored private var lookingAtPhotos: Looking?
   /// the sidebar's lists are being read, and photos came since
   @ObservationIgnored private var listing: Task<Void, Never>?
   @ObservationIgnored private var listAgain = false
@@ -3742,6 +3787,7 @@ struct CanvasArea: View {
             RemovingNote(removing: model.removing)
             AddingNote(model: model)
             CardNote(model: model)
+            PhotosNote(model: model)
             ExportProgress(export: model.export)
           }
           .padding(16)
@@ -3854,6 +3900,7 @@ struct ContentView: View {
         ExportSheet(export: model.export, profiles: model.outputProfiles, imageCount: 1)
       }
       .sheet(item: $model.card) { CardSheet(model: model, offer: $0) }
+      .sheet(item: $model.photosOffer) { PhotosSheet(model: model, offer: $0) }
       .modifier(RenameSheetHost(model: model))
       .alert(model.export.failure?.title ?? "", isPresented: Bindable(model.export).showingFailure) {
         Button("OK") {}
