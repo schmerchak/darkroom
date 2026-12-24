@@ -10,6 +10,8 @@ set -e
 here=$(cd "$(dirname "$0")" && pwd)
 appstate="$here/appstate"
 [ -f "$1" ] || { echo "usage: $0 <image>" >&2; exit 64; }
+# the app writes the user's preferences: all of them are put back at the end
+[ -n "$PREFERENCES_KEPT" ] || exec "$here/keep-prefs" "$0" "$@"
 out=${OUT:-$(mktemp -d -t headless-check)}
 mkdir -p "$out"
 copy="$out/$(basename "$1")"

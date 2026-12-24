@@ -33,6 +33,8 @@ if [ -z "$interactive" ] && [ "$DARKROOM_BENCH_WINDOW" = full ]; then
   echo "full screen takes the screen: run bench.sh --interactive" >&2
   exit 64
 fi
+# the app writes the user's preferences: all of them are put back at the end
+[ -n "$PREFERENCES_KEPT" ] || exec scripts/keep-prefs ./bench.sh ${interactive:+--interactive} "$@"
 timeout=${TIMEOUT:-240}
 report=$(mktemp -t darkroom-bench)
 rm -f "$report"

@@ -43,12 +43,18 @@ PARTS = ["modules", "modes", "marks", "before", "steady", "library", "culling", 
 parts = sys.argv[2:] or PARTS
 if len(sys.argv) < 2 or not os.path.isfile(sys.argv[1]) or not set(parts) <= set(PARTS):
     sys.exit(f"usage: {sys.argv[0]} <image> [{'] ['.join(PARTS)}]")
+# the app writes the user's preferences: all of them are put back at the end
+if "PREFERENCES_KEPT" not in os.environ:
+    os.execv(os.path.join(os.path.dirname(os.path.abspath(__file__)), "keep-prefs"), ["keep-prefs", sys.executable, *sys.argv])
 work = tempfile.mkdtemp(prefix="switch-check-")
 # a library of its own
-os.environ.setdefault("DARKROOM_HOME", os.path.join(work, "home"))
-os.makedirs(os.environ["DARKROOM_HOME"], exist_ok=True)
+home = os.environ["DARKROOM_HOME"] = os.path.join(work, "home")
+os.makedirs(home)
 copy = shutil.copy(sys.argv[1], work)
 failures, checks = [], 0
+# what is random is so again with the same SEED
+seed = os.environ.get("SEED") or str(random.randrange(10**6))
+chance = random.Random(seed)
 
 
 def run(*args):
@@ -84,9 +90,8 @@ def check(what, on, opened, focus, undo=None):
 # start open, and the canvas is as wide as the window. inspectorPanel changes
 # with the modes
 DOMAIN = "local.darktable.darkroom"
-found = {k: subprocess.run(["defaults", "read", DOMAIN, k], capture_output=True, text=True)
-         for k in ("favoritesOpen", "modulesOpen", "showSidebar", "showFilmstrip", "filmstripHeight", "inspectorPanel",
-                   "librarySelection", "autoAdvance")}
+# by capture time, the default
+subprocess.run(["defaults", "delete", DOMAIN, "photoOrder"], capture_output=True)
 for k in ("favoritesOpen", "modulesOpen", "autoAdvance"):
     subprocess.run(["defaults", "write", DOMAIN, k, "-bool", "true"], check=True)
 for k in ("showSidebar", "showFilmstrip"):
@@ -782,7 +787,7 @@ try:
             at = "abcdef".index(channel("state")["title"][0])
             undone, steps = [], []
             for _ in range(60):
-                act = random.choice(["z", "x", "z", "x", "u", "left", "right", "undo", "redo"])
+                act = chance.choice(["z", "x", "z", "x", "u", "left", "right", "undo", "redo"])
                 if act in ("undo", "redo"):
                     back, on = (steps, undone) if act == "undo" else (undone, steps)
                     if not back:
@@ -1079,12 +1084,8 @@ try:
         failures.append(f"{beeps} alert sounds, swallowed")
 finally:
     run("kill")
-    for k, was in found.items():
-        text = was.stdout.strip()
-        value = ["write", DOMAIN, k, "-bool", {"1": "true"}.get(text, "false")] if text in "01" else \
-                ["write", DOMAIN, k, "-string", text]
-        subprocess.run(["defaults", *(["delete", DOMAIN, k] if was.returncode else value)], capture_output=True)
     shutil.rmtree(work, ignore_errors=True)
-print("\n".join(failures))
+    if failures:
+        print("\n".join(failures + [f"SEED={seed}"]))
 print(f"{'FAILED' if failures else 'PASSED'}: {checks} states, {len(failures)} wrong")
 sys.exit(bool(failures))

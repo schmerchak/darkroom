@@ -20,6 +20,9 @@ PARTS = ["folders", "crash", "card"]
 parts = sys.argv[2:] or PARTS
 if len(sys.argv) < 2 or not os.path.isfile(sys.argv[1]) or not set(parts) <= set(PARTS):
     sys.exit(f"usage: {sys.argv[0]} <image> [{'] ['.join(PARTS)}]")
+# the app writes the user's preferences: all of them are put back at the end
+if "PREFERENCES_KEPT" not in os.environ:
+    os.execv(os.path.join(os.path.dirname(os.path.abspath(__file__)), "keep-prefs"), ["keep-prefs", sys.executable, *sys.argv])
 # by its real path, as the library names it
 work = os.path.realpath(tempfile.mkdtemp(prefix="add-check-"))
 home = os.environ["DARKROOM_HOME"] = os.path.join(work, "home")
@@ -27,6 +30,9 @@ os.makedirs(home, exist_ok=True)
 kind = os.path.splitext(sys.argv[1])[1]
 copy = shutil.copy(sys.argv[1], os.path.join(work, "first" + kind))
 failures, checks = [], 0
+# what is random is so again with the same SEED
+seed = os.environ.get("SEED") or str(random.randrange(10**6))
+chance = random.Random(seed)
 
 
 def run(*args):
@@ -233,8 +239,8 @@ def kill():
 
 
 DOMAIN = "local.darktable.darkroom"
-found = {k: subprocess.run(["defaults", "read", DOMAIN, k], capture_output=True, text=True)
-         for k in ("showSidebar", "showFilmstrip", "librarySelection", "inspectorPanel")}
+# by capture time, the default
+subprocess.run(["defaults", "delete", DOMAIN, "photoOrder"], capture_output=True)
 subprocess.run(["defaults", "write", DOMAIN, "showFilmstrip", "-bool", "true"], check=True)
 subprocess.run(["defaults", "write", DOMAIN, "librarySelection", "-string", "all"], check=True)
 if "card" in parts:
@@ -350,7 +356,7 @@ try:
         for i in range(3):
             add(root, wait=False)
             for _ in range(400):
-                if channel("add").get("done", 0) > 100 * i + random.randrange(5, 60):
+                if channel("add").get("done", 0) > 100 * i + chance.randrange(5, 60):
                     break
             os.kill(int(channel("state")["pid"]), signal.SIGKILL)
             time.sleep(1)
@@ -530,12 +536,8 @@ finally:
     subprocess.run([appstate, "kill"], capture_output=True)
     for at in list(mounted):
         subprocess.run(["hdiutil", "detach", "-force", at], capture_output=True)
-    for k, was in found.items():
-        text = was.stdout.strip()
-        value = ["write", DOMAIN, k, "-bool", {"1": "true"}.get(text, "false")] if text in "01" else \
-                ["write", DOMAIN, k, "-string", text]
-        subprocess.run(["defaults", *(["delete", DOMAIN, k] if was.returncode else value)], capture_output=True)
     shutil.rmtree(work, ignore_errors=True)
-print("\n".join(failures))
+    if failures:
+        print("\n".join(failures + [f"SEED={seed}"]))
 print(f"{'FAILED' if failures else 'PASSED'}: {checks} states, {len(failures)} wrong")
 sys.exit(bool(failures))

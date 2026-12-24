@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""keep-prefs <command> [argument ...]: runs a command that starts the app, and
+leaves the app's preferences exactly as they were.
+
+A test's app shares the user's preferences (the app writes them as it runs and
+as it quits). This saves all of them first; once the command has ended and the
+app is gone it puts them back, compares, and says so if they differ. The check
+scripts and bench.sh run themselves through it; use it for a session by hand:
+  keep-prefs sh -c 'appstate launch photo.arw; appstate mode info'
+
+The putting back is a process of its own, so it happens too when the command
+fails, is interrupted, or everything here is killed. After a power cut the next
+run does it. One run at a time: they all drive the same app.
+Exit: the command's, or 70 if the preferences could not be put back."""
+import fcntl, os, plistlib, signal, subprocess, sys, time
+
+if len(sys.argv) < 2:
+    sys.exit(__doc__)
+DOMAIN = os.environ.get("KEEP_PREFS_DOMAIN", "local.darktable.darkroom")  # another one for its own test
+APP = r"/\.build/Darkroom\.app/Contents/MacOS/Darkroom"  # of any checkout: they share the domain
+# where a restart leaves it
+folder = os.path.expanduser("~/Library/Caches/darkroom-keep-prefs")
+os.makedirs(folder, exist_ok=True)
+saved = os.path.join(folder, f"{DOMAIN}.saved.plist")
+
+
+def defaults(*args):
+    return subprocess.run(["defaults", *args], capture_output=True, check=True).stdout
+
+
+def read():
+    return plistlib.loads(defaults("export", DOMAIN, "-"))
+
+
+def exact(value):
+    """tells 1, 1.0 and true apart, which are equal in Python"""
+    if isinstance(value, dict):
+        return {k: exact(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [exact(v) for v in value]
+    return type(value), value
+
+
+def apps():
+    return set(subprocess.run(["pgrep", "-f", "^/[^ ]*" + APP], capture_output=True, text=True).stdout.split())
+
+
+def put_back():
+    """what still differs, by key"""
+    with open(saved, "rb") as f:
+        was = plistlib.load(f)
+    # an import only adds and replaces
+    for key in set(read()) - set(was):
+        defaults("delete", DOMAIN, key)
+    if was:
+        defaults("import", DOMAIN, saved)
+    now = read()
+    wrong = [k for k in sorted(set(was) | set(now)) if k not in was or k not in now or exact(was[k]) != exact(now[k])]
+    if not wrong:
+        os.remove(saved)
+    return wrong
+
+
+def end(before):
+    """stops the apps started since, waits until they are gone, and puts back"""
+    for n in range(100):
+        left = apps() - before
+        if not left:
+            break
+        if n in (0, 50):
+            subprocess.run(["kill", "-TERM" if n == 0 else "-KILL", *left], capture_output=True)
+        time.sleep(0.1)
+    wrong = [f"the app is still running: {left}"] if left else put_back()
+    if wrong:
+        print(f"WRONG: the preferences {DOMAIN} are not as before: {', '.join(wrong)}\nas they were: {saved}", file=sys.stderr, flush=True)
+    return bool(wrong)
+
+
+lock = open(os.path.join(folder, f"{DOMAIN}.lock"), "w")
+try:
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit("another check is running, or still puts the preferences back: they share the app")
+if os.path.exists(saved):
+    print("an earlier run did not put the preferences back: doing it now", file=sys.stderr)
+    # with the app it may have left
+    if end(set()):
+        sys.exit(70)
+before = apps()
+was = defaults("export", DOMAIN, "-")
+with open(saved + ".new", "wb") as f:
+    f.write(was)
+os.rename(saved + ".new", saved)
+
+# the one that puts back: it hears of our end, however it comes, by the pipe.
+# it holds the lock with us, and is in a session of its own, out of the reach
+# of a control-C and of a kill of our group
+gone, alive = os.pipe()
+keeper = os.fork()
+if keeper == 0:
+    os.setsid()
+    os.close(alive)
+    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(s, signal.SIG_IGN)
+    in_order = os.read(gone, 1)
+    failed = True
+    try:
+        if not in_order:
+            time.sleep(1)  # an app on its way may still appear
+        failed = end(before)
+    except Exception as e:
+        print(f"WRONG: the preferences {DOMAIN} are not put back: {e}\nas they were: {saved}", file=sys.stderr, flush=True)
+    os._exit(failed)
+os.close(gone)
+
+child = None
+
+
+def interrupt(*_):
+    # as control-C: a Python script then cleans up
+    if child:
+        child.send_signal(signal.SIGINT)
+
+
+# a handler, not "ignore", which the command would inherit
+signal.signal(signal.SIGTERM, interrupt)
+signal.signal(signal.SIGHUP, interrupt)
+signal.signal(signal.SIGINT, lambda *_: None)  # a terminal sends it to the command too
+status = 70
+try:
+    child = subprocess.Popen(sys.argv[1:], env={**os.environ, "PREFERENCES_KEPT": "1"})
+    status = child.wait()
+except OSError as e:
+    print(e, file=sys.stderr)
+os.write(alive, b".")
+_, failed = os.waitpid(keeper, 0)
+sys.exit(70 if failed else status if status >= 0 else 128 - status)

@@ -20,6 +20,9 @@ PARTS = ["select", "view", "open", "import", "large"]
 parts = sys.argv[2:] or PARTS
 if len(sys.argv) < 2 or not os.path.isfile(sys.argv[1]) or not set(parts) <= set(PARTS):
     sys.exit(f"usage: {sys.argv[0]} <raw> [{'] ['.join(PARTS)}]")
+# the app writes the user's preferences: all of them are put back at the end
+if "PREFERENCES_KEPT" not in os.environ:
+    os.execv(os.path.join(os.path.dirname(os.path.abspath(__file__)), "keep-prefs"), ["keep-prefs", sys.executable, *sys.argv])
 work = os.path.realpath(tempfile.mkdtemp(prefix="grid-check-"))
 home = os.environ["DARKROOM_HOME"] = os.path.join(work, "home")
 photos = os.path.join(work, "photos")
@@ -163,8 +166,6 @@ def shapes(count, name, to, side=640):
 
 
 DOMAIN = "local.darktable.darkroom"
-KEYS = ("gridStyle", "gridRowHeight", "photoOrder", "showSidebar", "showFilmstrip", "librarySelection", "inspectorPanel", "autoAdvance")
-found = {k: subprocess.run(["defaults", "read", DOMAIN, k], capture_output=True, text=True) for k in KEYS}
 for k in ("showFilmstrip", "showSidebar", "autoAdvance"):
     subprocess.run(["defaults", "write", DOMAIN, k, "-bool", "true"], check=True)
 subprocess.run(["defaults", "write", DOMAIN, "librarySelection", "-string", "all"], check=True)
@@ -555,17 +556,7 @@ try:
 except RuntimeError as e:
     failures.append(str(e))
 finally:
-    subprocess.run([appstate, "quit"], capture_output=True)
-    for k, was in found.items():
-        value = was.stdout.strip()
-        if was.returncode:
-            subprocess.run(["defaults", "delete", DOMAIN, k], capture_output=True)
-        elif k in ("librarySelection", "inspectorPanel", "gridStyle", "photoOrder"):
-            subprocess.run(["defaults", "write", DOMAIN, k, "-string", value])
-        elif k == "gridRowHeight":
-            subprocess.run(["defaults", "write", DOMAIN, k, "-float", value])
-        else:
-            subprocess.run(["defaults", "write", DOMAIN, k, "-bool", "true" if value == "1" else "false"])
+    subprocess.run([appstate, "kill"], capture_output=True)
     if failures:
         print("\n".join("WRONG " + f for f in failures))
     shutil.rmtree(work, ignore_errors=True)

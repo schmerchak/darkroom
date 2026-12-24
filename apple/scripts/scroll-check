@@ -17,6 +17,9 @@ import json, os, re, shutil, statistics, subprocess, sys, tempfile, time
 
 if len(sys.argv) < 2 or not os.path.isfile(sys.argv[1]):
     sys.exit(__doc__)
+# the app writes the user's preferences: all of them are put back at the end
+if "PREFERENCES_KEPT" not in os.environ:
+    os.execv(os.path.join(os.path.dirname(os.path.abspath(__file__)), "keep-prefs"), ["keep-prefs", sys.executable, *sys.argv])
 here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 apps = [os.path.abspath(a) for a in sys.argv[2:]] or [here]
 OPEN = ["exposure", "sigmoid", "colorbalancergb", "toneequal", "diffuse"]

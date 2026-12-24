@@ -209,6 +209,9 @@
 #                                {"cmd":"choices","module":m,"field":f} (a
 #                                menu's choices as the inspector lists them)
 #   appstate kill | quit         stop our app (by path / politely)
+#                                a launched app writes the user's preferences:
+#                                for a session by hand, scripts/keep-prefs
+#                                puts them back
 #   appstate watch-front         log the frontmost app at each change until
 #                                killed; "<- OUR APP" marks a focus theft
 #   appstate time                how long one state read takes

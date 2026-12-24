@@ -1,5 +1,6 @@
 import CDTEngine
 import Foundation
+import Synchronization
 import Testing
 @testable import DarktableKit
 
@@ -8,12 +9,31 @@ enum Fixture {
   static let repo = URL(filePath: #filePath)
     .deletingLastPathComponent().deletingLastPathComponent()
     .deletingLastPathComponent().deletingLastPathComponent()
-  static let scratch: URL = {
-    let url = FileManager.default.temporaryDirectory
-      .appending(path: "dtengine-tests-\(ProcessInfo.processInfo.processIdentifier)")
+  static let scratch = folder("dtengine-tests")
+
+  /// a folder of this process, removed as it exits. one of a process that
+  /// crashed is removed by the next that asks for a folder of the name
+  static func folder(_ name: String) -> URL {
+    let all = FileManager.default.temporaryDirectory
+    for left in (try? FileManager.default.contentsOfDirectory(atPath: all.path)) ?? [] where left.hasPrefix(name + "-") {
+      guard let pid = pid_t(left.dropFirst(name.count + 1)), pid > 0, kill(pid, 0) != 0, errno == ESRCH else { continue }
+      try? FileManager.default.removeItem(at: all.appending(path: left))
+    }
+    let url = all.appending(path: "\(name)-\(getpid())")
     try! FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    folders.withLock { $0.append(url) }
     return url
+  }
+  private static let folders: Mutex<[URL]> = {
+    atexit { for url in Fixture.folders.withLock({ $0 }) { try? FileManager.default.removeItem(at: url) } }
+    return Mutex([])
   }()
+
+  /// preferences of their own for one test. their file is in the scratch
+  /// folder: one of a named suite stays in the user's Library/Preferences,
+  /// even with its domain removed
+  static func defaults() -> UserDefaults { UserDefaults(suiteName: suite())! }
+  static func suite() -> String { scratch.appending(path: "defaults-\(UUID().uuidString)").path }
 
   // a fresh copy on each use: darktable writes an XMP sidecar next to
   // what it imports, and suites run in parallel. sessions on one file share
