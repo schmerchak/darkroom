@@ -174,22 +174,10 @@ public final class AutomationChannel: @unchecked Sendable {
       }
       unlink(path)
     }
-    var address = sockaddr_un()
-    address.sun_family = sa_family_t(AF_UNIX)
-    let bytes = Array(path.utf8)
-    let capacity = MemoryLayout.size(ofValue: address.sun_path)
-    guard bytes.count < capacity else { throw Failure.unsafePath("\(path) is longer than \(capacity - 1) bytes") }
-    withUnsafeMutableBytes(of: &address.sun_path) { buffer in
-      buffer.copyBytes(from: bytes)
-      buffer[bytes.count] = 0
-    }
+    let address = try Self.address(for: path)
     let fd = socket(AF_UNIX, SOCK_STREAM, 0)
     guard fd >= 0 else { throw Failure.socket("socket: \(String(cString: strerror(errno)))") }
-    let bound = withUnsafePointer(to: &address) {
-      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-        bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-      }
-    }
+    let bound = Self.with(address) { bind(fd, $0, $1) }
     // the directory keeps others out already. not by umask(), which is the
     // whole process's: files other threads made meanwhile were the owner's alone
     guard bound == 0, chmod(path, 0o600) == 0, listen(fd, 8) == 0 else {
@@ -301,7 +289,31 @@ public final class AutomationChannel: @unchecked Sendable {
     } else {
       response = .failure(#"not a command: send {"cmd": "<name>", ...} as one line of JSON"#)
     }
-    let data = Array((response.line + "\n").utf8)
+    return Self.writeAll(response.line + "\n", to: c)
+  }
+
+  private static func address(for path: String) throws -> sockaddr_un {
+    var address = sockaddr_un()
+    address.sun_family = sa_family_t(AF_UNIX)
+    let bytes = Array(path.utf8)
+    let capacity = MemoryLayout.size(ofValue: address.sun_path)
+    guard bytes.count < capacity else { throw Failure.unsafePath("\(path) is longer than \(capacity - 1) bytes") }
+    withUnsafeMutableBytes(of: &address.sun_path) { buffer in
+      buffer.copyBytes(from: bytes)
+      buffer[bytes.count] = 0
+    }
+    return address
+  }
+
+  /// `call`, which is bind or connect, with the address as they take it
+  private static func with(_ address: sockaddr_un, _ call: (UnsafePointer<sockaddr>, socklen_t) -> Int32) -> Int32 {
+    withUnsafePointer(to: address) {
+      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { call($0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+    }
+  }
+
+  private static func writeAll(_ text: String, to c: Int32) -> Bool {
+    let data = Array(text.utf8)
     var sent = 0
     while sent < data.count {
       let n = data[sent...].withUnsafeBytes { write(c, $0.baseAddress, $0.count) }
@@ -319,28 +331,11 @@ public final class AutomationChannel: @unchecked Sendable {
     defer { close(c) }
     var on: Int32 = 1
     setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
-    var address = sockaddr_un()
-    address.sun_family = sa_family_t(AF_UNIX)
-    let bytes = Array(path.utf8)
-    guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { throw Failure.unsafePath(path) }
-    withUnsafeMutableBytes(of: &address.sun_path) { buffer in
-      buffer.copyBytes(from: bytes)
-      buffer[bytes.count] = 0
-    }
-    let connected = withUnsafePointer(to: &address) {
-      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-        connect(c, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-      }
-    }
+    let address = try address(for: path)
+    let connected = with(address) { connect(c, $0, $1) }
     guard connected == 0 else { throw Failure.socket("connect \(path): \(String(cString: strerror(errno)))") }
     let expected = lines.split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.count
-    let out = Array((lines + "\n").utf8)
-    var sent = 0
-    while sent < out.count {
-      let n = out[sent...].withUnsafeBytes { write(c, $0.baseAddress, $0.count) }
-      guard n > 0 else { throw Failure.socket("write") }
-      sent += n
-    }
+    guard writeAll(lines + "\n", to: c) else { throw Failure.socket("write") }
     var answer = Data()
     var buffer = [UInt8](repeating: 0, count: 65536)
     while answer.filter({ $0 == UInt8(ascii: "\n") }).count < expected {
