@@ -537,7 +537,7 @@ static dt_imgid_t _import(const char *path)
   const gboolean ahead = _library_is_ahead(known, path);
   gchar *edit = dte_edit_name(known);
   darktable.prefer_library_history = ahead;
-  const dt_imgid_t imgid = dt_image_import(filmid, path, TRUE, FALSE);
+  const dt_imgid_t imgid = dte_library_import(filmid, path);
   darktable.prefer_library_history = FALSE;
   dt_conf_set_int("ui_last/import_initial_rating", 0);
   gchar *sidecar = g_strconcat(path, ".xmp", NULL);
@@ -759,6 +759,11 @@ dte_session *dte_session_open(const char *path)
 
   g_mutex_lock(&dte_library_write_lock);
   const gboolean had = _has_sidecar(path);
+  gchar *directory = g_path_get_dirname(path);
+  const gboolean had_folder = dt_is_valid_filmid(dt_film_get_id(directory));
+  g_free(directory);
+  // it may have been added meanwhile
+  const gboolean is_new = !dt_is_valid_imgid(known) && !dt_is_valid_imgid(dte_photo_at(path));
   const dt_imgid_t imgid = _import(path);
   if(!had) _remove_sidecar(path);
   if(has_preview && dt_is_valid_imgid(imgid)) dte_take_preview_size(imgid, width, height);
@@ -775,6 +780,7 @@ dte_session *dte_session_open(const char *path)
     dte_release_decoded(&raw);
     // the cache would remember the failure of a file put right since
     dt_mipmap_cache_evict_at_size(imgid, DT_MIPMAP_FULL);
+    if(is_new) dte_library_take_back(imgid, !had_folder);
     return NULL;
   }
 

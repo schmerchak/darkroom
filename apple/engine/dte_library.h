@@ -74,6 +74,12 @@ gboolean dte_hold_decoded(dt_imgid_t imgid, dt_mipmap_buffer_t *buf);
 void dte_release_decoded(dt_mipmap_buffer_t *buf);
 /* it goes from memory, unless it is in use */
 void dte_drop_decoded(dt_imgid_t imgid);
+/* dt_image_import() for a file of a folder, whose sidecar it reads. NO_IMGID if
+   the library cannot be written. call it with the write lock held */
+dt_imgid_t dte_library_import(dt_filmid_t folder, const char *path);
+/* the library is without a file that was just imported and is no photo, its
+   duplicates, and with `folder` the folder too if it has no other */
+void dte_library_take_back(dt_imgid_t imgid, gboolean folder);
 /* it is decoded, or being decoded */
 gboolean dte_has_decoded(dt_imgid_t imgid);
 

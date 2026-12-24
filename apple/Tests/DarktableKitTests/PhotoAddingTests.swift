@@ -1,6 +1,7 @@
 import CDTEngine
 import Foundation
 import Synchronization
+import ImageIO
 import Testing
 @testable import DarktableKit
 
@@ -283,6 +284,78 @@ struct PhotoFilesTests {
     #expect(await !PhotoLibrary.folders().contains { $0.path.hasSuffix("/bad") })
     // other suites add theirs meanwhile
     #expect(await PhotoLibrary.photos(in: .all).count > photos)
+  }
+
+  @Test func openingWhatIsNoPhotoLeavesNothingInTheLibrary() async throws {
+    let noise = makeFile(root.appending(path: "opened/noise.arw"), String(repeating: "not a photo ", count: 999)).path
+    // one that starts as a photo does
+    let cut = root.path + "/cut/1.cr2"
+    try FileManager.default.createDirectory(atPath: root.path + "/cut", withIntermediateDirectories: true)
+    try Data(contentsOf: URL(filePath: Fixture.raw)).prefix(100_000).write(to: URL(filePath: cut))
+    for path in [noise, cut] {
+      #expect(Fixture.engine.open(path: path) == nil, "\(path)")
+      #expect(!FileManager.default.fileExists(atPath: path + ".xmp"))
+    }
+    #expect(await !PhotoLibrary.folders().contains { $0.path.hasSuffix("/opened") || $0.path.hasSuffix("/cut") })
+    // the folder stays for the photos it has, and so does a photo whose file broke later
+    let good = try raw("cut/2.cr2")
+    let photo = try #require(id(PhotoLibrary.add(good)))
+    #expect(Fixture.engine.open(path: cut) == nil)
+    #expect(await PhotoLibrary.photos(in: .all).first { $0.id == photo } != nil)
+    Fixture.engine.forget(photo: photo)
+    try Data("broken".utf8).write(to: URL(filePath: good))
+    #expect(Fixture.engine.open(path: good) == nil)
+    #expect(await PhotoLibrary.photos(in: .all).first { $0.id == photo } != nil)
+  }
+
+  @Test func aLibraryThatCannotBeWrittenSaysSo() throws {
+    // not of a kind exiv2 knows, and it would be a photo
+    let pixels = [Float](repeating: 0.25, count: 32 * 24 * 3)
+    let file = root.appending(path: "full-\(UUID().uuidString).pfm")
+    try (Data("PF\n32 24\n-1.0\n".utf8) + pixels.withUnsafeBytes { Data($0) }).write(to: file)
+    // neither its folder nor, in one the library has, the photo
+    let folder = file.deletingLastPathComponent()
+    for trigger in ["INSERT ON main.film_rolls WHEN NEW.folder LIKE", "UPDATE ON main.film_rolls WHEN OLD.folder LIKE"] {
+      #expect(dte_library_exec("""
+        CREATE TEMP TRIGGER full BEFORE \(trigger) '%\(folder.lastPathComponent)'
+        BEGIN SELECT RAISE(ABORT, 'full'); END
+        """) == 0)
+      let failed = PhotoLibrary.add(file.path)
+      #expect(Fixture.engine.open(path: file.path) == nil)
+      #expect(dte_library_exec("DROP TRIGGER temp.full") == 0)
+      guard case .failed(let why) = failed else { Issue.record("\(failed)"); return }
+      #expect(why != "It can’t be read as a photo.", "\(trigger)")
+      let other = folder.appending(path: "other.cr2")
+      if !FileManager.default.fileExists(atPath: other.path) {
+        try FileManager.default.moveItem(atPath: Fixture.raw, toPath: other.path)
+        #expect(id(PhotoLibrary.add(other.path)) != nil)
+      }
+    }
+    #expect(id(PhotoLibrary.add(file.path)) != nil)
+  }
+
+  // darktable groups a.arw with a.jpg, with the raw as the group's leader
+  @Test func aFileThatIsNoPhotoLeavesTheOneBesideItAlone() throws {
+    let jpeg = Fixture.scratch.appending(path: "beside-\(UUID().uuidString)/a.jpg")
+    try FileManager.default.createDirectory(at: jpeg.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let context = try #require(CGContext(data: nil, width: 64, height: 48, bitsPerComponent: 8, bytesPerRow: 0,
+      space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+    let to = try #require(CGImageDestinationCreateWithURL(jpeg as CFURL, "public.jpeg" as CFString, 1, nil))
+    CGImageDestinationAddImage(to, try #require(context.makeImage()), nil)
+    #expect(CGImageDestinationFinalize(to))
+    let photo = try #require(id(PhotoLibrary.add(jpeg.path)))
+    let noise = makeFile(jpeg.deletingPathExtension().appendingPathExtension("arw"), String(repeating: "not a photo ", count: 999))
+    #expect(PhotoLibrary.add(noise.path) == .failed("It can’t be read as a photo."))
+    // the next photo takes the number the file had
+    _ = try #require(id(PhotoLibrary.add(try raw("next.cr2"))))
+    // what is written with a star is the whole of it as remembered
+    var marks = try #require(PhotoMarks.read(image: photo))
+    marks.rate(3)
+    #expect(marks.write(image: photo))
+    // SQL that fails unless it is in its own group
+    #expect(dte_library_exec("CREATE TEMP TABLE alone (yes CHECK (yes))") == 0)
+    #expect(dte_library_exec("INSERT INTO alone SELECT group_id = id FROM main.images WHERE id = \(photo)") == 0)
+    #expect(dte_library_exec("DROP TABLE temp.alone") == 0)
   }
 
   // a format exiv2 does not know: only decoding tells

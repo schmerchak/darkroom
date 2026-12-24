@@ -153,6 +153,54 @@ static int _folder_of(const dt_imgid_t imgid)
   return folder;
 }
 
+// the photos of a folder that have a file's name up to its ending
+static GList *_named_alike(const dt_filmid_t folder, const char *name)
+{
+  const char *end = strrchr(name, '.');
+  const size_t length = end ? (size_t)(end - name) + 1 : strlen(name);
+  GList *photos = NULL;
+  sqlite3_stmt *stmt;
+  DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db),
+                              "SELECT id, filename FROM main.images WHERE film_id = ?1", -1, &stmt, NULL);
+  DT_DEBUG_SQLITE3_BIND_INT(stmt, 1, folder);
+  while(sqlite3_step(stmt) == SQLITE_ROW)
+    if(!g_ascii_strncasecmp((const char *)sqlite3_column_text(stmt, 1), name, length))
+      photos = g_list_prepend(photos, GINT_TO_POINTER(sqlite3_column_int(stmt, 0)));
+  sqlite3_finalize(stmt);
+  return photos;
+}
+
+dt_imgid_t dte_library_import(const dt_filmid_t folder, const char *path)
+{
+  if(!dt_is_valid_filmid(folder)) return NO_IMGID;
+  // darktable goes on without the row it could not write, and crashes
+  // (image.c, _image_import_internal()): a write that changes nothing tells
+  gchar *sql = g_strdup_printf("UPDATE main.film_rolls SET access_timestamp = access_timestamp WHERE id = %d", folder);
+  const gboolean can_write = sqlite3_exec(dt_database_get(darktable.db), sql, NULL, NULL, NULL) == SQLITE_OK;
+  g_free(sql);
+  return can_write ? dt_image_import(folder, path, TRUE, FALSE) : NO_IMGID;
+}
+
+void dte_library_take_back(const dt_imgid_t imgid, const gboolean folder)
+{
+  g_mutex_lock(&dte_library_write_lock);
+  const dt_filmid_t film = _folder_of(imgid);
+  sqlite3_stmt *stmt;
+  GList *photos = NULL;
+  DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db),
+                              "SELECT o.id FROM main.images AS o JOIN main.images AS i"
+                              " ON o.film_id = i.film_id AND o.filename = i.filename WHERE i.id = ?1",
+                              -1, &stmt, NULL);
+  DT_DEBUG_SQLITE3_BIND_INT(stmt, 1, imgid);
+  while(sqlite3_step(stmt) == SQLITE_ROW)
+    photos = g_list_prepend(photos, GINT_TO_POINTER(sqlite3_column_int(stmt, 0)));
+  sqlite3_finalize(stmt);
+  for(GList *l = photos; l; l = g_list_next(l)) dt_image_remove(GPOINTER_TO_INT(l->data));
+  g_list_free(photos);
+  if(folder && dt_is_valid_filmid(film) && dt_film_is_empty(film)) dt_film_remove(film);
+  g_mutex_unlock(&dte_library_write_lock);
+}
+
 int dte_library_add(const char *path, int *image, int *folder_id)
 {
   *image = NO_IMGID;
@@ -212,7 +260,7 @@ int dte_library_add(const char *path, int *image, int *folder_id)
     dt_film_t film;
     dt_film_init(&film);
     const dt_filmid_t filmid = dt_film_new(&film, folder);
-    imgid = dt_is_valid_filmid(filmid) ? dt_image_import(filmid, own, TRUE, FALSE) : NO_IMGID;
+    imgid = dte_library_import(filmid, own);
     dt_film_cleanup(&film);
     gboolean is_photo = is_known_kind;
     if(dt_is_valid_imgid(imgid) && !is_photo)
@@ -236,7 +284,7 @@ int dte_library_add(const char *path, int *image, int *folder_id)
     else
     {
       dt_database_rollback_transaction(darktable.db);
-      if(!is_photo) result = DTE_ADD_NO_PHOTO;
+      if(dt_is_valid_imgid(imgid)) result = DTE_ADD_NO_PHOTO;
     }
     // a commit that failed leaves its transaction open: a full disk
     if(!sqlite3_get_autocommit(db))
@@ -252,6 +300,10 @@ int dte_library_add(const char *path, int *image, int *folder_id)
       // the next photo gets its number
       dt_mipmap_cache_remove(imgid);
       dt_image_cache_remove(imgid);
+      // the photos it was grouped with remember that number too
+      GList *alike = _named_alike(filmid, name);
+      for(GList *l = alike; l; l = g_list_next(l)) dt_image_cache_remove(GPOINTER_TO_INT(l->data));
+      g_list_free(alike);
     }
     dt_conf_set_string("write_sidecar_files", sidecars);
     g_free(sidecars);
