@@ -250,6 +250,18 @@ struct PhotoFilesTests {
     #expect(Fixture.engine.open(photo: photo) != nil)
   }
 
+  // they were passed over, and gone with the next write of the sidecar
+  @Test func theTextsOfItsSidecarStay() throws {
+    let path = try raw("t/1.cr2"), other = root.path + "/t/2.cr2"
+    let photo = try #require(id(PhotoLibrary.add(path)))
+    #expect(try #require(Fixture.engine.open(photo: photo)).write(.text(.title, "Dunes")))
+    for end in ["", ".xmp"] { try FileManager.default.copyItem(atPath: path + end, toPath: other + end) }
+    let added = try #require(id(PhotoLibrary.add(other)))
+    #expect(PhotoMarks(stars: 2, flag: .none, labels: []).write(image: added))
+    #expect(Fixture.engine.open(photo: added)?.photoInfo(path: other)[.title] == "Dunes")
+    #expect(try String(contentsOfFile: other + ".xmp", encoding: .utf8).contains("Dunes"))
+  }
+
   // a card is copied, and a folder added meanwhile
   @Test func twoImportsAtOnceAreToldApart() async throws {
     var card = AddReport(), folder = AddReport()

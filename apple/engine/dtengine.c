@@ -18,6 +18,7 @@
 #include "common/introspection.h"
 #include "common/iop_order.h"
 #include "common/iop_profile.h"
+#include "common/metadata.h"
 #include "common/mipmap_cache.h"
 #include "common/opencl.h"
 #include "common/ratings.h"
@@ -358,6 +359,19 @@ int dte_init(const char *root, const char *configdir, const char *library)
   // whole-image frame under the moved one at its leading edge until the
   // next frame lands
   dt_conf_set_float("darkroom/ui/anticipate_move", 1.0f);
+
+  // a photo is added with write_sidecar_files "never" (dte_add.c), and
+  // darktable then passes over the title and other texts of its sidecar but
+  // for those marked so (metadata.c, dt_metadata_set_import()): the next write
+  // of the sidecar left them out, and they were gone
+  for(GList *l = dt_metadata_get_list(); l; l = g_list_next(l))
+  {
+    const dt_metadata_t *text = l->data;
+    if(text->internal) continue;
+    gchar *flag = g_strdup_printf("plugins/lighttable/metadata/%s_flag", dt_metadata_get_tag_subkey(text->tagname));
+    dt_conf_set_int(flag, dt_conf_get_int(flag) | DT_METADATA_FLAG_IMPORTED);
+    g_free(flag);
+  }
 
   // frames are composited by Core Animation in extended linear sRGB, so
   // the pipe renders straight to that and the OS does the display
