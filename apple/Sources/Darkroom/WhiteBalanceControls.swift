@@ -221,7 +221,7 @@ struct WhiteBalanceControls: View {
       ? ["Red", "Green", "Blue", "Fourth channel"] : ["Red", "Green", "Blue"]
     let sliders = ForEach(Array(names.enumerated()), id: \.offset) { c, name in
       if let f = field(WhiteBalance.channels[c]) {
-        FieldControl(field: f, choices: [], label: name) { value in
+        FieldControl(field: shown(f, as: applied[c]), choices: [], label: name) { value in
           // the others as processing applies them, and the mode set by
           // hand (temperature.c gui_changed)
           var values = WhiteBalance.values(preset: WhiteBalance.Stored.user, applied)
@@ -240,6 +240,16 @@ struct WhiteBalanceControls: View {
     } else {
       sliders
     }
+  }
+
+  /// a multiplier as the image has it, which is what a change starts from.
+  /// As Shot and Camera Reference leave the stored one alone, and it can be
+  /// another photo's, pasted with its edit (temperature.c gui_update)
+  private func shown(_ field: FieldState, as applied: Double) -> FieldState {
+    guard Float(applied) != Float(field.value) else { return field }
+    let shown = FieldState(field.info)
+    shown.value = applied
+    return shown
   }
 
   private func labeledSlider(_ label: String, value: Double, format: ValueFormat, unit: String? = nil,
