@@ -1311,6 +1311,24 @@ final class Automation {
             "spells": .array(busy.spells.map { .array([.number((($0.start - acts) * 1000).rounded()), .number(($0.length * 1000).rounded())]) }), "actionMs": .number(milliseconds(acted)), "late": .array(late)]
   }
 
+  /// a view scrolled by `step` so many times at 120 Hz, with the main thread's
+  /// worst stall
+  private func fling(_ events: Int?, _ step: @escaping @MainActor () -> Void) async -> [String: JSONValue] {
+    let events = max(events ?? 60, 1)
+    var fling: Task<Void, Never>?
+    let answer = await measuringStall(after: Double(events) / 120 + 0.3) {
+      fling = Task {
+        for _ in 1...events {
+          step()
+          try? await Task.sleep(for: .milliseconds(1000 / 120))
+        }
+      }
+    }
+    // on a busy machine it takes longer
+    await fling?.value
+    return answer
+  }
+
   /// a pinch about the canvas's center, as trackpad events at 120 Hz
   /// reach the canvas: to a scale (1 is 100%) or by a factor
   private func pinch(_ r: AutomationRequest) async -> AutomationResponse {
@@ -2340,7 +2358,8 @@ final class Automation {
   /// the filmstrip: its height, where it is scrolled to and the cells in
   /// sight as drawn, and the selection as in the grid. "click" a photo's id
   /// among them, with "command" or "shift", "scroll" to a place,
-  /// "drag" its edge up by so many points in "events" steps at 120 Hz
+  /// "drag" its edge up by so many points in "events" steps at 120 Hz, "fling"
+  /// as in grid
   private func strip(_ r: AutomationRequest) async -> AutomationResponse {
     guard let strip = model.filmstrip else { return .failure("the filmstrip was not shown yet") }
     var answer: [String: JSONValue] = [:]
@@ -2354,6 +2373,7 @@ final class Automation {
       hit.mouseDown(with: event)
     }
     if let x = r.number("scroll") { strip.scrolledTo = x }
+    if let by = r.number("fling") { answer = await fling(r.index("events")) { strip.scrolledTo += by } }
     if let up = r.number("drag") {
       let events = max(r.index("events") ?? 30, 1)
       answer = await measuringStall(after: Double(events) / 120 + 1) {
@@ -2461,18 +2481,7 @@ final class Automation {
     }
     if let y = r.number("scroll") { view.scrolledTo = y }
     if let by = r.number("fling") {
-      let events = max(r.index("events") ?? 60, 1)
-      var fling: Task<Void, Never>?
-      answer = await measuringStall(after: Double(events) / 120 + 0.3) {
-        fling = Task {
-          for _ in 1...events {
-            view.scrolledTo += by
-            try? await Task.sleep(for: .milliseconds(1000 / 120))
-          }
-        }
-      }
-      // on a busy machine it takes longer
-      await fling?.value
+      answer = await fling(r.index("events")) { view.scrolledTo += by }
     }
     answer["shown"] = .bool(model.gridShown)
     answer["style"] = .string(model.gridStyle.rawValue)
