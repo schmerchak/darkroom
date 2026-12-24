@@ -2083,20 +2083,15 @@ static void _add_text_field(JsonBuilder *b, dte_session *s, dt_iop_module_t *m,
 {
   const char *name = f->header.field_name;
   json_builder_begin_object(b);
-  json_builder_set_member_name(b, "name");
-  json_builder_add_string_value(b, name);
-  json_builder_set_member_name(b, "label");
-  json_builder_add_string_value(b, f->header.description && *f->header.description
-                                   ? f->header.description : name);
+  dte_json_string(b, "name", name);
+  dte_json_string(b, "label", f->header.description && *f->header.description ? f->header.description : name);
   gchar *value = _queued_text(s, m->op, m->multi_priority, name);
   if(!value) value = g_strndup(m->so->get_p(m->params, name), f->Array.count);
-  json_builder_set_member_name(b, "value");
-  json_builder_add_string_value(b, value);
+  dte_json_string(b, "value", value);
   g_free(value);
   gchar *def = m->default_params
     ? g_strndup(m->so->get_p(m->default_params, name), f->Array.count) : g_strdup("");
-  json_builder_set_member_name(b, "default");
-  json_builder_add_string_value(b, def);
+  dte_json_string(b, "default", def);
   g_free(def);
   json_builder_end_object(b);
 }
@@ -2117,13 +2112,9 @@ static void _add_field(JsonBuilder *b, dte_session *s, dt_iop_module_t *m,
 {
   const char *name = element ? element : f->header.field_name;
   json_builder_begin_object(b);
-  json_builder_set_member_name(b, "name");
-  json_builder_add_string_value(b, name);
-  json_builder_set_member_name(b, "label");
-  json_builder_add_string_value(b, f->header.description && *f->header.description
-                                   ? f->header.description : name);
-  json_builder_set_member_name(b, "kind");
-  json_builder_add_string_value(b,
+  dte_json_string(b, "name", name);
+  dte_json_string(b, "label", f->header.description && *f->header.description ? f->header.description : name);
+  dte_json_string(b, "kind",
     f->header.type == DT_INTROSPECTION_TYPE_BOOL ? "toggle"
     : f->header.type == DT_INTROSPECTION_TYPE_ENUM ? "choice"
     : f->header.type == DT_INTROSPECTION_TYPE_FLOAT
@@ -2159,15 +2150,11 @@ static void _add_field(JsonBuilder *b, dte_session *s, dt_iop_module_t *m,
     for(const dt_introspection_type_enum_tuple_t *e = f->Enum.values; e && e->name; e++)
     {
       json_builder_begin_object(b);
-      json_builder_set_member_name(b, "value");
-      json_builder_add_int_value(b, e->value);
-      json_builder_set_member_name(b, "label");
-      json_builder_add_string_value(b, e->description && *e->description
-                                       ? e->description : e->name);
+      dte_json_int(b, "value", e->value);
+      dte_json_string(b, "label", e->description && *e->description ? e->description : e->name);
       // an empty description keeps a value out of darktable's menus: one
       // only old edits use (bauhaus.c, dt_bauhaus_combobox_add_introspection)
-      json_builder_set_member_name(b, "legacy");
-      json_builder_add_boolean_value(b, e->description && !*e->description);
+      dte_json_bool(b, "legacy", e->description && !*e->description);
       json_builder_end_object(b);
     }
     json_builder_end_array(b);
@@ -2242,35 +2229,22 @@ char *dte_session_modules_json(dte_session *s)
     dt_iop_module_t *m = l->data;
     const int flags = m->flags();
     json_builder_begin_object(b);
-    json_builder_set_member_name(b, "op");
-    json_builder_add_string_value(b, m->op);
-    json_builder_set_member_name(b, "instance");
-    json_builder_add_int_value(b, m->multi_priority);
-    json_builder_set_member_name(b, "name");
-    json_builder_add_string_value(b, m->name());
-    json_builder_set_member_name(b, "multi_name");
-    json_builder_add_string_value(b, m->multi_name);
-    json_builder_set_member_name(b, "multi_name_hand_edited");
-    json_builder_add_boolean_value(b, m->multi_name_hand_edited);
-    json_builder_set_member_name(b, "iop_order");
-    json_builder_add_int_value(b, m->iop_order);
-    json_builder_set_member_name(b, "can_new_instance");
-    json_builder_add_boolean_value(b, !(flags & IOP_FLAGS_ONE_INSTANCE));
-    json_builder_set_member_name(b, "can_move_earlier");
-    json_builder_add_boolean_value(b, _can_move(&s->dev, m, FALSE));
-    json_builder_set_member_name(b, "can_move_later");
-    json_builder_add_boolean_value(b, _can_move(&s->dev, m, TRUE));
+    dte_json_string(b, "op", m->op);
+    dte_json_int(b, "instance", m->multi_priority);
+    dte_json_string(b, "name", m->name());
+    dte_json_string(b, "multi_name", m->multi_name);
+    dte_json_bool(b, "multi_name_hand_edited", m->multi_name_hand_edited);
+    dte_json_int(b, "iop_order", m->iop_order);
+    dte_json_bool(b, "can_new_instance", !(flags & IOP_FLAGS_ONE_INSTANCE));
+    dte_json_bool(b, "can_move_earlier", _can_move(&s->dev, m, FALSE));
+    dte_json_bool(b, "can_move_later", _can_move(&s->dev, m, TRUE));
 
     double queued;
-    json_builder_set_member_name(b, "enabled");
-    json_builder_add_boolean_value(b, _queued(s, m->op, m->multi_priority, NULL, &queued)
-                                      ? queued != 0.0 : m->enabled);
-    json_builder_set_member_name(b, "can_disable");
-    json_builder_add_boolean_value(b, !m->hide_enable_button);
-    json_builder_set_member_name(b, "hidden");
-    json_builder_add_boolean_value(b, (flags & IOP_FLAGS_HIDDEN) != 0);
-    json_builder_set_member_name(b, "deprecated");
-    json_builder_add_boolean_value(b, (flags & IOP_FLAGS_DEPRECATED) != 0);
+    dte_json_bool(b, "enabled", _queued(s, m->op, m->multi_priority, NULL, &queued)
+                                ? queued != 0.0 : m->enabled);
+    dte_json_bool(b, "can_disable", !m->hide_enable_button);
+    dte_json_bool(b, "hidden", (flags & IOP_FLAGS_HIDDEN) != 0);
+    dte_json_bool(b, "deprecated", (flags & IOP_FLAGS_DEPRECATED) != 0);
 
     // the top-level scalars and texts; nested structs and other arrays
     // (curves, masks, tables) are only counted, as they need controls of
@@ -2313,18 +2287,13 @@ char *dte_session_modules_json(dte_session *s)
     for(dt_introspection_field_t **f = top; f && *f; f++)
       if(_is_text(*f)) _add_text_field(b, s, m, *f);
     json_builder_end_array(b);
-    json_builder_set_member_name(b, "other_fields");
-    json_builder_add_int_value(b, other);
+    dte_json_int(b, "other_fields", other);
     json_builder_end_object(b);
   }
   dt_pthread_mutex_unlock(&s->dev.history_mutex);
 
   json_builder_end_array(b);
-  JsonNode *root = json_builder_get_root(b);
-  char *json = json_to_string(root, FALSE);
-  json_node_unref(root);
-  g_object_unref(b);
-  return json;
+  return dte_json_finish(b);
 }
 
 // sort the four corners' coordinates and take the mean of the two lowest
@@ -2566,12 +2535,9 @@ _Static_assert(DTE_COLORSPACE_STANDARD_MATRIX == (int)DT_COLORSPACE_STANDARD_MAT
 static void _add_profile(JsonBuilder *b, const int type, const char *filename, const char *name)
 {
   json_builder_begin_object(b);
-  json_builder_set_member_name(b, "type");
-  json_builder_add_int_value(b, type);
-  json_builder_set_member_name(b, "filename");
-  json_builder_add_string_value(b, filename);
-  json_builder_set_member_name(b, "name");
-  json_builder_add_string_value(b, name);
+  dte_json_int(b, "type", type);
+  dte_json_string(b, "filename", filename);
+  dte_json_string(b, "name", name);
   json_builder_end_object(b);
 }
 
@@ -2603,15 +2569,6 @@ static void _add_profiles(JsonBuilder *b, const dt_colorspaces_profile_direction
   g_free(by_pos);
 }
 
-static char *_finish_json(JsonBuilder *b)
-{
-  JsonNode *root = json_builder_get_root(b);
-  char *json = json_to_string(root, FALSE);
-  json_node_unref(root);
-  g_object_unref(b);
-  return json;
-}
-
 static char *_profiles_json(const dt_colorspaces_profile_direction_t direction)
 {
   if(!_initialized) return NULL;
@@ -2619,7 +2576,7 @@ static char *_profiles_json(const dt_colorspaces_profile_direction_t direction)
   json_builder_begin_array(b);
   _add_profiles(b, direction);
   json_builder_end_array(b);
-  return _finish_json(b);
+  return dte_json_finish(b);
 }
 
 char *dte_output_profiles_json(void)
@@ -2688,7 +2645,7 @@ char *dte_session_input_profiles_json(dte_session *s)
   // then the built-in ones and the ICC files, for every image
   _add_profiles(b, DT_PROFILE_DIRECTION_IN);
   json_builder_end_array(b);
-  return _finish_json(b);
+  return dte_json_finish(b);
 }
 
 static void _add_doubles(JsonBuilder *b, const char *name, const double *v, const int n)
@@ -2736,8 +2693,7 @@ char *dte_session_white_balance_json(dte_session *s)
     matrix = dt_colorspaces_conversion_matrices_xyz(img->adobe_XYZ_to_CAM, d65_color_matrix,
                                                     XYZ_to_CAM, CAM_to_XYZ);
   }
-  json_builder_set_member_name(b, "matrix");
-  json_builder_add_boolean_value(b, matrix);
+  dte_json_bool(b, "matrix", matrix);
   _add_doubles(b, "xyz_to_cam", &XYZ_to_CAM[0][0], 12);
   _add_doubles(b, "cam_to_xyz", &CAM_to_XYZ[0][0], 12);
 
@@ -2758,10 +2714,8 @@ char *dte_session_white_balance_json(dte_session *s)
       if(name && !strcmp(name, p->name)) continue;
       name = p->name;
       json_builder_begin_object(b);
-      json_builder_set_member_name(b, "position");
-      json_builder_add_int_value(b, position++);
-      json_builder_set_member_name(b, "name");
-      json_builder_add_string_value(b, p->name);
+      dte_json_int(b, "position", position++);
+      dte_json_string(b, "name", p->name);
       // the tunings follow, in order
       json_builder_set_member_name(b, "tunings");
       json_builder_begin_array(b);
@@ -2770,8 +2724,7 @@ char *dte_session_white_balance_json(dte_session *s)
         const dt_wb_data *t = dt_wb_preset(j);
         if(strcmp(t->make, p->make) || strcmp(t->model, p->model) || strcmp(t->name, p->name)) break;
         json_builder_begin_object(b);
-        json_builder_set_member_name(b, "tuning");
-        json_builder_add_int_value(b, t->tuning);
+        dte_json_int(b, "tuning", t->tuning);
         _add_doubles(b, "coeffs", t->channels, 4);
         json_builder_end_object(b);
       }
@@ -2783,7 +2736,7 @@ char *dte_session_white_balance_json(dte_session *s)
   json_builder_end_array(b);
 
   json_builder_end_object(b);
-  return _finish_json(b);
+  return dte_json_finish(b);
 }
 
 int dte_session_middle_grey(dte_session *s, const char *op, const int instance, float *values,
@@ -3106,6 +3059,19 @@ void dte_session_cache_bytes(dte_session *s, uint64_t *full, uint64_t *draft)
   *draft = __atomic_load_n(&s->draft_port.pipe->cache.allmem, __ATOMIC_RELAXED);
 }
 
+static void _add_state(JsonBuilder *b, const char *op, const int instance, const gboolean enabled, const dt_hash_t hash)
+{
+  json_builder_begin_object(b);
+  dte_json_string(b, "op", op);
+  dte_json_int(b, "instance", instance);
+  dte_json_bool(b, "enabled", enabled);
+  // as text: JSON numbers would not hold all 64 bits
+  gchar *text = g_strdup_printf("%016" PRIx64, (uint64_t)hash);
+  dte_json_string(b, "hash", text);
+  g_free(text);
+  json_builder_end_object(b);
+}
+
 char *dte_session_pipe_json(dte_session *s, const int draft)
 {
   if(!s) return NULL;
@@ -3116,27 +3082,11 @@ char *dte_session_pipe_json(dte_session *s, const int draft)
   for(GList *n = pipe->nodes; n; n = g_list_next(n))
   {
     const dt_dev_pixelpipe_iop_t *piece = n->data;
-    json_builder_begin_object(b);
-    json_builder_set_member_name(b, "op");
-    json_builder_add_string_value(b, piece->module->op);
-    json_builder_set_member_name(b, "instance");
-    json_builder_add_int_value(b, piece->module->multi_priority);
-    json_builder_set_member_name(b, "enabled");
-    json_builder_add_boolean_value(b, piece->enabled);
-    // as text: JSON numbers would not hold all 64 bits
-    gchar *hash = g_strdup_printf("%016" PRIx64, (uint64_t)piece->hash);
-    json_builder_set_member_name(b, "hash");
-    json_builder_add_string_value(b, hash);
-    g_free(hash);
-    json_builder_end_object(b);
+    _add_state(b, piece->module->op, piece->module->multi_priority, piece->enabled, piece->hash);
   }
   g_mutex_unlock(&s->render_lock);
   json_builder_end_array(b);
-  JsonNode *root = json_builder_get_root(b);
-  char *json = json_to_string(root, FALSE);
-  json_node_unref(root);
-  g_object_unref(b);
-  return json;
+  return dte_json_finish(b);
 }
 
 char *dte_session_history_json(dte_session *s)
@@ -3150,28 +3100,13 @@ char *dte_session_history_json(dte_session *s)
   for(GList *h = dev->history; h && i < dev->history_end; h = g_list_next(h), i++)
   {
     const dt_dev_history_item_t *item = h->data;
-    json_builder_begin_object(b);
-    json_builder_set_member_name(b, "op");
-    json_builder_add_string_value(b, item->op_name);
-    json_builder_set_member_name(b, "instance");
-    json_builder_add_int_value(b, item->multi_priority);
-    json_builder_set_member_name(b, "enabled");
-    json_builder_add_boolean_value(b, item->enabled);
     dt_hash_t hash = dt_hash(DT_INITHASH, item->params, item->module->params_size);
     hash = dt_hash(hash, item->blend_params, sizeof(dt_develop_blend_params_t));
-    gchar *text = g_strdup_printf("%016" PRIx64, (uint64_t)hash);
-    json_builder_set_member_name(b, "hash");
-    json_builder_add_string_value(b, text);
-    g_free(text);
-    json_builder_end_object(b);
+    _add_state(b, item->op_name, item->multi_priority, item->enabled, hash);
   }
   dt_pthread_mutex_unlock(&dev->history_mutex);
   json_builder_end_array(b);
-  JsonNode *root = json_builder_get_root(b);
-  char *json = json_to_string(root, FALSE);
-  json_node_unref(root);
-  g_object_unref(b);
-  return json;
+  return dte_json_finish(b);
 }
 
 void dte_session_sync(dte_session *s)

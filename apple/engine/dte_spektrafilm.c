@@ -181,20 +181,13 @@ static void _add_profiles(JsonBuilder *b, const char *packdir, int *count)
     const int n_dev = sf_profile_dev_times(prof, times, SF_MAX_DEV_TIMES);
 
     json_builder_begin_object(b);
-    json_builder_set_member_name(b, "stock");
-    json_builder_add_string_value(b, stock);
-    json_builder_set_member_name(b, "name");
-    json_builder_add_string_value(b, name);
-    json_builder_set_member_name(b, "hash");
-    json_builder_add_int_value(b, _name_hash(stock));
-    json_builder_set_member_name(b, "printing");
-    json_builder_add_boolean_value(b, stage && !strcmp(stage, "printing"));
-    json_builder_set_member_name(b, "positive");
-    json_builder_add_boolean_value(b, type && !strcmp(type, "positive"));
-    json_builder_set_member_name(b, "bw");
-    json_builder_add_boolean_value(b, model && !strcmp(model, "bw"));
-    json_builder_set_member_name(b, "target_print");
-    json_builder_add_string_value(b, target ? target : "");
+    dte_json_string(b, "stock", stock);
+    dte_json_string(b, "name", name);
+    dte_json_int(b, "hash", _name_hash(stock));
+    dte_json_bool(b, "printing", stage && !strcmp(stage, "printing"));
+    dte_json_bool(b, "positive", type && !strcmp(type, "positive"));
+    dte_json_bool(b, "bw", model && !strcmp(model, "bw"));
+    dte_json_string(b, "target_print", target ? target : "");
     json_builder_set_member_name(b, "development_times");
     json_builder_begin_array(b);
     for(int i = 0; i < n_dev; i++) json_builder_add_double_value(b, times[i]);
@@ -216,8 +209,7 @@ char *dte_spektrafilm_pack_json(const uint32_t pack_hash, const uint32_t lut_has
 
   JsonBuilder *b = json_builder_new();
   json_builder_begin_object(b);
-  json_builder_set_member_name(b, "directory");
-  json_builder_add_string_value(b, dir);
+  dte_json_string(b, "directory", dir);
   json_builder_set_member_name(b, "stocks");
   json_builder_begin_array(b);
   int count = 0;
@@ -228,17 +220,11 @@ char *dte_spektrafilm_pack_json(const uint32_t pack_hash, const uint32_t lut_has
   sf_table_info_t info[SF_MAX_TABLES];
   const int ntab = state != DTE_SPEKTRAFILM_PACK_NONE ? sf_pack_peek_tables(dir, info, SF_MAX_TABLES) : 0;
   // the default table's id names the release, "irradiance_xy_tc@0.3.3"
-  json_builder_set_member_name(b, "table");
-  json_builder_add_string_value(b, ntab > 0 ? info[0].lut_id : "");
-  json_builder_set_member_name(b, "state");
-  json_builder_add_string_value(b, _state_name(state));
+  dte_json_string(b, "table", ntab > 0 ? info[0].lut_id : "");
+  dte_json_string(b, "state", _state_name(state));
   json_builder_end_object(b);
 
-  JsonNode *root = json_builder_get_root(b);
-  char *json = json_to_string(root, FALSE);
-  json_node_unref(root);
-  g_object_unref(b);
-  return json;
+  return dte_json_finish(b);
 }
 
 // the lightest and the darkest tone a stock can give, as spektrafilm
@@ -348,8 +334,7 @@ char *dte_spektrafilm_tones_json(const uint32_t pack_hash, const uint32_t lut_ha
     double light, dark;
     if(!film || !_tones(pack, film, printing ? prof : NULL, &light, &dark)) continue;
     json_builder_begin_object(b);
-    json_builder_set_member_name(b, "hash");
-    json_builder_add_int_value(b, _name_hash(stock));
+    dte_json_int(b, "hash", _name_hash(stock));
     json_builder_set_member_name(b, "light");
     json_builder_add_double_value(b, light);
     json_builder_set_member_name(b, "dark");
@@ -360,11 +345,7 @@ char *dte_spektrafilm_tones_json(const uint32_t pack_hash, const uint32_t lut_ha
   g_ptr_array_unref(profiles);
   sf_pack_free(pack);
 
-  JsonNode *root = json_builder_get_root(b);
-  char *json = json_to_string(root, FALSE);
-  json_node_unref(root);
-  g_object_unref(b);
-  return json;
+  return dte_json_finish(b);
 }
 
 int dte_spektrafilm_download(const uint32_t pack_hash, const uint32_t lut_hash,

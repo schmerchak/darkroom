@@ -29,10 +29,7 @@ static void _add_string(JsonBuilder *b, const char *name, const char *value)
   if(!value) return;
   gchar *valid = g_strstrip(g_utf8_make_valid(value, -1));
   if(valid[0])
-  {
-    json_builder_set_member_name(b, name);
-    json_builder_add_string_value(b, valid);
-  }
+    dte_json_string(b, name, valid);
   g_free(valid);
 }
 
@@ -56,15 +53,6 @@ static void _add_time(JsonBuilder *b, const char *name, const GTimeSpan since_or
   if(!t) return;
   _add_number(b, name, g_date_time_to_unix(t));
   g_date_time_unref(t);
-}
-
-static char *_json(JsonBuilder *b)
-{
-  JsonNode *root = json_builder_get_root(b);
-  char *json = json_to_string(root, FALSE);
-  json_node_unref(root);
-  g_object_unref(b);
-  return json;
 }
 
 char *dte_session_metadata_json(dte_session *s)
@@ -98,10 +86,7 @@ char *dte_session_metadata_json(dte_session *s)
     _add_string(b, "whiteBalance", img->exif_whitebalance);
     // 0xFFFFFFFF stands for infinity (libs/metadata_view.c)
     if(img->exif_focus_distance >= (float)0xFFFFFF00)
-    {
-      json_builder_set_member_name(b, "focusedAtInfinity");
-      json_builder_add_boolean_value(b, TRUE);
-    }
+      dte_json_bool(b, "focusedAtInfinity", TRUE);
     else
       _add_positive(b, "focusDistance", img->exif_focus_distance);
     _add_positive(b, "cropFactor", img->exif_crop);
@@ -158,7 +143,7 @@ char *dte_session_metadata_json(dte_session *s)
   g_mutex_unlock(&dte_library_write_lock);
 
   json_builder_end_object(b);
-  return _json(b);
+  return dte_json_finish(b);
 }
 
 // the text as XML and darktable keep it: line ends as \n, no characters
@@ -277,5 +262,5 @@ char *dte_tags_json(void)
   sqlite3_finalize(stmt);
   g_mutex_unlock(&dte_library_write_lock);
   json_builder_end_array(b);
-  return _json(b);
+  return dte_json_finish(b);
 }

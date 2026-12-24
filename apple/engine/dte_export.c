@@ -104,24 +104,18 @@ char *dte_export_formats_json(void)
     dt_imageio_module_format_t *module = dt_imageio_get_format_by_name(f->name);
     if(!module) continue;
     json_builder_begin_object(b);
-    json_builder_set_member_name(b, "name");
-    json_builder_add_string_value(b, f->name);
-    json_builder_set_member_name(b, "label");
-    json_builder_add_string_value(b, f->label);
+    dte_json_string(b, "name", f->name);
+    dte_json_string(b, "label", f->label);
     dt_imageio_module_data_t *data = module->get_params(module);
-    json_builder_set_member_name(b, "extension");
-    json_builder_add_string_value(b, data ? module->extension(data) : f->name);
+    dte_json_string(b, "extension", data ? module->extension(data) : f->name);
     if(data) module->free_params(module, data);
     if(f->quality_key)
     {
       json_builder_set_member_name(b, "quality");
       json_builder_begin_object(b);
-      json_builder_set_member_name(b, "min");
-      json_builder_add_int_value(b, f->quality_min);
-      json_builder_set_member_name(b, "max");
-      json_builder_add_int_value(b, f->quality_max);
-      json_builder_set_member_name(b, "default");
-      json_builder_add_int_value(b, f->quality_default);
+      dte_json_int(b, "min", f->quality_min);
+      dte_json_int(b, "max", f->quality_max);
+      dte_json_int(b, "default", f->quality_default);
       json_builder_end_object(b);
     }
     json_builder_set_member_name(b, "depths");
@@ -129,23 +123,16 @@ char *dte_export_formats_json(void)
     for(int d = 0; d < G_N_ELEMENTS(f->depths) && f->depths[d]; d++)
     {
       json_builder_begin_object(b);
-      json_builder_set_member_name(b, "bits");
-      json_builder_add_int_value(b, abs(f->depths[d]));
-      json_builder_set_member_name(b, "float");
-      json_builder_add_boolean_value(b, f->depths[d] < 0);
+      dte_json_int(b, "bits", abs(f->depths[d]));
+      dte_json_bool(b, "float", f->depths[d] < 0);
       json_builder_end_object(b);
     }
     json_builder_end_array(b);
-    json_builder_set_member_name(b, "depth");
-    json_builder_add_int_value(b, abs(f->depth_default));
+    dte_json_int(b, "depth", abs(f->depth_default));
     json_builder_end_object(b);
   }
   json_builder_end_array(b);
-  JsonNode *root = json_builder_get_root(b);
-  char *json = json_to_string(root, FALSE);
-  json_node_unref(root);
-  g_object_unref(b);
-  return json;
+  return dte_json_finish(b);
 }
 
 typedef struct _settings_t
@@ -447,11 +434,7 @@ char *dte_export_names_json(const char *settings, const char *const *paths, cons
   dt_variables_params_destroy(vp);
   format->free_params(format, fdata);
   _settings_clear(&s);
-  JsonNode *root = json_builder_get_root(b);
-  char *json = json_to_string(root, FALSE);
-  json_node_unref(root);
-  g_object_unref(b);
-  return json;
+  return dte_json_finish(b);
 }
 
 // why a folder cannot take the files, as disk.c checks it; NULL if it can
@@ -694,35 +677,27 @@ char *dte_export_result_json(const dte_export *e)
   if(!e) return NULL;
   JsonBuilder *b = json_builder_new();
   json_builder_begin_object(b);
-  json_builder_set_member_name(b, "canceled");
-  json_builder_add_boolean_value(b, g_atomic_int_get(&((dte_export *)e)->canceled));
+  dte_json_bool(b, "canceled", g_atomic_int_get(&((dte_export *)e)->canceled));
   json_builder_set_member_name(b, "images");
   json_builder_begin_array(b);
   for(int i = 0; i < e->count; i++)
   {
     json_builder_begin_object(b);
-    json_builder_set_member_name(b, "source");
     gchar *source = _source(e->paths[i]);
-    json_builder_add_string_value(b, source);
+    dte_json_string(b, "source", source);
     g_free(source);
-    json_builder_set_member_name(b, "status");
-    json_builder_add_string_value(b, e->status[i] ? e->status[i] : "canceled");
+    dte_json_string(b, "status", e->status[i] ? e->status[i] : "canceled");
     json_builder_set_member_name(b, "files");
     json_builder_begin_array(b);
     for(GList *l = e->files[i]; l; l = g_list_next(l)) json_builder_add_string_value(b, l->data);
     json_builder_end_array(b);
     if(e->errors[i])
     {
-      json_builder_set_member_name(b, "error");
-      json_builder_add_string_value(b, e->errors[i]);
+      dte_json_string(b, "error", e->errors[i]);
     }
     json_builder_end_object(b);
   }
   json_builder_end_array(b);
   json_builder_end_object(b);
-  JsonNode *root = json_builder_get_root(b);
-  char *json = json_to_string(root, FALSE);
-  json_node_unref(root);
-  g_object_unref(b);
-  return json;
+  return dte_json_finish(b);
 }

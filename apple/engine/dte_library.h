@@ -7,6 +7,7 @@
 #include "develop/imageop.h"
 
 #include <glib.h>
+#include <json-glib/json-glib.h>
 
 /* the library write lock: held for everything the engine writes to
    darktable's library, whichever session or image it is for. every thread
@@ -40,6 +41,33 @@ extern GMutex dte_library_write_lock;
      the last kind. so with 5 held, nothing drops a decoded photo that another
      thread may have: dt_mipmap_cache_evict_at_size() waits until it is let go
    - history_mutex and 6 and 7 are not taken by a thread that decodes */
+
+/* a member of the object being built */
+static inline void dte_json_string(JsonBuilder *b, const char *name, const char *value)
+{
+  json_builder_set_member_name(b, name);
+  json_builder_add_string_value(b, value);
+}
+static inline void dte_json_int(JsonBuilder *b, const char *name, const gint64 value)
+{
+  json_builder_set_member_name(b, name);
+  json_builder_add_int_value(b, value);
+}
+static inline void dte_json_bool(JsonBuilder *b, const char *name, const gboolean value)
+{
+  json_builder_set_member_name(b, name);
+  json_builder_add_boolean_value(b, value);
+}
+/* the text of what was built, to be released with g_free(). it takes the
+   builder */
+static inline char *dte_json_finish(JsonBuilder *b)
+{
+  JsonNode *root = json_builder_get_root(b);
+  char *json = json_to_string(root, FALSE);
+  json_node_unref(root);
+  g_object_unref(b);
+  return json;
+}
 
 /* the film data a spektrafilm edit is made with, to record in it with the
    user's first change: zeros for nothing to record */
