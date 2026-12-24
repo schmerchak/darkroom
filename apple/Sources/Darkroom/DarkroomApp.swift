@@ -2037,13 +2037,12 @@ final class EditorModel {
     guard session != nil, field.value != value || !module.enabled else { return }
     if focus { focusEdited(module) }
     let fresh = module.untouched
-    let changed = step(action ?? module.title) {
+    step(action ?? module.title) {
       guard store(value, in: field, of: module) else { return false }
       // as in the engine: changing a setting switches the module on
       switchOn(module, fresh: fresh, keeping: [field.info.name])
       return true
     }
-    if changed { edited() }
   }
 
   /// queue a setting's value, in the caller's batch, and show the one the
@@ -2060,8 +2059,7 @@ final class EditorModel {
   /// every setting with a control back to the image's default. as in
   /// darktable, a reset module is switched on
   func reset(_ module: ModuleState) {
-    let changed = step("Reset \(module.title)") { resetting(module) }
-    if changed { edited() }
+    step("Reset \(module.title)") { resetting(module) }
   }
 
   /// reset(_:)'s changes, in the caller's batch
@@ -2105,7 +2103,7 @@ final class EditorModel {
       }
     }
     let levels = group == .light && mapper == .film && !filmLevels.isZero
-    let changed = step("Reset \(group.title)") {
+    step("Reset \(group.title)") {
       var changed = levels && write(.init())
       for (module, whole, fields) in scopes {
         let editable = module.editable
@@ -2134,7 +2132,6 @@ final class EditorModel {
       }
       return changed
     }
-    if changed { edited() }
   }
 
   /// a profile's type and file name, as one choice and one step of undo
@@ -2144,14 +2141,13 @@ final class EditorModel {
           module.texts[slot.fileField] != profile.filename || type.value != Double(profile.type)
     else { return }
     focusEdited(module)
-    let changed = step(DisplayText.title(slot.label)) {
+    step(DisplayText.title(slot.label)) {
       guard session.setProfile(slot, profile) else { return false }
       module.texts[slot.fileField] = profile.filename
       type.value = Double(profile.type)
       switchOn(module)
       return true
     }
-    if changed { edited() }
   }
 
   /// several settings of one module, set together: what one of the
@@ -2163,7 +2159,7 @@ final class EditorModel {
     else { return }
     if focus { focusEdited(module) }
     let fresh = module.untouched
-    let changed = step(action ?? module.title) {
+    step(action ?? module.title) {
       var changed = false
       for (name, value) in values {
         if let field = module.field(named: name), store(value, in: field, of: module) { changed = true }
@@ -2171,7 +2167,6 @@ final class EditorModel {
       if changed { switchOn(module, fresh: fresh, keeping: Set(values.keys)) }
       return changed
     }
-    if changed { edited() }
   }
 
   /// crop's aspect ratio, the box fitted to it: one step of undo
@@ -2413,7 +2408,7 @@ final class EditorModel {
     settleCropBox()
     // one that is off gives no angle, and a change would switch it on
     let angle = ashiftModule.flatMap { m in m.enabled ? m.field(named: Straighten.field).map { (m, $0) } : nil }
-    let changed = step("Reset \(crop.title)") {
+    step("Reset \(crop.title)") {
       var changed = resetting(crop)
       if let (ashift, field) = angle, field.value != 0, let session,
          session.set(op: ashift.info.op, instance: ashift.info.instance, field: field.info.name, value: 0) {
@@ -2422,7 +2417,6 @@ final class EditorModel {
       }
       return changed
     }
-    if changed { edited() }
   }
 
   /// the Crop pane's Reset has something to take back
@@ -2561,7 +2555,7 @@ final class EditorModel {
   private func set(_ edits: [(ModuleState, [String: Double])], action: String) -> Bool {
     guard session != nil else { return false }
     let fresh = edits.map { $0.0.untouched }
-    let changed = step(action) {
+    return step(action) {
       var changed = false
       for ((module, values), fresh) in zip(edits, fresh) {
         var touched = false
@@ -2574,8 +2568,6 @@ final class EditorModel {
       }
       return changed
     }
-    if changed { edited() }
-    return changed
   }
 
   /// the size of the image crop is given, as the frame on the canvas was
@@ -2820,7 +2812,7 @@ final class EditorModel {
       enabled: Dictionary(uniqueKeysWithValues: involved.map { ($0.info.op, $0.enabled) }))
     guard let first = result.others.keys.sorted().first,
           let title = involved.first(where: { $0.info.op == first })?.title else { return }
-    let changed = step("Turn Off \(title)") {
+    step("Turn Off \(title)") {
       var any = false
       for (other, state) in result.others {
         guard let m = involved.first(where: { $0.info.op == other }), session.setEnabled(op: other, state)
@@ -2834,7 +2826,6 @@ final class EditorModel {
       }
       return any
     }
-    if changed { edited() }
   }
 
   /// instance 0 of spektrafilm and of the view transforms it replaces
@@ -3024,7 +3015,7 @@ final class EditorModel {
     var levels = filmLevels
     guard levels[control] != position else { return }
     levels[control] = min(max(position, -1), 1)
-    if step(control.undoName, { write(levels) }) { edited() }
+    step(control.undoName) { write(levels) }
   }
 
   /// the curve at `levels`, in the caller's batch: on while either is off
@@ -3185,12 +3176,11 @@ final class EditorModel {
   func setEnabled(_ module: ModuleState, _ enabled: Bool, action: String? = nil) {
     guard let session, module.enabled != enabled else { return }
     let fresh = module.untouched
-    let changed = step(action ?? "\(enabled ? "Turn On" : "Turn Off") \(module.title)") {
+    step(action ?? "\(enabled ? "Turn On" : "Turn Off") \(module.title)") {
       guard session.setEnabled(op: module.info.op, instance: module.info.instance, enabled) else { return false }
       switched(module, on: enabled, fresh: fresh)
       return true
     }
-    if changed { edited() }
   }
 
   /// a setting changed, which switches its module on (the engine does)
@@ -3272,14 +3262,13 @@ final class EditorModel {
     if picking != nil { cancelPick() }
     settleCropBox()
     let next = Double(shownOrientation.applying(turn).rawValue)
-    let changed = step(turn.title) {
+    step(turn.title) {
       guard session.set(op: flip.info.op, field: field.info.name, value: next) else { return false }
       field.value = next
       switchOn(flip)
       turnCrop(turn)
       return true
     }
-    if changed { edited() }
   }
 
   /// crop's rectangle, turned with the image, in the caller's batch. its
@@ -3299,9 +3288,9 @@ final class EditorModel {
     if !crop.enabled { _ = session.setEnabled(op: crop.info.op, false) }
   }
 
-  /// one edit, one step of undo named `name`, if `body` changed something.
-  /// its changes are queued as one batch
-  private func step(_ name: String, _ body: () -> Bool) -> Bool {
+  /// one edit, one step of undo named `name`, if `body` changed something,
+  /// with what follows an edit. its changes are queued as one batch
+  @discardableResult private func step(_ name: String, _ body: () -> Bool) -> Bool {
     let body = {
       let levels = self.filmLevelsModule.map { (curve: self.curveValues($0), tones: self.stockTones) }
       let changed = body()
@@ -3314,8 +3303,9 @@ final class EditorModel {
       }
       return changed
     }
-    if let undo { return undo.edit(name, body) }
-    return session?.batch(body) ?? false
+    let changed = if let undo { undo.edit(name, body) } else { session?.batch(body) ?? false }
+    if changed { edited() }
+    return changed
   }
 
   /// the inspector's controls as they are held and typed in
