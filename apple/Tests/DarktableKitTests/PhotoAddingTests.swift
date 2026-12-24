@@ -68,12 +68,19 @@ struct PhotoFilesTests {
     let asked = Mutex<[String]>([])
     let known: Set<String>
     let took: Duration
-    init(known: Set<String> = [], took: Duration = .zero) { (self.known, self.took) = (known, took) }
+    /// after so many it waits for `goOn`
+    let holdsAfter: Int
+    let goOn = Mutex(false)
+    init(known: Set<String> = [], took: Duration = .zero, holdsAfter: Int = .max) {
+      (self.known, self.took, self.holdsAfter) = (known, took, holdsAfter)
+    }
 
     func add(_ path: String) -> AddOutcome {
       let name = (path as NSString).lastPathComponent
       let id = asked.withLock { $0.append(name); return $0.count }
       if took > .zero { Thread.sleep(forTimeInterval: took / .seconds(1)) }
+      let limit = ContinuousClock.now + .seconds(60)
+      while id > holdsAfter, !goOn.withLock({ $0 }), ContinuousClock.now < limit { usleep(1000) }
       if name.hasPrefix("bad") { return .failed("Bad.") }
       let folder = ((path as NSString).deletingLastPathComponent as NSString).lastPathComponent == "b" ? 2 : 1
       return known.contains(name) ? .known(photo: id, folder: folder) : .added(photo: id, folder: folder)
@@ -117,12 +124,16 @@ struct PhotoFilesTests {
 
   @Test func canceledItKeepsWhatWasAdded() async throws {
     for i in 0..<200 { makeFile(root.appending(path: "\(i).jpg")) }
-    // long enough for the main actor to hear of the first ones while the other
-    // tests keep it busy
-    let library = Library(took: .milliseconds(50))
+    // the other tests can keep the main actor from hearing of the first ones
+    // for seconds
+    let library = Library(took: .milliseconds(20), holdsAfter: 10)
     let a = adding(library)
     var told = 0
-    a.onAdded = { told += $0.count; a.cancel() }
+    a.onAdded = {
+      told += $0.count
+      a.cancel()
+      library.goOn.withLock { $0 = true }
+    }
     a.add([root])
     await a.finished()
     let r = try #require(report(a))
