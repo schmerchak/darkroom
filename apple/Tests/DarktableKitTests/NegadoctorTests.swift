@@ -263,8 +263,7 @@ struct NegadoctorLayoutTests {
   @Test func everySettingHasAHandMadeControl() throws {
     let session = try #require(Fixture.engine.open(path: Fixture.raw))
     let module = try #require(session.modules().first { $0.op == "negadoctor" })
-    let values = Dictionary(uniqueKeysWithValues: module.fields.map { ($0.name, $0.value) })
-    let shown = ParamRules.fieldVisibility(of: module, values: values, image: session.image)
+    let shown = ParamRules.fieldVisibility(in: .init(module, image: session.image))
       .filter { $0.visibility != .never }
     #expect(shown.isEmpty, "\(shown.map(\.field.name))")
   }

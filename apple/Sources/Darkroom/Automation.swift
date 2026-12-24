@@ -351,20 +351,19 @@ final class Automation {
   private func presentation(_ m: ModuleState, _ field: FieldState,
                             adjust: (Adjust.Control, Adjust.ToneMapper?)? = nil) -> [String: JSONValue] {
     let values = m.values
-    let display = adjust.map { Adjust.display(of: $0.0, field: field.info, op: m.info.op, values: values, toneMapper: $0.1) }
-      ?? ParamRules.display(of: field.info, op: m.info.op, values: values)
+    let rowDisplay = ParamRules.display(of: field.info, op: m.info.op, values: values)
+    let display = adjust.map { Adjust.display(of: $0.0, field: field.info, row: rowDisplay, toneMapper: $0.1) } ?? rowDisplay
     var out: [String: JSONValue] = [
       "shown": .string(ValueFormat.of(field.info, display: display).format(display?.shown(field.value) ?? field.value)
                        + (display?.unit ?? "")),
     ]
-    if let row = ParamRules.sliderRange(of: field.info, op: m.info.op, values: values) {
+    if let row = SliderRange.of(field.info, op: m.info.op, display: rowDisplay) {
       let range = adjust.map { Adjust.span(of: $0.0, row: row) } ?? row
       let span = range.span(showing: field.value)
       out["slider"] = .array([.number(span.lowerBound), .number(span.upperBound)])
       // a centered slider's knob, -1...1 (CenteredSlider)
       if let (control, mapper) = adjust,
-         let center = Adjust.sliderCenter(of: control, field: field.info, op: m.info.op, values: values,
-                                          toneMapper: mapper) {
+         let center = Adjust.sliderCenter(of: control, field: field.info, row: rowDisplay, toneMapper: mapper) {
         out["position"] = .number(CenteredSlider(center: center).position(of: field.value, in: span))
       }
       out["limits"] = .array([.number(range.limits.lowerBound), .number(range.limits.upperBound)])
@@ -1924,9 +1923,8 @@ final class Automation {
     func describe(_ control: Adjust.Control) -> [String: JSONValue] {
       var o: [String: JSONValue] = ["control": .string(control.rawValue), "label": .string(control.label)]
       if case .hidden(let why) = model.adjustVisibility(control, in: modules) { o["hidden"] = .string(why) }
-      let mapper = Adjust.toneMapper(in: modules, film: model.film)
       // Whites and Blacks after film, their curve made or not
-      if Adjust.backing(of: control, toneMapper: mapper)?.binding == .filmLevel {
+      if modules.backing(of: control)?.binding == .filmLevel {
         let position = model.filmLevels[control]
         o["position"] = .number(position)
         o["shown"] = .string("\((position * 100).rounded().formatted())%")
@@ -1934,11 +1932,11 @@ final class Automation {
       guard let m = model.adjustModule(control, in: modules) else { return o }
       o["module"] = .string(m.id)
       o["enabled"] = .bool(m.enabled)
-      if let backing = Adjust.backing(of: control, toneMapper: mapper),
+      if let backing = modules.backing(of: control),
          let name = backing.field, let field = m.field(named: name) {
         o["field"] = .string(name)
         o["value"] = .number(field.value)
-        if case .number = backing.binding { o.merge(presentation(m, field, adjust: (control, mapper))) { $1 } }
+        if case .number = backing.binding { o.merge(presentation(m, field, adjust: (control, modules.toneMapper))) { $1 } }
         // AgX's Whites and Blacks as the slider shows them: a position, -1...1
         if let end = model.agxEnd(control, m) {
           let position = end.position(m.values)
@@ -1979,10 +1977,9 @@ final class Automation {
     }
     // as the sub-group header's reset shows it, and pressed
     func groupModified(_ g: Adjust.Listed) -> Bool {
-      let mapper = Adjust.toneMapper(in: modules, film: model.film)
       return g.controls.contains { c in
         guard model.adjustVisibility(c, in: modules) == .shown, let m = model.adjustModule(c, in: modules) else { return false }
-        return model.adjustModified(c, toneMapper: mapper, in: m)
+        return model.adjustModified(c, toneMapper: modules.toneMapper, in: m)
       }
     }
     if let name = r.string("reset") {
@@ -2072,7 +2069,7 @@ final class Automation {
 
   /// film's stock menus, chosen by a stock's name or id; the paper also
   /// "automatic" or "scan". as StockPickers sets them. nil when done
-  private func chooseFilm(_ control: Adjust.Control, _ choice: String, _ modules: [ModuleInfo]) -> String? {
+  private func chooseFilm(_ control: Adjust.Control, _ choice: String, _ modules: Adjust.Modules) -> String? {
     guard let m = model.adjustModule(control, in: modules), let pack = model.film, pack.usable else {
       return "no film data"
     }
@@ -2109,8 +2106,7 @@ final class Automation {
     guard let name = r.string("field"), let field = m.field(named: name), field.info.kind == .choice else {
       return .failure("\(m.id) has no menu \"\(r.string("field") ?? "")\"")
     }
-    let list = ParamRules.choices(of: field.info, in: m.info, values: m.values, image: model.image, pipe: model.pipe,
-                                  others: model.others(consultedBy: m.info.op), showHidden: showHidden)
+    let list = ParamRules.choices(of: field.info, in: model.context(of: m), showHidden: showHidden)
     return .success(["showHidden": .bool(showHidden), "choices": .array(list.map { c in
       var o: [String: JSONValue] = ["value": .number(Double(c.option.value)),
                                     "title": .string(DisplayText.sentence(c.option.label)),

@@ -241,38 +241,12 @@ public enum Adjust {
   /// decides it (DarkroomApp, ViewTransforms.switching's filmUsable)
   static func filmRenders(_ film: SpektrafilmPack?) -> Bool { film?.usable == true }
 
-  /// the tone mapper: spektrafilm while it is on and renders, else the
-  /// last of sigmoid, filmic and AgX that is on, in pipe order; darktable
-  /// allows more than one (design-adjust.md 3). nil for none
-  public static func toneMapper(in modules: [ModuleInfo], film: SpektrafilmPack? = nil) -> ToneMapper? {
-    toneMapperModule(in: modules, film: film).map { ToneMapper(rawValue: $0.op)! }
-  }
-
-  private static func toneMapperModule(in modules: [ModuleInfo], film: SpektrafilmPack?) -> ModuleInfo? {
-    let on = modules.filter { $0.enabled && !$0.deprecated }
-    if filmRenders(film), let spektrafilm = on.last(where: { $0.op == ToneMapper.film.op }) { return spektrafilm }
-    let mappers = Set([ToneMapper.sigmoid, .filmicrgb, .agx].map(\.op))
-    return on.last { mappers.contains($0.op) }
-  }
-
   /// the instance a module's controls act on: the last in pipe order, as
   /// darktable's shortcuts pick by default (imageop.c:4425-4462,
   /// accel/select_order in darktableconfig.xml.in). a deprecated one is
-  /// not offered. `modules` are in pipe order, as the engine lists them
-  static func instance(of op: String, in modules: [ModuleInfo]) -> ModuleInfo? {
+  /// not offered
+  private static func instance(of op: String, in modules: [ModuleInfo]) -> ModuleInfo? {
     modules.last { $0.op == op && !$0.deprecated && !$0.hidden }
-  }
-
-  /// the module instance a control reads and writes; for Whites and
-  /// Blacks, the tone mapper that is on, or under film the curve after it,
-  /// which is made when one of them first leaves 0
-  public static func module(for control: Control, in modules: [ModuleInfo], film: SpektrafilmPack? = nil) -> ModuleInfo? {
-    if control == .whites || control == .blacks {
-      guard let mapper = toneMapperModule(in: modules, film: film) else { return nil }
-      return mapper.op == ToneMapper.film.op ? FilmLevels.instance(in: modules) : mapper
-    }
-    guard let backing = backing(of: control, toneMapper: nil) else { return nil }
-    return instance(of: backing.op, in: modules)
   }
 
   /// a control's slider from its module row's, in the parameter's units:
@@ -283,7 +257,8 @@ public enum Adjust {
     control == .vibrance ? SliderRange(everyday: row.limits, limits: row.limits) : row
   }
 
-  /// darktable's names for the modules Adjust uses (each module's name())
+  /// the modules Adjust uses, but for the tone mappers, with darktable's
+  /// names (each module's name())
   private static let moduleNames = [
     "temperature": "white balance", "exposure": "exposure", "colorbalancergb": "color balance rgb",
     "contrastntexture": "contrast & texture", "spektrafilm": "spektrafilm", "tonecurve": "tone curve",
@@ -309,68 +284,99 @@ public enum Adjust {
     }
   }
 
-  /// whether a control is shown, and why not. a control whose module is
-  /// off stays (touching it turns the module on); one whose module is
-  /// missing, not built or deprecated, is hidden. Whites and Blacks
-  /// follow the tone mapper (decision 2): Blacks only under sigmoid, both
-  /// under filmic, AgX and film. Film's settings show while
-  /// spektrafilm is on and has its data. the backing module's own rules
-  /// (ParamRules) still apply
-  public static func visibility(of control: Control, in modules: [ModuleInfo], image: ImageTraits,
-                                film: SpektrafilmPack?) -> ParamRules.Visibility {
-    if control == .whites || control == .blacks {
-      switch toneMapper(in: modules, film: film) {
-      case nil: return .hidden(because: "Needs a tone mapper: sigmoid, filmic rgb or AgX.")
-      case .film:
-        // shown before its curve is made
-        return ParamRules.when(instance(of: FilmLevels.op, in: modules) != nil, "Needs the tone curve module.")
+  /// the image's modules as the panel's controls see them: what several
+  /// controls need is worked out once, for all of them
+  public struct Modules: Sendable {
+    /// spektrafilm while it is on and renders, else the last of sigmoid,
+    /// filmic and AgX that is on, in pipe order; darktable allows more than
+    /// one (design-adjust.md 3). nil for none
+    public let toneMapper: ToneMapper?
+    private let list: [ModuleInfo]
+    private let film: SpektrafilmPack?
+    private let mapper: ParamRules.Context?
+    /// the instance the controls of each op act on
+    private let byOp: [String: ParamRules.Context]
+
+    /// `modules` are in pipe order, as the engine lists them
+    public init(_ modules: [ModuleInfo], image: ImageTraits, film: SpektrafilmPack?) {
+      func context(_ module: ModuleInfo) -> ParamRules.Context {
+        let others = ParamRules.others(consultedBy: module.op) { op in
+          modules.filter { $0.op == op }.map { ParamRules.OtherModule(enabled: $0.enabled, values: $0.values) }
+        }
+        // no rule of a module here asks for its place in the pipe
+        return ParamRules.Context(module, values: module.values, image: image, pipe: nil, others: others, film: film)
+      }
+      let on = modules.filter { $0.enabled && !$0.deprecated }
+      let mappers = Set([ToneMapper.sigmoid, .filmicrgb, .agx].map(\.op))
+      let mapper = (filmRenders(film) ? on.last { $0.op == ToneMapper.film.op } : nil)
+        ?? on.last { mappers.contains($0.op) }
+      list = modules
+      self.film = film
+      self.mapper = mapper.map(context)
+      toneMapper = mapper.flatMap { ToneMapper(rawValue: $0.op) }
+      byOp = moduleNames.keys.reduce(into: [:]) { $0[$1] = instance(of: $1, in: modules).map(context) }
+    }
+
+    public func backing(of control: Control) -> Backing? { Adjust.backing(of: control, toneMapper: toneMapper) }
+
+    /// the instance a control reads and writes; for Whites and Blacks, the
+    /// tone mapper that is on, or under film the curve after it, which is
+    /// made when one of them first leaves 0
+    public func module(for control: Control) -> ModuleInfo? {
+      backing(of: control)?.binding == .filmLevel ? FilmLevels.instance(in: list) : context(for: control)?.module
+    }
+
+    /// what that instance's rules work from. not the curve's
+    public func context(for control: Control) -> ParamRules.Context? {
+      guard let backing = backing(of: control), backing.binding != .filmLevel else { return nil }
+      return control == .whites || control == .blacks ? mapper : byOp[backing.op]
+    }
+
+    /// whether a control is shown, and why not. a control whose module is
+    /// off stays (touching it turns the module on); one whose module is
+    /// missing, not built or deprecated, is hidden. Whites and Blacks
+    /// follow the tone mapper (decision 2): Blacks only under sigmoid, both
+    /// under filmic, AgX and film. Film's settings show while
+    /// spektrafilm is on and has its data. the backing module's own rules
+    /// (ParamRules) still apply
+    public func visibility(of control: Control) -> ParamRules.Visibility {
+      guard let bound = backing(of: control) else {
+        return .hidden(because: "Needs a tone mapper: sigmoid, filmic rgb or AgX.")
+      }
+      // shown before its curve is made
+      if bound.binding == .filmLevel {
+        return ParamRules.when(byOp[FilmLevels.op] != nil, "Needs the tone curve module.")
+      }
       // a white target below 100% dims the whole image rather than
       // setting a clipping point (design-adjust.md 2b)
-      case .sigmoid where control == .whites: return .hidden(because: "Sigmoid's white target only dims the image.")
-      default: break
+      if control == .whites, toneMapper == .sigmoid {
+        return .hidden(because: "Sigmoid's white target only dims the image.")
       }
-    }
-    let mapper = toneMapper(in: modules, film: film)
-    guard let bound = backing(of: control, toneMapper: mapper),
-          let instance = module(for: control, in: modules, film: film)
-    else {
-      let op = backing(of: control, toneMapper: nil)?.op ?? ""
-      return .hidden(because: "Needs the \(moduleNames[op] ?? op) module.")
-    }
-    let values = Dictionary(instance.fields.map { ($0.name, $0.value) }, uniquingKeysWith: { a, _ in a })
-    let others = Dictionary(uniqueKeysWithValues: ParamRules.consulted(by: instance.op).map { op in
-      (op, modules.filter { $0.op == op }.map {
-        ParamRules.OtherModule(enabled: $0.enabled,
-                               values: Dictionary($0.fields.map { ($0.name, $0.value) }, uniquingKeysWith: { a, _ in a }))
-      })
-    })
+      guard let context = context(for: control) else {
+        return .hidden(because: "Needs the \(moduleNames[bound.op] ?? bound.op) module.")
+      }
 
-    if control.group == .film, control != .film {
-      guard instance.enabled else { return .hidden(because: "Applies with film emulation on.") }
-      guard let film, filmRenders(film) else { return .hidden(because: "Needs the film data.") }
-      let stocks = filmVisibility(of: control, values: values, film: film)
-      if stocks != .shown { return stocks }
-    }
+      if control.group == .film, control != .film {
+        guard context.module.enabled else { return .hidden(because: "Applies with film emulation on.") }
+        guard let film, filmRenders(film) else { return .hidden(because: "Needs the film data.") }
+        let stocks = filmVisibility(of: control, values: context.values, film: film)
+        if stocks != .shown { return stocks }
+      }
 
-    if bound.binding == .whiteBalance(.temperature) || bound.binding == .whiteBalance(.tint),
-       ParamRules.colorCalibrationAdapts(image: image, others: others) {
-      return .hidden(because: ParamRules.colorCalibrationSetsWhiteBalance)
-    }
+      if case .whiteBalance = bound.binding,
+         ParamRules.colorCalibrationAdapts(image: context.image, others: context.others) {
+        return .hidden(because: ParamRules.colorCalibrationSetsWhiteBalance)
+      }
 
-    // the module's own rule for a setting Adjust shows with a generic
-    // control. one darktable shows with a control of its own (.never)
-    // is shown here too
-    switch bound.binding {
-    case .number(var name, _, _), .toggle(var name):
+      // the module's own rule for a setting Adjust shows with a generic
+      // control. one darktable shows with a control of its own (.never)
+      // is shown here too
+      guard var name = bound.rowField else { return .shown }
       // Grain is the switch too: spektrafilm's strength shows with grain on
       // only, the switch always
       if control == .grain { name = "grain_on" }
-      let context = ParamRules.Context(values: values, image: image, pipe: PipeOrder(modules), module: instance.id,
-                                       others: others, film: film)
-      let v = ParamRules.rules[instance.op]?.visible(name, context) ?? .shown
+      let v = ParamRules.rules[bound.op]?.visible(name, context) ?? .shown
       return v == .never ? .shown : v
-    default:
-      return .shown
     }
   }
 }
@@ -381,10 +387,10 @@ extension Adjust {
   /// how a control's slider shows its parameter: as the module's row
   /// does, or for a control shown as an offset from the default (Whites
   /// and Blacks), in the row's units and decimals but through the
-  /// control's transform, 0 at the image's default
-  public static func display(of control: Control, field: ParamField, op: String, values: [String: Double],
+  /// control's transform, 0 at the image's default. `row` is how the
+  /// module's row shows it (ParamRules.display)
+  public static func display(of control: Control, field: ParamField, row: FieldDisplay?,
                              toneMapper: ToneMapper?) -> FieldDisplay? {
-    let row = ParamRules.display(of: field, op: op, values: values)
     guard case .number(_, let t, let unit) = backing(of: control, toneMapper: toneMapper)?.binding,
           t.fromDefault else { return row }
     let scale = (row?.scale ?? 1) * t.scale
@@ -400,10 +406,10 @@ extension Adjust {
   /// with the default 0.0152% at its far left; Lightroom's Blacks sit in
   /// the middle, so its slider is centered on the image's default, as
   /// Adjust.display shows 0 there
-  public static func sliderCenter(of control: Control, field: ParamField, op: String, values: [String: Double],
+  public static func sliderCenter(of control: Control, field: ParamField, row: FieldDisplay?,
                                   toneMapper: ToneMapper?) -> Double? {
-    guard control == .blacks, toneMapper == .sigmoid, op == ToneMapper.sigmoid.op else { return nil }
-    return ParamRules.display(of: field, op: op, values: values)?.defaultValue ?? field.defaultValue
+    guard control == .blacks, toneMapper == .sigmoid else { return nil }
+    return row?.defaultValue ?? field.defaultValue
   }
 
   /// Grain as Lightroom's Amount shows it: spektrafilm's strength while

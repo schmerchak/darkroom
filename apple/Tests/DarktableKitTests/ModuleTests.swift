@@ -103,17 +103,13 @@ struct VisibilityTests {
 
   func shown(_ op: String, _ values: [String: Double] = [:]) throws -> [String] {
     let m = try #require(modules[op])
-    var all = Dictionary(uniqueKeysWithValues: m.fields.map { ($0.name, $0.value) })
-    all.merge(values) { _, new in new }
-    return ParamRules.visibleFields(of: m, values: all, image: session.image).map(\.name)
+    return ParamRules.visibleFields(in: .init(m, values, image: session.image)).map(\.name)
   }
 
   /// the same, for an image of other traits than the fixture
   func shown(_ op: String, image: ImageTraits, _ values: [String: Double] = [:]) throws -> [String] {
     let m = try #require(modules[op])
-    var all = Dictionary(uniqueKeysWithValues: m.fields.map { ($0.name, $0.value) })
-    all.merge(values) { _, new in new }
-    return ParamRules.visibleFields(of: m, values: all, image: image).map(\.name)
+    return ParamRules.visibleFields(in: .init(m, values, image: image)).map(\.name)
   }
 
   @Test func theFixtureIsABayerRaw() {
@@ -160,8 +156,7 @@ struct VisibilityTests {
   @Test func demosaicOffersTheMethodsOfTheSensor() throws {
     let m = try #require(modules["demosaic"])
     let method = try #require(m.fields.first { $0.name == "demosaicing_method" })
-    let values = Dictionary(uniqueKeysWithValues: m.fields.map { ($0.name, $0.value) })
-    let offered = ParamRules.options(of: method, in: m, values: values, image: session.image).map(\.value)
+    let offered = ParamRules.choices(of: method, in: .init(m, image: session.image)).map(\.option.value)
     #expect(offered.contains(5) && offered.contains(1))  // RCD, AMaZE
     #expect(!offered.contains(1025))                      // Markesteijn: X-Trans only
     #expect(try shown("demosaic", ["demosaicing_method": 6]).contains("lmmse_refine"))
@@ -223,11 +218,8 @@ struct VisibilityTests {
   @Test func denoiseHidesTheVarianceMode() throws {
     let m = try #require(modules["denoiseprofile"])
     let mode = try #require(m.fields.first { $0.name == "mode" })
-    var values = Dictionary(uniqueKeysWithValues: m.fields.map { ($0.name, $0.value) })
-    values["mode"] = 1
-    #expect(!ParamRules.options(of: mode, in: m, values: values, image: session.image).map(\.value).contains(2))
-    values["mode"] = 2
-    #expect(ParamRules.options(of: mode, in: m, values: values, image: session.image).map(\.value).contains(2))
+    #expect(!ParamRules.choices(of: mode, in: .init(m, ["mode": 1], image: session.image)).map(\.option.value).contains(2))
+    #expect(ParamRules.choices(of: mode, in: .init(m, ["mode": 2], image: session.image)).map(\.option.value).contains(2))
   }
 
   @Test func lensShowsTheSettingsOfItsMethod() throws {
@@ -338,9 +330,7 @@ struct VisibilityTests {
     }
     let m = try #require(modules["retouch"])
     let algorithm = try #require(m.fields.first { $0.name == "algorithm" })
-    var values = Dictionary(uniqueKeysWithValues: m.fields.map { ($0.name, $0.value) })
-    values["algorithm"] = 2
-    #expect(!ParamRules.options(of: algorithm, in: m, values: values, image: session.image).map(\.value).contains(0))
+    #expect(!ParamRules.choices(of: algorithm, in: .init(m, ["algorithm": 2], image: session.image)).map(\.option.value).contains(0))
   }
 
   @Test func settingsWithoutAWidgetAreHidden() throws {
@@ -401,9 +391,7 @@ struct VisibilityTests {
   /// rules or grayed out there, which the inspector hides as well
   func hidden(_ op: String, image: ImageTraits? = nil, _ values: [String: Double] = [:]) throws -> Set<String> {
     let m = try #require(modules[op])
-    var all = Dictionary(uniqueKeysWithValues: m.fields.map { ($0.name, $0.value) })
-    all.merge(values) { _, new in new }
-    let shown = ParamRules.visibleFields(of: m, values: all, image: image ?? session.image).map(\.name)
+    let shown = ParamRules.visibleFields(in: .init(m, values, image: image ?? session.image)).map(\.name)
     return Set(m.fields.map(\.name)).subtracting(shown)
   }
 
@@ -522,9 +510,8 @@ struct VisibilityTests {
   @Test func lut3dOffersAColorspaceBetweenTheColorProfiles() throws {
     let all = session.modules()
     let lut3d = try #require(all.first { $0.op == "lut3d" })
-    let values = Dictionary(uniqueKeysWithValues: lut3d.fields.map { ($0.name, $0.value) })
     func shown(_ pipe: PipeOrder) -> [String] {
-      ParamRules.visibleFields(of: lut3d, values: values, image: session.image, pipe: pipe).map(\.name)
+      ParamRules.visibleFields(in: .init(lut3d, image: session.image, pipe: pipe)).map(\.name)
     }
     // where darktable puts it
     #expect(shown(PipeOrder(all)).contains("colorspace"))
@@ -540,9 +527,8 @@ struct VisibilityTests {
   // (WhiteBalanceControls), which hide what color calibration takes over
   @Test func whiteBalanceHidesTheCoefficientsWhileColorCalibrationAdapts() throws {
     let wb = try #require(modules["temperature"])
-    let values = Dictionary(uniqueKeysWithValues: wb.fields.map { ($0.name, $0.value) })
     #expect(ParamRules.consulted(by: "temperature") == ["channelmixerrgb"])
-    let shown = ParamRules.visibleFields(of: wb, values: values, image: [.raw, .bayer]).map(\.name)
+    let shown = ParamRules.visibleFields(in: .init(wb, image: [.raw, .bayer])).map(\.name)
     #expect(shown == ["late_correction"])
     func adapts(_ calibration: [ParamRules.OtherModule], image: ImageTraits = [.raw, .bayer]) -> Bool {
       ParamRules.colorCalibrationAdapts(image: image, others: ["channelmixerrgb": calibration])
@@ -550,7 +536,7 @@ struct VisibilityTests {
     // darktable's default: CAT16 from the camera's illuminant
     let adapting = ParamRules.OtherModule(enabled: true, values: ["illuminant": 10, "adaptation": 1])
     #expect(adapts([adapting]))
-    #expect(ParamRules.note(of: wb, image: [.raw, .bayer], others: ["channelmixerrgb": [adapting]]) != nil)
+    #expect(ParamRules.note(in: .init(wb, image: [.raw, .bayer], others: ["channelmixerrgb": [adapting]])) != nil)
     // adaptation taken from this module, bypassed, off, or none at all
     for calibration in [
       ParamRules.OtherModule(enabled: true, values: ["illuminant": 11, "adaptation": 1]),
@@ -561,7 +547,7 @@ struct VisibilityTests {
       #expect(!adapts([calibration]))
     }
     #expect(!adapts([]))
-    #expect(ParamRules.note(of: wb, image: [.raw, .bayer], others: [:]) == nil)
+    #expect(ParamRules.note(in: .init(wb, image: [.raw, .bayer], others: [:])) == nil)
     // the camera's illuminant forces CAT16 even with adaptation bypassed
     #expect(adapts([ParamRules.OtherModule(enabled: true, values: ["illuminant": 10, "adaptation": 4])]))
     // monochromes are never adapted

@@ -196,25 +196,24 @@ struct SectionLayout: Equatable {
 
 extension EditorModel {
   func sectionLayout(of module: ModuleState) -> SectionLayout {
-    let info = module.info, op = info.op
-    let values = module.values
-    let others = others(consultedBy: op)
-    let rows = ParamRules.fieldVisibility(
-      of: info, values: values, image: image, pipe: pipe, others: others,
-      film: op == "spektrafilm" ? film : nil
-    ).map { field, visibility in
-      let choices = { (hidden: Bool) in
-        ParamRules.choices(of: field, in: info, values: values, image: self.image, pipe: self.pipe,
-                           others: others, showHidden: hidden)
-      }
+    let context = context(of: module), op = module.info.op
+    let rows = ParamRules.fieldVisibility(in: context).map { field, visibility in
+      let choices = ParamRules.choices(of: field, in: context, showHidden: true)
+      let display = ParamRules.display(of: field, op: op, values: context.values)
       return SectionLayout.Row(
-        name: field.name, visibility: visibility, choices: choices(false), allChoices: choices(true),
-        label: ParamRules.label(of: field, op: op, values: values),
-        display: ParamRules.display(of: field, op: op, values: values),
-        range: ParamRules.sliderRange(of: field, op: op, values: values))
+        name: field.name, visibility: visibility, choices: choices.filter { !$0.isHidden }, allChoices: choices,
+        label: display?.label ?? ParamRules.label(of: field, op: op),
+        display: display, range: SliderRange.of(field, op: op, display: display))
     }
-    return SectionLayout(rows: rows, note: ParamRules.note(of: info, image: image, others: others),
-                         atDefaults: module.atDefaults)
+    return SectionLayout(rows: rows, note: ParamRules.note(in: context), atDefaults: module.atDefaults)
+  }
+
+  /// what the module's rules work from, as it is now
+  func context(of module: ModuleState) -> ParamRules.Context {
+    ParamRules.Context(module.info, values: module.values, image: image, pipe: pipe,
+                       others: others(consultedBy: module.info.op),
+                       // the others' rules do not ask for it, and would watch it
+                       film: module.info.op == "spektrafilm" ? film : nil)
   }
 }
 
@@ -509,9 +508,11 @@ final class InspectorState {
   // only by image or for good
   private static func controlled(_ m: ModuleInfo, _ model: EditorModel, values: [String: Double]? = nil)
     -> [(field: ParamField, visibility: ParamRules.Visibility)] {
-    let values = values ?? Dictionary(uniqueKeysWithValues: m.fields.map { ($0.name, $0.value) })
-    return ParamRules.fieldVisibility(of: m, values: values, image: model.image, pipe: model.pipe,
-                                      film: model.film)
+    // the others are for a note and a menu's choices: what is shown does
+    // not depend on them, and reading them would watch their settings
+    let context = ParamRules.Context(m, values: values ?? m.values, image: model.image, pipe: model.pipe,
+                                     others: [:], film: model.film)
+    return ParamRules.fieldVisibility(in: context)
       .filter { $0.visibility != .never }
   }
 }

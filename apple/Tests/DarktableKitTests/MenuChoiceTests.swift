@@ -21,10 +21,8 @@ struct MenuChoiceTests {
               _ values: [String: Double] = [:]) throws -> [Int: ParamRules.Offer] {
     let m = try #require(modules[op])
     let f = try #require(m.fields.first { $0.name == field })
-    var all = Dictionary(uniqueKeysWithValues: m.fields.map { ($0.name, $0.value) })
-    all.merge(values) { _, new in new }
     return Dictionary(uniqueKeysWithValues: f.options.map {
-      ($0.value, ParamRules.offer(of: $0.value, field: field, op: op, values: all, image: image))
+      ($0.value, ParamRules.offer(of: $0.value, field: field, in: .init(m, values, image: image)))
     })
   }
 
@@ -32,9 +30,7 @@ struct MenuChoiceTests {
               showHidden: Bool) throws -> [Int: ParamRules.Offer] {
     let m = try #require(modules[op])
     let f = try #require(m.fields.first { $0.name == field })
-    var all = Dictionary(uniqueKeysWithValues: m.fields.map { ($0.name, $0.value) })
-    all[field] = Double(current)
-    let choices = ParamRules.choices(of: f, in: m, values: all, image: image, showHidden: showHidden)
+    let choices = ParamRules.choices(of: f, in: .init(m, [field: Double(current)], image: image), showHidden: showHidden)
     return Dictionary(uniqueKeysWithValues: choices.map { ($0.option.value, $0.offer) })
   }
 
@@ -99,10 +95,10 @@ struct MenuChoiceTests {
     var hidden = 0
     for image in [Self.bayer, Self.xtrans, Self.fourColor, Self.notRaw, [.raw, .sraw, .monochrome]] as [ImageTraits] {
       for m in modules.values {
-        let values = Dictionary(uniqueKeysWithValues: m.fields.map { ($0.name, $0.value) })
+        let context = ParamRules.Context(m, image: image)
         for f in m.fields where f.kind == .choice {
           for o in f.options where !o.legacy {
-            switch ParamRules.offer(of: o.value, field: f.name, op: m.op, values: values, image: image) {
+            switch ParamRules.offer(of: o.value, field: f.name, in: context) {
             case .hidden(let why), .unavailable(let why):
               hidden += 1
               #expect(why.first?.isUppercase == true && why.hasSuffix("."), "\(m.op).\(f.name)=\(o.value): \(why)")

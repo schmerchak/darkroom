@@ -60,6 +60,14 @@ enum Fixture {
   nonisolated(unsafe) static var openCL = false
 }
 
+extension ParamRules.Context {
+  /// a module as listed but for `changed`, with nothing else known unless given
+  init(_ module: ModuleInfo, _ changed: [String: Double] = [:], image: ImageTraits, pipe: PipeOrder? = nil,
+       others: [String: [ParamRules.OtherModule]] = [:]) {
+    self.init(module, values: module.values.merging(changed) { $1 }, image: image, pipe: pipe, others: others, film: nil)
+  }
+}
+
 /// mean of the RGB channels, a rough brightness
 func meanLevel(_ frame: Frame) -> Double {
   let px = frame.pixels

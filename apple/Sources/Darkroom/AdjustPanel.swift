@@ -7,9 +7,9 @@ extension EditorModel {
   /// as they are now; otherwise as the image opened with them, as the
   /// list's own groups read them (a live read there redrew the whole
   /// inspector on each edit)
-  func adjustModules(live: Bool) -> [ModuleInfo] {
+  func adjustModules(live: Bool) -> Adjust.Modules {
     let read = live ? Self.adjustReads : []
-    return modules.map { m in
+    return Adjust.Modules(modules.map { m in
       var info = m.info
       info.enabled = m.enabled
       if read.contains(info.op) {
@@ -20,7 +20,7 @@ extension EditorModel {
         }
       }
       return info
-    }
+    }, image: image, film: film)
   }
 
   /// the ops the panel's controls set under any tone mapper, and those
@@ -33,7 +33,7 @@ extension EditorModel {
   }()
 
   /// whether a control shows, and why not
-  func adjustVisibility(_ control: Adjust.Control, in modules: [ModuleInfo]) -> ParamRules.Visibility {
+  func adjustVisibility(_ control: Adjust.Control, in modules: Adjust.Modules) -> ParamRules.Visibility {
     // white balance's controls need the camera's matrices; temperature
     // and tint need them to convert (WhiteBalanceControls)
     if control.group == .whiteBalance {
@@ -42,12 +42,12 @@ extension EditorModel {
         return .hidden(because: "This camera's colors can't be given as a temperature.")
       }
     }
-    return Adjust.visibility(of: control, in: modules, image: image, film: film)
+    return modules.visibility(of: control)
   }
 
   /// the instance a control reads and writes
-  func adjustModule(_ control: Adjust.Control, in modules: [ModuleInfo]) -> ModuleState? {
-    guard let info = Adjust.module(for: control, in: modules, film: film) else { return nil }
+  func adjustModule(_ control: Adjust.Control, in modules: Adjust.Modules) -> ModuleState? {
+    guard let info = modules.module(for: control) else { return nil }
     return self.modules.first { $0.id == info.id }
   }
 
@@ -56,15 +56,15 @@ extension EditorModel {
   /// if the control is no plain number or switch, or its module is missing
   @discardableResult
   func setAdjust(_ control: Adjust.Control, value: Double) -> Bool {
-    let infos = adjustModules(live: true)
-    let backing = Adjust.backing(of: control, toneMapper: Adjust.toneMapper(in: infos, film: film))
+    let adjusted = adjustModules(live: true)
+    let backing = adjusted.backing(of: control)
     // Whites and Blacks after film: a position, as AgX's
     if backing?.binding == .filmLevel {
       setFilmLevel(control, value)
       return true
     }
     guard let backing, let name = backing.rowField,
-          let module = adjustModule(control, in: infos), let field = module.field(named: name) else { return false }
+          let module = adjustModule(control, in: adjusted), let field = module.field(named: name) else { return false }
     // AgX's Whites and Blacks: a position, -1...1, as the slider sets it
     if let end = agxEnd(control, module) {
       set(module, end.setting(value, values: module.values), action: control.undoName, focus: false)
@@ -136,25 +136,22 @@ extension EditorModel {
   /// by the panel, every tick of an exposure drag redrew it (F73)
   func adjustEntries() -> [Adjust.Control: AdjustEntry] {
     guard !modules.isEmpty else { return [:] }
-    let infos = adjustModules(live: true)
-    let mapper = Adjust.toneMapper(in: infos, film: film)
+    let adjusted = adjustModules(live: true), mapper = adjusted.toneMapper
     return Dictionary(uniqueKeysWithValues: Adjust.Control.allCases.map { control in
-      let instance = Adjust.module(for: control, in: infos, film: film)
-      var entry = AdjustEntry(module: instance?.id, visibility: adjustVisibility(control, in: infos))
+      let instance = adjusted.module(for: control), backing = adjusted.backing(of: control)
+      var entry = AdjustEntry(module: instance?.id, visibility: adjustVisibility(control, in: adjusted))
       if let instance, let state = modules.first(where: { $0.id == instance.id }) {
         entry.modified = adjustModified(control, toneMapper: mapper, in: state)
         if control == .film { entry.filmOn = state.enabled }
       }
-      entry.filmLevel = Adjust.backing(of: control, toneMapper: mapper)?.binding == .filmLevel
-      if let instance, let name = Adjust.backing(of: control, toneMapper: mapper)?.rowField,
-         let field = instance.fields.first(where: { $0.name == name }) {
-        let values = Dictionary(instance.fields.map { ($0.name, $0.value) }, uniquingKeysWith: { a, _ in a })
+      entry.filmLevel = backing?.binding == .filmLevel
+      if let context = adjusted.context(for: control), let name = backing?.rowField,
+         let field = context.module.fields.first(where: { $0.name == name }) {
+        let op = context.module.op, row = ParamRules.display(of: field, op: op, values: context.values)
         entry.field = name
-        entry.display = Adjust.display(of: control, field: field, op: instance.op, values: values, toneMapper: mapper)
-        entry.center = Adjust.sliderCenter(of: control, field: field, op: instance.op, values: values,
-                                           toneMapper: mapper)
-        entry.range = ParamRules.sliderRange(of: field, op: instance.op, values: values)
-          .map { Adjust.span(of: control, row: $0) }
+        entry.display = Adjust.display(of: control, field: field, row: row, toneMapper: mapper)
+        entry.center = Adjust.sliderCenter(of: control, field: field, row: row, toneMapper: mapper)
+        entry.range = SliderRange.of(field, op: op, display: row).map { Adjust.span(of: control, row: $0) }
       }
       return (control, entry)
     })

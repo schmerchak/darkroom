@@ -2084,12 +2084,11 @@ final class EditorModel {
   /// only its sliders: a module that is off stays off
   func resetAdjust(_ group: Adjust.Group) {
     guard let session else { return }
-    let infos = adjustModules(live: true)
-    let mapper = Adjust.toneMapper(in: infos, film: film)
+    let adjusted = adjustModules(live: true), mapper = adjusted.toneMapper
     // each module once, in the panel's order: all of it, or the settings
     var scopes: [(module: ModuleState, whole: Bool, fields: [String])] = []
-    for control in Adjust.controls(in: group) where adjustVisibility(control, in: infos) == .shown {
-      guard let module = adjustModule(control, in: infos) else { continue }
+    for control in Adjust.controls(in: group) where adjustVisibility(control, in: adjusted) == .shown {
+      guard let module = adjustModule(control, in: adjusted) else { continue }
       let owned = Adjust.owned(by: control, toneMapper: mapper)
       if owned == .nothing { continue }
       let i = scopes.firstIndex { $0.module === module } ?? {
@@ -2935,14 +2934,9 @@ final class EditorModel {
   /// the live settings of the modules a module's rules read. a view that
   /// calls this redraws when they change, so it asks for those only
   func others(consultedBy op: String) -> [String: [ParamRules.OtherModule]] {
-    var others: [String: [ParamRules.OtherModule]] = [:]
-    for consulted in ParamRules.consulted(by: op) {
-      others[consulted] = modules.filter { $0.info.op == consulted }.map { m in
-        ParamRules.OtherModule(enabled: m.enabled,
-                               values: Dictionary(uniqueKeysWithValues: m.fields.map { ($0.info.name, $0.value) }))
-      }
+    ParamRules.others(consultedBy: op) { op in
+      modules.filter { $0.info.op == op }.map { ParamRules.OtherModule(enabled: $0.enabled, values: $0.values) }
     }
-    return others
   }
 
   /// an instance being made, removed, renamed or moved: until the engine

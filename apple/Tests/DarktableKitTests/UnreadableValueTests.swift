@@ -32,9 +32,9 @@ struct UnreadableValueTests {
         let others: [String: [ParamRules.OtherModule]] = [
           "channelmixerrgb": [.init(enabled: true, values: Dictionary(uniqueKeysWithValues:
             channelmixer.fields.map { ($0.name, v) }))]]
-        _ = ParamRules.fieldVisibility(of: m, values: values, image: [.raw, .bayer], others: others)
+        _ = ParamRules.fieldVisibility(in: .init(m, values, image: [.raw, .bayer], others: others))
         for f in m.fields where f.kind == .choice {
-          let choices = ParamRules.choices(of: f, in: m, values: values, image: [.raw, .bayer], others: others)
+          let choices = ParamRules.choices(of: f, in: .init(m, values, image: [.raw, .bayer], others: others))
           // no choice is the current one: legacy choices stay out
           #expect(choices.allSatisfy { !$0.option.legacy }, "\(m.op).\(f.name) = \(v)")
         }

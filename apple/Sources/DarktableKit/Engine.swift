@@ -637,6 +637,9 @@ public struct ModuleInfo: Decodable, Identifiable, Sendable, Hashable {
 
   public var id: String { "\(op)#\(instance)" }
 
+  /// each scalar's value, by name
+  public var values: [String: Double] { Dictionary(fields.map { ($0.name, $0.value) }) { first, _ in first } }
+
   enum CodingKeys: String, CodingKey {
     case op, instance, name, enabled, hidden, deprecated, fields
     case multiName = "multi_name", multiNameHandEdited = "multi_name_hand_edited", iopOrder = "iop_order"

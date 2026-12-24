@@ -51,8 +51,8 @@ struct AdjustPanelTests {
     func display(_ c: A.Control, _ m: ModuleInfo, _ t: A.ToneMapper) throws -> (FieldDisplay, ParamField) {
       let name = try #require(A.backing(of: c, toneMapper: t)?.field)
       let field = try #require(m.fields.first { $0.name == name })
-      let values = Dictionary(m.fields.map { ($0.name, $0.value) }, uniquingKeysWith: { a, _ in a })
-      return (try #require(A.display(of: c, field: field, op: m.op, values: values, toneMapper: t)), field)
+      let row = ParamRules.display(of: field, op: m.op, values: m.values)
+      return (try #require(A.display(of: c, field: field, row: row, toneMapper: t)), field)
     }
     let (fw, fwField) = try display(.whites, AdjustTests.filmic(), .filmicrgb)
     #expect(fw.shown(fwField.defaultValue) == 0)
@@ -72,8 +72,8 @@ struct AdjustPanelTests {
     // the other controls show as their module rows do
     let ex = AdjustTests.exposure
     let exField = try #require(ex.fields.first { $0.name == "exposure" })
-    #expect(A.display(of: .exposure, field: exField, op: "exposure", values: [:], toneMapper: .sigmoid)
-              == ParamRules.display(of: exField, op: "exposure", values: [:]))
+    let row = try #require(ParamRules.display(of: exField, op: "exposure", values: [:]))
+    #expect(A.display(of: .exposure, field: exField, row: row, toneMapper: .sigmoid) == row)
   }
 
   // F77: under sigmoid, Blacks' slider is centered on the image's default,
@@ -82,15 +82,15 @@ struct AdjustPanelTests {
   @Test func sigmoidBlacksAreCenteredOnTheDefault() throws {
     let m = AdjustTests.sigmoid()
     let field = try #require(m.fields.first { $0.name == "display_black_target" })
-    let center = try #require(A.sliderCenter(of: .blacks, field: field, op: "sigmoid", values: [:],
-                                             toneMapper: .sigmoid))
+    let row = ParamRules.display(of: field, op: "sigmoid", values: [:])
+    let center = try #require(A.sliderCenter(of: .blacks, field: field, row: row, toneMapper: .sigmoid))
     #expect(center == 0.0152)
     // the other tone mappers' ends, and the other controls, run straight
     let filmic = AdjustTests.filmic()
     let black = try #require(filmic.fields.first { $0.name == "black_point_source" })
-    #expect(A.sliderCenter(of: .blacks, field: black, op: "filmicrgb", values: [:], toneMapper: .filmicrgb) == nil)
+    #expect(A.sliderCenter(of: .blacks, field: black, row: nil, toneMapper: .filmicrgb) == nil)
     let ex = try #require(AdjustTests.exposure.fields.first { $0.name == "exposure" })
-    #expect(A.sliderCenter(of: .exposure, field: ex, op: "exposure", values: [:], toneMapper: .sigmoid) == nil)
+    #expect(A.sliderCenter(of: .exposure, field: ex, row: nil, toneMapper: .sigmoid) == nil)
 
     let slider = CenteredSlider(center: center)
     let span = 0.0...1.0

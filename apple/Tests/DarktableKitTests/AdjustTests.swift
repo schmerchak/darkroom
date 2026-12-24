@@ -63,6 +63,10 @@ struct AdjustTests {
       .filter { !without.contains($0.op) }
   }
 
+  static func modules(_ list: [ModuleInfo], film: SpektrafilmPack? = nil) -> A.Modules {
+    A.Modules(list, image: [.raw, .bayer], film: film)
+  }
+
   static func stock(_ name: String, hash: UInt32, printing: Bool = false, positive: Bool = false,
                     times: [Double] = []) -> SpektrafilmPack.Stock {
     .init(stock: name, name: name, hash: hash, printing: printing, positive: positive, bw: false,
@@ -187,46 +191,46 @@ struct AdjustTests {
   // MARK: which tone mapper
 
   @Test func theToneMapperIsTheLastOneOnInPipeOrder() {
-    #expect(A.toneMapper(in: Self.pipe([Self.sigmoid()])) == .sigmoid)
-    #expect(A.toneMapper(in: Self.pipe([Self.filmic()])) == .filmicrgb)
-    #expect(A.toneMapper(in: Self.pipe([Self.agx()])) == .agx)
+    #expect(Self.modules(Self.pipe([Self.sigmoid()])).toneMapper == .sigmoid)
+    #expect(Self.modules(Self.pipe([Self.filmic()])).toneMapper == .filmicrgb)
+    #expect(Self.modules(Self.pipe([Self.agx()])).toneMapper == .agx)
     // off ones do not count
-    #expect(A.toneMapper(in: Self.pipe([Self.sigmoid(on: false), Self.agx()])) == .agx)
-    #expect(A.toneMapper(in: Self.pipe([Self.sigmoid(on: false), Self.filmic(on: false)])) == nil)
+    #expect(Self.modules(Self.pipe([Self.sigmoid(on: false), Self.agx()])).toneMapper == .agx)
+    #expect(Self.modules(Self.pipe([Self.sigmoid(on: false), Self.filmic(on: false)])).toneMapper == nil)
     // darktable allows more than one on: the last in the pipe maps last
-    #expect(A.toneMapper(in: Self.pipe([Self.filmic(), Self.sigmoid()])) == .sigmoid)
-    #expect(A.toneMapper(in: Self.pipe([Self.sigmoid(), Self.filmic()])) == .filmicrgb)
+    #expect(Self.modules(Self.pipe([Self.filmic(), Self.sigmoid()])).toneMapper == .sigmoid)
+    #expect(Self.modules(Self.pipe([Self.sigmoid(), Self.filmic()])).toneMapper == .filmicrgb)
   }
 
   @Test func filmIsTheToneMapperOnlyWhenItRenders() {
     let on = Self.pipe([Self.sigmoid(on: false)], film: Self.spektrafilm())
-    #expect(A.toneMapper(in: on, film: Self.pack) == .film)
+    #expect(Self.modules(on, film: Self.pack).toneMapper == .film)
     // without its data spektrafilm renders no film and the tone mapper it
     // would replace stays on (ViewTransforms.switching, filmUsable)
     let waiting = Self.pipe([Self.sigmoid()], film: Self.spektrafilm())
-    #expect(A.toneMapper(in: waiting, film: Self.noPack) == .sigmoid)
-    #expect(A.toneMapper(in: waiting, film: nil) == .sigmoid)
-    #expect(A.toneMapper(in: waiting, film: Self.pack) == .film)
+    #expect(Self.modules(waiting, film: Self.noPack).toneMapper == .sigmoid)
+    #expect(Self.modules(waiting, film: nil).toneMapper == .sigmoid)
+    #expect(Self.modules(waiting, film: Self.pack).toneMapper == .film)
   }
 
   @Test func controlsActOnTheLastInstanceAndTheToneMapperThatIsOn() throws {
     let second = Self.module("exposure", instance: 1, [("mode", 0, 1, 0, 0), ("exposure", -18, 18, 0, 0)])
     let modules = Self.pipe() + [second]
-    #expect(try #require(A.module(for: .exposure, in: modules)).id == "exposure#1")
+    #expect(try #require(Self.modules(modules).module(for: .exposure)).id == "exposure#1")
     // whites and blacks go to the tone mapper that is on, not a later one
     // that is off
     let two = Self.pipe([Self.sigmoid(), Self.module("sigmoid", instance: 1, enabled: false)])
-    #expect(try #require(A.module(for: .blacks, in: two)).id == "sigmoid#0")
+    #expect(try #require(Self.modules(two).module(for: .blacks)).id == "sigmoid#0")
     // a deprecated instance is no backing
     let old = Self.pipe(without: ["exposure"]) + [Self.module("exposure", deprecated: true)]
-    #expect(A.module(for: .exposure, in: old) == nil)
+    #expect(Self.modules(old).module(for: .exposure) == nil)
   }
 
   // MARK: visibility (section 3 and the decisions)
 
   func visibility(_ c: A.Control, _ modules: [ModuleInfo], film: SpektrafilmPack? = pack,
                   image: ImageTraits = [.raw, .bayer]) -> ParamRules.Visibility {
-    A.visibility(of: c, in: modules, image: image, film: film)
+    A.Modules(modules, image: image, film: film).visibility(of: c)
   }
 
   @Test func blacksOnlyUnderSigmoidBothUnderFilmicAgxAndFilm() {
@@ -244,9 +248,9 @@ struct AdjustTests {
       #expect(visibility(c, film) == .hidden(because: "Needs the tone curve module."))
       #expect(visibility(c, film + [own]) == .shown)
       // a curve of the user's is not the sliders'
-      #expect(A.module(for: c, in: film + [own], film: Self.pack) == nil)
+      #expect(Self.modules(film + [own], film: Self.pack).module(for: c) == nil)
       let made = film + [own, Self.module("tonecurve", instance: 1, multiName: FilmLevels.name)]
-      #expect(A.module(for: c, in: made, film: Self.pack)?.id == "tonecurve#1")
+      #expect(Self.modules(made, film: Self.pack).module(for: c)?.id == "tonecurve#1")
       #expect(A.owned(by: c, toneMapper: .film) == .filmLevel)
     }
     let none = Self.pipe([Self.sigmoid(on: false)])
@@ -399,11 +403,9 @@ struct AdjustEngineTests {
               "\(op).\(name)")
     }
     // every module Adjust uses is built into the engine
-    let values = Adjust.Control.allCases.map {
-      Adjust.visibility(of: $0, in: modules, image: session.image, film: nil)
-    }
-    for (control, v) in zip(Adjust.Control.allCases, values) {
-      if case .hidden(let reason) = v { #expect(!reason.hasSuffix(" module."), "\(control): \(reason)") }
+    let adjusted = Adjust.Modules(modules, image: session.image, film: nil)
+    for control in Adjust.Control.allCases {
+      if case .hidden(let reason) = adjusted.visibility(of: control) { #expect(!reason.hasSuffix(" module."), "\(control): \(reason)") }
     }
   }
 }

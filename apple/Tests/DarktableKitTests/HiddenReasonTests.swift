@@ -18,9 +18,7 @@ struct HiddenReasonTests {
   func visibility(_ op: String, image: ImageTraits? = nil,
                   _ values: [String: Double] = [:]) throws -> [String: ParamRules.Visibility] {
     let m = try #require(modules[op])
-    var all = Dictionary(uniqueKeysWithValues: m.fields.map { ($0.name, $0.value) })
-    all.merge(values) { _, new in new }
-    let list = ParamRules.fieldVisibility(of: m, values: all, image: image ?? session.image)
+    let list = ParamRules.fieldVisibility(in: .init(m, values, image: image ?? session.image))
     #expect(list.map(\.field.name) == m.fields.map(\.name))
     return Dictionary(uniqueKeysWithValues: list.map { ($0.field.name, $0.visibility) })
   }
@@ -73,12 +71,10 @@ struct HiddenReasonTests {
   @Test func whiteBalanceSaysColorCalibrationSetsIt() throws {
     let wb = try #require(modules["temperature"])
     let adapting = ParamRules.OtherModule(enabled: true, values: ["illuminant": 10, "adaptation": 1])
-    #expect(ParamRules.note(of: wb, image: [.raw, .bayer], others: ["channelmixerrgb": [adapting]])
+    #expect(ParamRules.note(in: .init(wb, image: [.raw, .bayer], others: ["channelmixerrgb": [adapting]]))
             == "Color calibration sets the white balance.")
     // the color calibration checkbox, in camera reference
-    let values = Dictionary(uniqueKeysWithValues: wb.fields.map { ($0.name, $0.value) })
-      .merging(["preset": 3]) { $1 }
-    #expect(ParamRules.fieldVisibility(of: wb, values: values, image: [.raw, .bayer])
+    #expect(ParamRules.fieldVisibility(in: .init(wb, ["preset": 3], image: [.raw, .bayer]))
       .first { $0.field.name == "late_correction" }?.visibility == .hidden(because: "Doesn't apply to the camera reference."))
   }
 
@@ -88,19 +84,18 @@ struct HiddenReasonTests {
     var reasons: Set<String> = []
     let images: [ImageTraits] = [session.image, [.raw, .xtrans], [.raw, .bayer4], [], [.raw, .sraw, .monochrome]]
     for m in modules.values where ParamRules.rules[m.op] != nil {
-      let base = Dictionary(uniqueKeysWithValues: m.fields.map { ($0.name, $0.value) })
-      var variants = [base]
+      var variants: [[String: Double]] = [[:]]
       for f in m.fields {
         let values: [Double] = switch f.kind {
         case .choice: f.options.map { Double($0.value) }
         case .toggle: [0, 1]
         case .float, .int: [f.min ?? 0, 0, 1, f.max ?? 1, -100]
         }
-        variants += values.map { base.merging([f.name: $0]) { _, new in new } }
+        variants += values.map { [f.name: $0] }
       }
       for image in images {
         for values in variants {
-          for (_, v) in ParamRules.fieldVisibility(of: m, values: values, image: image) {
+          for (_, v) in ParamRules.fieldVisibility(in: .init(m, values, image: image)) {
             if case .hidden(let why) = v { reasons.insert(why) }
           }
         }

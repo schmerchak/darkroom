@@ -28,15 +28,9 @@ public enum ParamRules {
   }
 
   /// every field, in the module's order, with whether it is shown
-  public static func fieldVisibility(of module: ModuleInfo, values: [String: Double],
-                                     image: ImageTraits, pipe: PipeOrder? = nil,
-                                     others: [String: [OtherModule]] = [:],
-                                     film: SpektrafilmPack? = nil)
-    -> [(field: ParamField, visibility: Visibility)] {
-    let context = Context(values: values, image: image, pipe: pipe, module: module.id, others: others,
-                          film: film)
-    let rule = rules[module.op]
-    return module.fields.map { field in
+  public static func fieldVisibility(in context: Context) -> [(field: ParamField, visibility: Visibility)] {
+    let rule = rules[context.module.op]
+    return context.module.fields.map { field in
       // a menu of undescribed values only: darktable never shows it as one
       if field.kind == .choice, !field.options.contains(where: { !$0.legacy }) { return (field, .never) }
       return (field, rule?.visible(field.name, context) ?? .shown)
@@ -113,12 +107,8 @@ public enum ParamRules {
   ]
 
   /// the fields to show, in the module's order
-  public static func visibleFields(of module: ModuleInfo, values: [String: Double],
-                                   image: ImageTraits, pipe: PipeOrder? = nil,
-                                   others: [String: [OtherModule]] = [:],
-                                   film: SpektrafilmPack? = nil) -> [ParamField] {
-    fieldVisibility(of: module, values: values, image: image, pipe: pipe, others: others, film: film)
-      .filter { $0.visibility == .shown }.map(\.field)
+  public static func visibleFields(in context: Context) -> [ParamField] {
+    fieldVisibility(in: context).filter { $0.visibility == .shown }.map(\.field)
   }
 
   /// whether a menu offers one of its choices
@@ -138,47 +128,31 @@ public enum ParamRules {
   public struct MenuChoice: Sendable, Hashable {
     public let option: ParamField.Option
     public let offer: Offer
+    /// listed with hidden settings shown only
+    public var isHidden: Bool { if case .hidden = offer { true } else { false } }
   }
 
-  /// how a module's rules offer one value of a menu, given the module's
-  /// values and the image
-  public static func offer(of value: Int, field: String, op: String, values: [String: Double],
-                           image: ImageTraits, pipe: PipeOrder? = nil,
-                           others: [String: [OtherModule]] = [:]) -> Offer {
-    let context = Context(values: values, image: image, pipe: pipe, module: op, others: others)
-    return rules[op]?.offers?(field, value, context) ?? .offered
+  /// how a module's rules offer one value of a menu
+  static func offer(of value: Int, field: String, in context: Context) -> Offer {
+    rules[context.module.op]?.offers?(field, value, context) ?? .offered
   }
 
   /// the choices a menu lists: described ones the rules offer or would
   /// offer once another setting changes, those that never apply to the
   /// image when hidden settings are shown, and the current value even if
   /// it is none of these, as darktable keeps it
-  public static func choices(of field: ParamField, in module: ModuleInfo,
-                             values: [String: Double], image: ImageTraits,
-                             pipe: PipeOrder? = nil,
-                             others: [String: [OtherModule]] = [:],
-                             showHidden: Bool = false) -> [MenuChoice] {
-    let context = Context(values: values, image: image, pipe: pipe, module: module.id, others: others)
-    let current = (values[field.name] ?? field.value).integer()
-    let offers = rules[module.op]?.offers
+  public static func choices(of field: ParamField, in context: Context, showHidden: Bool = false) -> [MenuChoice] {
+    let current = (context.values[field.name] ?? field.value).integer()
     return field.options.compactMap { option in
       if option.value == current { return MenuChoice(option: option, offer: .offered) }
       if option.legacy { return nil }
-      let offer = offers?(field.name, option.value, context) ?? .offered
+      let offer = offer(of: option.value, field: field.name, in: context)
       switch offer {
       case .offered, .unavailable: return MenuChoice(option: option, offer: offer)
       case .hidden: return showHidden ? MenuChoice(option: option, offer: offer) : nil
       case .never: return nil
       }
     }
-  }
-
-  /// the choices a menu lists while hidden settings are not shown
-  public static func options(of field: ParamField, in module: ModuleInfo,
-                             values: [String: Double], image: ImageTraits,
-                             pipe: PipeOrder? = nil,
-                             others: [String: [OtherModule]] = [:]) -> [ParamField.Option] {
-    choices(of: field, in: module, values: values, image: image, pipe: pipe, others: others).map(\.option)
   }
 
   /// white balance's camera presets while color calibration adapts: it
@@ -214,14 +188,18 @@ public enum ParamRules {
     }
   }
 
+  /// them all, given each op's instances
+  public static func others(consultedBy op: String, _ instances: (String) -> [OtherModule]) -> [String: [OtherModule]] {
+    Dictionary(uniqueKeysWithValues: consulted(by: op).map { ($0, instances($0)) })
+  }
+
   public static let colorCalibrationSetsWhiteBalance = "Color calibration sets the white balance."
 
   /// a line saying where settings another module took over are set, so
   /// hiding them does not lose them
-  public static func note(of module: ModuleInfo, image: ImageTraits,
-                          others: [String: [OtherModule]]) -> String? {
-    switch module.op {
-    case "temperature" where colorCalibrationAdapts(image: image, others: others):
+  public static func note(in context: Context) -> String? {
+    switch context.module.op {
+    case "temperature" where colorCalibrationAdapts(image: context.image, others: context.others):
       colorCalibrationSetsWhiteBalance
     default: nil
     }
@@ -234,24 +212,21 @@ public enum ParamRules {
   // grays them out
   public static func colorCalibrationAdapts(image: ImageTraits, others: [String: [OtherModule]]) -> Bool {
     guard !image.contains(.monochrome) else { return false }
-    return (others["channelmixerrgb"] ?? []).contains { m in
-      let illuminant = (m.values["illuminant"] ?? 0).integer()
-      let forced = illuminant == 10 || illuminant == 11
-      let applies = m.enabled && !(illuminant == 0 || ((m.values["adaptation"] ?? 0).integer() == 4 && !forced))
-      return applies && illuminant != 11
-    }
+    return (others["channelmixerrgb"] ?? []).contains { appliesCAT($0) && ($0.values["illuminant"] ?? 0).integer() != 11 }
   }
 
   // develop.c dt_dev_cat_is_active(): an enabled color calibration adapts
   // at all, to its own illuminant or white balance's
-  // (channelmixerrgb.c _applies_cat())
   public static func colorCalibrationIsActive(image: ImageTraits, others: [String: [OtherModule]]) -> Bool {
-    guard !image.contains(.monochrome) else { return false }
-    return (others["channelmixerrgb"] ?? []).contains { m in
-      let illuminant = (m.values["illuminant"] ?? 0).integer()
-      let forced = illuminant == 10 || illuminant == 11
-      return m.enabled && !(illuminant == 0 || ((m.values["adaptation"] ?? 0).integer() == 4 && !forced))
-    }
+    !image.contains(.monochrome) && (others["channelmixerrgb"] ?? []).contains(where: appliesCAT)
+  }
+
+  // channelmixerrgb.c _applies_cat()
+  private static func appliesCAT(_ calibration: OtherModule) -> Bool {
+    let illuminant = (calibration.values["illuminant"] ?? 0).integer()
+    let forced = illuminant == 10 || illuminant == 11
+    return calibration.enabled
+      && !(illuminant == 0 || ((calibration.values["adaptation"] ?? 0).integer() == 4 && !forced))
   }
 
   /// spektrafilm's settings. the film and paper menus, the development
@@ -309,17 +284,25 @@ public enum ParamRules {
     }
   }
 
-  struct Context: Sendable {
-    let values: [String: Double]
+  /// what a module's rules work from. no part has a default: one left out
+  /// would change what is shown without a word
+  public struct Context: Sendable {
+    public let module: ModuleInfo
+    public let values: [String: Double]
     let image: ImageTraits
     /// nil when not known: rules then assume darktable's default order
     let pipe: PipeOrder?
-    /// the module's id, to find it in the pipe
-    let module: String
     /// the modules consulted(by:) this one
     let others: [String: [OtherModule]]
     /// spektrafilm's data pack, nil until it is read
-    var film: SpektrafilmPack? = nil
+    let film: SpektrafilmPack?
+
+    public init(_ module: ModuleInfo, values: [String: Double], image: ImageTraits, pipe: PipeOrder?,
+                others: [String: [OtherModule]], film: SpektrafilmPack?) {
+      (self.module, self.values, self.image, self.pipe, self.others, self.film)
+        = (module, values, image, pipe, others, film)
+    }
+
     subscript(_ name: String) -> Double { values[name] ?? 0 }
     func on(_ name: String) -> Bool { self[name] != 0 }
     func `is`(_ name: String, _ value: Int) -> Bool { self[name].integer() == value }
@@ -739,7 +722,7 @@ public enum ParamRules {
       switch field {
       case "nb_keypoints": return false
       case "colorspace":
-        guard let pipe = c.pipe, let at = pipe.position(of: c.module),
+        guard let pipe = c.pipe, let at = pipe.position(of: c.module.id),
               let colorin = pipe.position(ofFirst: "colorin"),
               let colorout = pipe.position(ofFirst: "colorout")
         else { return true }
