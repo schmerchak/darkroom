@@ -2,6 +2,7 @@ import CDTEngine
 import CoreGraphics
 import Foundation
 import ImageIO
+import Synchronization
 import Testing
 @testable import DarktableKit
 
@@ -16,6 +17,8 @@ struct ThumbnailTests {
     s.setViewport(width: side, height: side)
     return s
   }
+
+  final class Finished: Sendable { let flag = Atomic(false) }
 
   func off<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T { await Task.detached { work() }.value }
 
@@ -202,8 +205,13 @@ struct ThumbnailTests {
       // not decoded any more
       #expect(dte_image_decoded(Int32(id), 1) == 0)
       let maker = maker
-      async let made = off { maker.render(photo: id, size: 256) }
-      while dte_image_decoded(Int32(id), 0) == 0 { await Task.yield() }
+      let finished = Finished()
+      async let made = off {
+        defer { finished.flag.store(true, ordering: .releasing) }
+        return maker.render(photo: id, size: 256)
+      }
+      // a busy machine may miss it: it is forgotten once the render is done
+      while dte_image_decoded(Int32(id), 0) == 0, !finished.flag.load(ordering: .acquiring) { await Task.yield() }
       try await Task.sleep(for: .milliseconds(5 * i))
       let marks = PhotoMarks(stars: 4, flag: .reject, labels: [.green])
       #expect(await off { marks.write(image: id) })
