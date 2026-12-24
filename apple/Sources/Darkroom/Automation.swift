@@ -192,6 +192,7 @@ final class Automation {
                        "stop": model.zoomState.stop.map { .number($0) } ?? .null]),
       "before": beforeState(),
       "orientation": .string(String(describing: model.shownOrientation)),
+      "canvasBusy": .bool(model.canvasBusy),
       "beeps": .number(Double(AlertMute.swallowed ?? 0)),
     ]
     if let photo = model.photo { s["photo"] = .number(Double(photo)) }

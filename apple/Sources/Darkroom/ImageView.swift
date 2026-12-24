@@ -971,8 +971,7 @@ final class MetalImageView: NSView {
 
   // MARK: from one photo to the next
 
-  /// the frames are the last photo's, until something of the next is there
-  private var isNextPhoto = false
+  private var stage = PhotoStage.nothing
   /// how the next photo is turned, once known
   private var nextOrientation = Orientation.none
   private var isAdopting = false
@@ -987,7 +986,7 @@ final class MetalImageView: NSView {
   /// another photo is to be shown, fitted. the last one stays on the canvas
   /// until show(preview:) or show(_:), as gray between them would flash
   func nextPhoto() {
-    isNextPhoto = true
+    stage = .lastPhoto
     nextOrientation = .none
     drawnPreview = false
     drawnRender = false
@@ -998,7 +997,7 @@ final class MetalImageView: NSView {
   }
 
   /// nothing of the next photo is there yet
-  var isWaiting: Bool { isNextPhoto }
+  var isWaiting: Bool { stage == .lastPhoto }
 
   /// the last photo goes, and nothing takes its place
   func clear() {
@@ -1009,8 +1008,8 @@ final class MetalImageView: NSView {
   }
 
   private func startNextPhoto() {
-    guard isNextPhoto else { return }
-    isNextPhoto = false
+    guard isWaiting else { return }
+    stage = .nothing
     transition = nil
     zoom = nil
     whole = nil
@@ -1021,7 +1020,7 @@ final class MetalImageView: NSView {
   /// the photo's edit is known, and turns it so: its preview is turned
   /// already, and the last photo stays as it is
   func adopt(_ to: Orientation) {
-    if isNextPhoto { return nextOrientation = to }
+    if isWaiting { return nextOrientation = to }
     guard whole?.isPreview == true else { return orientation = to }
     whole!.orientation = to
     isAdopting = true
@@ -1029,11 +1028,12 @@ final class MetalImageView: NSView {
     isAdopting = false
   }
 
-  /// the photo until its first render comes
-  func show(preview: UploadedFrame) {
-    guard isNextPhoto || whole?.isPreview == true, detail == nil else { return }
-    let to = isNextPhoto ? nextOrientation : orientation
+  /// the photo until its first render comes: false if that is there
+  @discardableResult func show(preview: UploadedFrame) -> Bool {
+    guard stage.takesPreview else { return false }
+    let to = isWaiting ? nextOrientation : orientation
     startNextPhoto()
+    stage = .preview
     whole = preview
     whole!.orientation = to
     if var z = zoom {
@@ -1043,6 +1043,7 @@ final class MetalImageView: NSView {
       update(CanvasZoom(canvas: canvas, image: preview.region.imageSize))
     }
     draw()
+    return true
   }
 
   /// some cameras' pictures are cut to another shape: such a one goes at once,
@@ -1055,6 +1056,7 @@ final class MetalImageView: NSView {
 
   func show(_ frame: UploadedFrame) {
     startNextPhoto()
+    stage = .render
     if let whole, whole.isPreview, detail == nil, frame.crop == nil,
        isSameShape(whole.region.imageSize, orientation.relative(to: whole.orientation), frame.region.imageSize,
                    orientation.relative(to: frame.orientation)) {
@@ -1477,7 +1479,7 @@ final class MetalImageView: NSView {
       cmd.present(drawable)
       cmd.commit()
     }
-    guard !isNextPhoto, let top = detail ?? whole, !(top.isPreview ? drawnPreview : drawnRender) else { return }
+    guard !isWaiting, let top = detail ?? whole, !(top.isPreview ? drawnPreview : drawnRender) else { return }
     if top.isPreview { drawnPreview = true } else { drawnRender = true }
     onFirstDraw?(top.isPreview)
   }
@@ -1582,7 +1584,7 @@ final class MetalImageView: NSView {
                              texture: CGSize(width: f.texture.width, height: f.texture.height), region: f.region)
     }
     placements!.append(Placement(at: .now, photo: photo?(), frames: frames, fade: layers.fade, canvas: canvas,
-                                 drawable: CGSize(width: drawable.width, height: drawable.height), isWaiting: isNextPhoto))
+                                 drawable: CGSize(width: drawable.width, height: drawable.height), isWaiting: isWaiting))
   }
   /// the photo in the window, for the above
   var photo: (() -> Int?)?

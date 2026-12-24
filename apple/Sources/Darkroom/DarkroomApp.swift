@@ -589,6 +589,8 @@ final class EditorModel {
   @ObservationIgnored private var histogramSerial: UInt64 = 0
   @ObservationIgnored private var readingHistograms = false
   private(set) var latencies: [Duration] = []
+  /// a benchmark runs: nothing else reads the two lists
+  @ObservationIgnored private var isMeasuring = false
   // per pass: render in the engine, texture upload, wait for the main thread
   private(set) var passTimes: [(render: Duration, upload: Duration, hop: Duration)] = []
   private var session: EditSession?
@@ -669,8 +671,14 @@ final class EditorModel {
   /// the edit or the photo before it (`change`). the edit follows as it
   /// comes back
   private func kickShown(sharp: Bool = false, _ change: (EditSession) -> Void) {
-    if session != nil, !before.shown { setCanvasBusy(true) }
-    if before.shown { before.kick(change) } else if sharp { loop?.renderSharpNext() } else { loop?.kick() }
+    if before.shown { return before.kick(change) }
+    if session != nil {
+      // the size may be the one it had: no frame comes then
+      let settled = settled
+      setCanvasBusy(!settled)
+      if settled { prepareNext() }
+    }
+    if sharp { loop?.renderSharpNext() } else { loop?.kick() }
   }
 
   /// what the bottom bar and View > Zoom In and the others show and can do
@@ -1016,7 +1024,7 @@ final class EditorModel {
   /// the open photo's edit has come to rest
   @ObservationIgnored private var settling: Task<Void, Never>?
   /// what isCanvasBusy of the queues above was set to
-  @ObservationIgnored private var canvasBusy = false
+  @ObservationIgnored private(set) var canvasBusy = false
   /// which way the photos are stepped through: 1 or -1
   @ObservationIgnored private var direction = 1
   @ObservationIgnored private var lastSwitch: ContinuousClock.Instant?
@@ -1408,10 +1416,10 @@ final class EditorModel {
   private func showPreview() {
     guard let photo, framesArrived == 0, let view else { return }
     if let large = previews?.preview(of: photo) {
-      guard shownLarge !== large.texture else { return }
+      guard shownLarge !== large.texture,
+            view.show(preview: view.uploader.frame(of: large, side: longSides[photo].flatMap { $0 > 0 ? $0 : nil })) else { return }
       shownLarge = large.texture
       busy = nil
-      view.show(preview: view.uploader.frame(of: large, side: longSides[photo].flatMap { $0 > 0 ? $0 : nil }))
       note(\.large)
       if large.isRender, switchTimes?.last?.photo == photo { switchTimes![switchTimes!.count - 1].largeIsRender = true }
       return
@@ -1426,10 +1434,7 @@ final class EditorModel {
     Task {
       let made = await Task.detached(priority: .userInteractive) { uploader.texture(for: image, side: side) }.value
       makingPreview = false
-      if photo == self.photo, framesArrived == 0, shownLarge == nil, let made {
-        busy = nil
-        view.show(preview: made)
-      }
+      if photo == self.photo, framesArrived == 0, shownLarge == nil, let made, view.show(preview: made) { busy = nil }
       // another photo by now, or a better preview
       showPreview()
     }
@@ -1908,7 +1913,7 @@ final class EditorModel {
         self.renderTime = took
         // the last photo's
         if self.framesArrived == 1, self.latency != nil { self.latency = nil }
-        self.passTimes.append((took, uploaded_at - start, clock.now - uploaded_at))
+        if self.isMeasuring { self.passTimes.append((took, uploaded_at - start, clock.now - uploaded_at)) }
         if self.framesArrived == 1 { self.wantThumbnails() }
         if self.settled {
           self.setCanvasBusy(false)
@@ -3464,6 +3469,8 @@ final class EditorModel {
     let memoryBefore = memoryReport()
     latencies = []
     passTimes = []
+    isMeasuring = true
+    defer { isMeasuring = false }
     framesPresented = 0
     let arrivedBefore = framesArrived
     let clock = ContinuousClock()
@@ -3896,7 +3903,7 @@ final class EditorModel {
     // its frames have numbers of their own
     guard !before.shown, let last = edits.last(where: { $0.generation <= generation }) else { return }
     latency = .now - last.at
-    latencies.append(.now - last.at)
+    if isMeasuring { latencies.append(.now - last.at) }
     framesPresented += 1
     edits.removeAll { $0.generation <= generation }
   }
