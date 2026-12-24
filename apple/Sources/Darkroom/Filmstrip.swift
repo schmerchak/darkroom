@@ -330,45 +330,25 @@ private final class StripEdge: NSView {
   }
 }
 
-/// a photo in the strip: its thumbnail in a square, over its marks
-final class PhotoCell: NSCollectionViewItem {
-  /// for test scripts: what it draws
-  var drawn: (marks: PhotoMarks, image: CGImage?, isCurrent: Bool, isDimmed: Bool)? { (view as? PhotoCellView)?.drawn }
-  static let id = NSUserInterfaceItemIdentifier("photo")
+/// what a photo's cell in the filmstrip and in the grid share: its picture,
+/// its marks, the symbol of a file that cannot be shown, and what VoiceOver
+/// has of them. where they go and how the selected ones look is each one's own
+class ThumbnailCellView: NSView {
+  let picture = CALayer()
+  let problem = NSImageView()
+  let marksView: MarksView
+  private var open: () -> Void = {}
+  var image: CGImage? { picture.contents.map { $0 as! CGImage } }
+  var isDimmed: Bool { picture.opacity < 1 }
 
-  override func loadView() { view = PhotoCellView() }
-
-  func show(_ photo: LibraryPhoto, _ thumbnail: Thumbnail?, isCurrent: Bool, open: @escaping () -> Void) {
-    guard let view = view as? PhotoCellView else { return }
-    view.show(thumbnail, photo.marks, isCurrent: isCurrent)
-    view.open = open
-    view.toolTip = photo.name
-    view.setAccessibilityLabel(photo.name)
-    view.setAccessibilityValue(photo.marks.summary + (thumbnail?.state.note.map { ", \($0)" } ?? ""))
-    view.setAccessibilitySelected(isCurrent)
-  }
-}
-
-private final class PhotoCellView: NSView {
-  private let picture = CALayer()
-  private let problem = NSImageView()
-  private let marksView = MarksView(.under)
-  private var isCurrent = false
-  var open: () -> Void = {}
-  var drawn: (marks: PhotoMarks, image: CGImage?, isCurrent: Bool, isDimmed: Bool) {
-    (marksView.marks, picture.contents.map { $0 as! CGImage }, isCurrent, picture.opacity < 1)
-  }
-
-  init() {
+  init(_ style: MarksView.Style, problem size: NSFont.TextStyle) {
+    marksView = MarksView(style)
     super.init(frame: .zero)
     wantsLayer = true
-    layer?.cornerRadius = 6
     picture.contentsGravity = .resizeAspect
-    // no animations: a cell is another photo's from one moment to the next
-    picture.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull(), "opacity": NSNull(), "backgroundColor": NSNull()]
-    layer?.addSublayer(picture)
+    addStill(picture)
     problem.contentTintColor = .secondaryLabelColor
-    problem.symbolConfiguration = .init(textStyle: .title3)
+    problem.symbolConfiguration = .init(textStyle: size)
     addSubview(problem)
     addSubview(marksView)
     setAccessibilityElement(true)
@@ -379,18 +359,59 @@ private final class PhotoCellView: NSView {
 
   override var isFlipped: Bool { true }
   override var wantsUpdateLayer: Bool { true }
-  override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
   override func accessibilityPerformPress() -> Bool { open(); return true }
 
-  func show(_ thumbnail: Thumbnail?, _ marks: PhotoMarks, isCurrent: Bool) {
-    if picture.contents as! CGImage? !== thumbnail?.image { picture.contents = thumbnail?.image }
-    picture.opacity = marks.flag == .reject ? 0.3 : 1
+  /// without animations: a cell is another photo's from one moment to the next
+  func addStill(_ new: CALayer) {
+    let still = ["contents", "bounds", "position", "opacity", "backgroundColor", "borderColor", "hidden", "contentsGravity"]
+    new.actions = Dictionary(uniqueKeysWithValues: still.map { ($0, NSNull()) })
+    layer?.addSublayer(new)
+  }
+
+  func show(_ photo: LibraryPhoto, _ thumbnail: Thumbnail?, isSelected: Bool, open: @escaping () -> Void) {
+    if image !== thumbnail?.image { picture.contents = thumbnail?.image }
     let symbol = thumbnail?.state.symbol
+    picture.opacity = photo.marks.flag == .reject || symbol != nil ? 0.3 : 1
     problem.image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
-    if symbol != nil { picture.opacity = 0.3 }
-    marksView.marks = marks
-    if self.isCurrent != isCurrent || layer?.backgroundColor == nil {
-      self.isCurrent = isCurrent
+    marksView.marks = photo.marks
+    self.open = open
+    toolTip = photo.name
+    setAccessibilityLabel(photo.name)
+    setAccessibilityValue(photo.marks.summary + (thumbnail?.state.note.map { ", \($0)" } ?? ""))
+    setAccessibilitySelected(isSelected)
+  }
+}
+
+/// a photo in the strip: its thumbnail in a square, over its marks
+final class PhotoCell: NSCollectionViewItem {
+  /// for test scripts: what it draws
+  var drawn: (marks: PhotoMarks, image: CGImage?, isCurrent: Bool, isDimmed: Bool)? { (view as? PhotoCellView)?.drawn }
+  static let id = NSUserInterfaceItemIdentifier("photo")
+
+  override func loadView() { view = PhotoCellView() }
+
+  func show(_ photo: LibraryPhoto, _ thumbnail: Thumbnail?, isCurrent: Bool, open: @escaping () -> Void) {
+    (view as? PhotoCellView)?.show(photo, thumbnail, isSelected: isCurrent, open: open)
+  }
+}
+
+private final class PhotoCellView: ThumbnailCellView {
+  private var isCurrent = false
+  var drawn: (marks: PhotoMarks, image: CGImage?, isCurrent: Bool, isDimmed: Bool) { (marksView.marks, image, isCurrent, isDimmed) }
+
+  init() {
+    super.init(.under, problem: .title3)
+    layer?.cornerRadius = 6
+  }
+
+  required init?(coder: NSCoder) { fatalError("not from a nib") }
+
+  override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+
+  override func show(_ photo: LibraryPhoto, _ thumbnail: Thumbnail?, isSelected: Bool, open: @escaping () -> Void) {
+    super.show(photo, thumbnail, isSelected: isSelected, open: open)
+    if isCurrent != isSelected || layer?.backgroundColor == nil {
+      isCurrent = isSelected
       needsDisplay = true
     }
   }

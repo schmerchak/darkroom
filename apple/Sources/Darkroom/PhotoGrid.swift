@@ -589,68 +589,36 @@ final class GridCell: NSCollectionViewItem {
   override func loadView() { view = GridCellView() }
 
   func show(_ photo: LibraryPhoto, _ thumbnail: Thumbnail?, selected: Selected, open: @escaping () -> Void) {
-    guard let view = view as? GridCellView else { return }
-    view.show(thumbnail, photo.marks, selected)
-    view.open = open
-    view.toolTip = photo.name
-    view.setAccessibilityLabel(photo.name)
-    view.setAccessibilityValue(photo.marks.summary + (thumbnail?.state.note.map { ", \($0)" } ?? ""))
-    view.setAccessibilitySelected(selected != .no)
+    (view as? GridCellView)?.show(photo, thumbnail, selected, open: open)
   }
 }
 
-private final class GridCellView: NSView {
-  private let picture = CALayer()
+private final class GridCellView: ThumbnailCellView {
   private let ring = CALayer()
-  private let problem = NSImageView()
-  private let marksView = MarksView(.onPhoto)
   private var selected = GridCell.Selected.no
-  var open: () -> Void = {}
   var drawn: (marks: PhotoMarks, image: CGImage?, selected: GridCell.Selected, isDimmed: Bool, hasProblem: Bool) {
-    (marksView.marks, picture.contents.map { $0 as! CGImage }, selected, picture.opacity < 1, problem.image != nil)
+    (marksView.marks, image, selected, isDimmed, problem.image != nil)
   }
 
   init() {
-    super.init(frame: .zero)
-    wantsLayer = true
+    super.init(.onPhoto, problem: .title1)
     // the ring is around the photo
     layer?.masksToBounds = false
     picture.masksToBounds = true
     ring.borderWidth = 3
-    // no animations: a cell is another photo's from one moment to the next
-    let still = ["contents", "bounds", "position", "opacity", "backgroundColor", "borderColor", "hidden", "contentsGravity"]
-    for each in [picture, ring] {
-      each.actions = Dictionary(uniqueKeysWithValues: still.map { ($0, NSNull()) })
-      layer?.addSublayer(each)
-    }
-    problem.contentTintColor = .secondaryLabelColor
-    problem.symbolConfiguration = .init(textStyle: .title1)
-    addSubview(problem)
-    addSubview(marksView)
-    setAccessibilityElement(true)
-    setAccessibilityRole(.button)
+    addStill(ring)
   }
 
   required init?(coder: NSCoder) { fatalError("not from a nib") }
 
-  override var isFlipped: Bool { true }
-  override var wantsUpdateLayer: Bool { true }
   // the grid gets the clicks
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
-  override func accessibilityPerformPress() -> Bool { open(); return true }
 
-  func show(_ thumbnail: Thumbnail?, _ marks: PhotoMarks, _ selected: GridCell.Selected) {
-    if picture.contents as! CGImage? !== thumbnail?.image {
-      picture.contents = thumbnail?.image
-      fit()
-    }
-    let symbol = thumbnail?.state.symbol
-    picture.opacity = marks.flag == .reject || symbol != nil ? 0.3 : 1
-    problem.image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
-    if marksView.marks != marks {
-      marksView.marks = marks
-      needsLayout = true
-    }
+  func show(_ photo: LibraryPhoto, _ thumbnail: Thumbnail?, _ selected: GridCell.Selected, open: @escaping () -> Void) {
+    let before = (image: image, marks: marksView.marks)
+    show(photo, thumbnail, isSelected: selected != .no, open: open)
+    if image !== before.image { fit() }
+    if marksView.marks != before.marks { needsLayout = true }
     if self.selected != selected || picture.backgroundColor == nil {
       self.selected = selected
       needsDisplay = true
@@ -660,7 +628,7 @@ private final class GridCellView: NSView {
   /// the cell's proportions are the picture's but for the rounding, whose
   /// pixel would show as an edge
   private func fit() {
-    guard let image = picture.contents.map({ $0 as! CGImage }), bounds.height > 0 else { return }
+    guard let image, bounds.height > 0 else { return }
     let ratio = Double(image.width) / Double(image.height) / (bounds.width / bounds.height)
     picture.contentsGravity = abs(ratio - 1) < 0.03 ? .resizeAspectFill : .resizeAspect
   }
