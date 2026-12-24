@@ -2095,6 +2095,15 @@ static void _add_text_field(JsonBuilder *b, dte_session *s, dt_iop_module_t *m,
   json_builder_end_object(b);
 }
 
+// JSON has no NaN and no infinity, which old edits' settings can be
+static void _add_number(JsonBuilder *b, const double v)
+{
+  if(isfinite(v))
+    json_builder_add_double_value(b, v);
+  else
+    json_builder_add_null_value(b);
+}
+
 // a field, or with name set an element of an array: f then describes the
 // element
 static void _add_field(JsonBuilder *b, dte_session *s, dt_iop_module_t *m,
@@ -2119,9 +2128,9 @@ static void _add_field(JsonBuilder *b, dte_session *s, dt_iop_module_t *m,
   if(lo <= hi)
   {
     json_builder_set_member_name(b, "min");
-    json_builder_add_double_value(b, lo);
+    _add_number(b, lo);
     json_builder_set_member_name(b, "max");
-    json_builder_add_double_value(b, hi);
+    _add_number(b, hi);
   }
   // the image's own default, set by the module's reload_defaults, is what
   // darktable's reset restores (dt_iop_load_default_params in imageop.c); the
@@ -2129,13 +2138,13 @@ static void _add_field(JsonBuilder *b, dte_session *s, dt_iop_module_t *m,
   if(m->default_params)
     def = _read(f, _field_ptr(m, m->default_params, name));
   json_builder_set_member_name(b, "default");
-  json_builder_add_double_value(b, def);
+  _add_number(b, def);
 
   double value;
   if(!_queued(s, m->op, m->multi_priority, name, &value))
     value = _read(f, _field_ptr(m, m->params, name));
   json_builder_set_member_name(b, "value");
-  json_builder_add_double_value(b, value);
+  _add_number(b, value);
 
   if(f->header.type == DT_INTROSPECTION_TYPE_ENUM)
   {
@@ -2682,8 +2691,7 @@ static void _add_doubles(JsonBuilder *b, const char *name, const double *v, cons
   json_builder_begin_array(b);
   // a three-color sensor's fourth camera reference multiplier is infinite
   for(int k = 0; k < n; k++)
-    if(isfinite(v[k])) json_builder_add_double_value(b, v[k]);
-    else json_builder_add_null_value(b);
+    _add_number(b, v[k]);
   json_builder_end_array(b);
 }
 

@@ -1,3 +1,4 @@
+import CDTEngine
 import Foundation
 import Testing
 @testable import DarktableKit
@@ -39,6 +40,25 @@ struct UnreadableValueTests {
         }
       }
     }
+  }
+
+  // darktable makes one of an old edit's white balance (temperature.c,
+  // legacy_params()): the modules are listed all the same
+  @Test func anEditWithAnUnreadableValueStillShowsItsModules() throws {
+    let first = try #require(Fixture.engine.open(path: Fixture.raw)), photo = first.libraryID
+    first.set(op: "temperature", field: "red", value: 2)
+    #expect(first.save())
+    // red 2, green 1, blue 1.5 and NaN
+    #expect(dte_library_exec("""
+      UPDATE main.history SET op_params = x'000000400000803F0000C03F0000C07F0000000000000000'
+      WHERE imgid = \(photo) AND operation = 'temperature'
+      """) == 0)
+    let session = try #require(Fixture.engine.open(photo: photo))
+    #expect(try #require(session.get(op: "temperature", field: "various")).isNaN)
+    let module = try #require(session.modules().first { $0.op == "temperature" })
+    #expect(module.fields.first { $0.name == "red" }?.value == 2)
+    let various = try #require(module.fields.first { $0.name == "various" })
+    #expect(various.value == various.defaultValue && various.value.isFinite)
   }
 
   @Test func colorCalibrationWithAnUnreadableIlluminantMatchesNone() {

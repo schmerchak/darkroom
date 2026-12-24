@@ -698,8 +698,9 @@ public struct ParamField: Decodable, Identifiable, Sendable, Hashable {
     kind = try c.decode(Kind.self, forKey: .kind)
     min = try c.decodeIfPresent(Double.self, forKey: .min)
     max = try c.decodeIfPresent(Double.self, forKey: .max)
-    defaultValue = try c.decode(Double.self, forKey: .defaultValue)
-    value = try c.decode(Double.self, forKey: .value)
+    // null for one that is no number, which an old edit can have
+    defaultValue = try c.decodeIfPresent(Double.self, forKey: .defaultValue) ?? 0
+    value = try c.decodeIfPresent(Double.self, forKey: .value) ?? defaultValue
     options = try c.decodeIfPresent([Option].self, forKey: .options) ?? []
   }
 }
