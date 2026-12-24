@@ -201,108 +201,89 @@ void dte_library_take_back(const dt_imgid_t imgid, const gboolean folder)
   g_mutex_unlock(&dte_library_write_lock);
 }
 
-int dte_library_add(const char *path, int *image, int *folder_id)
+// add a file the library does not have, whole or not at all. DTE_ADD_ and its
+// id. call it with the write lock held
+static int _add_new(const char *real, const gboolean is_known_kind, const gboolean has_preview, const int width,
+                    const int height, dt_imgid_t *image)
 {
-  *image = NO_IMGID;
-  *folder_id = 0;
-  if(!darktable.db || !path) return DTE_ADD_FAILED;
-  char *real = realpath(path, NULL);
-  GStatBuf there;
-  if(!real || g_stat(real, &there) || !S_ISREG(there.st_mode))
+  gchar *directory = g_path_get_dirname(real), *name = g_path_get_basename(real);
+  gchar *folder = _library_folder(directory), *own = g_build_filename(folder, name, NULL);
+  // darktable writes a sidecar beside each photo it imports, and one that is
+  // there anew
+  gchar *sidecars = dt_conf_get_string("write_sidecar_files");
+  dt_conf_set_string("write_sidecar_files", "never");
+  dt_database_start_transaction(darktable.db);
+  dt_film_t film;
+  dt_film_init(&film);
+  const dt_filmid_t filmid = dt_film_new(&film, folder);
+  const dt_imgid_t imgid = dte_library_import(filmid, own);
+  dt_film_cleanup(&film);
+  gboolean is_photo = is_known_kind;
+  if(dt_is_valid_imgid(imgid) && !is_photo)
   {
-    free(real);
-    return DTE_ADD_MISSING;
+    // a format exiv2 does not know, or no photo
+    dt_mipmap_buffer_t raw;
+    is_photo = dte_hold_decoded(imgid, &raw);
+    dte_release_decoded(&raw);
+    dt_mipmap_cache_evict_at_size(imgid, DT_MIPMAP_FULL);
   }
-
-  g_mutex_lock(&dte_library_write_lock);
-  dt_imgid_t imgid = dte_photo_at(real);
-  *folder_id = _folder_of(imgid);
-  g_mutex_unlock(&dte_library_write_lock);
-  if(dt_is_valid_imgid(imgid))
+  int result = DTE_ADD_FAILED;
+  if(dt_is_valid_imgid(imgid) && is_photo)
   {
+    gchar *sidecar = g_strconcat(own, ".xmp", NULL);
+    dte_note_sidecar_read(imgid, sidecar);
+    g_free(sidecar);
+    if(has_preview) dte_take_preview_size(imgid, width, height);
+    dt_database_release_transaction(darktable.db);
+    result = DTE_ADD_ADDED;
+  }
+  else
+  {
+    dt_database_rollback_transaction(darktable.db);
+    if(dt_is_valid_imgid(imgid)) result = DTE_ADD_NO_PHOTO;
+  }
+  if(dte_end_failed_commit()) result = DTE_ADD_FAILED;
+  if(result == DTE_ADD_ADDED && dt_image_get_id(filmid, name) != imgid) result = DTE_ADD_FAILED;
+  if(result == DTE_ADD_ADDED)
     *image = imgid;
-    free(real);
-    return DTE_ADD_KNOWN;
-  }
-  if(g_access(real, R_OK))
+  else if(dt_is_valid_imgid(imgid))
   {
-    free(real);
-    return DTE_ADD_NO_ACCESS;
+    // the next photo gets its number
+    dt_mipmap_cache_remove(imgid);
+    dt_image_cache_remove(imgid);
+    // the photos it was grouped with remember that number too
+    GList *alike = _named_alike(filmid, name);
+    for(GList *l = alike; l; l = g_list_next(l)) dt_image_cache_remove(GPOINTER_TO_INT(l->data));
+    g_list_free(alike);
   }
-  if(there.st_size == 0 || !dte_is_photo_name(real))
-  {
-    free(real);
-    return DTE_ADD_NO_PHOTO;
-  }
+  dt_conf_set_string("write_sidecar_files", sidecars);
+  g_free(sidecars);
+  g_free(own);
+  g_free(folder);
+  g_free(name);
+  g_free(directory);
+  return result;
+}
+
+// `real` is a file's path without links
+static int _add(const char *real, const gboolean is_empty, int *image, int *folder_id)
+{
+  g_mutex_lock(&dte_library_write_lock);
+  *image = dte_photo_at(real);
+  *folder_id = _folder_of(*image);
+  g_mutex_unlock(&dte_library_write_lock);
+  if(dt_is_valid_imgid(*image)) return DTE_ADD_KNOWN;
+  if(g_access(real, R_OK)) return DTE_ADD_NO_ACCESS;
+  if(is_empty || !dte_is_photo_name(real)) return DTE_ADD_NO_PHOTO;
   const gboolean is_known_kind = _is_known_kind(real);
   int width = 0, height = 0;
   const gboolean has_preview = dte_preview_size(real, &width, &height);
 
-  int result = DTE_ADD_FAILED;
-  gchar *directory = g_path_get_dirname(real), *name = g_path_get_basename(real);
   g_mutex_lock(&dte_library_write_lock);
   // it may have been opened meanwhile
-  imgid = dte_photo_at(real);
-  if(dt_is_valid_imgid(imgid))
-  {
-    *image = imgid;
-    result = DTE_ADD_KNOWN;
-  }
-  else
-  {
-    gchar *folder = _library_folder(directory), *own = g_build_filename(folder, name, NULL);
-    // darktable writes a sidecar beside each photo it imports, and one that is
-    // there anew
-    gchar *sidecars = dt_conf_get_string("write_sidecar_files");
-    dt_conf_set_string("write_sidecar_files", "never");
-    dt_database_start_transaction(darktable.db);
-    dt_film_t film;
-    dt_film_init(&film);
-    const dt_filmid_t filmid = dt_film_new(&film, folder);
-    imgid = dte_library_import(filmid, own);
-    dt_film_cleanup(&film);
-    gboolean is_photo = is_known_kind;
-    if(dt_is_valid_imgid(imgid) && !is_photo)
-    {
-      // a format exiv2 does not know, or no photo
-      dt_mipmap_buffer_t raw;
-      is_photo = dte_hold_decoded(imgid, &raw);
-      dte_release_decoded(&raw);
-      dt_mipmap_cache_evict_at_size(imgid, DT_MIPMAP_FULL);
-    }
-    if(dt_is_valid_imgid(imgid) && is_photo)
-    {
-      gchar *sidecar = g_strconcat(own, ".xmp", NULL);
-      dte_note_sidecar_read(imgid, sidecar);
-      g_free(sidecar);
-      if(has_preview) dte_take_preview_size(imgid, width, height);
-      dt_database_release_transaction(darktable.db);
-      result = DTE_ADD_ADDED;
-    }
-    else
-    {
-      dt_database_rollback_transaction(darktable.db);
-      if(dt_is_valid_imgid(imgid)) result = DTE_ADD_NO_PHOTO;
-    }
-    if(dte_end_failed_commit()) result = DTE_ADD_FAILED;
-    if(result == DTE_ADD_ADDED && dt_image_get_id(filmid, name) != imgid) result = DTE_ADD_FAILED;
-    if(result == DTE_ADD_ADDED)
-      *image = imgid;
-    else if(dt_is_valid_imgid(imgid))
-    {
-      // the next photo gets its number
-      dt_mipmap_cache_remove(imgid);
-      dt_image_cache_remove(imgid);
-      // the photos it was grouped with remember that number too
-      GList *alike = _named_alike(filmid, name);
-      for(GList *l = alike; l; l = g_list_next(l)) dt_image_cache_remove(GPOINTER_TO_INT(l->data));
-      g_list_free(alike);
-    }
-    dt_conf_set_string("write_sidecar_files", sidecars);
-    g_free(sidecars);
-    g_free(own);
-    g_free(folder);
-  }
+  *image = dte_photo_at(real);
+  const int result = dt_is_valid_imgid(*image)
+                     ? DTE_ADD_KNOWN : _add_new(real, is_known_kind, has_preview, width, height, image);
   *folder_id = _folder_of(*image);
   g_mutex_unlock(&dte_library_write_lock);
   // with a sidecar's edit it may be cropped: its size is known as it is listed
@@ -312,8 +293,18 @@ int dte_library_add(const char *path, int *image, int *folder_id)
     if(look.edit) dte_photo_measure(*image);
     dte_look_free(&look);
   }
-  g_free(name);
-  g_free(directory);
+  return result;
+}
+
+int dte_library_add(const char *path, int *image, int *folder_id)
+{
+  *image = NO_IMGID;
+  *folder_id = 0;
+  if(!darktable.db || !path) return DTE_ADD_FAILED;
+  char *real = realpath(path, NULL);
+  GStatBuf there;
+  const int result = real && !g_stat(real, &there) && S_ISREG(there.st_mode)
+                     ? _add(real, there.st_size == 0, image, folder_id) : DTE_ADD_MISSING;
   free(real);
   return result;
 }
