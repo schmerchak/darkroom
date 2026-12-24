@@ -695,6 +695,11 @@ typedef struct dte_photo
      as if that was UTC */
   double captured;
   double added;
+  /* its width over its height, turned and cropped as the edit has it; 0 if the
+     library does not know. as long as `measured` is 0 there is an edit that
+     may crop it, and this is of the whole photo: dte_photo_measure() */
+  double aspect;
+  int measured;
   /* the file's */
   char *name;
 } dte_photo;
@@ -728,6 +733,13 @@ int dte_capture_time(const char *path, char *time);
 /* for tests: change the library with SQL. 0 on success. only one in memory,
    never a user's, which has a file */
 int dte_library_exec(const char *sql);
+
+/* works out how large a photo's edit leaves it, as nothing but the edit tells,
+   and has the library keep it (darktable's images.output_width and _height)
+   until a save changes that. its width over its height, or 0 if it cannot be
+   decoded. from a worker: unless the library has it, it decodes the photo,
+   some 100 ms if it is not in memory, and renders nothing */
+double dte_photo_measure(int image);
 
 /* what a photo looks like, for a thumbnail kept elsewhere: one of the same
    path, edit and orientation is still right */

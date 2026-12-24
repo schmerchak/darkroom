@@ -18,6 +18,7 @@ final class RenderLoop: @unchecked Sendable {
   private var rendered: UInt64 = .max
   private let stopped = ManagedAtomicFlag()
   private let holding = ManagedAtomicFlag()
+  private let paused = ManagedAtomicFlag()
   private let sharp = ManagedAtomicFlag()
   private let onFrame: @Sendable (Frame, Duration) -> Void
   private let onHistograms: @Sendable () -> Void
@@ -46,6 +47,14 @@ final class RenderLoop: @unchecked Sendable {
     wake.signal()
   }
 
+  /// the canvas is out of sight: changes wait until resume(), which renders
+  /// them at full resolution
+  func pause() { paused.set() }
+  func resume() {
+    guard paused.take() else { return }
+    renderSharpNext()
+  }
+
   /// render the next change at full resolution, with no draft first: a
   /// change of what the canvas shows (crop mode) rather than a drag. the
   /// frame on screen stays until the sharp one replaces it, where a draft
@@ -68,9 +77,9 @@ final class RenderLoop: @unchecked Sendable {
     // the last frame shown is a draft
     var drafted = false
     while !stopped.isSet {
-      if drafted {
+      if drafted, !paused.isSet {
         if wake.wait(timeout: .now() + Self.settle) == .timedOut {
-          if holding.isSet { continue }
+          if holding.isSet || paused.isSet { continue }
           session.setDraft(1)
           drafted = false
           // the curves' histograms after the sharp frame is out: never
@@ -84,7 +93,7 @@ final class RenderLoop: @unchecked Sendable {
       }
       // changes that arrive during a pass are picked up by the next one,
       // so a drag gets a frame per pass and the last value always lands
-      while !stopped.isSet && session.generation != rendered {
+      while !stopped.isSet && !paused.isSet && session.generation != rendered {
         let full = sharp.take()
         session.setDraft(full ? 1 : Self.draft)
         drafted = !full

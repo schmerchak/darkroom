@@ -785,7 +785,10 @@ final class MetalImageView: NSView {
     arrowsLeft += 1
     onArrow?(step)
   }
+  /// the grid is in the canvas's place, and gets the keys
+  var onGridKey: ((NSEvent) -> Bool)?
   private lazy var leftoverKeys = LeftoverKeys { [weak self] event in
+    if self?.onGridKey?(event) == true { return true }
     guard let self, [123, 124, 125, 126].contains(event.keyCode),
           event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]) else { return false }
     if event.keyCode <= 124 { arrow(event.keyCode == 123 ? -1 : 1) }

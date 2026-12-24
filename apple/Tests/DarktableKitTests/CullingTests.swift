@@ -46,9 +46,11 @@ import Testing
     marks.undoManager = undo
     marks.tellsChanges = true
     // the worst case: the list is read again as soon as a mark is given
-    marks.onChange = { [list] given, photo in
+    marks.onChange = { [list] all in
+      for (photo, given) in all {
       list.photos.set(given, of: photo)
       list.photos = PhotoList(list.photos.photos.filter { list.lists($0.marks) }, after: list.photos)
+      }
     }
     marks.goTo = { [unowned marks] in marks.show($0, expected: PhotoMarks()) }
     marks.show(1, expected: PhotoMarks())
@@ -196,7 +198,7 @@ import Testing
     var held: [Int: PhotoMarks] = [:], value = 0.0
     let marks = CurrentMarks(writer: LibraryWriter { _ in true }, read: { _ in PhotoMarks() })
     marks.undoManager = manager
-    marks.onChange = { held[$1] = $0 }
+    marks.onChange = { held.merge($0) { $1 } }
     let sessions = try (0..<2).map { _ in try #require(Fixture.engine.open(path: Fixture.raw)) }
     var edit: EditUndo<Double>?
     func open(_ photo: Int) {

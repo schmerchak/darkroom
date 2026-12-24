@@ -197,6 +197,9 @@ struct dte_session
   // does. guarded by dte_library_write_lock
   uint64_t saved;
 
+  // _geometry_of() the history the library holds. guarded as `saved`
+  uint32_t saved_geometry;
+
   // dte_session_before(): never saved. how many items of its history are
   // the start's, and the geometry it follows (_follow_geometry)
   gboolean before;
@@ -506,6 +509,7 @@ static dt_imgid_t _import(const char *path)
   const int before = dte_rating_bits(known);
   if(before > 0) dt_conf_set_int("ui_last/import_initial_rating", before & DT_VIEW_RATINGS_MASK);
   const gboolean ahead = _library_is_ahead(known, path);
+  gchar *edit = dte_edit_name(known);
   darktable.prefer_library_history = ahead;
   const dt_imgid_t imgid = dt_image_import(filmid, path, TRUE, FALSE);
   darktable.prefer_library_history = FALSE;
@@ -515,6 +519,11 @@ static dt_imgid_t _import(const char *path)
   if(!ahead && dt_is_valid_imgid(imgid) && !g_stat(sidecar, &there))
     dt_image_set_write_timestamp(imgid, there.st_mtime);
   g_free(sidecar);
+  // another edit may leave it another size
+  gchar *now = dte_edit_name(imgid);
+  if(dt_is_valid_imgid(known) && g_strcmp0(edit, now)) dte_set_final_size(imgid, 0, 0);
+  g_free(now);
+  g_free(edit);
   // a sidecar cannot tell the stars of a rejected photo
   if(before > 0 && before & DT_IMAGE_REJECTED && dte_rating_bits(imgid) == DT_IMAGE_REJECTED)
     dte_set_rating_bits(imgid, before);
@@ -613,6 +622,47 @@ static void _ready(dte_session *s)
   s->histograms = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 }
 
+// names what a history does to a photo's size: the last items of the modules
+// that change it
+static uint32_t _geometry_of(const GList *history, const int end)
+{
+  static const char *const ops[] = { "rawprepare", "flip", "ashift", "crop", "clipping", "borders", "enlargecanvas",
+                                     "rotatepixels", "scalepixels" };
+  uint32_t all = 0;
+  for(size_t i = 0; i < G_N_ELEMENTS(ops); i++)
+  {
+    // of several borders, the one changed last
+    uint32_t last = 0;
+    const GList *l = history;
+    for(int n = 0; l && n < end; l = g_list_next(l), n++)
+    {
+      const dt_dev_history_item_t *h = l->data;
+      if(strcmp(h->op_name, ops[i])) continue;
+      last = 5381 + h->enabled;
+      const uint8_t *params = h->params;
+      for(int b = 0; b < h->module->params_size; b++) last = last * 33 + params[b];
+    }
+    all = all * 31 + last;
+  }
+  return all;
+}
+
+// its proportions without the sensor's margins, which only a decoded photo
+// tells, if the import had them wrong
+static void _take_decoded_size(const dt_imgid_t imgid)
+{
+  g_mutex_lock(&dte_library_write_lock);
+  const dt_image_t *img = dt_image_cache_get(imgid, 'r');
+  const gboolean turned = img && img->orientation > 0 && img->orientation & ORIENTATION_SWAP_XY;
+  const int w = !img ? 0 : turned ? img->p_height : img->p_width;
+  const int h = !img ? 0 : turned ? img->p_width : img->p_height;
+  const gboolean wrong = w > 0 && h > 0 && fabs((double)w / h / img->aspect_ratio - 1.0) > 0.01
+                         && !feqf(img->aspect_ratio, dt_usable_aspect((float)w / h), 0.001f);
+  if(img) dt_image_cache_read_release(img);
+  if(wrong) dt_image_set_aspect_ratio_to(imgid, (float)w / h, FALSE);
+  g_mutex_unlock(&dte_library_write_lock);
+}
+
 // a session of a photo in the library that is decoded and held
 static dte_session *_open(const dt_imgid_t imgid)
 {
@@ -621,6 +671,8 @@ static dte_session *_open(const dt_imgid_t imgid)
   dt_image_full_path(imgid, path, sizeof(path), &from_cache);
   // a duplicate has a sidecar of its own
   dt_image_path_append_version(imgid, path, sizeof(path));
+
+  _take_decoded_size(imgid);
 
   dte_session *s = _new_session(imgid);
   dt_develop_t *dev = &s->dev;
@@ -646,6 +698,7 @@ static dte_session *_open(const dt_imgid_t imgid)
   // lighttable marks one) starts where it opened
   dt_pthread_mutex_lock(&dev->history_mutex);
   _note_edit(s, !dt_image_altered(imgid));
+  s->saved_geometry = _geometry_of(dev->history, dev->history_end);
   dt_pthread_mutex_unlock(&dev->history_mutex);
   return s;
 }
@@ -691,11 +744,14 @@ dte_session *dte_session_open(const char *path)
   }
   g_mutex_unlock(&dte_library_write_lock);
   if(dt_is_valid_imgid(known)) loaded = dte_hold_decoded(known, &raw);
+  int width = 0, height = 0;
+  const gboolean has_preview = !dt_is_valid_imgid(known) && dte_preview_size(path, &width, &height);
 
   g_mutex_lock(&dte_library_write_lock);
   const gboolean had = _has_sidecar(path);
   const dt_imgid_t imgid = _import(path);
   if(!had) _remove_sidecar(path);
+  if(has_preview && dt_is_valid_imgid(imgid)) dte_take_preview_size(imgid, width, height);
   g_mutex_unlock(&dte_library_write_lock);
   if(imgid != known)
   {
@@ -929,6 +985,12 @@ static int _save(dte_session *s, const uint64_t checkpoint)
     else if(_write_sidecar(s->imgid))
       failed = 2;
     s->saved = failed ? _UNSAVED : change;
+    const uint32_t geometry = _geometry_of(copy->history, copy->history_end);
+    if(failed != 1 && geometry != s->saved_geometry)
+    {
+      dte_set_final_size(s->imgid, 0, 0);
+      s->saved_geometry = geometry;
+    }
     g_list_free_full(copy->history, dt_dev_free_history_item);
     g_list_free_full(copy->iop_order_list, free);
     free(copy);

@@ -23,6 +23,39 @@ struct ChromeVisibilityTests {
     #expect(c.allTitle == "Hide Interface")
   }
 
+  // the grid is left for the photo as it was before, with its own surroundings
+  @Test(arguments: [nil] + Mode.allCases, [false, true]) func theGridAndBack(mode: Mode?, hidden: Bool) {
+    var c = chrome(mode, hidden: hidden)
+    if mode == .crop { c = chrome(.info); c.press(.crop); if hidden { c.toggleAll() } }
+    var was = c
+    was.endCrop()
+    c.showGrid()
+    #expect(c.grid && c.shownMode == nil && !c.inspectorPresented && !c.filmstripShown && c.sidebarPresented && c.barShown)
+    #expect(!c.interfaceHidden && c.toolbarShown && c.allTitle == "Hide Interface")
+    var none = c
+    #expect(!none.escape() && none == c)
+    c.setSidebar(false)
+    c.setSidebar(true)
+    c.showPhoto()
+    #expect(c == was)
+  }
+
+  // the key of the mode the photo was left in too: on, not off
+  @Test(arguments: [nil] + Mode.allCases, Mode.allCases) func aModesKeyInTheGrid(from: Mode?, to: Mode) {
+    var c = chrome(from)
+    c.showGrid()
+    c.press(to)
+    #expect(!c.grid && c.mode == to && c.inspectorPresented)
+  }
+
+  @Test func theGridsPhotoAlone() {
+    var c = ChromeVisibility(grid: true)
+    c.toggleAll()
+    #expect(!c.grid && c.interfaceHidden)
+    c.toggleAll()
+    #expect(!c.grid && !c.interfaceHidden)
+  }
+
   // the group's order in the toolbar and the View menu
   @Test func theModesAreInOrder() {
     #expect(Mode.allCases == [.adjust, .crop, .modules, .info])

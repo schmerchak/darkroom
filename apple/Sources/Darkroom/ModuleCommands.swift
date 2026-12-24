@@ -15,7 +15,7 @@ extension EditorModel {
                  canMoveDown: module.info.canMoveEarlier, instances: module.instances,
                  atDefaults: module.layout(in: self).atDefaults, favorite: inspector.favorites.contains(op),
                  hidden: inspector.hiddenOps.contains(op), busy: changingInstances || renaming != nil,
-                 covered: chrome.mode != .modules || chrome.allHidden)
+                 covered: chrome.shownMode != .modules || chrome.allHidden)
   }
 
   func perform(_ command: ModuleCommand, on module: ModuleState) {

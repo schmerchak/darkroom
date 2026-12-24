@@ -55,10 +55,10 @@ final class ModeControl: NSSegmentedControl {
   /// shows the model's mode, now and after each change to it
   private func follow() {
     withObservationTracking {
-      let (mode, canCrop) = (model.chrome.mode, model.canCrop)
+      let (mode, canCrop, any) = (model.chrome.shownMode, model.canCrop, !model.gridShown || model.gridHasSelection)
       for (i, m) in Self.modes.enumerated() {
         if isSelected(forSegment: i) != (m == mode) { setSelected(m == mode, forSegment: i) }
-        let enabled = m != .crop || canCrop
+        let enabled = any && (m != .crop || canCrop)
         if isEnabled(forSegment: i) != enabled { setEnabled(enabled, forSegment: i) }
       }
     } onChange: { [weak self] in
@@ -68,7 +68,7 @@ final class ModeControl: NSSegmentedControl {
 
   @objc private func pressed() {
     // the one that no longer agrees with the model was clicked
-    guard let i = Self.modes.indices.first(where: { isSelected(forSegment: $0) != (Self.modes[$0] == model.chrome.mode) })
+    guard let i = Self.modes.indices.first(where: { isSelected(forSegment: $0) != (Self.modes[$0] == model.chrome.shownMode) })
     else { return }
     model.press(Self.modes[i])
   }

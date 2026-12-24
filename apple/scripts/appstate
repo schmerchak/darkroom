@@ -11,8 +11,9 @@
 #                                text), the canvas (frame rendered, settled,
 #                                frames from the engine), the view, the
 #                                inspector's search and open modules, undo
-#   appstate launch <image>      apple/run.sh <image> in the background with
-#                                the channel on, then wait for it to open
+#   appstate launch [image]      apple/run.sh <image> in the background with
+#                                the channel on, then wait for it to open;
+#                                without one, for darktable to have started
 #   appstate open <path>         what File > Open does with a file, then wait
 #   appstate open <path> --stall   the same, answering the main thread's
 #                                worst stall until 1.5 s past its first frame
@@ -21,7 +22,8 @@
 #                                appstate json '{"cmd":"photo","by":1}' or
 #                                "id"; '{"cmd":"switches","count":20}' times
 #                                the steps (Automation.swift, switches)
-#   appstate wait started|open [name]|added|copied|rendered|settled|drafted|alert [--timeout s]
+#   appstate json '{"cmd":"grid"}'   the photo grid (Automation.swift, grid)
+#   appstate wait started|open [name]|added|copied|rendered|settled|drafted|grid|alert [--timeout s]
 #                                (default 10 s; any wait but `alert` stops at
 #                                an alert and prints it)
 #   appstate modules | get <module> [field]
@@ -243,15 +245,16 @@ if [ ! -x "$bin" ] || [ "$src" -nt "$bin" ]; then
 fi
 case "$1" in
 launch)
-  [ -n "$2" ] || { echo "usage: appstate launch <image>"; exit 2; }
   if [ -z "$interactive" ]; then
     DARKROOM_AUTOMATION="$APPSTATE_SOCKET" "$apple/run.sh" "$2" >/dev/null
     # a socket left by a killed run answers nothing: wait for the new one
     i=0; until "$bin" ping; do
       i=$((i + 1)); [ $i -gt 200 ] && { echo "NOT RUNNING: the app did not open its channel (to see why: DARKROOM_AUTOMATION=\$APPSTATE_SOCKET \$APPSTATE_EXE)"; exit 2; }; sleep 0.1
     done
+    [ -n "$2" ] || exec "$bin" wait started --timeout "${APPSTATE_TIMEOUT:-60}"
     exec "$bin" wait open "$(basename "$2")" --timeout "${APPSTATE_TIMEOUT:-60}"
   fi
+  [ -n "$2" ] || { echo "usage: appstate --interactive launch <image>"; exit 2; }
   "$apple/run.sh" "$2" >/dev/null
   # run.sh can return before the process exists
   i=0; until pgrep -f "^$APPSTATE_EXE" >/dev/null; do

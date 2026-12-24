@@ -25,6 +25,12 @@ public struct LibraryPhoto: Identifiable, Equatable, Sendable {
   /// time zone
   public let captured: Date?
   public let added: Date?
+  /// its width over its height as the edit leaves it, as far as the library
+  /// knows; nil if it does not
+  public internal(set) var aspect: Double?
+  /// false: `aspect` is of the photo before an edit that may crop it
+  /// (PhotoLibrary.measure)
+  public internal(set) var isMeasured = true
 }
 
 /// a row of the navigator's library part
@@ -130,7 +136,8 @@ public enum PhotoLibrary {
     let photos = UnsafeBufferPointer(start: list, count: Int(count)).map {
       LibraryPhoto(id: Int($0.id), folder: Int($0.folder), name: String(cString: $0.name),
                    version: Int($0.version), marks: PhotoMarks($0.marks), isEdited: $0.edited != 0,
-                   captured: date($0.captured), added: date($0.added))
+                   captured: date($0.captured), added: date($0.added),
+                   aspect: $0.aspect > 0 ? $0.aspect : nil, isMeasured: $0.measured != 0)
     }
     guard case .added(let from, let to) = source else { return photos }
     return photos.filter { $0.added.map { $0 >= from && $0 <= to } ?? false }
@@ -166,6 +173,13 @@ public enum PhotoLibrary {
     guard dte_photo_look(Int32(photo), &look) != 0 else { return nil }
     defer { dte_look_free(&look) }
     return String(cString: look.path)
+  }
+
+  /// works out a photo's proportions from its edit, and the library keeps
+  /// them; nil if it cannot be read. it decodes the photo: from a worker
+  public static func measure(_ photo: Int) -> Double? {
+    let aspect = dte_photo_measure(Int32(photo))
+    return aspect > 0 ? aspect : nil
   }
 
   /// the longer side of the whole photo, roughly; nil if it was never read.

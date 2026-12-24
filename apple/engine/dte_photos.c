@@ -73,6 +73,22 @@ static void _bind_value(sqlite3_stmt *stmt, const int source, const int64_t valu
                                 ? (sqlite3_int64)((value + _UNIX_EPOCH_SECONDS) * 1e6) : value);
 }
 
+// a photo's width over its height, from its row: the size its edit leaves, or
+// else the file's. 0 for not known
+static double _aspect(const int final_width, const int final_height, const int width, const int height,
+                      const int orientation, const double usual, const gboolean raw, const gboolean edited,
+                      int *measured)
+{
+  *measured = !edited || (final_width > 0 && final_height > 0);
+  if(final_width > 0 && final_height > 0) return (double)final_width / final_height;
+  const gboolean turned = orientation > 0 && orientation & ORIENTATION_SWAP_XY;
+  const double file = width <= 0 || height <= 0 ? 0.0 : turned ? (double)height / width : (double)width / height;
+  // a raw's are the sensor's once it was decoded, with margins of up to some
+  // hundred pixels. what darktable rounds to usual proportions is without them
+  // (dte_take_preview_size(); image.c, dt_usable_aspect)
+  return usual > 0.0 && (raw || file == 0.0) ? usual : file;
+}
+
 int dte_library_count(const int source, const int64_t value)
 {
   if(!darktable.db || source < 0 || source >= G_N_ELEMENTS(_wheres)) return -1;
@@ -108,7 +124,8 @@ dte_photo *dte_library_photos(const int source, const int64_t value, const int s
       "       " _PICKED_COLUMN ","
       "       (SELECT SUM(1 << color) FROM main.color_labels WHERE imgid = i.id),"
       "       h.current_hash IS NOT NULL AND h.current_hash IS NOT h.basic_hash"
-      "         AND h.current_hash IS NOT h.auto_hash"
+      "         AND h.current_hash IS NOT h.auto_hash,"
+      "       output_width, output_height, width, height, orientation, aspect_ratio"
       " FROM main.images AS i LEFT JOIN main.history_hash AS h ON h.imgid = i.id"
       " WHERE %s ORDER BY %s%s, filename%s, version, i.id", _wheres[source], sorts[sort], way, way);
 
@@ -120,7 +137,7 @@ dte_photo *dte_library_photos(const int source, const int64_t value, const int s
   while(sqlite3_step(stmt) == SQLITE_ROW)
   {
     const int flags = sqlite3_column_int(stmt, 3);
-    const dte_photo p = {
+    dte_photo p = {
       .id = sqlite3_column_int(stmt, 0),
       .folder = sqlite3_column_int(stmt, 1),
       .version = sqlite3_column_int(stmt, 2),
@@ -133,6 +150,9 @@ dte_photo *dte_library_photos(const int source, const int64_t value, const int s
                  .labels = sqlite3_column_int(stmt, 8) & ((1 << DT_COLORLABELS_LAST) - 1) },
       .edited = sqlite3_column_int(stmt, 9),
     };
+    p.aspect = _aspect(sqlite3_column_int(stmt, 10), sqlite3_column_int(stmt, 11), sqlite3_column_int(stmt, 12),
+                       sqlite3_column_int(stmt, 13), sqlite3_column_int(stmt, 14), sqlite3_column_double(stmt, 15),
+                       flags & DT_IMAGE_RAW, p.edited, &p.measured);
     g_array_append_val(photos, p);
   }
   sqlite3_finalize(stmt);

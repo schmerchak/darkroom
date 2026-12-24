@@ -39,13 +39,13 @@ struct DarkroomApp: App {
       CommandGroup(replacing: .importExport) {
         Button("Export…") { model.export.present() }
           .keyboardShortcut("e", modifiers: [.command, .shift])
-          .disabled(!model.imageOpen || model.export.running || model.export.showingSheet)
+          .disabled(!model.imageOpen || model.gridShown || model.export.running || model.export.showingSheet)
         // the last used preset as it is, without the sheet
         Button(model.export.quickPreset.map { "Export with “\($0.name)”" } ?? "Export with Preset") {
           model.export.exportWithLastPreset()
         }
         .keyboardShortcut("e", modifiers: [.command, .shift, .option])
-        .disabled(!model.imageOpen || model.export.running || model.export.showingSheet
+        .disabled(!model.imageOpen || model.gridShown || model.export.running || model.export.showingSheet
                   || model.export.quickPreset == nil)
       }
       ChromeCommands(model: model)
@@ -81,6 +81,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   /// a key press, before anything else gets it: true if that is all it does
   static func takes(_ event: NSEvent, _ model: EditorModel) -> Bool {
     let focus = event.window?.firstResponder
+    if model.gridShown, event.window === model.window, !(focus is NSText), let grid = model.grid {
+      let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+      // with a folder just chosen too: the sidebar's list would take it
+      if flags == .command, event.charactersIgnoringModifiers == "a" {
+        grid.selectAllPhotos()
+        return true
+      }
+      if focus is NSTableView, [123, 124, 36, 76].contains(event.keyCode), grid.take(event) { return true }
+    }
     if let list = focus as? NSTableView {
       // Z, X and 3 are the menus': with a folder just clicked they chose the
       // one whose name they begin
@@ -94,10 +103,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
       }
     }
+    if event.charactersIgnoringModifiers == "d" {
+      setDictationKey(focus is NSText || event.modifierFlags.contains(.function))
+    }
     if event.modifierFlags.contains(.command) || !(focus is NSText) {
       updateMenus(for: event.charactersIgnoringModifiers ?? "")
     }
     return false
+  }
+
+  /// Edit > Start Dictation has Globe-D, but AppKit gives it a plain D too,
+  /// before View > Detail, which then never got its key
+  static func setDictationKey(_ on: Bool) {
+    for item in menus.flatMap(\.items) where item.action == Selector(("startDictation:")) {
+      item.keyEquivalent = on ? "d" : ""
+    }
   }
 
   /// SwiftUI brings its menu items up to date as their menu opens. until
@@ -390,7 +410,7 @@ final class EditorModel {
   /// its stars, flag and color label
   let marks = CurrentMarks()
   /// the marks can be changed now: not in crop mode, where X is the crop's
-  var canMark: Bool { marks.image != nil && !cropping }
+  var canMark: Bool { marks.image != nil && (!cropping || gridShown) }
   /// from a menu item, which may not be up to date (updateMenus)
   func mark(_ change: (CurrentMarks) -> Void) { if canMark { change(marks) } }
 
@@ -402,6 +422,13 @@ final class EditorModel {
   func flag(_ flag: PhotoFlag) {
     guard canMark else { return }
     let advance = picking == nil && UserDefaults.standard.object(forKey: Self.autoAdvanceKey) as? Bool ?? true
+    if gridShown {
+      // the next one is selected, and with several nothing is
+      let current = gridSelection.photos.count == 1 ? gridSelection.current : nil
+      return marks.cull(flag, advance: advance && current != nil, next: { library.list.photo(from: current, by: 1) }) { next in
+        selectInGrid(next.id)
+      }
+    }
     marks.cull(flag, advance: advance, next: { photo(by: 1) }) { next in
       direction = 1
       open(next)
@@ -415,16 +442,19 @@ final class EditorModel {
 
   /// what the window shows around the image: the inspector's modes, and
   /// the View menu's Hide Interface
-  private(set) var chrome = ChromeVisibility.load()
+  private(set) var chrome = atLaunch
+  /// the grid, but for an image to open (ContentView)
+  private static let atLaunch = ChromeVisibility.load(grid: ProcessInfo.processInfo.environment["DARKROOM_OPEN"] == nil)
   /// what the views read, apart: a view that reads only one is not
   /// updated when another changes
   private(set) var inspectorPresented = false
-  private(set) var sidebarPresented = ChromeVisibility.load().sidebarPresented
-  private(set) var filmstripShown = ChromeVisibility.load().filmstripShown
+  private(set) var sidebarPresented = atLaunch.sidebarPresented
+  private(set) var filmstripShown = atLaunch.filmstripShown
+  private(set) var gridShown = atLaunch.grid
   private(set) var filmstripHeight = FilmstripLayout(height: UserDefaults.standard.object(forKey: FilmstripLayout.heightKey) as? Double
                                                        ?? FilmstripLayout.standard).height
   @ObservationIgnored weak var filmstrip: FilmstripView?
-  private(set) var pane = ChromeVisibility.load().pane
+  private(set) var pane = atLaunch.pane
   private(set) var interfaceHidden = false
   private(set) var barShown = true
   /// File > Export, and an export running
@@ -558,6 +588,7 @@ final class EditorModel {
       self?.kickShown(sharp: true, change)
     }
     view.onArrow = { [weak self] step in self?.step(by: step) }
+    view.onGridKey = { [weak self] event in self?.gridShown == true && self?.grid?.take(event) == true }
     view.onPresented = { [weak self] generation in self?.presented(generation) }
     // only the latest view is rendered: a request replaces one the engine
     // has not started on
@@ -618,7 +649,7 @@ final class EditorModel {
 
   /// not in crop mode, which shows the photo uncropped, nor while an area
   /// is to be drawn on the edit
-  var canShowBefore: Bool { imageOpen && busy == nil && !cropping && picking == nil }
+  var canShowBefore: Bool { imageOpen && !gridShown && busy == nil && !cropping && picking == nil }
 
   /// the bar's button, \\ and View > Before/After. the edit goes on as it
   /// is, and an edit made meanwhile shows the edit again
@@ -644,8 +675,15 @@ final class EditorModel {
   /// a mode's button, key or menu item: switches it on, or off to Preview
   func press(_ mode: InspectorMode) {
     guard mode != .crop || canCrop else { return }
+    let isGrid = gridShown
+    if isGrid {
+      openInGrid(nil)
+      // nothing is selected
+      guard !gridShown else { return }
+      if mode != .crop { return changeChrome { $0.reveal(mode) } }
+    }
     if mode == .crop, session == nil {
-      cropsOnceOpen.toggle()
+      cropsOnceOpen = isGrid || !cropsOnceOpen
       return
     }
     changeChrome { $0.press(mode) }
@@ -653,7 +691,13 @@ final class EditorModel {
   /// what a search found is in this mode
   func reveal(_ mode: InspectorMode) { changeChrome { $0.reveal(mode) } }
   func toggleInspector() { changeChrome { $0.toggleInspector() } }
-  func toggleInterface() { changeChrome { $0.toggleAll() } }
+  func toggleInterface() {
+    if gridShown {
+      openInGrid(nil)
+      guard !gridShown, !chrome.allHidden else { return }
+    }
+    changeChrome { $0.toggleAll() }
+  }
   /// Esc on the canvas: false when nothing was hidden
   func escapeInterface() -> Bool {
     var c = chrome
@@ -749,9 +793,10 @@ final class EditorModel {
     var c = chrome
     change(&c)
     guard c != chrome else { return }
-    let interface = interfaceHidden != c.allHidden
+    let interface = interfaceHidden != c.interfaceHidden
     func swap() {
       chrome = c
+      if gridShown != c.grid { showsGrid(c.grid) }
       if barShown != c.barShown, !interface { barShown = c.barShown }
       if c.mode == .crop, !cropping { beginCrop() }
       if c.mode != .crop, cropping { leaveCrop(done: keepCrop) }
@@ -775,7 +820,7 @@ final class EditorModel {
     }
     saveChromeLater()
     if !interface, filmstripShown != c.filmstripShown { withAnimation { slideFilmstrip() } }
-    if interface { withAnimation { showInterface(!c.allHidden) } }
+    if interface { withAnimation { showInterface(!c.interfaceHidden) } }
     if !c.inspectorPresented { findWhenShown = false }
     guard interface || entersCrop else {
       slideSidebar()
@@ -850,7 +895,10 @@ final class EditorModel {
       await crop?.value
       await autosave?.stop()
       await Task.detached(priority: .userInitiated) { retired.release() }.value
-      if edited { self?.thumbnails.changed(photo) }
+      if edited {
+        await self?.measured(photo)
+        self?.thumbnails.changed(photo)
+      }
       self?.previews?.saved(photo, frame: frame)
     }
   }
@@ -907,6 +955,7 @@ final class EditorModel {
     queue.onReady = { [weak self] photo in
       if photo == self?.photo { self?.showPreview() }
       self?.filmstrip?.refresh(photo)
+      self?.grid?.refresh(photo)
     }
     return queue
   }()
@@ -972,10 +1021,21 @@ final class EditorModel {
     library.onChange = { [weak self] change in
       guard let self else { return }
       filmstrip?.listChanged(change)
-      if case .marks = change {} else { wantThumbnails() }
+      if change == .source || change == .photos { followList(change) }
+      grid?.listChanged(change)
+      if change == .source || change == .photos {
+        wantThumbnails()
+        measure()
+      }
     }
-    marks.onChange = { [weak self] marks, photo in self?.library.gave(marks, to: photo) }
+    marks.onChange = { [weak self] in self?.library.gave($0) }
+    marks.listed = { [weak self] photo in self?.listed(photo)?.marks }
     marks.goTo = { [weak self] photo in self?.goBack(to: photo) }
+    marks.goToAll = { [weak self] photos in
+      guard let self, gridShown else { return }
+      selectsOnceListed = photos
+      selectReturned()
+    }
     // a folder's disk
     for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
       NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -993,10 +1053,10 @@ final class EditorModel {
     Task { await library.load() }
   }
 
-  /// a row of the sidebar: its photos are listed in the filmstrip, and the
-  /// photo in the window stays
+  /// a row of the sidebar: its photos are in the grid, or listed in the
+  /// filmstrip, and the photo in the window stays
   func choose(_ source: PhotoSource) {
-    if !chrome.filmstripShown { changeChrome { $0.setFilmstrip(true) } }
+    if !gridShown, !chrome.filmstripShown { changeChrome { $0.setFilmstrip(true) } }
     Task { await library.choose(source) }
   }
 
@@ -1011,6 +1071,153 @@ final class EditorModel {
     return true
   }
 
+  // MARK: the grid
+
+  @ObservationIgnored weak var grid: GridView?
+  /// it stays as a photo is opened, and is there on the way back
+  @ObservationIgnored private(set) var gridSelection = GridSelection()
+  /// apart: the menus and the toolbar read only this
+  private(set) var gridHasSelection = false
+  /// the photos that undo of a mark went back to, and may bring into the list
+  /// again
+  @ObservationIgnored private var selectsOnceListed: [Int] = []
+
+  private func listed(_ photo: Int) -> LibraryPhoto? { library.list.place(of: photo).map { library.list.photos[$0] } }
+
+  /// the window's title over the grid
+  var sourceTitle: String {
+    guard case .folder(let id) = library.selection else { return library.selection.title }
+    return library.folders.first { $0.id == id }?.name ?? ""
+  }
+
+  func select(_ selection: GridSelection) {
+    let last = gridSelection
+    guard selection != last else { return }
+    gridSelection = selection
+    if let current = selection.current, !selectsOnceListed.contains(current) { selectsOnceListed = [] }
+    if gridHasSelection == selection.isEmpty { gridHasSelection = !selection.isEmpty }
+    if gridShown { markSelection() }
+    grid?.selectionChanged(from: last)
+  }
+
+  private func selectReturned() {
+    let listed = selectsOnceListed.filter { self.listed($0) != nil }
+    guard let first = listed.first else { return }
+    var selection = GridSelection()
+    selection.select(listed)
+    select(selection)
+    if listed.count == selectsOnceListed.count { selectsOnceListed = [] }
+    grid?.reveal(first)
+  }
+
+  private func selectInGrid(_ photo: Int) {
+    var selection = gridSelection
+    selection.select(photo)
+    select(selection)
+    grid?.reveal(photo)
+  }
+
+  /// the marks shown and given are the selected photos'
+  private func markSelection() {
+    if let current = gridSelection.current, let photo = listed(current) {
+      names[current] = photo.name
+      if marks.image != current { marks.show(current, expected: photo.marks) }
+      marks.others = gridSelection.photos
+    } else if let image = marks.image, !selectsOnceListed.contains(image) {
+      marks.show(PhotoMarks(), of: nil)
+    }
+    // the photo that would be opened
+    previews?.want(gridSelection.current, near: [])
+  }
+
+  private func followList(_ change: LibraryBrowser.Change) {
+    var selection = gridSelection
+    if change == .source {
+      // what was selected elsewhere would be marked unseen
+      selection.select(selection.current.flatMap { listed($0) == nil ? nil : $0 })
+    } else {
+      selection.follow(library.list)
+    }
+    select(selection)
+    selectReturned()
+    if gridShown { markSelection() }
+  }
+
+  func showGrid() { changeChrome { $0.showGrid() } }
+
+  /// a photo of the grid is opened, as the window was before the grid; none
+  /// given: the current one, or if none is selected the one opened last
+  func openInGrid(_ asked: Int?) {
+    guard gridShown else { return }
+    if let next = asked ?? gridSelection.current, let photo = listed(next) { return open(photo) }
+    if photo != nil { changeChrome { $0.showPhoto() } }
+  }
+
+  /// the grid is in the photo's place now, or no longer (changeChrome). the
+  /// open photo stays open, and does not render meanwhile
+  private func showsGrid(_ shown: Bool) {
+    gridShown = shown
+    guard shown else {
+      let hadFocus = grid?.hasFocus == true
+      grid?.hidden()
+      // with the interface hidden the canvas takes it
+      if hadFocus, !chrome.interfaceHidden { window?.makeFirstResponder(nil) }
+      if let photo {
+        if marks.image != photo { marks.show(photo, expected: listed(photo)?.marks ?? PhotoMarks()) }
+        marks.others = []
+      }
+      loop?.resume()
+      if session != nil, !settled { setCanvasBusy(true) }
+      return wantThumbnails()
+    }
+    cropsOnceOpen = false
+    if picking != nil { cancelPick() }
+    showEdit()
+    loop?.pause()
+    setCanvasBusy(false)
+    autosaveNow()
+    thumbnails.want("photo", visible: [], pixels: 1)
+    if let photo, listed(photo) != nil, gridSelection.current != photo {
+      var selection = gridSelection
+      selection.makeCurrent(photo)
+      select(selection)
+    }
+    markSelection()
+    grid?.willShow()
+  }
+
+  /// the photos whose proportions could not be told
+  @ObservationIgnored private var unmeasurable: Set<Int> = []
+  @ObservationIgnored private var measuring: Task<Void, Never>?
+
+  /// after a save, which may have cropped it. it is known already for an edit
+  /// that did not
+  private func measured(_ photo: Int) async {
+    let aspect = await Task.detached(priority: .utility) { PhotoLibrary.measure(photo) }.value
+    if let aspect { library.measured([photo: aspect]) }
+  }
+
+  /// photos edited before the library kept their proportions, one by one,
+  /// while nothing renders: each is decoded for it. they are told a few at
+  /// a time, as rows after them move
+  private func measure() {
+    guard measuring == nil else { return }
+    measuring = Task {
+      var found: [Int: Double] = [:], told = ContinuousClock.now
+      while let next = library.unmeasured.first(where: { found[$0] == nil && !unmeasurable.contains($0) }) {
+        while canvasBusy { try? await Task.sleep(for: .milliseconds(200)) }
+        let aspect = await Task.detached(priority: .utility) { PhotoLibrary.measure(next) }.value
+        if let aspect { found[next] = aspect } else { unmeasurable.insert(next) }
+        if .now - told > .seconds(1) {
+          library.measured(found)
+          (found, told) = ([:], .now)
+        }
+      }
+      if !found.isEmpty { library.measured(found) }
+      measuring = nil
+    }
+  }
+
   /// longer than it takes to press a key again: a switch after this opens at
   /// once, and one before it once the photo has rested
   private static let steppingPause = Duration.milliseconds(400)
@@ -1018,6 +1225,12 @@ final class EditorModel {
 
   /// undo or redo of a mark given to another photo. it may have left the list
   private func goBack(to photo: Int) {
+    if gridShown {
+      selectsOnceListed = [photo]
+      selectReturned()
+      if marks.image != photo { marks.show(photo, expected: PhotoMarks()) }
+      return
+    }
     guard photo != self.photo else { return }
     direction = 1
     open(photo, name: names[photo] ?? "", marks: PhotoMarks())
@@ -1028,7 +1241,8 @@ final class EditorModel {
   /// a photo of the library: its preview at once, its render once that is
   /// there. the last photo's edit is saved meanwhile
   private func open(_ next: Int, name: String, marks expected: PhotoMarks) {
-    guard next != photo || problem != nil else { return }
+    guard next != photo || problem != nil else { return changeChrome { $0.showPhoto() } }
+    defer { changeChrome { $0.showPhoto() } }
     if !launch.over { openRequested = true }
     start()
     switchTimes?.append(SwitchTime(photo: next, asked: .now))
@@ -1068,8 +1282,12 @@ final class EditorModel {
   /// the photo of the library `busy` tells of: its preview ends it, or its
   /// render, which can come first for one just added
   @ObservationIgnored private var busyWith: Int?
+  /// a file, which the grid too waits for
+  var opensFile: Bool { busyWith == nil }
 
   private func setCanvasBusy(_ busy: Bool) {
+    // out of sight it renders nothing
+    let busy = busy && !gridShown
     guard busy != canvasBusy else { return }
     canvasBusy = busy
     thumbnails.isCanvasBusy = busy
@@ -1083,7 +1301,7 @@ final class EditorModel {
   /// the photo's until it has rendered, and those around it: more of them
   /// the way the photos are stepped through
   private func wantThumbnails() {
-    guard photo != nil else { return }
+    guard photo != nil, !gridShown else { return }
     let near = [1, 2, -1, 3, 4].compactMap { photo(by: $0 * direction)?.id }
     let shown = framesArrived == 0 ? photo.map { [$0] } ?? [] : []
     thumbnails.want("photo", visible: shown, near: near, pixels: Self.quickPixels)
@@ -1314,8 +1532,10 @@ final class EditorModel {
     let photo: Int?
     let source: PhotoSource
     let edit: UInt64?
+    /// in the grid, what is selected
+    let selected: GridSelection?
   }
-  private var looking: Looking { Looking(photo: photo, source: library.selection, edit: session?.generation) }
+  private var looking: Looking { Looking(photo: photo, source: library.selection, edit: session?.generation, selected: gridShown ? gridSelection : nil) }
   @ObservationIgnored private var lookingAtStart: Looking?
   @ObservationIgnored private var lookingAtCopy: Looking?
   /// the sidebar's lists are being read, and photos came since
@@ -1364,14 +1584,7 @@ final class EditorModel {
   }
 
   /// what was added, as its note's Show does too
-  func show(_ source: PhotoSource) {
-    if !chrome.filmstripShown { changeChrome { $0.setFilmstrip(true) } }
-    Task {
-      await library.choose(source)
-      // an empty window gets the first
-      if photo == nil, library.selection == source, let first = library.list.photos.first { open(first) }
-    }
-  }
+  func show(_ source: PhotoSource) { choose(source) }
 
   func open(_ url: URL) {
     if !launch.over { openRequested = true }
@@ -1446,6 +1659,7 @@ final class EditorModel {
       if session == nil {
         if photo != nil, problem == nil { openSession(after: .zero) } else { hold.failed() }
       }
+      if photo == nil { changeChrome { $0.showGrid() } }
       return
     }
     error = nil
@@ -1454,6 +1668,7 @@ final class EditorModel {
     title = url.lastPathComponent
     names[made.session.libraryID] = title
     imageOpen = true
+    changeChrome { $0.showPhoto() }
     marks.show(made.marks, of: made.session.libraryID)
     view?.nextPhoto()
     setCanvasBusy(true)
@@ -1478,6 +1693,7 @@ final class EditorModel {
       await Task.detached(priority: .utility) {
         if let start { _ = session.save(at: start) } else { _ = session.save() }
       }.value
+      if !cropping { await measured(photo) }
       thumbnails.changed(photo)
       if session === self.session { settle(photo, session) }
     }
@@ -1519,7 +1735,11 @@ final class EditorModel {
     cameraOrientation = session.imageOrientation
     view?.adopt(shownOrientation)
     let undo = EditUndo(session: session, capture: { [weak self] in self?.snapshot() ?? EditorSnapshot() },
-                        apply: { [weak self] in self?.show($0) })
+                        apply: { [weak self] in
+      // of the photo out of sight: it is there to be seen
+      self?.changeChrome { $0.showPhoto() }
+      self?.show($0)
+    })
     undo.undoManager = undoManager
     self.undo = undo
     if let film = opened.film {
@@ -1587,6 +1807,7 @@ final class EditorModel {
         }
       }
     } onHistograms: { readCurves() }
+    if gridShown { loop?.pause() }
     // a draft would take the sharp preview's place for a moment
     if hasPreview { loop?.renderSharpNext() } else { loop?.kick() }
     if cropsOnceOpen {
@@ -1622,7 +1843,7 @@ final class EditorModel {
 
   /// View > Show Raw Clipping can mark this image: the engine reads a
   /// 16-bit integer raw's photosites
-  var canShowRawClipping: Bool { imageOpen && image.contains(.integerRaw) }
+  var canShowRawClipping: Bool { imageOpen && !gridShown && image.contains(.integerRaw) }
   @ObservationIgnored private var rawClippingOn = false
   /// a mask being made, off the main actor
   @ObservationIgnored private var mappingRawClipping = false
@@ -1898,7 +2119,7 @@ final class EditorModel {
   var cropModule: ModuleState? { modules.first { $0.info.op == CropAspect.op && $0.info.instance == 0 } }
 
   /// Image > Crop can enter crop mode, or leave it
-  var canCrop: Bool { imageOpen && cropModule != nil }
+  var canCrop: Bool { gridShown ? gridHasSelection : imageOpen && cropModule != nil }
 
   /// crop mode starts: what it changes until it ends is one step of undo.
   /// the canvas keeps the frame it shows until a sharp frame of the whole
@@ -2605,7 +2826,7 @@ final class EditorModel {
 
   /// Image > Reset All Settings can take the edit back to the image's
   /// start, and the edit is not there already
-  var canResetAll: Bool { imageOpen && !cropping && !changingInstances && !atDefaults }
+  var canResetAll: Bool { imageOpen && !gridShown && !cropping && !changingInstances && !atDefaults }
 
   /// Image > Reset All Settings, as Lightroom's Reset: every module back to
   /// what the image starts with, the presets darktable applies by itself
@@ -2884,7 +3105,7 @@ final class EditorModel {
   }
 
   /// Image > Rotate Left and the rest can turn the open image
-  var canTurn: Bool { imageOpen && orientationModule != nil }
+  var canTurn: Bool { imageOpen && !gridShown && orientationModule != nil }
 
   /// how the edit turns the image
   var shownOrientation: Orientation {
@@ -3552,10 +3773,35 @@ struct CanvasArea: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      canvas
+      ZStack {
+        canvas
+          // it keeps its picture and zoom beneath
+          .opacity(model.gridShown ? 0 : 1)
+          .allowsHitTesting(!model.gridShown)
+          .accessibilityHidden(model.gridShown)
+        GridPanel(model: model)
+      }
+      .overlay(alignment: .bottomTrailing) {
+        if !model.interfaceHidden {
+          VStack(alignment: .trailing, spacing: 8) {
+            AddingNote(model: model)
+            CardNote(model: model)
+            ExportProgress(export: model.export)
+          }
+          .padding(16)
+        }
+      }
+      .overlay {
+        if let busy = model.busy, !model.gridShown || model.opensFile {
+          ProgressView(busy)
+            .padding(20)
+            .background(OverlayBackground(), in: .rect(cornerRadius: 12))
+            .environment(\.colorScheme, .dark)
+        }
+      }
       FilmstripPanel(model: model)
       // the marks are the library's: a photo whose file is gone has them too
-      if model.barShown, model.imageOpen || model.problem != nil { BottomBar(model: model) }
+      if model.barShown, model.gridShown || model.imageOpen || model.problem != nil { BottomBar(model: model) }
     }
   }
 
@@ -3577,23 +3823,8 @@ struct CanvasArea: View {
       .overlay(alignment: .bottom) { CropPrompt(model: model) }
       .overlay(alignment: .bottom) { MarkBadge(current: model.marks) }
       .overlay(alignment: .top) { BeforeLabel(before: model.before) }
-      .overlay(alignment: .bottomTrailing) {
-        if !model.interfaceHidden {
-          VStack(alignment: .trailing, spacing: 8) {
-            AddingNote(model: model)
-            CardNote(model: model)
-            ExportProgress(export: model.export)
-          }
-          .padding(16)
-        }
-      }
       .overlay {
-        if let busy = model.busy {
-          ProgressView(busy)
-            .padding(20)
-            .background(OverlayBackground(), in: .rect(cornerRadius: 12))
-            .environment(\.colorScheme, .dark)
-        } else if let problem = model.problem {
+        if model.busy == nil, let problem = model.problem {
           ContentUnavailableView {
             Label {
               Text(problem.title(of: model.title)).foregroundStyle(.readableSecondary)
@@ -3603,32 +3834,6 @@ struct CanvasArea: View {
           } description: {
             Text(problem.message).foregroundStyle(.readableSecondary)
           }
-          .fixedSize()
-          .padding(24)
-          .background(OverlayBackground(), in: .rect(cornerRadius: 12))
-          .environment(\.colorScheme, .dark)
-        } else if !model.imageOpen {
-          // its text in the readable color: the view's own secondary
-          // style left the description at 4.4:1
-          ContentUnavailableView {
-            Label {
-              Text("No Image").foregroundStyle(.readableSecondary)
-            } icon: {
-              Image(systemName: "photo").foregroundStyle(.readableTertiary)
-            }
-          } description: {
-            Text("Open photos or a folder, or drag them here.")
-              .foregroundStyle(.readableSecondary)
-            // the window is up before darktable: an image opened now waits
-            // for it
-            if model.starting {
-              Text("Starting…").font(.caption)
-                .foregroundStyle(.readableSecondary)
-            }
-          } actions: {
-            Button("Open…") { model.choose(.files) }
-          }
-          // on a panel: secondary text on the mid-gray canvas was faint
           .fixedSize()
           .padding(24)
           .background(OverlayBackground(), in: .rect(cornerRadius: 12))
@@ -3738,7 +3943,7 @@ struct ContentView: View {
 /// stepped to, and the window's root need not be evaluated for it
 private struct ShowsTitle: ViewModifier {
   let model: EditorModel
-  func body(content: Content) -> some View { content.navigationTitle(model.title) }
+  func body(content: Content) -> some View { content.navigationTitle(model.gridShown ? model.sourceTitle : model.title) }
 }
 
 /// what the canvas shows while it waits for an area to be drawn: what to
@@ -3792,16 +3997,16 @@ struct ZoomCommands: Commands {
     CommandGroup(before: .sidebar) {
       Button("Zoom In") { model.zoomIn() }
         .keyboardShortcut("+")
-        .disabled(!model.zoomState.canZoomIn)
+        .disabled(!model.zoomState.canZoomIn || model.gridShown)
       Button("Zoom Out") { model.zoomOut() }
         .keyboardShortcut("-")
-        .disabled(!model.zoomState.canZoomOut)
+        .disabled(!model.zoomState.canZoomOut || model.gridShown)
       Button("Zoom to Fit") { model.zoomToFit() }
         .keyboardShortcut("0")
-        .disabled(!model.zoomState.canZoomOut)
+        .disabled(!model.zoomState.canZoomOut || model.gridShown)
       Button("Actual Size") { model.actualSize() }
         .keyboardShortcut("1")
-        .disabled(!model.zoomState.hasImage || model.zoomState.isActualSize)
+        .disabled(!model.zoomState.hasImage || model.zoomState.isActualSize || model.gridShown)
       Divider()
       Toggle("Before/After", isOn: Binding(get: { model.before.shown }, set: { _ in model.toggleBefore() }))
         .keyboardShortcut("\\", modifiers: [])
@@ -3846,10 +4051,18 @@ struct ChromeCommands: Commands {
 
   var body: some Commands {
     CommandGroup(replacing: .sidebar) {
+      let hasPhoto = !model.gridShown || model.gridHasSelection
+      // Lightroom's keys for both
+      Toggle(PhotoGridLayout.Style.photo.title, isOn: Binding(get: { model.gridShown }, set: { _ in model.showGrid() }))
+        .keyboardShortcut("g", modifiers: [])
+      Toggle("Detail", isOn: Binding(get: { !model.gridShown }, set: { _ in model.openInGrid(nil) }))
+        .keyboardShortcut("d", modifiers: [])
+        .disabled(!hasPhoto)
+      Divider()
       ForEach(InspectorMode.allCases, id: \.self) { mode in
-        Toggle(mode.title, isOn: Binding(get: { model.chrome.mode == mode }, set: { _ in model.press(mode) }))
+        Toggle(mode.title, isOn: Binding(get: { model.chrome.shownMode == mode }, set: { _ in model.press(mode) }))
           .keyboardShortcut(KeyEquivalent(mode.key), modifiers: [])
-          .disabled(mode == .crop && !model.canCrop)
+          .disabled(!hasPhoto || mode == .crop && !model.canCrop)
       }
       Divider()
       // the system's own key. its own item stays disabled while the window is
@@ -3858,11 +4071,13 @@ struct ChromeCommands: Commands {
         .keyboardShortcut("s", modifiers: [.command, .control])
       Button(model.chrome.filmstripTitle) { model.toggleFilmstrip() }
         .keyboardShortcut("/", modifiers: [])
+        .disabled(model.gridShown)
       Button(model.chrome.inspectorTitle) { model.toggleInspector() }
         .keyboardShortcut("i", modifiers: [.command, .option])
+        .disabled(model.gridShown)
       Button(model.chrome.allTitle) { model.toggleInterface() }
         .keyboardShortcut("f", modifiers: [])
-        .disabled(!model.imageOpen && !model.chrome.allHidden)
+        .disabled(model.gridShown ? !hasPhoto : !model.imageOpen && !model.chrome.allHidden)
     }
   }
 }

@@ -1,0 +1,193 @@
+import CoreGraphics
+import Foundation
+import Testing
+@testable import DarktableKit
+
+struct PhotoGridLayoutTests {
+  static let gap = PhotoGridLayout.gap
+  func layout(_ aspects: [Double?], width: Double = 1000, _ height: Double = 200, _ style: PhotoGridLayout.Style = .photo, scale: Double = 2) -> PhotoGridLayout {
+    PhotoGridLayout(aspects, .init(style: style, width: width, rowHeight: height, scale: scale))
+  }
+  /// the shapes a library has, always the same ones
+  static func mixed(_ count: Int, seed: UInt64 = 7) -> [Double?] {
+    var state = seed
+    return (0..<count).map { _ in
+      state = state &* 6364136223846793005 &+ 1442695040888963407
+      return [1.5, 1.5, 1.5, 0.667, 0.667, 1.0, 1.333, 0.75, 1.778, 0.5625, 3.0, nil, 12, 0.2][Int(state >> 33) % 14]
+    }
+  }
+  static let widths = [460.0, 700, 1000.5, 1720, 2560]
+
+  @Test(arguments: widths, [100.0, 200, 400]) func fullRowsFillTheWidthAndNothingOverlaps(width: Double, height: Double) {
+    let l = layout(Self.mixed(500), width: width, height)
+    var y = Self.gap, next = 0
+    for (i, row) in l.rows.enumerated() {
+      #expect(row.first == next && row.y == y && row.count > 0)
+      let frames = (row.first..<row.first + row.count).map(l.frame)
+      #expect(frames[0].minX == CGFloat(Self.gap))
+      for (a, b) in zip(frames, frames.dropFirst()) { #expect(abs(b.minX - a.maxX - Self.gap) <= 0.5) }
+      let isLast = i == l.rows.count - 1
+      if isLast {
+        #expect(frames.last!.maxX <= width - Self.gap + 0.5 && row.height <= height)
+      } else {
+        #expect(abs(frames.last!.maxX - (width - Self.gap)) <= 0.25)
+        #expect(row.height <= height * 1.5 + 0.5)
+      }
+      next += row.count
+      y += row.height + Self.gap
+    }
+    #expect(next == 500 && l.height == y)
+  }
+
+  @Test func aCellHasItsPhotosProportions() {
+    let aspects = Self.mixed(300), l = layout(aspects)
+    for (i, aspect) in aspects.enumerated() {
+      let f = l.frame(of: i)
+      // a pixel of rounding on either side
+      #expect(abs(f.width - (aspect ?? 1.5) * f.height) <= 0.51 + 0.26 * (aspect ?? 1.5), "\(i): \(f)")
+    }
+  }
+
+  @Test func framesLieOnWholePixels() {
+    for scale in [1.0, 2] {
+      let l = layout(Self.mixed(100), width: 933, 170, scale: scale)
+      for i in 0..<100 {
+        let f = l.frame(of: i)
+        for v in [f.minX, f.maxX, f.minY, f.maxY] { #expect((v * scale).rounded() == v * scale) }
+      }
+    }
+  }
+
+  @Test func rowsComeCloseToTheHeightAskedFor() {
+    let l = layout(Array(repeating: 1.5, count: 400), width: 1600, 200)
+    #expect(l.rows.dropLast().allSatisfy { abs($0.height - 200) < 30 })
+    // all alike, all rows are
+    #expect(Set(l.rows.dropLast().map(\.count)).count == 1)
+  }
+
+  @Test func onePhotoIsNotStretched() {
+    let l = layout([1.5])
+    #expect(l.frame(of: 0) == CGRect(x: 8, y: 8, width: 300, height: 200) && l.height == 216)
+  }
+
+  @Test func onePhotoWiderThanTheRowIsLimitedToIt() {
+    #expect(layout([10]).frame(of: 0) == CGRect(x: 8, y: 8, width: 984, height: 98.5))
+    // in the middle too
+    let l = layout([1.5, 1.5, 1.5, 30, 1.5, 1.5, 1.5])
+    #expect((0..<7).allSatisfy { l.frame(of: $0).maxX <= 992.25 && l.frame(of: $0).height >= 20 })
+  }
+
+  @Test func noPhotosAndNoRoom() {
+    #expect(layout([]).height == 0 && layout([]).places(from: 0, to: 100).isEmpty && layout([]).place(at: .zero) == nil)
+    let none = layout([1.5, 0.7], width: 0)
+    #expect(none.rows.count == 2 && none.height.isFinite)
+  }
+
+  @Test func shapesThatMakeNoSense() {
+    let l = layout([.nan, .infinity, 0, -3, nil, 1e9, 1e-9])
+    for i in 0..<5 { #expect(abs(l.frame(of: i).width / l.frame(of: i).height - 1.5) < 0.02) }
+    #expect((0..<7).allSatisfy { l.frame(of: $0).width > 0 && l.frame(of: $0).height > 0 })
+  }
+
+  @Test(arguments: PhotoGridLayout.Style.allCases) func whatIsInSight(style: PhotoGridLayout.Style) {
+    let l = layout(Self.mixed(400), width: 900, 150, style)
+    for top in stride(from: -100.0, through: l.height + 50, by: 61) {
+      let seen = (0..<400).filter { l.frame(of: $0).minY < top + 300 && l.frame(of: $0).maxY > top }
+      #expect(Array(l.places(from: top, to: top + 300)) == seen)
+      let frames = l.frames(from: top, to: top + 300)
+      #expect(frames.map(\.place) == seen && frames.allSatisfy { $0.frame == l.frame(of: $0.place) })
+    }
+  }
+
+  @Test func whatAPointAndARectangleTouch() {
+    let l = layout(Self.mixed(200))
+    for i in 0..<200 {
+      let f = l.frame(of: i)
+      #expect(l.place(at: CGPoint(x: f.midX, y: f.midY)) == i)
+      #expect(l.places(in: f.insetBy(dx: f.width / 3, dy: f.height / 3)) == [i])
+    }
+    #expect(l.place(at: CGPoint(x: 4, y: 4)) == nil)
+    let box = CGRect(x: 200, y: 150, width: 400, height: 500)
+    #expect(l.places(in: box) == (0..<200).filter { l.frame(of: $0).intersects(box) })
+    // no wider than a line, as a drag straight down
+    let line = CGRect(x: 300, y: 0, width: 0, height: 900)
+    #expect(l.places(in: line) == (0..<200).filter { l.frame(of: $0).minX < 300 && l.frame(of: $0).maxX > 300 && l.frame(of: $0).minY < 900 })
+  }
+
+  @Test func upAndDownGoToTheNearest() {
+    let l = layout(Self.mixed(200))
+    for i in 0..<200 {
+      let row = l.row(of: i)
+      for by in [-1, 1] {
+        let to = l.place(from: i, rows: by)
+        guard l.rows.indices.contains(row + by) else { #expect(to == nil); continue }
+        #expect(l.row(of: to!) == row + by)
+        let x = l.frame(of: i).midX
+        func away(_ p: Int) -> Double { max(l.frame(of: p).minX - x, x - l.frame(of: p).maxX, 0) }
+        let others = l.rows[row + by]
+        #expect(away(to!) == (others.first..<others.first + others.count).map(away).min())
+      }
+    }
+    // a column kept past a wide photo
+    let kept = layout([1, 1, 1, 1, 1, 9.5, 1, 1, 1, 1, 1, 1])
+    let wide = kept.place(from: 4, rows: 1)!
+    #expect(wide == 5 && kept.place(from: 5, rows: 1, x: kept.frame(of: 4).midX)! >= 9)
+  }
+
+  // as a crop: the rows before it, and those further on, are only moved
+  @Test func anotherShapeChangesNoMoreThanItHasTo() {
+    let aspects = Self.mixed(2000)
+    for (n, place) in [0, 1, 500, 501, 502, 503, 1200, 1998, 1999].enumerated() {
+      let to = [3, 0.5, 1, nil, 12][n % 5]
+      var changed = layout(aspects)
+      let before = changed
+      changed.set([place: to])
+      var all = aspects
+      all[place] = to
+      #expect(changed.rows == layout(all).rows, "\(place)")
+      let row = before.row(of: place)
+      #expect(changed.rows.prefix(max(row - 1, 0)) == before.rows.prefix(max(row - 1, 0)))
+    }
+    var many = layout(aspects), all = aspects
+    let changes: [Int: Double?] = [3: 1, 700: 0.5, 701: 2, 1500: 4, 5000: 1, -1: 1]
+    many.set(changes)
+    for (p, a) in changes where all.indices.contains(p) { all[p] = a }
+    #expect(many.rows == layout(all).rows)
+    many.set([:])
+    #expect(many.rows == layout(all).rows)
+  }
+
+  @Test func squares() {
+    let l = layout(Self.mixed(52), width: 1000, 180, .square)
+    let sizes = (0..<52).map { l.frame(of: $0) }
+    #expect(sizes.allSatisfy { abs($0.width - $0.height) <= 0.5 && abs($0.width - sizes[0].width) <= 0.5 && $0.width >= 180 })
+    // the last row's lie under the others
+    #expect(l.rows.last!.count == 52 % l.rows[0].count && l.frame(of: 51).minX == l.frame(of: 51 % l.rows[0].count).minX)
+    #expect(l.frame(of: l.rows[0].count - 1).maxX == 992)
+    var same = l
+    same.set([4: 9])
+    #expect(same.rows == l.rows)
+    #expect(layout([1, 1], width: 100, 400, .square).rows.map(\.count) == [1, 1])
+  }
+
+  @Test func scrolledNoFurtherThanNeeded() {
+    let l = layout(Array(repeating: 1.5, count: 200))
+    let place = l.rows[5].first, f = l.frame(of: place)
+    let top = Double(f.minY), bottom = Double(f.maxY), middle = Double(f.midY)
+    #expect(l.offset(showing: place, from: top - 100, visible: 600) == top - 100)
+    #expect(l.offset(showing: place, from: top + 10, visible: 600) == top - 8)
+    #expect(l.offset(showing: place, from: bottom - 620, visible: 600) == bottom + 8 - 600)
+    #expect(l.offset(showing: place, from: 5000, visible: 600) == middle - 300)
+    #expect(l.offset(showing: 0, from: 900, visible: 600) == 0)
+    #expect(l.offset(showing: 199, from: 0, visible: 600) == l.height - 600)
+  }
+
+  @Test func tensOfThousands() {
+    let aspects = Self.mixed(50_000), l = layout(aspects, width: 1700)
+    #expect(l.rows.last!.first + l.rows.last!.count == 50_000)
+    let other = l.with(.init(width: 900, rowHeight: 120))
+    #expect(other.rows == layout(aspects, width: 900, 120).rows)
+    let middle = other.places(from: other.height / 2, to: other.height / 2 + 800)
+    #expect(middle.count < 200 && middle.contains(other.place(from: middle.lowerBound, rows: 1)!))
+  }
+}

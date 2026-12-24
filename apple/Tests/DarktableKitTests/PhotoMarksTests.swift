@@ -119,6 +119,48 @@ struct PhotoMarksTests {
     #expect(!undo.canUndo && changes.count == 2)
   }
 
+  // each keeps what the change was not about, and gets its own back
+  @Test func severalAreOneStep() {
+    let had: [Int: PhotoMarks] = [8: PhotoMarks(stars: 5, flag: .reject, labels: [.red]), 9: PhotoMarks(stars: 2, flag: .none, labels: [])]
+    var listed = had, asked: [[Int]] = []
+    current.listed = { listed[$0] }
+    current.onChange = { listed.merge($0) { $1 } }
+    current.goToAll = { asked.append($0) }
+    current.others = [7, 8, 9]
+    current.rate(2)
+    writer.flush()
+    #expect(current.marks.stars == 2 && listed[8] == PhotoMarks(stars: 2, flag: .none, labels: [.red]))
+    #expect(written.changes.map(\.image) == [7, 8])
+    undo.undo()
+    #expect(!undo.canUndo && undo.canRedo && current.marks == PhotoMarks() && listed[8] == had[8] && listed[9] == had[9])
+    #expect(asked == [[7, 8]])
+    undo.redo()
+    #expect(current.marks.stars == 2 && listed[8]?.stars == 2)
+    // another photo is in the window by then: they are changed all the same
+    current.show(PhotoMarks(), of: 3)
+    undo.undo()
+    writer.flush()
+    #expect(listed[8] == had[8] && listed[7] == PhotoMarks() && current.image == 3 && current.marks == PhotoMarks())
+    #expect(written.changes.last { $0.image == 8 }?.marks == had[8])
+    // selected alone, it is gone back to as one
+    current.show(PhotoMarks(), of: 7)
+    current.others = [7]
+    current.rate(1)
+    current.show(PhotoMarks(), of: nil)
+    var gone: Int?
+    current.goTo = { gone = $0 }
+    undo.undo()
+    #expect(gone == 7)
+    current.show(PhotoMarks(), of: 3)
+    undo.removeAllActions()
+    // what they all have already is no step
+    current.others = [8]
+    current.set(.reject)
+    #expect(undo.canUndo)
+    undo.undo()
+    #expect(listed[8] == had[8] && !undo.canUndo)
+  }
+
   @Test func withoutAPhotoNothingHappens() {
     current.set(.pick)
     current.show(PhotoMarks(), of: nil)

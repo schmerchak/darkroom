@@ -22,16 +22,21 @@ struct BottomBar: View {
           FlagsControl(model: model)
         }
         .fixedSize()
-        ViewThatFits(in: .horizontal) {
-          HStack(spacing: 8) {
-            ZoomControl(model: model)
-            BeforeButton(model: model)
-            FilmstripButton(model: model)
-          }
-          HStack(spacing: 8) {
-            ZoomMenu(model: model, symbol: "ellipsis", title: "More")
-            BeforeButton(model: model)
-            FilmstripButton(model: model)
+        ZStack {
+          // for the photo, not the grid
+          if !model.gridShown {
+            ViewThatFits(in: .horizontal) {
+              HStack(spacing: 8) {
+                ZoomControl(model: model)
+                BeforeButton(model: model)
+                FilmstripButton(model: model)
+              }
+              HStack(spacing: 8) {
+                ZoomMenu(model: model, symbol: "ellipsis", title: "More")
+                BeforeButton(model: model)
+                FilmstripButton(model: model)
+              }
+            }
           }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)

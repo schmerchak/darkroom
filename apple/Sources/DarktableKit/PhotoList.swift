@@ -49,4 +49,23 @@ public struct PhotoList: Equatable, Sendable {
     photos[place].marks = marks
     return true
   }
+
+  /// a photo's proportions are known now
+  @discardableResult mutating func set(aspect: Double, of photo: Int) -> Bool {
+    guard let place = places[photo] else { return false }
+    photos[place].isMeasured = true
+    guard photos[place].aspect != aspect else { return false }
+    photos[place].aspect = aspect
+    return true
+  }
+
+  /// of photos whose edit may crop them, the proportions they had in another
+  /// list until they are measured: they would jump there and back
+  mutating func keepAspects(of last: PhotoList) {
+    for i in photos.indices where !photos[i].isMeasured {
+      if let place = last.places[photos[i].id], let aspect = last.photos[place].aspect { photos[i].aspect = aspect }
+    }
+  }
+
+  public var unmeasured: [Int] { photos.filter { !$0.isMeasured }.map(\.id) }
 }

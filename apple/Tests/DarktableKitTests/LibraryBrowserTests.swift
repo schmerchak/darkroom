@@ -237,6 +237,31 @@ struct FolderNamesTests {
     #expect(b.list.photos[2].marks.stars == 4)
   }
 
+  // cropped: it keeps its proportions until the new ones are known, and does
+  // not go to the whole photo's in between
+  @Test func aCroppedPhotosProportions() async {
+    library.content.withLock { for i in $0.photos.indices { $0.photos[i].aspect = 1.5 } }
+    let b = browser()
+    var changes: [LibraryBrowser.Change] = []
+    await b.load()
+    #expect(b.unmeasured == [])
+    b.measured([2: 0.75])
+    b.onChange = { changes.append($0) }
+    library.content.withLock { $0.photos[1].isMeasured = false }
+    await b.load()
+    #expect(b.unmeasured == [2] && b.list.photos[1].aspect == 0.75 && changes.allSatisfy { $0 == .marks([]) })
+    library.content.withLock { $0.photos[1].isMeasured = true; $0.photos[1].aspect = 2 }
+    b.measured([2: 2])
+    #expect(b.list.photos[1].aspect == 2 && changes.last == .shapes([2]))
+    // the list being read then is of before
+    library.content.withLock { $0.delay[.all] = .milliseconds(100) }
+    async let read: Void = b.choose(.all)
+    try? await Task.sleep(for: .milliseconds(20))
+    b.measured([3: 0.5])
+    await read
+    #expect(b.list.photos[2].aspect == 0.5)
+  }
+
   @Test func readAgainWithNothingNewItTellsNothing() async {
     let b = browser()
     await b.load()

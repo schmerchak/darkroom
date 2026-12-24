@@ -80,10 +80,16 @@ public final class ThumbnailQueue: @unchecked Sendable {
   /// sight, then those to have ready, nearest first, no side longer than
   /// `pixels`. nothing for a view that is gone
   public func want(_ view: String, visible: [Int], near: [Int] = [], pixels: Int) {
-    let size = Thumbnail.size(for: pixels)
+    want(view, visible: visible.map { ($0, pixels) }, near: near.map { ($0, pixels) })
+  }
+
+  /// the same with each photo at a size of its own
+  public func want(_ view: String, visible: [(photo: Int, pixels: Int)], near: [(photo: Int, pixels: Int)]) {
+    func keys(_ photos: [(photo: Int, pixels: Int)]) -> [Key] {
+      photos.map { Key(photo: $0.photo, size: Thumbnail.size(for: $0.pixels)) }
+    }
     lock.withLock {
-      wants[view] = visible.isEmpty && near.isEmpty ? nil
-        : Want(visible: visible.map { Key(photo: $0, size: size) }, near: near.map { Key(photo: $0, size: size) })
+      wants[view] = visible.isEmpty && near.isEmpty ? nil : Want(visible: keys(visible), near: keys(near))
       sort()
       start()
     }

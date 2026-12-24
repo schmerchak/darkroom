@@ -191,6 +191,78 @@ float *dte_photo_render_large(const int image, const int size, int *width, int *
   return _photo_render(image, size, TRUE, width, height);
 }
 
+void dte_set_final_size(const dt_imgid_t imgid, const int width, const int height)
+{
+  dt_image_t *img = dt_image_cache_get(imgid, 'w');
+  if(!img) return;
+  img->final_width = width;
+  img->final_height = height;
+  dt_image_cache_write_release(img, DT_IMAGE_CACHE_RELAXED);
+}
+
+gchar *dte_edit_name(const dt_imgid_t imgid)
+{
+  sqlite3_stmt *stmt;
+  DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db),
+                              "SELECT HEX(current_hash) FROM main.history_hash WHERE imgid = ?1", -1, &stmt, NULL);
+  DT_DEBUG_SQLITE3_BIND_INT(stmt, 1, imgid);
+  gchar *name = sqlite3_step(stmt) == SQLITE_ROW ? g_strdup((const char *)sqlite3_column_text(stmt, 0)) : NULL;
+  sqlite3_finalize(stmt);
+  return name;
+}
+
+// dt_image_get_final_size() works it out through dt_dev_load_image()
+double dte_photo_measure(const int image)
+{
+  if(!darktable.db || !dt_is_valid_imgid(image)) return 0.0;
+  g_mutex_lock(&dte_library_write_lock);
+  gchar *edit = dte_edit_name(image);
+  const dt_image_t *img = dt_image_cache_get(image, 'r');
+  const double known = img && img->final_width > 0 && img->final_height > 0
+                       ? (double)img->final_width / img->final_height : 0.0;
+  if(img) dt_image_cache_read_release(img);
+  g_mutex_unlock(&dte_library_write_lock);
+  if(known > 0.0)
+  {
+    g_free(edit);
+    return known;
+  }
+
+  const gboolean had = dte_has_decoded(image);
+  int width = 0, height = 0;
+  dt_develop_t dev;
+  dt_dev_init(&dev, FALSE);
+  if(dte_load_edit(&dev, image, FALSE))
+  {
+    dt_dev_pixelpipe_t pipe;
+    const int w = dev.image_storage.width, h = dev.image_storage.height;
+    if(dt_dev_pixelpipe_init_dummy(&pipe, w, h))
+    {
+      dt_dev_pixelpipe_set_input(&pipe, &dev, NULL, w, h, 1.0f);
+      dt_dev_pixelpipe_create_nodes(&pipe, &dev);
+      dt_dev_pixelpipe_synch_all(&pipe, &dev);
+      dt_dev_pixelpipe_get_dimensions(&pipe, &dev, pipe.iwidth, pipe.iheight, &width, &height);
+      dt_dev_pixelpipe_cleanup(&pipe);
+    }
+  }
+  dt_dev_cleanup(&dev);
+  if(!had) dt_mipmap_cache_evict_at_size(image, DT_MIPMAP_FULL);
+  if(width <= 0 || height <= 0)
+  {
+    g_free(edit);
+    return 0.0;
+  }
+
+  g_mutex_lock(&dte_library_write_lock);
+  // one saved meanwhile is measured by whoever saved it
+  gchar *now = dte_edit_name(image);
+  if(!g_strcmp0(edit, now)) dte_set_final_size(image, width, height);
+  g_mutex_unlock(&dte_library_write_lock);
+  g_free(now);
+  g_free(edit);
+  return (double)width / height;
+}
+
 int dte_photo_prepare(const int image)
 {
   if(!darktable.db || !dt_is_valid_imgid(image)) return 0;

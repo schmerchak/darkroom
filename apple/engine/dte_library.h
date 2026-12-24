@@ -25,6 +25,20 @@ int dte_rating_bits(dt_imgid_t imgid);
 /* set them in the library, and leave the sidecar as it is */
 void dte_set_rating_bits(dt_imgid_t imgid, int bits);
 
+/* the size darktable keeps of an edited photo (dt_image_t.final_width), 0, 0
+   for not known: in the library only. call it with the write lock held */
+void dte_set_final_size(dt_imgid_t imgid, int width, int height);
+/* the size of the picture a raw's camera left in it, not turned, where that is
+   no tiny one; FALSE for none. it reads the file: hold no lock */
+gboolean dte_preview_size(const char *path, int *width, int *height);
+/* give a photo just imported the proportions of that picture, if what its
+   metadata says is other: a Sony's tells of tiles that go past the sensor.
+   decoding it tells its size anew. call it with the write lock held */
+void dte_take_preview_size(dt_imgid_t imgid, int width, int height);
+/* names the edit the library has of an image; NULL for none. g_free() it. call
+   it with the write lock held */
+gchar *dte_edit_name(dt_imgid_t imgid);
+
 /* darktable decodes a photo with a copy of what the library says of it, and
    writes all of the copy back once done (mipmap_cache.c,
    dt_mipmap_cache_get_with_caller): stars or a reject given meanwhile were

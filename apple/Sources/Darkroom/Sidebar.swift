@@ -72,7 +72,7 @@ private extension FileState {
   }
 }
 
-private extension PhotoSource {
+extension PhotoSource {
   var title: String {
     switch self {
     case .all: "All Photos"

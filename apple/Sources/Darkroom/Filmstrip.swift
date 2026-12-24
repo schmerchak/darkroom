@@ -117,6 +117,8 @@ final class FilmstripView: NSView, NSCollectionViewDataSource {
     switch change {
     case .source: reload(centered: true)
     case .photos: reload(centered: false)
+    // its cells are all one size
+    case .shapes: list = model.library.list
     case .marks(let photos): for photo in photos { refresh(photo) }
     }
   }
@@ -342,7 +344,7 @@ final class PhotoCell: NSCollectionViewItem {
 private final class PhotoCellView: NSView {
   private let picture = CALayer()
   private let problem = NSImageView()
-  private let marksView = MarksView()
+  private let marksView = MarksView(.under)
   private var isCurrent = false
   var open: () -> Void = {}
   var drawn: (marks: PhotoMarks, image: CGImage?, isCurrent: Bool, isDimmed: Bool) {
@@ -375,12 +377,7 @@ private final class PhotoCellView: NSView {
   func show(_ thumbnail: Thumbnail?, _ marks: PhotoMarks, isCurrent: Bool) {
     if picture.contents as! CGImage? !== thumbnail?.image { picture.contents = thumbnail?.image }
     picture.opacity = marks.flag == .reject ? 0.3 : 1
-    let symbol: String? = switch thumbnail?.state {
-    case nil, .ready: nil
-    case .missing: "questionmark"
-    case .offline: "externaldrive.badge.xmark"
-    case .damaged: "exclamationmark.triangle"
-    }
+    let symbol = thumbnail?.state.symbol
     problem.image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
     if symbol != nil { picture.opacity = 0.3 }
     marksView.marks = marks
@@ -405,48 +402,76 @@ private final class PhotoCellView: NSView {
 
 /// the flag, stars and label a photo has, in the middle. nothing for a photo
 /// without
-private final class MarksView: NSView {
+final class MarksView: NSView {
+  /// under the photo, or on it, on a dark ground that any photo leaves legible
+  enum Style { case under, onPhoto }
+  private let style: Style
+  private var color: NSColor { style == .under ? .labelColor : .white }
+  private var padding: Double { style == .under ? 0 : 6 }
   var marks = PhotoMarks() {
     didSet { if marks != oldValue { needsDisplay = true } }
   }
 
+  init(_ style: Style) {
+    self.style = style
+    super.init(frame: .zero)
+    guard style == .onPhoto else { return }
+    wantsLayer = true
+    layer?.backgroundColor = NSColor(white: 0, alpha: 0.6).cgColor
+    layer?.cornerRadius = 4
+  }
+
+  required init?(coder: NSCoder) { fatalError("not from a nib") }
+
+  /// as wide as what it shows needs, up to a width
+  func size(within width: Double) -> NSSize {
+    guard let needed = prepared(within: width - 2 * padding)?.width else { return .zero }
+    return NSSize(width: min(needed + 2 * padding, max(width, 0)), height: 16)
+  }
+
   override func draw(_ dirtyRect: NSRect) {
+    guard let prepared = prepared(within: bounds.width - 2 * padding) else { return }
+    var x = (bounds.width - prepared.width) / 2
+    for part in prepared.parts {
+      x += part.before
+      part.image?.draw(in: NSRect(x: x, y: (bounds.height - part.size.height) / 2, width: part.size.width, height: part.size.height))
+      part.text?.draw(at: NSPoint(x: x, y: (bounds.height - part.size.height) / 2))
+      x += part.size.width
+    }
+  }
+
+  private struct Part {
+    var image: NSImage?
+    var text: NSAttributedString?
+    var before: Double
+    var size: NSSize { image?.size ?? text?.size() ?? .zero }
+  }
+
+  private func prepared(within room: Double) -> (parts: [Part], width: Double)? {
     let height = 8.0, gap = 4.0
     func image(_ name: String, _ color: NSColor) -> NSImage? {
       NSImage(systemSymbolName: name, accessibilityDescription: nil)?
         .withSymbolConfiguration(.init(pointSize: height, weight: .regular).applying(.init(paletteColors: [color])))
     }
-    var parts: [(NSImage, before: Double)] = []
-    if marks.flag != .none, let flag = image(marks.flag.symbol(on: true), .labelColor) { parts.append((flag, gap)) }
-    if marks.stars > 0, let star = image("star.fill", .labelColor) {
-      parts += (0..<marks.stars).map { (star, $0 == 0 ? gap : 0) }
+    func made(_ stars: [Part]) -> (parts: [Part], width: Double) {
+      var parts: [Part] = []
+      if marks.flag != .none { parts.append(Part(image: image(marks.flag.symbol(on: true), color), before: gap)) }
+      parts += stars
+      if let label = marks.label { parts.append(Part(image: image("circle.fill", label.nsColor), before: gap)) }
+      if !parts.isEmpty { parts[0].before = 0 }
+      return (parts, parts.reduce(0) { $0 + $1.before + $1.size.width })
     }
-    if let label = marks.label, let dot = image("circle.fill", label.nsColor) { parts.append((dot, gap)) }
-    guard !parts.isEmpty else { return }
-    func width() -> Double { parts.reduce(-parts[0].before) { $0 + $1.before + $1.0.size.width } }
-    var stars: NSAttributedString?
-    if width() > bounds.width, marks.stars > 1 {
-      // a small strip: one star and how many
-      let first = parts.firstIndex { $0.0 === parts.last { $0.before == 0 }?.0 } ?? 0
-      parts.removeSubrange((first + 1)..<(first + marks.stars))
-      stars = NSAttributedString(string: "\(marks.stars)", attributes: [.font: NSFont.systemFont(ofSize: 9, weight: .medium), .foregroundColor: NSColor.labelColor])
-    }
-    var x = (bounds.width - width() - (stars?.size().width ?? 0)) / 2 - parts[0].before
-    let star = marks.flag == .none ? 0 : 1
-    for (i, part) in parts.enumerated() {
-      x += part.before
-      let size = part.0.size
-      part.0.draw(in: NSRect(x: x, y: (bounds.height - size.height) / 2, width: size.width, height: size.height))
-      x += size.width
-      if let stars, i == star {
-        stars.draw(at: NSPoint(x: x, y: (bounds.height - stars.size().height) / 2))
-        x += stars.size().width
-      }
-    }
+    let star = image("star.fill", color)
+    let all = made((0..<marks.stars).map { Part(image: star, before: $0 == 0 ? gap : 0) })
+    guard !all.parts.isEmpty else { return nil }
+    guard all.width > room, marks.stars > 1 else { return all }
+    // too narrow: one star and how many
+    let count = NSAttributedString(string: "\(marks.stars)", attributes: [.font: NSFont.systemFont(ofSize: 9, weight: .medium), .foregroundColor: color])
+    return made([Part(image: star, before: gap), Part(text: count, before: 0)])
   }
 }
 
-private extension PhotoMarks {
+extension PhotoMarks {
   /// what VoiceOver says of them
   var summary: String {
     [flag == .none ? nil : flag.state, stars == 0 ? nil : Self.title(stars: stars), label.map { "\($0.title) label" }]
@@ -454,7 +479,16 @@ private extension PhotoMarks {
   }
 }
 
-private extension Thumbnail.State {
+extension Thumbnail.State {
+  /// in the photo's middle
+  var symbol: String? {
+    switch self {
+    case .ready: nil
+    case .missing: "questionmark"
+    case .offline: "externaldrive.badge.xmark"
+    case .damaged: "exclamationmark.triangle"
+    }
+  }
   var note: String? {
     switch self {
     case .ready: nil

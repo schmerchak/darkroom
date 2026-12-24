@@ -141,13 +141,19 @@ public final class CurrentMarks {
   public private(set) var badge: Badge?
   /// the bar is out of sight, and a change has to be told
   @ObservationIgnored public var tellsChanges = false
-  /// a photo's marks are others: given here, or read from the library
-  @ObservationIgnored public var onChange: ((PhotoMarks, Int) -> Void)?
+  /// photos' marks are others: given here, or read from the library
+  @ObservationIgnored public var onChange: (([Int: PhotoMarks]) -> Void)?
+  /// the photos selected beside `image`, which a change is for too
+  @ObservationIgnored public var others: Set<Int> = []
+  /// the marks one of those has, as the list shows them
+  @ObservationIgnored public var listed: ((Int) -> PhotoMarks?)?
   /// the window's
   @ObservationIgnored public weak var undoManager: UndoManager?
   /// undo or redo is about to change a photo that is not in the window: brings
   /// it there
   @ObservationIgnored public var goTo: ((Int) -> Void)?
+  /// the same of a change given to several at once
+  @ObservationIgnored public var goToAll: (([Int]) -> Void)?
   @ObservationIgnored private let writer: LibraryWriter<MarksChange>
   @ObservationIgnored private let read: @Sendable (Int) -> PhotoMarks?
   /// photos whose marks are being read, and what was changed meanwhile
@@ -203,6 +209,7 @@ public final class CurrentMarks {
   /// another photo is in the window, or none
   public func show(_ marks: PhotoMarks, of image: Int?) {
     self.image = image
+    others = []
     self.marks = marks
     if let image { known[image] = marks }
     badge = nil
@@ -240,7 +247,7 @@ public final class CurrentMarks {
     for step in early { step.apply(to: &marks) }
     known[image] = marks
     if self.image == image, self.marks != marks { self.marks = marks }
-    if marks != told { onChange?(marks, image) }
+    if marks != told { onChange?([image: marks]) }
     if marks != found { writer.set(MarksChange(image: image, marks: marks)) }
   }
 
@@ -299,7 +306,35 @@ public final class CurrentMarks {
 
   private func change(_ name: String, _ told: Badge.Content, _ change: @escaping (inout PhotoMarks) -> Void) {
     guard let image else { return }
-    make(Step(image, name, told, change))
+    let first = Step(image, name, told, change)
+    let beside = others.subtracting([image]).sorted()
+    if beside.isEmpty { return make(first) }
+    make([first] + beside.map { Step($0, name, told, change) })
+  }
+
+  /// of several photos, as one step of undo
+  private func make(_ steps: [Step]) {
+    var made: [Step] = [], changed: [Int: PhotoMarks] = [:]
+    for step in steps {
+      let photo = step.image
+      if let first = steps.first, photo == first.image { tell(step.told) }
+      let was = photo == image ? marks : reading[photo] != nil ? known[photo] ?? PhotoMarks() : listed?(photo) ?? known[photo] ?? PhotoMarks()
+      var to = was
+      step.apply(to: &to)
+      guard to != was || undoManager?.isUndoing == true || undoManager?.isRedoing == true else { continue }
+      made.append(step)
+      guard to != was else { continue }
+      changed[photo] = to
+      known[photo] = to
+      if photo == image { marks = to }
+      if reading[photo] != nil { reading[photo]!.append(step) } else { writer.set(MarksChange(image: photo, marks: to)) }
+    }
+    guard !made.isEmpty else { return }
+    if !changed.isEmpty { onChange?(changed) }
+    register(made[0].name) { target in
+      target.goToAll?(made.map(\.image))
+      target.make(made.map(\.back))
+    }
   }
 
   private func tell(_ content: Badge.Content) {
@@ -316,7 +351,7 @@ public final class CurrentMarks {
     if isReading { reading[step.image]!.append(step) }
     if to != marks {
       marks = to
-      onChange?(to, step.image)
+      onChange?([step.image: to])
       if !isReading {
         known[step.image] = to
         writer.set(MarksChange(image: step.image, marks: to))
@@ -324,22 +359,22 @@ public final class CurrentMarks {
     } else if undoManager?.isUndoing != true, undoManager?.isRedoing != true {
       return
     }
-    register(step)
+    register(step.name) { target in
+      if target.image != step.image { target.goTo?(step.image) }
+      // it may be gone from the library
+      if target.image == step.image { target.make(step.back) }
+    }
   }
 
-  private func register(_ step: Step) {
+  private func register(_ name: String, _ back: @escaping @MainActor (CurrentMarks) -> Void) {
     guard let undoManager else { return }
     // as EditUndo's steps
     let group = !undoManager.groupsByEvent && !undoManager.isUndoing && !undoManager.isRedoing
     if group { undoManager.beginUndoGrouping() }
     undoManager.registerUndo(withTarget: self) { target in
-      MainActor.assumeIsolated {
-        if target.image != step.image { target.goTo?(step.image) }
-        // it may be gone from the library
-        if target.image == step.image { target.make(step.back) }
-      }
+      MainActor.assumeIsolated { back(target) }
     }
-    undoManager.setActionName(step.name)
+    undoManager.setActionName(name)
     if group { undoManager.endUndoGrouping() }
   }
 }

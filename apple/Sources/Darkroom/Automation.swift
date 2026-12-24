@@ -66,7 +66,7 @@ final class Automation {
     favorites [move <module> <index>] | pipeline open|close | section favorites|modules|adjust.<group> [open|close] |
     adjust [<control> [value]] | adjust reset <group> | info |
     rotate left|right|flipH|flipV | zoom in|out|fit|actual|<percent>% | before [on|off] | menu <path...> [stall] [after] |
-    mode [adjust|crop|modules|info|preview] [stall] [after] | focus photo|sidebar|filmstrip | strip [click <photo>] [scroll <x>] [drag <up> [events] [stall]] | chrome [inspector|sidebar|filmstrip|interface|esc] [stall] [after] | crop [enter|done|cancel|toggle|reset] [stall] [after] |
+    mode [adjust|crop|modules|info|preview] [stall] [after] | focus photo|sidebar|filmstrip | strip [click <photo>] [scroll <x>] [drag <up> [events] [stall]] | grid [show] [open] [click <photo> [count] [shift] [command]] [box <x0 y0 x1 y1>] [scroll <y>] [fling <dy> [events]] [cells] [stall] | chrome [inspector|sidebar|filmstrip|interface|esc] [stall] [after] | crop [enter|done|cancel|toggle|reset] [stall] [after] |
     cropangle set|drag|line|tool [angle] [events] [x0 y0 x1 y1] [on] |
     pinch to <scale> | by <factor> [events] | pan <dx> <dy> [events] | scroll <speed> [events] [pointer] |
     snapshot <path> | draft hold|release | window minimized|onscreen|behind | appearance light|dark|system |
@@ -138,6 +138,7 @@ final class Automation {
     case "keyloop": return keyLoop()
     case "focus": return focus(r)
     case "strip": return await strip(r)
+    case "grid": return await grid(r)
     case "bench": return await bench(r)
     case "dismiss": return dismiss()
     case "export": return await export(r)
@@ -277,7 +278,7 @@ final class Automation {
     let m = model.marks.marks
     return .object(["stars": .number(Double(m.stars)), "flag": .string(String(describing: m.flag)),
                     "label": m.label.map { .string(String(describing: $0)) } ?? .null,
-                    "bar": .bool(model.barShown && (model.imageOpen || model.problem != nil)),
+                    "bar": .bool(model.barShown && (model.gridShown || model.imageOpen || model.problem != nil)),
                     "badge": model.marks.badge.map { .string(String(describing: $0.content)) } ?? .null])
   }
 
@@ -1024,7 +1025,7 @@ final class Automation {
 
   private func chromeState() -> JSONValue {
     var c: [String: JSONValue] = [
-      "inspector": .bool(model.chrome.inspectorPresented), "interfaceHidden": .bool(model.chrome.allHidden),
+      "inspector": .bool(model.chrome.inspectorPresented), "interfaceHidden": .bool(model.chrome.interfaceHidden),
       "mode": .string(model.chrome.mode?.rawValue ?? "preview"), "panel": .string(model.chrome.panel.rawValue),
       "pane": .string(model.pane.rawValue), "shown": .bool(model.inspectorPresented),
     ]
@@ -1057,7 +1058,7 @@ final class Automation {
     let to = InspectorMode(rawValue: name)
     guard to != nil || name == "preview" else { return .failure("mode takes adjust, crop, modules, info or preview") }
     guard to != .crop || model.canCrop else { return .failure("Crop is disabled: no image, or no crop module") }
-    let on = model.chrome.allHidden ? nil : model.chrome.mode
+    let on = model.chrome.allHidden ? nil : model.chrome.shownMode
     var answer = await measuringStall(r) {
       if let button = to ?? on, r.bool("press") == true || to != on { model.press(button) }
     }
@@ -1656,8 +1657,9 @@ final class Automation {
       case "drafted": done = model.busy == nil && model.drafted
       case "alert": done = alert() != nil
       case "copied": done = !model.copying.isRunning && model.copying.phase != .idle
+      case "grid": done = model.gridShown && model.grid?.isLaidOut == true && model.grid?.cells.allSatisfy { $0.cell.drawn?.image != nil || $0.cell.drawn?.hasProblem == true } == true
       case "added": done = !model.adding.isRunning && model.adding.phase != .idle
-      default: return .failure("wait for started, open, added, copied, rendered, settled, drafted or alert")
+      default: return .failure("wait for started, open, added, copied, rendered, settled, drafted, grid or alert")
       }
       if done {
         var answer = state()
@@ -2165,7 +2167,7 @@ final class Automation {
       "space": (49, " "),
     ]
     let keys: [(UInt16, String)] = named[name].map { [$0] } ?? name.map { (0, String($0)) }
-    let flags: NSEvent.ModifierFlags = r.bool("command") == true ? .command : r.bool("option") == true ? .option : []
+    let flags: NSEvent.ModifierFlags = r.bool("command") == true ? .command : r.bool("option") == true ? .option : r.bool("shift") == true ? .shift : []
     if r.bool("real") == true || flags.isEmpty && [123, 124].contains(keys[0].0) { return await press(keys, in: window) }
     for (code, chars) in keys {
       let text = window.firstResponder as? NSText
@@ -2185,7 +2187,13 @@ final class Automation {
       }
       // a field takes plain keys before the menus do. the app updates them
       // for a key that comes as an event does
+      if chars == "d" { AppDelegate.setDictationKey(text != nil) }
       AppDelegate.updateMenus(for: chars)
+      // ⌘A in the grid is taken before the menus
+      if text == nil, flags == .command, chars == "a", model.gridShown, let grid = model.grid {
+        grid.selectAllPhotos()
+        continue
+      }
       if text == nil || !flags.isEmpty, window === model.window {
         let items = AppDelegate.menus.flatMap(\.items)
           .filter { $0.keyEquivalent == chars.lowercased() && $0.keyEquivalentModifierMask == flags }
@@ -2330,6 +2338,96 @@ final class Automation {
     return .success(answer)
   }
 
+  /// the grid: what it shows, the selection, and with "cells" those in sight as
+  /// drawn, their frames in the whole grid. "show" as G, "open" as Return,
+  /// "click" a photo in sight, "box" a rectangle from one point in sight to
+  /// another, "scroll" to a height, "fling" by so many points in each of
+  /// "events" steps at 120 Hz, with the main thread's worst stall
+  private func grid(_ r: AutomationRequest) async -> AutomationResponse {
+    var answer: [String: JSONValue] = [:]
+    if r.bool("show") == true { answer = await measuringStall(r) { self.model.showGrid() } }
+    if r.bool("open") == true { answer = await measuringStall(r) { self.model.openInGrid(nil) } }
+    guard let view = model.grid, let window = view.window else {
+      answer["shown"] = .bool(model.gridShown)
+      return .success(answer)
+    }
+    let flags: NSEvent.ModifierFlags = r.bool("shift") == true ? .shift : r.bool("command") == true ? .command : []
+    func event(_ type: NSEvent.EventType, _ at: NSPoint, _ n: Int = 1) -> NSEvent? {
+      NSEvent.mouseEvent(with: type, location: at, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                         windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: n, pressure: type == .leftMouseUp ? 0 : 1)
+    }
+    /// where a press there lands, as the window finds it
+    func hit(_ at: NSPoint) -> NSView? {
+      window.contentView?.superview.flatMap { $0.hitTest($0.convert(at, from: nil)) }.flatMap { $0.isDescendant(of: view) ? $0 : nil }
+    }
+    if let id = r.number("click") {
+      guard let cell = view.cells.first(where: { $0.photo.id == Int(id) })?.cell.view else { return .failure("not in sight") }
+      let shown = cell.visibleRect.intersection(cell.bounds), at = cell.convert(NSPoint(x: shown.midX, y: shown.midY), to: nil)
+      for n in 1...r.count("count", default: 1, limit: 2) {
+        guard let to = hit(at), let down = event(.leftMouseDown, at, n), let up = event(.leftMouseUp, at, n) else { return .failure("the click does not reach the grid") }
+        to.mouseDown(with: down)
+        to.mouseUp(with: up)
+      }
+    }
+    if r.number("x0") != nil {
+      guard let x0 = r.number("x0"), let y0 = r.number("y0"), let x1 = r.number("x1"), let y1 = r.number("y1") else { return .failure("box needs x0 y0 x1 y1") }
+      let from = view.convert(NSPoint(x: x0, y: y0), to: nil), to = view.convert(NSPoint(x: x1, y: y1), to: nil)
+      guard let target = hit(from), let down = event(.leftMouseDown, from) else { return .failure("the press does not reach the grid") }
+      target.mouseDown(with: down)
+      for i in 1...10 {
+        let f = Double(i) / 10
+        if let e = event(.leftMouseDragged, NSPoint(x: from.x + (to.x - from.x) * f, y: from.y + (to.y - from.y) * f)) { target.mouseDragged(with: e) }
+        try? await Task.sleep(for: .milliseconds(8))
+      }
+      if let held = r.number("held") { try? await Task.sleep(for: .seconds(held)) }
+      if let e = event(.leftMouseUp, to) { target.mouseUp(with: e) }
+    }
+    if let y = r.number("scroll") { view.scrolledTo = y }
+    if let by = r.number("fling") {
+      let events = max(r.index("events") ?? 60, 1)
+      var fling: Task<Void, Never>?
+      answer = await measuringStall(after: Double(events) / 120 + 0.3) {
+        fling = Task {
+          for _ in 1...events {
+            view.scrolledTo += by
+            try? await Task.sleep(for: .milliseconds(1000 / 120))
+          }
+        }
+      }
+      // on a busy machine it takes longer
+      await fling?.value
+    }
+    answer["shown"] = .bool(model.gridShown)
+    answer["laidOut"] = .bool(view.isLaidOut)
+    answer["photos"] = .number(Double(model.library.list.photos.count))
+    answer["title"] = .string(window.title)
+    answer["selected"] = .array(model.library.list.photos.filter { model.gridSelection.photos.contains($0.id) }.prefix(200).map { .number(Double($0.id)) })
+    answer["count"] = .number(Double(model.gridSelection.photos.count))
+    answer["current"] = model.gridSelection.current.map { .number(Double($0)) } ?? .null
+    answer["marked"] = model.marks.image.map { .number(Double($0)) } ?? .null
+    answer["scrolled"] = .number(view.scrolledTo)
+    answer["height"] = .number(view.layoutOfPhotos.height)
+    answer["visible"] = .array([.number(view.bounds.width), .number(view.visibleHeight)])
+    answer["focused"] = .bool(view.hasFocus)
+    answer["unmeasured"] = .number(Double(model.library.unmeasured.count))
+    // passes begun of the open photo
+    answer["frames"] = .number(Double(model.framesArrived))
+    if r.bool("cells") == true {
+      // as they come next, before their thumbnails
+      view.layOutCells()
+      answer["cells"] = .array(view.cells.map { photo, cell in
+        let d = cell.drawn, f = cell.view.frame
+        return .object(["id": .number(Double(photo.id)), "name": .string(photo.name), "stars": .number(Double(d?.marks.stars ?? -1)),
+                        "flag": .string(d.map { String(describing: $0.marks.flag) } ?? "-"), "label": .string(d?.marks.label?.title ?? ""),
+                        "selected": .string(d.map { String(describing: $0.selected) } ?? "-"), "dimmed": .bool(d?.isDimmed ?? false),
+                        "problem": .bool(d?.hasProblem ?? false),
+                        "image": .array([.number(Double(d?.image?.width ?? 0)), .number(Double(d?.image?.height ?? 0))]),
+                        "frame": .array([f.minX, f.minY, f.width, f.height].map { .number($0) })])
+      })
+    }
+    return .success(answer)
+  }
+
   /// whether the window's first responder, or a button with the key, takes
   /// a plain key
   private func takes(_ code: UInt16, _ chars: String, in window: NSWindow) -> Bool {
@@ -2339,6 +2437,7 @@ final class Automation {
     if (123...126).contains(code) { return true }
     if code == 49, let control = window.firstResponder as? NSControl { return control.isEnabled }
     // Return and Esc: Done and Cancel, or a sheet's buttons
+    if model.gridShown, [36, 53].contains(code) { return true }
     guard code == 36 || code == 53, let content = window.contentView else { return false }
     var stack = [content]
     while let view = stack.popLast() {

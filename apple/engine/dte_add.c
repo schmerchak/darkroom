@@ -16,6 +16,7 @@
 #include "common/image_cache.h"
 #include "common/mipmap_cache.h"
 #include "control/conf.h"
+#include "imageio/imageio_jpeg.h"
 // dt_supported_extensions
 #include "config.h"
 
@@ -107,6 +108,40 @@ static gboolean _is_known_kind(const char *path)
   return dte_capture_time(path, time);
 }
 
+gboolean dte_preview_size(const char *path, int *width, int *height)
+{
+  *width = *height = 0;
+  const char *dot = strrchr(path, '.');
+  if(!dot || !g_ascii_strcasecmp(dot, ".jpg") || !g_ascii_strcasecmp(dot, ".jpeg")) return FALSE;
+  size_t size = 0;
+  unsigned char *data = dte_embedded_preview(path, &size);
+  dt_imageio_jpeg_t jpeg;
+  if(data && !dt_imageio_jpeg_decompress_header(data, size, &jpeg))
+  {
+    *width = jpeg.width;
+    *height = jpeg.height;
+    jpeg_destroy_decompress(&jpeg.dinfo);
+  }
+  dte_free(data);
+  return MAX(*width, *height) >= 640 && MIN(*width, *height) > 0;
+}
+
+void dte_take_preview_size(const dt_imgid_t imgid, const int width, const int height)
+{
+  dt_image_t *img = dt_image_cache_get(imgid, 'w');
+  if(!img) return;
+  const double shown = (double)width / height;
+  if(img->width <= 0 || img->height <= 0 || fabs((double)img->width / img->height / shown - 1.0) > 0.01)
+  {
+    // as large as before: the picture can be a small one
+    img->width = MAX(img->width, width);
+    img->height = MAX(1, (int)round(img->width / shown));
+    // worked out from them as this is written
+    img->aspect_ratio = 0.0f;
+  }
+  dt_image_cache_write_release(img, DT_IMAGE_CACHE_RELAXED);
+}
+
 static int _folder_of(const dt_imgid_t imgid)
 {
   sqlite3_stmt *stmt;
@@ -152,6 +187,8 @@ int dte_library_add(const char *path, int *image, int *folder_id)
     return DTE_ADD_NO_PHOTO;
   }
   const gboolean is_known_kind = _is_known_kind(real);
+  int width = 0, height = 0;
+  const gboolean has_preview = dte_preview_size(real, &width, &height);
 
   int result = DTE_ADD_FAILED;
   sqlite3 *db = dt_database_get(darktable.db);
@@ -192,6 +229,7 @@ int dte_library_add(const char *path, int *image, int *folder_id)
       gchar *sidecar = g_strconcat(own, ".xmp", NULL);
       if(!g_stat(sidecar, &there)) dt_image_set_write_timestamp(imgid, there.st_mtime);
       g_free(sidecar);
+      if(has_preview) dte_take_preview_size(imgid, width, height);
       dt_database_release_transaction(darktable.db);
       result = DTE_ADD_ADDED;
     }
@@ -222,6 +260,13 @@ int dte_library_add(const char *path, int *image, int *folder_id)
   }
   *folder_id = _folder_of(*image);
   g_mutex_unlock(&dte_library_write_lock);
+  // with a sidecar's edit it may be cropped: its size is known as it is listed
+  dte_look look;
+  if(result == DTE_ADD_ADDED && dte_photo_look(*image, &look))
+  {
+    if(look.edit) dte_photo_measure(*image);
+    dte_look_free(&look);
+  }
   g_free(name);
   g_free(directory);
   free(real);

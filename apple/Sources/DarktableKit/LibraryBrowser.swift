@@ -36,12 +36,15 @@ public final class LibraryBrowser {
   public private(set) var isLoaded = false
   public private(set) var list = PhotoList()
 
-  /// the list is another, or has photos more or less; or only the marks of
-  /// these are other
+  /// the list is another, or has photos more or less or in another order; or
+  /// only the marks of these are other, or their proportions
   public enum Change: Equatable, Sendable {
     case source, photos
     case marks([Int])
+    case shapes([Int])
   }
+  /// of the list's photos, those to be measured (PhotoLibrary.measure)
+  @ObservationIgnored public private(set) var unmeasured: [Int] = []
   @ObservationIgnored public var onChange: ((Change) -> Void)?
   /// returns once the marks given so far are written
   @ObservationIgnored public var marksWritten: () async -> Void = {}
@@ -60,6 +63,8 @@ public final class LibraryBrowser {
   /// the change: a list read before they were written does not have them
   @ObservationIgnored private var given: [Int: (marks: PhotoMarks, serial: Int)] = [:]
   @ObservationIgnored private var serial = 0
+  /// proportions measured since then, likewise
+  @ObservationIgnored private var shapes: [Int: (aspect: Double, serial: Int)] = [:]
 
   public convenience init() { self.init(reader: .library) }
 
@@ -139,6 +144,20 @@ public final class LibraryBrowser {
     if self.states != states { self.states = states }
   }
 
+  /// photos were measured: they have these proportions
+  public func measured(_ aspects: [Int: Double]) {
+    serial += 1
+    var changed: [Int] = []
+    var list = list
+    for (photo, aspect) in aspects {
+      shapes[photo] = (aspect, serial)
+      if list.set(aspect: aspect, of: photo) { changed.append(photo) }
+    }
+    self.list = list
+    unmeasured.removeAll { aspects[$0] != nil }
+    if !changed.isEmpty { onChange?(.shapes(changed)) }
+  }
+
   private func count() async {
     var counts: [PhotoSource: Int] = [:]
     for source in [PhotoSource.all, .picked, .rejected, .recentlyAdded] + (lastImport.map { [$0] } ?? []) { counts[source] = await reader.count(source) }
@@ -151,15 +170,18 @@ public final class LibraryBrowser {
     let last = list
     let isSame = listed == source
     let given = given.mapValues(\.marks)
-    let (made, change) = await Self.made(reader, source, order, after: isSame ? last : nil, given: given)
+    let (made, change, unmeasured) = await Self.made(reader, source, order, after: isSame ? last : nil, given: given)
     guard mine == asked else { return }
+    self.unmeasured = unmeasured
     // what was given meanwhile is not in it
     var list = made, late: [Int] = []
     for (photo, g) in self.given {
       if g.serial > since { if list.set(g.marks, of: photo) { late.append(photo) } }
     }
+    for (photo, shape) in shapes where shape.serial > since { list.set(aspect: shape.aspect, of: photo) }
+    shapes = shapes.filter { $0.value.serial > since }
     listed = source
-    guard list != self.list || !isSame else { return }
+    guard change != nil || !late.isEmpty else { return }
     self.list = list
     switch change {
     case .marks(let photos)?: onChange?(.marks(photos + late))
@@ -170,26 +192,41 @@ public final class LibraryBrowser {
 
   /// off the main thread: a list can hold tens of thousands. no change: nil
   private nonisolated static func made(_ reader: Reader, _ source: PhotoSource, _ order: PhotoOrder, after last: PhotoList?,
-                                       given: [Int: PhotoMarks]) async -> (PhotoList, Change?) {
+                                       given: [Int: PhotoMarks]) async -> (PhotoList, Change?, unmeasured: [Int]) {
     let photos = await reader.photos(source, order)
     guard let last else {
       var list = PhotoList(photos)
       for (photo, marks) in given { list.set(marks, of: photo) }
-      return (list, .source)
+      return (list, .source, list.unmeasured)
     }
     var list = PhotoList(photos, after: last)
+    list.keepAspects(of: last)
     for (photo, marks) in given { list.set(marks, of: photo) }
-    guard list.photos.elementsEqual(last.photos, by: { $0.id == $1.id }) else { return (list, .photos) }
+    let unmeasured = list.unmeasured
+    // compared here: it takes the longer, the longer the list
+    guard list.photos.elementsEqual(last.photos, by: { $0.id == $1.id && $0.aspect == $1.aspect }) else { return (list, .photos, unmeasured) }
     let other = zip(list.photos, last.photos).filter { $0.marks != $1.marks }.map(\.0.id)
-    return (list, other.isEmpty ? nil : .marks(other))
+    if other.isEmpty, list != last { return (list, .marks([]), unmeasured) }
+    return (list, other.isEmpty ? nil : .marks(other), unmeasured)
   }
 
   /// a photo was given marks: they show at once, and once they are written the
   /// library is read again, as the photo may have left the list, or come back
-  public func gave(_ marks: PhotoMarks, to photo: Int) {
+  public func gave(_ marks: PhotoMarks, to photo: Int) { gave([photo: marks]) }
+
+  /// the same of several
+  public func gave(_ all: [Int: PhotoMarks]) {
     serial += 1
-    given[photo] = (marks, serial)
-    if list.set(marks, of: photo) { onChange?(.marks([photo])) }
+    var changed: [Int] = []
+    var list = list
+    for (photo, marks) in all {
+      given[photo] = (marks, serial)
+      if list.set(marks, of: photo) { changed.append(photo) }
+    }
+    if !changed.isEmpty {
+      self.list = list
+      onChange?(.marks(changed))
+    }
     waiting?.cancel()
     waiting = Task {
       try? await Task.sleep(for: pause)

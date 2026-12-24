@@ -1,0 +1,488 @@
+#!/usr/bin/env python3
+"""grid-check <raw> [select] [open] [import] [large]: the photo grid, through the
+app's automation channel, in the background, with a library and photos of its
+own; about a minute in all.
+select: clicks, a rectangle, the keys, marks on one and on many with undo.
+open: a photo opened and left again, in each mode; a crop; nothing renders out
+of sight; the window resized.
+import: photos coming in while the grid scrolls.
+large: 20,000 photos: scrolled, resized, sorted, marked.
+All along, that the rows are whole and no thumbnail changes a cell's frame.
+The preferences it changes are put back.
+Prints only what is wrong, then one line.
+"""
+import json, os, random, re, shutil, sqlite3, subprocess, sys, tempfile, time
+
+appstate = os.path.join(os.path.dirname(os.path.abspath(__file__)), "appstate")
+PARTS = ["select", "open", "import", "large"]
+parts = sys.argv[2:] or PARTS
+if len(sys.argv) < 2 or not os.path.isfile(sys.argv[1]) or not set(parts) <= set(PARTS):
+    sys.exit(f"usage: {sys.argv[0]} <raw> [{'] ['.join(PARTS)}]")
+work = os.path.realpath(tempfile.mkdtemp(prefix="grid-check-"))
+home = os.environ["DARKROOM_HOME"] = os.path.join(work, "home")
+photos = os.path.join(work, "photos")
+for d in (home, photos):
+    os.makedirs(d)
+kind = os.path.splitext(sys.argv[1])[1]
+shutil.copy(sys.argv[1], os.path.join(photos, "z-raw" + kind))
+DB = f"{home}/Library/Application Support/DarktableApple/library.db"
+failures, checks = [], 0
+
+
+def run(*args):
+    r = subprocess.run([appstate, *args], capture_output=True, text=True)
+    if r.returncode:
+        raise RuntimeError(f"STOPPED at {' '.join(args)}: {r.stdout}{r.stderr}"[:600])
+    return r.stdout
+
+
+def channel(cmd, **more):
+    return json.loads(run("json", json.dumps({"cmd": cmd, **more})))
+
+
+def expect(what, got, want):
+    global checks
+    checks += 1
+    if got != want:
+        failures.append(f"{what}: want {want}, got {got}")
+
+
+def until(what, ask, want, seconds=30):
+    end = time.time() + seconds
+    while (got := ask()) != want and time.time() < end:
+        time.sleep(0.05)
+    expect(what, got, want)
+
+
+def grid(**more):
+    return channel("grid", **more)
+
+
+def key(k, **more):
+    return channel("key", key=k, **more)
+
+
+def selected():
+    g = grid()
+    return names(g["selected"]), g["current"] and byid[g["current"]]
+
+
+byid = {}
+
+
+def names(ids):
+    return [byid[i] for i in ids]
+
+
+def listed():
+    got = channel("library")["photos"]
+    byid.update({p["id"]: p["name"] for p in got})
+    return [p["name"] for p in got]
+
+
+def ident(name):
+    return next(i for i, n in byid.items() if n == name)
+
+
+def click(name, **more):
+    return grid(click=ident(name), **more)
+
+
+def marks(name):
+    p = next(p for p in channel("library")["photos"] if p["name"] == name)
+    return p["stars"], p["flag"]
+
+
+def drawn():
+    try:
+        run("wait", "grid", "--timeout", "30")
+    except RuntimeError as e:
+        g = grid(cells=True)
+        g["cells"] = [c for c in g["cells"] if not c["image"][0] and not c["problem"]]
+        raise RuntimeError(f"{str(e)[:120]}\n  {g}")
+
+
+def uneven(g):
+    lines = {}
+    for c in g["cells"]:
+        lines.setdefault(c["frame"][1], []).append(c)
+    wrong = []
+    for y, row in lines.items():
+        right = max(c["frame"][0] + c["frame"][2] for c in row)
+        whole = row[0]["frame"][0] == 8 and (y + row[0]["frame"][3] + 9 >= g["height"] or abs(right - (g["visible"][0] - 8)) <= 0.5)
+        if not whole or len({c["frame"][3] for c in row}) > 1:
+            wrong.append((y, [c["frame"] for c in row]))
+        for c in row:
+            w, h = c["image"]
+            if not c["problem"] and w and abs(w / h / (c["frame"][2] / c["frame"][3]) - 1) > 0.03:
+                wrong.append((c["name"], c["frame"], c["image"]))
+    return wrong
+
+
+def rows(what):
+    """the cells in sight, once their thumbnails are there: each full row from
+    edge to edge, the photos in their own proportions"""
+    drawn()
+    end = time.time() + 10
+    # the panels may still slide
+    while (wrong := uneven(g := grid(cells=True))) and time.time() < end:
+        time.sleep(0.05)
+    expect(f"{what}: the rows", wrong, [])
+    return g
+
+
+def frames(g):
+    return {c["name"]: c["frame"] for c in g["cells"]}
+
+
+def trouble(what):
+    s = channel("state")
+    if s.get("alert") or s.get("problem") or s["beeps"]:
+        failures.append(f"{what}: {s.get('alert')} {s.get('problem')} beeps {s['beeps']}")
+
+
+def shapes(count, name, to, side=640):
+    """small photos of many shapes, all from one"""
+    big = os.path.join(work, "big.jpg")
+    if not os.path.exists(big):
+        subprocess.run(["sips", "-s", "format", "jpeg", "-Z", "1800", sys.argv[1], "--out", big], check=True, capture_output=True)
+    sizes = [(1200, 800), (800, 1200), (1000, 1000), (1500, 500), (1600, 900), (900, 1600 // 2), (1200, 900), (1500, 300), (400, 1000)]
+    os.makedirs(to, exist_ok=True)
+    made = []
+    for i, (w, h) in enumerate(sizes):
+        out = os.path.join(work, f"shape{i}.jpg")
+        if not os.path.exists(out):
+            subprocess.run(["sips", "-c", str(h), str(w), "-Z", str(side), big, "--out", out], check=True, capture_output=True)
+        made.append(out)
+    for i in range(count):
+        # half of them alike, as they are
+        shape = 0 if i % 2 else (i // 2) % len(made)
+        shutil.copy(made[shape], os.path.join(to, f"{name}-{i:04}.jpg"))
+
+
+DOMAIN = "local.darktable.darkroom"
+KEYS = ("showSidebar", "showFilmstrip", "librarySelection", "inspectorPanel", "autoAdvance")
+found = {k: subprocess.run(["defaults", "read", DOMAIN, k], capture_output=True, text=True) for k in KEYS}
+for k in ("showFilmstrip", "showSidebar", "autoAdvance"):
+    subprocess.run(["defaults", "write", DOMAIN, k, "-bool", "true"], check=True)
+subprocess.run(["defaults", "write", DOMAIN, "librarySelection", "-string", "all"], check=True)
+
+
+def add(path, wait=True):
+    channel("add", paths=[path])
+    if wait:
+        until("adding begins", lambda: channel("add")["phase"] != "idle", True)
+        run("wait", "added", "--timeout", "90")
+
+
+try:
+    shapes(59, "p", photos)
+    run("launch")
+    s = channel("state")
+    expect("an empty library shows the grid", (grid()["shown"], s["imageOpen"], s["marks"]["bar"]), (True, False, True))
+    add(photos)
+    until("they are listed", lambda: len(listed()), 60)
+    everything = listed()
+    first = rows("at first")
+    expect("the title is the folder's", first["title"], "photos")
+    expect("nothing is selected or open", (first["count"], channel("state")["imageOpen"]), (0, False))
+    p = everything
+
+    if "select" in parts:
+        click(p[1])
+        expect("a click", selected(), ([p[1]], p[1]))
+        click(p[4], shift=True)
+        expect("Shift", selected(), (p[1:5], p[4]))
+        click(p[2], command=True)
+        expect("Command takes out", selected()[0], [p[1], p[3], p[4]])
+        click(p[0], command=True)
+        expect("Command adds", selected(), ([p[0], p[1], p[3], p[4]], p[0]))
+        key("right")
+        expect("right", selected(), ([p[1]], p[1]))
+        key("right", shift=True)
+        key("right", shift=True)
+        expect("Shift and right", selected(), (p[1:4], p[3]))
+        key("left")
+        expect("left", selected(), ([p[2]], p[2]))
+        # down to the nearest below, and up again
+        cells = frames(grid(cells=True))
+        key("down")
+        now = selected()[1]
+        a, b = cells[p[2]], frames(grid(cells=True))[now]
+        x = a[0] + a[2] / 2
+        expect("down is the photo below", (b[1] > a[1], b[0] - 8 <= x <= b[0] + b[2] + 8), (True, True))
+        key("up")
+        expect("up is back", selected()[1], p[2])
+        key("a", command=True)
+        expect("all", grid()["count"], 60)
+        key("esc")
+        expect("Esc leaves them", grid()["count"], 60)
+        # the keys with the sidebar's focus
+        click(p[0])
+        channel("focus", on="sidebar")
+        key("right", real=True)
+        expect("right with the focus in the sidebar", selected()[1], p[1])
+        key("a", command=True)
+        expect("all with the focus in the sidebar", grid()["count"], 60)
+        # a rectangle, from the gap at the left
+        cells = grid(cells=True)["cells"]
+        grid(x0=3, y0=3, x1=cells[1]["frame"][0] + 20, y1=60)
+        expect("a rectangle", selected()[0], p[0:2])
+        grid(x0=3, y0=3, x1=20, y1=60, command=True)
+        expect("a rectangle with Command", selected()[0], p[0:2])
+        # held past the edge it scrolls on
+        grid(x0=3, y0=3, x1=300, y1=grid()["visible"][1] + 40, held=0.7)
+        g = grid()
+        expect("a rectangle past the edge", (g["scrolled"] > 0, g["count"] > len(cells)), (True, True))
+        grid(scroll=0)
+        grid(x0=3, y0=3, x1=4, y1=4)
+        expect("a click beside", grid()["count"], 0)
+
+        # marks: one goes on to the next, several stay
+        click(p[0])
+        key("3")
+        expect("a rating stays", (marks(p[0])[0], selected()[1]), (3, p[0]))
+        key("z")
+        expect("a pick goes on", (marks(p[0]), selected()), ((3, "pick"), ([p[1]], p[1])))
+        run("undo")
+        until("its undo goes back", lambda: (marks(p[0]), selected()), ((3, "none"), ([p[0]], p[0])))
+        run("redo")
+        click(p[1])
+        click(p[3], shift=True)
+        key("4")
+        expect("a rating of three", [marks(n)[0] for n in p[:5]], [3, 4, 4, 4, 0])
+        key("x")
+        expect("a reject of three stays", ([marks(n) for n in p[1:4]], selected()[0]), ([(4, "reject")] * 3, p[1:4]))
+        shown = {c["name"]: (c["dimmed"], c["stars"], c["flag"]) for c in grid(cells=True)["cells"]}
+        expect("they are dimmed", [shown[n] for n in p[1:4]], [(True, 4, "reject")] * 3)
+        click(p[8] if p[8] in shown else p[5])
+        run("undo")
+        expect("one undo for the three", ([marks(n) for n in p[1:4]], selected()[0]), ([(4, "none")] * 3, p[1:4]))
+        run("undo")
+        expect("and one for their rating", [marks(n)[0] for n in p[:5]], [3, 0, 0, 0, 0])
+        run("redo")
+        until("they are written", lambda: sorted(r[0] & 7 for r in sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=20)
+              .execute("select flags from images where flags & 7 > 1").fetchall()), [3, 4, 4, 4])
+
+        # what leaves the list: the next one is selected
+        click(p[0])
+        channel("library", choose="picked")
+        until("Picked", listed, [p[0]])
+        until("it is still selected", selected, ([p[0]], p[0]))
+        key("u")
+        until("unflagged it leaves", lambda: len(listed()), 0)
+        expect("nothing is selected", grid()["count"], 0)
+        run("undo")
+        until("undo brings it back", lambda: (listed(), selected()), ([p[0]], ([p[0]], p[0])))
+        channel("library", choose="all")
+        until("all are listed", lambda: len(listed()), 60)
+        trouble("selecting")
+
+    if "open" in parts:
+        raw = "z-raw" + kind
+        grid(scroll=0)
+        click(p[2])
+        before = grid()["scrolled"]
+        click(p[2], count=2)
+        run("wait", "open", p[2], "--timeout", "30")
+        s = channel("state")
+        expect("a double-click opens", (grid()["shown"], s["title"], s["chrome"]["mode"], s["chrome"]["filmstrip"]), (False, p[2], "preview", True))
+        channel("photo", by=1)
+        key("g")
+        until("G, with the photo stepped to", lambda: (grid()["shown"], selected()), (True, ([p[3]], p[3])))
+        expect("the filmstrip is hidden", channel("state")["chrome"]["filmstrip"], False)
+        expect("where it was", grid()["scrolled"], before)
+        until("the grid has the filmstrip's room", lambda: grid()["visible"], first["visible"])
+        # the last photo, a raw
+        grid(scroll=10 ** 6)
+        drawn()
+        click(raw)
+        at = grid()["scrolled"]
+        key("e")
+        run("wait", "settled", "--timeout", "30")
+        s = channel("state")
+        expect("E opens it in Adjust", (s["title"], s["chrome"]["mode"], s["chrome"]["inspector"]), (raw, "adjust", True))
+        run("set", "exposure", "exposure", "1")
+        run("wait", "settled", "--timeout", "30")
+        key("g")
+        until("the grid has no inspector", lambda: (grid()["shown"], channel("state")["chrome"]["inspector"]), (True, False))
+        until("the same is in sight", lambda: (selected()[1], abs((now := grid()["scrolled"]) - at) < 4 or f"at {now}, was at {at}"), (raw, True))
+        # nothing renders out of sight, though its size changes
+        n = grid()["frames"]
+        x, y, w, h = [float(v) for v in re.findall(r"-?[\d.]+", channel("state")["window"]["frame"])]
+        was = rows("before the resize")
+        in_sight = [c for c in was["cells"] if c["name"] == raw]
+        for width in (w - 200, 700, w + 120, w):
+            channel("window", frame=[x, y, width, h])
+            g = rows(f"{width:.0f} wide")
+            expect(f"{width:.0f} wide: the photo is in sight", any(c["name"] == raw for c in g["cells"]), True)
+        expect("as before the resize", frames(g), frames(was))
+        expect("no frames of the hidden photo", grid()["frames"], n)
+        key("return")
+        run("wait", "settled", "--timeout", "30")
+        s = channel("state")
+        expect("Return: as it was before the grid", (s["title"], s["chrome"]["mode"], s["chrome"]["inspector"]), (raw, "adjust", True))
+        # cropped: its cell has the crop's proportions, and its thumbnail then
+        run("mode", "crop")
+        run("set", "crop", "cw", "0.5")
+        key("g")
+        until("crop ends", lambda: (grid()["shown"], channel("state")["crop"]["mode"]), (True, False))
+
+        def cell():
+            c = next((c for c in grid(cells=True)["cells"] if c["name"] == raw), None)
+            return c and (round(c["frame"][2] / c["frame"][3], 1), c["image"][1] and round(c["image"][0] / c["image"][1], 1))
+        until("the cropped photo's cell", cell, (0.8, 0.8))
+        rows("a crop")
+        key("d")
+        run("wait", "settled", "--timeout", "30")
+        expect("D: the mode before the crop", channel("state")["chrome"]["mode"], "adjust")
+        key("g")
+        # undo of the hidden photo's edit goes back to it
+        run("undo")
+        until("undo of an edit shows the photo", lambda: grid()["shown"], False)
+        key("g")
+        until("and its cell is whole again", cell, (1.5, 1.5))
+        key("d")
+        # with the interface hidden
+        key("f")
+        expect("F hides the interface", channel("state")["chrome"]["interfaceHidden"], True)
+        key("g")
+        until("the grid has it", lambda: (channel("state")["chrome"]["interfaceHidden"], grid()["focused"]), (False, True), 5)
+        key("d")
+        until("back without it", lambda: channel("state")["chrome"]["interfaceHidden"], True, 5)
+        key("esc")
+        until("Esc brings it back", lambda: (channel("state")["chrome"]["interfaceHidden"], grid()["shown"]), (False, False), 5)
+        key("g")
+        grid(scroll=0)
+        drawn()
+        click(p[1])
+        key("r")
+        until("R opens it in crop mode", lambda: channel("state")["crop"]["mode"], True)
+        expect("that photo", channel("state")["title"], p[1])
+        key("esc")
+        until("Esc ends the crop alone", lambda: (channel("state")["crop"]["mode"], grid()["shown"]), (False, False))
+        # marks of the photo in the window are its own again
+        key("g")
+        key("a", command=True)
+        key("d")
+        key("2")
+        expect("one is marked in the photo", (marks(p[1])[0], marks(p[2])[0] == 2), (2, False))
+        key("g")
+        expect("the selection is as it was", grid()["count"], 60)
+        trouble("opening")
+
+    if "import" in parts:
+        channel("library", choose="all")
+        until("all are listed", lambda: len(listed()), 60)
+        n = 60
+        grid(scroll=600)
+        drawn()
+        # they come before those in sight: the same capture time, and by name
+        more = os.path.join(work, "more")
+        shapes(400, "a", more, 320)
+        click(next(c["name"] for c in grid(cells=True)["cells"] if c["frame"][1] >= 600))
+        chosen = selected()[1]
+
+        def at():
+            g = grid(cells=True)
+            return next((round(c["frame"][1] + c["frame"][3] / 2 - g["scrolled"]) for c in g["cells"] if c["name"] == chosen), None)
+        held = at()
+        add(more, wait=False)
+        until("some have come", lambda: len(channel("library")["photos"]) > n + 20, True, 60)
+        listed()
+        # it stands still under the photo as they come
+        places = {at() for _ in range(10)}
+        expect("the selected photo stays where it is", max(places, key=lambda v: abs(v - held)) if None not in places else None, held)
+        after = next(c["name"] for c in grid(cells=True)["cells"] if c["name"] != chosen)
+        click(after)
+        worst = 0
+        while channel("add")["phase"] == "running":
+            worst = max(worst, grid(fling=60, events=40)["worstStallMs"], grid(fling=-50, events=40)["worstStallMs"])
+        # what the user selected meanwhile keeps the window from going to them
+        until("all are there", lambda: len(listed()), n + 400)
+        expect("the selection stays", selected(), ([after], after))
+        expect("no stall of 100 ms while they come", worst if worst >= 100 else True, True)
+        rows("after the import")
+        trouble("importing")
+
+    if "large" in parts:
+        run("quit")
+        until("it has quit", lambda: subprocess.run([appstate, "ping"], capture_output=True).returncode != 0, True)
+        # entries made from one, over a few real files; every tenth has none
+        many = os.path.join(work, "many")
+        os.makedirs(many)
+        db = sqlite3.connect(DB, timeout=20)
+        db.create_function("concat", -1, lambda *a: "".join(map(str, a)))
+        columns = [c[1] for c in db.execute("pragma table_info(images)") if c[1] not in ("id", "group_id", "film_id", "filename", "width", "height", "aspect_ratio", "datetime_taken", "flags")]
+        film = db.execute("insert into film_rolls (access_timestamp, folder) values (0, ?)", (many,)).lastrowid
+        model = db.execute("select id from images where filename like 'p-%' order by id limit 1").fetchone()[0]
+        rnd = random.Random(3)
+        taken = db.execute("select datetime_taken from images where id = ?", (model,)).fetchone()[0]
+        kinds = []
+        for i in range(9):
+            w, h = [int(v) for v in re.findall(r"pixel(?:Width|Height): (\d+)", subprocess.run(["sips", "-g", "pixelWidth", "-g", "pixelHeight", os.path.join(work, f"shape{i}.jpg")], capture_output=True, text=True).stdout)]
+            kinds.append((w, h))
+        base = db.execute("select max(id) from images").fetchone()[0] + 1
+        with db:
+            for i in range(20000):
+                k = rnd.randrange(9) if i % 3 == 0 else rnd.choice([0, 0, 1])
+                name = f"m-{i:05}.jpg"
+                if i % 10:
+                    os.link(os.path.join(work, f"shape{k}.jpg"), os.path.join(many, name))
+                db.execute(f"insert into images (id, group_id, film_id, filename, width, height, aspect_ratio, datetime_taken, flags, {','.join(columns)})"
+                           f" select ?, ?, ?, ?, ?, ?, ?, ?, flags & ~7, {','.join(columns)} from images where id = ?",
+                           (base + i, base + i, film, name, *kinds[k], kinds[k][0] / kinds[k][1], (taken or 0) + i * 1000000, model))
+        db.close()
+        run("launch")
+        channel("library", choose="many")
+        until("20,000 are listed", lambda: grid()["photos"], 20000)
+        until("and laid out", lambda: grid()["laidOut"], True)
+        rows("20,000")
+        byid.update({base + i: f"m-{i:05}.jpg" for i in range(20000)})
+        top = grid()["height"]
+        for part in (0.3, 0.77, 1):
+            before = grid(scroll=top * part, cells=True)
+            after = rows(f"20,000, {part} down")
+            expect(f"20,000, {part} down: the thumbnails came later and moved nothing",
+                   (any(not c["image"][0] and not c["problem"] for c in before["cells"]), frames(after)), (True, frames(before)))
+        # flung through: what was passed by is not made first
+        fling = grid(fling=-3000, events=120)
+        began = time.time()
+        drawn()
+        expect("in sight soon after a fling", time.time() - began < 5, True)
+        expect("no stall of 100 ms in a fling", fling["worstStallMs"] if fling["worstStallMs"] >= 100 else True, True)
+        cells = grid(cells=True)["cells"]
+        some = cells[len(cells) // 2]["name"]
+        click(some)
+        x, y, w, h = [float(v) for v in re.findall(r"-?[\d.]+", channel("state")["window"]["frame"])]
+        for width in (800, w):
+            channel("window", frame=[x, y, width, h])
+            until("laid out anew", lambda: grid()["laidOut"], True)
+            expect(f"20,000, {width:.0f} wide: the photo is in sight", some in frames(grid(cells=True)), True)
+        i = ident(some)
+        key("down")
+        key("return")
+        run("wait", "open", "--timeout", "30") if os.path.exists(os.path.join(many, selected()[1])) else None
+        back = grid(show=True, stall=True, after=0.5)
+        expect("no stall of 100 ms on the way back", back["worstStallMs"] if back["worstStallMs"] >= 100 else True, True)
+        key("a", command=True)
+        expect("all 20,000", grid()["count"], 20000)
+        trouble("20,000") if channel("state").get("alert") else None
+
+except RuntimeError as e:
+    failures.append(str(e))
+finally:
+    subprocess.run([appstate, "quit"], capture_output=True)
+    for k, was in found.items():
+        value = was.stdout.strip()
+        if was.returncode:
+            subprocess.run(["defaults", "delete", DOMAIN, k], capture_output=True)
+        elif k in ("librarySelection", "inspectorPanel"):
+            subprocess.run(["defaults", "write", DOMAIN, k, "-string", value])
+        else:
+            subprocess.run(["defaults", "write", DOMAIN, k, "-bool", "true" if value == "1" else "false"])
+    if failures:
+        print("\n".join("WRONG " + f for f in failures))
+    shutil.rmtree(work, ignore_errors=True)
+print(f"grid-check: {checks} checks, {len(failures)} wrong")
+sys.exit(bool(failures))
