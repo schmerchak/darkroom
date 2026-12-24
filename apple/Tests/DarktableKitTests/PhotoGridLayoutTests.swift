@@ -136,25 +136,160 @@ struct PhotoGridLayoutTests {
 
   // as a crop: the rows before it, and those further on, are only moved
   @Test func anotherShapeChangesNoMoreThanItHasTo() {
-    let aspects = Self.mixed(2000)
+    let aspects = Self.mixed(2000), before = layout(aspects)
     for (n, place) in [0, 1, 500, 501, 502, 503, 1200, 1998, 1999].enumerated() {
       let to = [3, 0.5, 1, nil, 12][n % 5]
-      var changed = layout(aspects)
-      let before = changed
+      var changed = before
       changed.set([place: to])
       var all = aspects
       all[place] = to
-      #expect(changed.rows == layout(all).rows, "\(place)")
       let row = before.row(of: place)
-      #expect(changed.rows.prefix(max(row - 1, 0)) == before.rows.prefix(max(row - 1, 0)))
+      #expect(changed.rows.prefix(row) == before.rows.prefix(row) && changed.rows[row].first == before.rows[row].first)
+      expectWhole(changed, all)
+      let same = zip(before.rows.reversed(), changed.rows.reversed()).prefix { $0.first == $1.first && $0.count == $1.count && $0.height == $1.height }
+      #expect(same.count >= before.rows.count - row - 64, "\(place)")
+      // taken back all is as it was, unless the photo went to the next row:
+      // that one still begins where it did then
+      let stayed = changed.row(of: place) == row
+      changed.set([place: aspects[place]])
+      #expect(changed.rows == before.rows || !stayed, "\(place), and back")
+      expectWhole(changed, aspects)
     }
-    var many = layout(aspects), all = aspects
+    var many = before, all = aspects
     let changes: [Int: Double?] = [3: 1, 700: 0.5, 701: 2, 1500: 4, 5000: 1, -1: 1]
     many.set(changes)
     for (p, a) in changes where all.indices.contains(p) { all[p] = a }
-    #expect(many.rows == layout(all).rows)
+    expectWhole(many, all)
+    let once = many.rows
     many.set([:])
-    #expect(many.rows == layout(all).rows)
+    #expect(many.rows == once)
+  }
+
+  // not the same as a new layout: that may divide rows before the photo
+  // otherwise too. from the photo's row on both are as even
+  @Test func aNewLayoutMayDivideTheRowsBeforeAnotherShapeOtherwise() {
+    let aspects = Self.library(600, seed: 1), before = layout(aspects, width: 1400)
+    var others = 0
+    for place in stride(from: 100, to: 500, by: 7) {
+      var changed = before, all = aspects
+      all[place] = 2.5
+      changed.set([place: 2.5])
+      let new = layout(all, width: 1400)
+      let row = before.row(of: place)
+      if new.rows.prefix(row) != before.rows.prefix(row) { others += 1 }
+      #expect(Self.unevenness(changed.rows.map(\.height), 200) < Self.unevenness(new.rows.map(\.height), 200) + 0.3, "\(place)")
+    }
+    #expect(others > 0)
+  }
+
+  // pairs only: they never meet the old rows again
+  @Test func rowsThatCannotMeetTheOldOnes() {
+    let aspects = Array(repeating: Double?(1.5), count: 1001)
+    var l = layout(aspects, width: 560, 180)
+    #expect(l.rows.dropLast().allSatisfy { $0.count == 2 })
+    l.set([0: 20])
+    #expect(l.rows[0].count == 1 && l.rows.dropFirst().allSatisfy { $0.count == 2 })
+    expectWhole(l, [20] + aspects.dropFirst())
+  }
+
+  func expectWhole(_ l: PhotoGridLayout, _ aspects: [Double?]) {
+    var next = 0, y = Self.gap
+    for row in l.rows {
+      #expect(row.first == next && row.y == y)
+      let photos = (row.first..<row.first + row.count).map(l.frame)
+      #expect(row.first + row.count == aspects.count || abs(photos.last!.maxX - (l.metrics.width - Self.gap)) <= 0.25)
+      for (n, f) in photos.enumerated() {
+        let aspect = aspects[row.first + n] ?? 1.5
+        #expect(abs(f.width - aspect * f.height) <= 0.51 + 0.26 * aspect)
+      }
+      next += row.count
+      y += row.height + Self.gap
+    }
+    #expect(next == aspects.count && l.height == y)
+  }
+
+  /// photos as they are taken: a few of one shape after another
+  static func library(_ count: Int, seed: UInt64) -> [Double?] {
+    var state = seed &* 7919 &+ 13
+    func next(_ n: Int) -> Int {
+      state = state &* 6364136223846793005 &+ 1442695040888963407
+      return Int(state >> 33) % n
+    }
+    var all: [Double?] = []
+    while all.count < count {
+      let k = next(100), shape = k < 55 ? 1.5 : k < 80 ? 2.0 / 3 : k < 88 ? 4.0 / 3 : k < 91 ? 0.75 : k < 97 ? 16.0 / 9 : 3
+      all += Array(repeating: shape, count: shape == 3 ? 1 : 1 + next(8))
+    }
+    return Array(all.prefix(count))
+  }
+  /// what the rows are divided by, the last one aside
+  static func unevenness(_ heights: [Double], _ wanted: Double) -> Double {
+    let off = heights.dropLast().map { log($0 / wanted) }
+    return zip(off, [0] + off).reduce(0) { $0 + $1.0 * $1.0 + ($1.0 - $1.1) * ($1.0 - $1.1) }
+  }
+  /// each row ended by itself where it is closer to the height asked for, as
+  /// it was at first
+  static func rowByRow(_ aspects: [Double?], _ width: Double, _ wanted: Double) -> [Double] {
+    var heights: [Double] = [], sum = 0.0, n = 0.0, last = Double.infinity
+    for aspect in aspects.map({ $0 ?? 1.5 }) {
+      func height() -> Double { (width - 2 * gap - (n - 1) * gap) / sum }
+      sum += aspect
+      n += 1
+      if height() <= wanted {
+        if n > 1, last <= wanted * 1.5, last / wanted < wanted / height() {
+          heights.append(last)
+          (sum, n) = (aspect, 1)
+          if height() <= wanted { heights.append(height()); (sum, n, last) = (0, 0, .infinity) } else { last = height() }
+        } else {
+          heights.append(height())
+          (sum, n, last) = (0, 0, .infinity)
+        }
+      } else { last = height() }
+    }
+    return heights + [wanted]
+  }
+
+  @Test func rowsAreMoreEvenThanOneByOne() {
+    var steps = (0, 0), far = (0.0, 0.0), rows = (0, 0), worst = (1.0, 1.0)
+    for seed in 1...6 as ClosedRange<UInt64> {
+      let aspects = Self.library(500, seed: seed)
+      for width in stride(from: 600.0, through: 2400, by: 300) {
+        for wanted in [100.0, 200, 300, 400] {
+          func judge(_ heights: [Double]) -> (Int, Double, Int, Double) {
+            let h = heights.dropLast(), ratios = zip(h, h.dropFirst()).map { max($0 / $1, $1 / $0) }
+            return (ratios.filter { $0 > 1.3 }.count, h.reduce(0) { $0 + pow(log($1 / wanted), 2) }, h.count, ratios.max()!)
+          }
+          let old = Self.rowByRow(aspects, width, wanted), new = layout(aspects, width: width, wanted).rows.map(\.height)
+          #expect(Self.unevenness(new, wanted) < Self.unevenness(old, wanted) + 0.1, "\(seed) \(width) \(wanted)")
+          let o = judge(old), n = judge(new)
+          steps = (steps.0 + o.0, steps.1 + n.0)
+          far = (far.0 + o.1, far.1 + n.1)
+          rows = (rows.0 + o.2, rows.1 + n.2)
+          worst = (max(worst.0, o.3), max(worst.1, n.3))
+        }
+      }
+    }
+    // neighbors that differ much, and the distance from the slider's height
+    #expect(Double(steps.1) / Double(rows.1) < 0.7 * Double(steps.0) / Double(rows.0), "\(steps) \(rows)")
+    #expect(sqrt(far.1 / Double(rows.1)) < 1.03 * sqrt(far.0 / Double(rows.0)), "\(far)")
+    #expect(worst.1 < worst.0)
+  }
+
+  // as the window's edge is dragged: what is around a photo stays as it is
+  // over most steps
+  @Test func aLittleWiderDividesFewRowsOtherwise() {
+    let aspects = Self.library(400, seed: 2)
+    var others = 0, steps = 0, last = layout(aspects, width: 1200)
+    for width in stride(from: 1202.0, through: 1500, by: 2) {
+      let l = layout(aspects, width: width)
+      for place in stride(from: 20, to: 380, by: 40) {
+        func around(_ l: PhotoGridLayout) -> [Int] { (-1...2).map { l.rows[l.row(of: place) + $0].first } }
+        steps += 1
+        if around(l) != around(last) { others += 1 }
+      }
+      last = l
+    }
+    #expect(Double(others) / Double(steps) < 0.08, "\(others) of \(steps)")
   }
 
   @Test func squares() {
