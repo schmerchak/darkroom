@@ -2195,10 +2195,7 @@ final class EditorModel {
   /// Crop pane, until Done or Cancel (design-adjust.md 4). it follows
   /// chrome's mode, and ends later when a box is still on its way to crop
   private(set) var cropping = false
-  /// the module list under another pane, out of Tab's way meanwhile
-  @ObservationIgnored private let coveredPanel = CoveredPanel()
-  /// the panes beside the window, out of Tab's way meanwhile
-  @ObservationIgnored private let awayPane = AwayPane()
+  @ObservationIgnored private let paneFocus = PaneFocus()
 
   /// a pane came in or went aside, or let in a control: out of sight, its
   /// controls refuse the focus. only a later layout puts the panes' views
@@ -2206,16 +2203,18 @@ final class EditorModel {
   /// transaction's completion missed it at times), so the views are
   /// looked for again a few times; a look costs about 0.05 ms
   func paneMoved() {
-    coveredPanel.cover(pane != .modules, in: view?.window)
+    updatePaneFocus()
     Task { [self] in
       // the last once the inspector has slid in with them
       for wait in [0, 50, 250, 500] {
         try? await Task.sleep(for: .milliseconds(wait))
-        guard inspectorPresented else { return }
-        awayPane.look(in: view?.window)
-        coveredPanel.cover(pane != .modules, in: view?.window)
+        updatePaneFocus()
       }
     }
+  }
+
+  private func updatePaneFocus() {
+    if inspectorPresented { paneFocus.update(modulesCovered: pane != .modules, in: view?.window) }
   }
 
   func firstInstance(of op: String) -> ModuleState? {
