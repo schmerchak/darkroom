@@ -550,12 +550,6 @@ struct ModuleInspector: View {
     }
     .modifier(FillsPanes(model: model, fill: fill))
     .modifier(ShowsPickedAreas(model: model))
-    // a new instance opens, to be set up
-    .onChange(of: model.openedInstance) {
-      guard let id = model.openedInstance else { return }
-      model.openModule(id)
-      model.openedInstance = nil
-    }
     .modifier(FocusFollowsList(model: model))
     .overlay {
       // in the readable colors: the system's own left the title at 3:1

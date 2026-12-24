@@ -2972,10 +2972,6 @@ final class EditorModel {
     }
   }
 
-  /// the instance a new one was made for, to open in the inspector: an id
-  /// the inspector clears once it opened it
-  var openedInstance: String?
-
   /// Image > Reset All Settings can take the edit back to the image's
   /// start, and the edit is not there already
   var canResetAll: Bool { photoShown && !cropping && !changingInstances && !atDefaults }
@@ -3121,9 +3117,8 @@ final class EditorModel {
       changingInstances = false
       showInstances(infos, renumbered: !values)
       if values { showValues(infos) }
-      if let open, let made = infos.first(where: { $0.op == open && !before.contains($0.id) }) {
-        openedInstance = made.id
-      }
+      // to be set up
+      if let open, let made = infos.first(where: { $0.op == open && !before.contains($0.id) }) { openModule(made.id) }
       if let id = next?(infos) { openModule(id) }
       if let undo, let pending { undo.commit(pending, name) }
       edited()
