@@ -330,56 +330,6 @@ private final class StripEdge: NSView {
   }
 }
 
-/// what a photo's cell in the filmstrip and in the grid share: its picture,
-/// the symbol of a file that cannot be shown, and what VoiceOver has of them.
-/// where they go, its marks and how the selected ones look is each one's own
-class ThumbnailCellView: NSView {
-  let picture = CALayer()
-  let problem = NSImageView()
-  private(set) var marks = PhotoMarks()
-  private var open: () -> Void = {}
-  var image: CGImage? { picture.contents.map { $0 as! CGImage } }
-  var isDimmed: Bool { picture.opacity < 1 }
-
-  init(problem size: NSFont.TextStyle) {
-    super.init(frame: .zero)
-    wantsLayer = true
-    picture.contentsGravity = .resizeAspect
-    addStill(picture)
-    problem.contentTintColor = .secondaryLabelColor
-    problem.symbolConfiguration = .init(textStyle: size)
-    addSubview(problem)
-    setAccessibilityElement(true)
-    setAccessibilityRole(.button)
-  }
-
-  required init?(coder: NSCoder) { fatalError("not from a nib") }
-
-  override var isFlipped: Bool { true }
-  override var wantsUpdateLayer: Bool { true }
-  override func accessibilityPerformPress() -> Bool { open(); return true }
-
-  /// without animations: a cell is another photo's from one moment to the next
-  func addStill(_ new: CALayer) {
-    let still = ["contents", "bounds", "position", "opacity", "backgroundColor", "borderColor", "hidden", "contentsGravity"]
-    new.actions = Dictionary(uniqueKeysWithValues: still.map { ($0, NSNull()) })
-    layer?.addSublayer(new)
-  }
-
-  func show(_ photo: LibraryPhoto, _ thumbnail: Thumbnail?, isSelected: Bool, open: @escaping () -> Void) {
-    if image !== thumbnail?.image { picture.contents = thumbnail?.image }
-    let symbol = thumbnail?.state.symbol
-    picture.opacity = photo.marks.flag == .reject || symbol != nil ? 0.3 : 1
-    problem.image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
-    marks = photo.marks
-    self.open = open
-    toolTip = photo.name
-    setAccessibilityLabel(photo.name)
-    setAccessibilityValue(photo.marks.summary + (thumbnail?.state.note.map { ", \($0)" } ?? ""))
-    setAccessibilitySelected(isSelected)
-  }
-}
-
 /// a photo in the strip: its thumbnail in a square, with its marks on it
 final class PhotoCell: NSCollectionViewItem {
   /// for test scripts: what it draws
@@ -395,14 +345,11 @@ final class PhotoCell: NSCollectionViewItem {
 
 private final class PhotoCellView: ThumbnailCellView {
   private var isCurrent = false
-  /// not in the picture's layer, which is dimmed for a reject
-  private let label = CALayer(), flag = CALayer(), stars = CALayer()
   var drawn: (marks: PhotoMarks, image: CGImage?, isCurrent: Bool, isDimmed: Bool) { (marks, image, isCurrent, isDimmed) }
 
   init() {
     super.init(problem: .title3)
     layer?.cornerRadius = 6
-    for mark in [label, flag, stars] { addStill(mark) }
   }
 
   required init?(coder: NSCoder) { fatalError("not from a nib") }
@@ -410,9 +357,7 @@ private final class PhotoCellView: ThumbnailCellView {
   override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
 
   override func show(_ photo: LibraryPhoto, _ thumbnail: Thumbnail?, isSelected: Bool, open: @escaping () -> Void) {
-    let before = (image: image, marks: marks)
     super.show(photo, thumbnail, isSelected: isSelected, open: open)
-    if marks != before.marks || image !== before.image { needsLayout = true }
     if isCurrent != isSelected || layer?.backgroundColor == nil {
       isCurrent = isSelected
       needsDisplay = true
@@ -424,190 +369,10 @@ private final class PhotoCellView: ThumbnailCellView {
     let m = FilmstripLayout.margin
     picture.frame = bounds.insetBy(dx: m, dy: m)
     problem.frame = picture.frame
-    let photo = FilmstripLayout.photo(image.map { CGSize(width: $0.width, height: $0.height) }, in: picture.frame)
-    let places = FilmstripMarks(marks, on: photo, side: picture.frame.width)
-    place(label, places.label, marks.label.map { .label($0) })
-    place(flag, places.flag, .flag(marks.flag))
-    place(stars, places.stars, places.isCompact ? .count(marks.stars) : .stars(marks.stars))
-  }
-
-  private func place(_ layer: CALayer, _ frame: CGRect?, _ mark: MarkImage.Mark?) {
-    guard let frame, let mark else { return layer.contents = nil }
-    let scale = window?.backingScaleFactor ?? 2
-    layer.contents = MarkImage.of(mark, frame.size, scale)
-    let margin = MarkImage.margin(frame.height)
-    layer.frame = frame.insetBy(dx: -margin, dy: -margin)
-  }
-
-  override func viewDidChangeBackingProperties() {
-    super.viewDidChangeBackingProperties()
-    needsLayout = true
+    placeMarks(side: picture.frame.width)
   }
 
   override func updateLayer() {
     layer?.backgroundColor = isCurrent ? NSColor.unemphasizedSelectedContentBackgroundColor.cgColor : .clear
-  }
-}
-
-/// the marks in the strip, light and with a soft shadow. each is drawn once at
-/// a size, shadow and all, and every cell shows the same picture of it: a
-/// layer's own shadow would be worked out for each cell as the strip scrolls
-@MainActor private enum MarkImage {
-  enum Mark: Hashable { case label(ColorLabel), flag(PhotoFlag), stars(Int), count(Int) }
-  private struct Key: Hashable { let mark: Mark, size: Double, scale: Double }
-  private static var made: [Key: CGImage] = [:]
-  /// the system's opaque white. the dark appearance's label color lets some
-  /// of the photo through, and was lost on a busy one
-  private static let light = NSColor.alternateSelectedControlTextColor
-  /// around a mark of a size, for its shadow
-  static func margin(_ size: Double) -> Double { (size / 2).rounded(.up) }
-
-  static func of(_ mark: Mark, _ size: CGSize, _ scale: Double) -> CGImage? {
-    let key = Key(mark: mark, size: size.height, scale: scale)
-    if let image = made[key] { return image }
-    let image = draw(mark, size, scale)
-    made[key] = image
-    return image
-  }
-
-  private static func draw(_ mark: Mark, _ size: CGSize, _ scale: Double) -> CGImage? {
-    let margin = margin(size.height)
-    guard let context = CGContext(data: nil, width: Int((size.width + 2 * margin) * scale), height: Int((size.height + 2 * margin) * scale),
-                                  bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.displayP3)!,
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-    context.scaleBy(x: scale, y: scale)
-    context.translateBy(x: margin, y: margin)
-    NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
-    // a soft one, and close to the edge a dense one: white on a white photo is
-    // seen by nothing else. in pixels, whatever the scale
-    for blur in [margin, 2, 2] {
-      context.setShadow(offset: .zero, blur: blur * scale, color: NSColor.black.cgColor)
-      context.beginTransparencyLayer(auxiliaryInfo: nil)
-      // the same colors in both appearances
-      NSAppearance(named: .darkAqua)?.performAsCurrentDrawingAppearance { draw(mark, size) }
-      context.endTransparencyLayer()
-    }
-    NSGraphicsContext.restoreGraphicsState()
-    return context.makeImage()
-  }
-
-  private static func draw(_ mark: Mark, _ size: CGSize) {
-    func symbol(_ name: String, _ color: NSColor, x: Double = 0, _ weight: NSFont.Weight = .regular) {
-      // drawn large and scaled down: a small one has an edge around it, and
-      // is as wide as it likes
-      let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-        .withSymbolConfiguration(.init(pointSize: 128, weight: weight).applying(.init(paletteColors: [color])))
-      guard let image else { return }
-      let scale = size.height / max(image.size.width, image.size.height)
-      let width = image.size.width * scale, height = image.size.height * scale
-      image.draw(in: NSRect(x: x + (size.height - width) / 2, y: (size.height - height) / 2, width: width, height: height))
-    }
-    switch mark {
-    case .label(let label): symbol("circle.fill", label.nsColor)
-    // the slash leaves little of the flag
-    case .flag(let flag): symbol(flag.symbol(on: true), light, flag == .reject ? .bold : .regular)
-    case .stars(let stars): for i in 0..<stars { symbol("star.fill", light, x: Double(i) * FilmstripMarks.pitch(size.height)) }
-    case .count(let stars):
-      symbol("star.fill", light)
-      let count = NSAttributedString(string: "\(stars)", attributes: [
-        .font: NSFont.systemFont(ofSize: size.height * 1.25, weight: .semibold), .foregroundColor: light])
-      let box = count.size()
-      count.draw(at: NSPoint(x: size.width - box.width, y: (size.height - box.height) / 2))
-    }
-  }
-}
-
-/// the flag, stars and label a photo in the grid has, on a dark ground that
-/// any photo leaves legible. nothing for a photo without
-final class MarksView: NSView {
-  private let color = NSColor.white
-  private let padding = 6.0
-  var marks = PhotoMarks() {
-    didSet { if marks != oldValue { needsDisplay = true } }
-  }
-
-  init() {
-    super.init(frame: .zero)
-    wantsLayer = true
-    layer?.backgroundColor = NSColor(white: 0, alpha: 0.6).cgColor
-    layer?.cornerRadius = 4
-  }
-
-  required init?(coder: NSCoder) { fatalError("not from a nib") }
-
-  /// as wide as what it shows needs, up to a width
-  func size(within width: Double) -> NSSize {
-    guard let needed = prepared(within: width - 2 * padding)?.width else { return .zero }
-    return NSSize(width: min(needed + 2 * padding, max(width, 0)), height: 16)
-  }
-
-  override func draw(_ dirtyRect: NSRect) {
-    guard let prepared = prepared(within: bounds.width - 2 * padding) else { return }
-    var x = (bounds.width - prepared.width) / 2
-    for part in prepared.parts {
-      x += part.before
-      part.image?.draw(in: NSRect(x: x, y: (bounds.height - part.size.height) / 2, width: part.size.width, height: part.size.height))
-      part.text?.draw(at: NSPoint(x: x, y: (bounds.height - part.size.height) / 2))
-      x += part.size.width
-    }
-  }
-
-  private struct Part {
-    var image: NSImage?
-    var text: NSAttributedString?
-    var before: Double
-    var size: NSSize { image?.size ?? text?.size() ?? .zero }
-  }
-
-  private func prepared(within room: Double) -> (parts: [Part], width: Double)? {
-    let height = 8.0, gap = 4.0
-    func image(_ name: String, _ color: NSColor) -> NSImage? {
-      NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-        .withSymbolConfiguration(.init(pointSize: height, weight: .regular).applying(.init(paletteColors: [color])))
-    }
-    func made(_ stars: [Part]) -> (parts: [Part], width: Double) {
-      var parts: [Part] = []
-      if marks.flag != .none { parts.append(Part(image: image(marks.flag.symbol(on: true), color), before: gap)) }
-      parts += stars
-      if let label = marks.label { parts.append(Part(image: image("circle.fill", label.nsColor), before: gap)) }
-      if !parts.isEmpty { parts[0].before = 0 }
-      return (parts, parts.reduce(0) { $0 + $1.before + $1.size.width })
-    }
-    let star = image("star.fill", color)
-    let all = made((0..<marks.stars).map { Part(image: star, before: $0 == 0 ? gap : 0) })
-    guard !all.parts.isEmpty else { return nil }
-    guard all.width > room, marks.stars > 1 else { return all }
-    // too narrow: one star and how many
-    let count = NSAttributedString(string: "\(marks.stars)", attributes: [.font: NSFont.systemFont(ofSize: 9, weight: .medium), .foregroundColor: color])
-    return made([Part(image: star, before: gap), Part(text: count, before: 0)])
-  }
-}
-
-extension PhotoMarks {
-  /// what VoiceOver says of them
-  var summary: String {
-    [flag == .none ? nil : flag.state, stars == 0 ? nil : Self.title(stars: stars), label.map { "\($0.title) label" }]
-      .compactMap(\.self).joined(separator: ", ")
-  }
-}
-
-extension Thumbnail.State {
-  /// in the photo's middle
-  var symbol: String? {
-    switch self {
-    case .ready: nil
-    case .missing: "questionmark"
-    case .offline: "externaldrive.badge.xmark"
-    case .damaged: "exclamationmark.triangle"
-    }
-  }
-  var note: String? {
-    switch self {
-    case .ready: nil
-    case .missing: "file not found"
-    case .offline: "its disk isn’t connected"
-    case .damaged: "can’t be read"
-    }
   }
 }

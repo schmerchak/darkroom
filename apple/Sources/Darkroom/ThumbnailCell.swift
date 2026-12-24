@@ -1,0 +1,176 @@
+import AppKit
+import DarktableKit
+
+/// what a photo's cell in the filmstrip and in the grid share: its picture
+/// with its marks on it, the symbol of a file that cannot be shown, and what
+/// VoiceOver has of them. where the picture goes and how the selected ones
+/// look is each one's own
+class ThumbnailCellView: NSView {
+  let picture = CALayer()
+  let problem = NSImageView()
+  /// not in the picture's layer, which is dimmed for a reject
+  private let label = CALayer(), flag = CALayer(), stars = CALayer()
+  private(set) var marks = PhotoMarks()
+  private var open: () -> Void = {}
+  var image: CGImage? { picture.contents.map { $0 as! CGImage } }
+  var isDimmed: Bool { picture.opacity < 1 }
+
+  init(problem size: NSFont.TextStyle) {
+    super.init(frame: .zero)
+    wantsLayer = true
+    picture.contentsGravity = .resizeAspect
+    addStill(picture)
+    problem.contentTintColor = .secondaryLabelColor
+    problem.symbolConfiguration = .init(textStyle: size)
+    addSubview(problem)
+    for mark in [label, flag, stars] { addStill(mark) }
+    setAccessibilityElement(true)
+    setAccessibilityRole(.button)
+  }
+
+  required init?(coder: NSCoder) { fatalError("not from a nib") }
+
+  override var isFlipped: Bool { true }
+  override var wantsUpdateLayer: Bool { true }
+  override func accessibilityPerformPress() -> Bool { open(); return true }
+
+  /// without animations: a cell is another photo's from one moment to the next
+  func addStill(_ new: CALayer) {
+    let still = ["contents", "bounds", "position", "opacity", "backgroundColor", "borderColor", "hidden", "contentsGravity"]
+    new.actions = Dictionary(uniqueKeysWithValues: still.map { ($0, NSNull()) })
+    layer?.addSublayer(new)
+  }
+
+  func show(_ photo: LibraryPhoto, _ thumbnail: Thumbnail?, isSelected: Bool, open: @escaping () -> Void) {
+    if marks != photo.marks || image !== thumbnail?.image { needsLayout = true }
+    if image !== thumbnail?.image { picture.contents = thumbnail?.image }
+    let symbol = thumbnail?.state.symbol
+    picture.opacity = photo.marks.flag == .reject || symbol != nil ? 0.3 : 1
+    problem.image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
+    marks = photo.marks
+    self.open = open
+    toolTip = photo.name
+    setAccessibilityLabel(photo.name)
+    setAccessibilityValue(photo.marks.summary + (thumbnail?.state.note.map { ", \($0)" } ?? ""))
+    setAccessibilitySelected(isSelected)
+  }
+
+  /// once the picture has its place. `side` as in MarksLayout
+  func placeMarks(side: Double) {
+    let size = picture.contentsGravity == .resizeAspect ? image.map { CGSize(width: $0.width, height: $0.height) } : nil
+    let places = MarksLayout(marks, on: MarksLayout.photo(size, in: picture.frame), side: side, within: bounds)
+    place(label, places.label, marks.label.map { .label($0) })
+    place(flag, places.flag, .flag(marks.flag))
+    place(stars, places.stars, places.isCompact ? .count(marks.stars) : .stars(marks.stars))
+  }
+
+  private func place(_ layer: CALayer, _ frame: CGRect?, _ mark: MarkImage.Mark?) {
+    guard let frame, let mark else { return layer.contents = nil }
+    let scale = window?.backingScaleFactor ?? 2
+    layer.contents = MarkImage.of(mark, frame.size, scale)
+    let margin = MarkImage.margin(frame.height)
+    layer.frame = frame.insetBy(dx: -margin, dy: -margin)
+  }
+
+  override func viewDidChangeBackingProperties() {
+    super.viewDidChangeBackingProperties()
+    needsLayout = true
+  }
+}
+
+/// a photo's marks, light and with a soft shadow. each is drawn once at
+/// a size, shadow and all, and every cell shows the same picture of it: a
+/// layer's own shadow would be worked out for each cell as they scroll
+@MainActor private enum MarkImage {
+  enum Mark: Hashable { case label(ColorLabel), flag(PhotoFlag), stars(Int), count(Int) }
+  private struct Key: Hashable { let mark: Mark, size: Double, scale: Double }
+  private static var made: [Key: CGImage] = [:]
+  /// the system's opaque white. the dark appearance's label color lets some
+  /// of the photo through, and was lost on a busy one
+  private static let light = NSColor.alternateSelectedControlTextColor
+  /// around a mark of a size, for its shadow
+  static func margin(_ size: Double) -> Double { (size / 2).rounded(.up) }
+
+  static func of(_ mark: Mark, _ size: CGSize, _ scale: Double) -> CGImage? {
+    let key = Key(mark: mark, size: size.height, scale: scale)
+    if let image = made[key] { return image }
+    let image = draw(mark, size, scale)
+    made[key] = image
+    return image
+  }
+
+  private static func draw(_ mark: Mark, _ size: CGSize, _ scale: Double) -> CGImage? {
+    let margin = margin(size.height)
+    guard let context = CGContext(data: nil, width: Int((size.width + 2 * margin) * scale), height: Int((size.height + 2 * margin) * scale),
+                                  bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.displayP3)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+    context.scaleBy(x: scale, y: scale)
+    context.translateBy(x: margin, y: margin)
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+    // a soft one, and close to the edge a dense one: white on a white photo is
+    // seen by nothing else. in pixels, whatever the scale
+    for blur in [margin, 2, 2] {
+      context.setShadow(offset: .zero, blur: blur * scale, color: NSColor.black.cgColor)
+      context.beginTransparencyLayer(auxiliaryInfo: nil)
+      // the same colors in both appearances
+      NSAppearance(named: .darkAqua)?.performAsCurrentDrawingAppearance { draw(mark, size) }
+      context.endTransparencyLayer()
+    }
+    NSGraphicsContext.restoreGraphicsState()
+    return context.makeImage()
+  }
+
+  private static func draw(_ mark: Mark, _ size: CGSize) {
+    func symbol(_ name: String, _ color: NSColor, x: Double = 0, _ weight: NSFont.Weight = .regular) {
+      // drawn large and scaled down: a small one has an edge around it, and
+      // is as wide as it likes
+      let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+        .withSymbolConfiguration(.init(pointSize: 128, weight: weight).applying(.init(paletteColors: [color])))
+      guard let image else { return }
+      let scale = size.height / max(image.size.width, image.size.height)
+      let width = image.size.width * scale, height = image.size.height * scale
+      image.draw(in: NSRect(x: x + (size.height - width) / 2, y: (size.height - height) / 2, width: width, height: height))
+    }
+    switch mark {
+    case .label(let label): symbol("circle.fill", label.nsColor)
+    // the slash leaves little of the flag
+    case .flag(let flag): symbol(flag.symbol(on: true), light, flag == .reject ? .bold : .regular)
+    case .stars(let stars): for i in 0..<stars { symbol("star.fill", light, x: Double(i) * MarksLayout.pitch(size.height)) }
+    case .count(let stars):
+      symbol("star.fill", light)
+      let count = NSAttributedString(string: "\(stars)", attributes: [
+        .font: NSFont.systemFont(ofSize: size.height * 1.25, weight: .semibold), .foregroundColor: light])
+      let box = count.size()
+      count.draw(at: NSPoint(x: size.width - box.width, y: (size.height - box.height) / 2))
+    }
+  }
+}
+
+extension PhotoMarks {
+  /// what VoiceOver says of them
+  var summary: String {
+    [flag == .none ? nil : flag.state, stars == 0 ? nil : Self.title(stars: stars), label.map { "\($0.title) label" }]
+      .compactMap(\.self).joined(separator: ", ")
+  }
+}
+
+extension Thumbnail.State {
+  /// in the photo's middle
+  var symbol: String? {
+    switch self {
+    case .ready: nil
+    case .missing: "questionmark"
+    case .offline: "externaldrive.badge.xmark"
+    case .damaged: "exclamationmark.triangle"
+    }
+  }
+  var note: String? {
+    switch self {
+    case .ready: nil
+    case .missing: "file not found"
+    case .offline: "its disk isn’t connected"
+    case .damaged: "can’t be read"
+    }
+  }
+}

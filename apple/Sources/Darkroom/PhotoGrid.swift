@@ -595,7 +595,6 @@ final class GridCell: NSCollectionViewItem {
 
 private final class GridCellView: ThumbnailCellView {
   private let ring = CALayer()
-  private let marksView = MarksView()
   private var selected = GridCell.Selected.no
   var drawn: (marks: PhotoMarks, image: CGImage?, selected: GridCell.Selected, isDimmed: Bool, hasProblem: Bool) {
     (marks, image, selected, isDimmed, problem.image != nil)
@@ -603,7 +602,6 @@ private final class GridCellView: ThumbnailCellView {
 
   init() {
     super.init(problem: .title1)
-    addSubview(marksView)
     // the ring is around the photo
     layer?.masksToBounds = false
     picture.masksToBounds = true
@@ -617,13 +615,7 @@ private final class GridCellView: ThumbnailCellView {
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
   func show(_ photo: LibraryPhoto, _ thumbnail: Thumbnail?, _ selected: GridCell.Selected, open: @escaping () -> Void) {
-    let before = (image: image, marks: marks)
     show(photo, thumbnail, isSelected: selected != .no, open: open)
-    if image !== before.image { fit() }
-    if marks != before.marks {
-      marksView.marks = marks
-      needsLayout = true
-    }
     if self.selected != selected || picture.backgroundColor == nil {
       self.selected = selected
       needsDisplay = true
@@ -644,8 +636,7 @@ private final class GridCellView: ThumbnailCellView {
     ring.frame = bounds.insetBy(dx: -ring.borderWidth, dy: -ring.borderWidth)
     problem.frame = bounds
     fit()
-    let size = marksView.size(within: bounds.width - 8)
-    marksView.frame = NSRect(x: 4, y: bounds.height - size.height - 4, width: size.width, height: size.height)
+    placeMarks(side: bounds.height)
   }
 
   override func updateLayer() {
