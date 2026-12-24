@@ -146,6 +146,8 @@ struct dte_session
   // guards everything below; never held across a render
   GMutex lock;
   GList *pending; // _pending_t, oldest first
+  // those taken from it, until they are in the edit (_write_pending())
+  GList *applying;
   uint64_t generation;
   int width, height;
   gboolean viewport_changed;
@@ -971,11 +973,12 @@ static int _save(dte_session *s, const uint64_t checkpoint)
     copy->history_end = c ? c->history_end : s->dev.history_end;
     copy->iop_order_list = dt_ioppr_iop_order_copy_deep(c ? c->iop_order_list : s->dev.iop_order_list);
   }
+  // one that was let go is no edit any more
+  int failed = checkpoint && !(c && c->taken) ? 3 : 0;
   g_mutex_unlock(&s->lock);
   dt_pthread_mutex_unlock(&s->dev.history_mutex);
   g_mutex_unlock(&s->render_lock);
 
-  int failed = 0;
   if(copy)
   {
     _note_library_ahead(s->imgid);
@@ -1535,21 +1538,26 @@ static void _queue_action(dte_session *s, const char *op, const int instance, co
   // a newer value replaces a queued one for the same field, unless an undo
   // mark lies between them: the change before it belongs to the step it
   // ends. a change to instances, which can renumber them, ends a step too
-  _pending_t *same = NULL;
+  GList *same = NULL;
   for(GList *l = s->pending; l && !action; l = g_list_next(l))
   {
-    _pending_t *p = l->data;
+    const _pending_t *p = l->data;
     if((!p->op && !p->forget) || p->action)
       same = NULL;
     // a release mark has no module and ends no step
     else if(_is(p, op, instance, field))
-      same = p;
+      same = l;
   }
   if(same)
   {
-    same->value = value;
-    g_free(same->text);
-    same->text = g_strdup(text);
+    _pending_t *p = same->data;
+    p->value = value;
+    g_free(p->text);
+    p->text = g_strdup(text);
+    // to the end: a value switches its module on, so that one queued before
+    // the module was switched off must not come after that
+    s->pending = g_list_remove_link(s->pending, same);
+    s->pending = g_list_concat(s->pending, same);
   }
   else
   {
@@ -1572,40 +1580,35 @@ static void _queue(dte_session *s, const char *op, const int instance, const cha
   _queue_action(s, op, instance, field, value, text, _ACTION_NONE);
 }
 
-// the latest value queued for a field. a queued restore is not seen: the
-// value it brings back is read once it is applied
+// the latest change queued for a field, or being applied. a queued restore is
+// not seen: the value it brings back is read once it is applied. call with
+// s->lock held
+static const _pending_t *_latest(const dte_session *s, const char *op, const int instance, const char *field)
+{
+  const _pending_t *latest = NULL;
+  GList *const queues[] = { s->applying, s->pending };
+  for(size_t i = 0; i < G_N_ELEMENTS(queues); i++)
+    for(GList *l = queues[i]; l; l = g_list_next(l))
+      if(_is(l->data, op, instance, field)) latest = l->data;
+  return latest;
+}
+
 static gboolean _queued(dte_session *s, const char *op, const int instance, const char *field,
                         double *value)
 {
-  gboolean found = FALSE;
   g_mutex_lock(&s->lock);
-  for(GList *l = s->pending; l; l = g_list_next(l))
-  {
-    const _pending_t *p = l->data;
-    if(_is(p, op, instance, field))
-    {
-      *value = p->value;
-      found = TRUE;
-    }
-  }
+  const _pending_t *p = _latest(s, op, instance, field);
+  if(p) *value = p->value;
   g_mutex_unlock(&s->lock);
-  return found;
+  return p != NULL;
 }
 
 // a copy of the text queued for a field, or NULL
 static gchar *_queued_text(dte_session *s, const char *op, const int instance, const char *field)
 {
-  gchar *text = NULL;
   g_mutex_lock(&s->lock);
-  for(GList *l = s->pending; l; l = g_list_next(l))
-  {
-    const _pending_t *p = l->data;
-    if(p->text && _is(p, op, instance, field))
-    {
-      g_free(text);
-      text = g_strdup(p->text);
-    }
-  }
+  const _pending_t *p = _latest(s, op, instance, field);
+  gchar *text = p ? g_strdup(p->text) : NULL;
   g_mutex_unlock(&s->lock);
   return text;
 }
@@ -1795,6 +1798,16 @@ static void _restore(dte_session *s, const uint64_t id)
   dev->history_sealed = FALSE;
   // it orders dev.iop by the restored order list
   dt_dev_pop_history_items_ext(dev, end);
+  // the drawn masks it brings back only with a change of the end, which the
+  // history it replaced may have had elsewhere
+  GList *forms = NULL;
+  int i = 0;
+  for(GList *l = dev->history; l && i < end; l = g_list_next(l), i++)
+  {
+    const dt_dev_history_item_t *h = l->data;
+    if(h->forms) forms = h->forms;
+  }
+  dt_masks_replace_current_forms(dev, forms);
   // other instances, or the same in another order, need new nodes
   dev->full.pipe->changed |= _same_modules(before, dev->iop) ? DT_DEV_PIPE_SYNCH : DT_DEV_PIPE_REMOVE;
   g_list_free(before);
@@ -3165,11 +3178,12 @@ uint64_t dte_session_generation(const dte_session *s)
 }
 
 // the queued changes, oldest first; the queue is left empty. call with
-// s->lock held
+// s->render_lock and s->lock held
 static GList *_take_pending(dte_session *s)
 {
   GList *pending = s->pending;
   s->pending = NULL;
+  s->applying = pending;
   return pending;
 }
 
@@ -3518,6 +3532,10 @@ static void _write_pending(dte_session *s, GList *pending)
   s->draft_port.pipe->changed |= added;
   dev->preview_pipe->changed |= added;
   if(pending) _note_edit(s, FALSE);
+  // whoever finds a value here no more reads the edit, which has it
+  g_mutex_lock(&s->lock);
+  s->applying = NULL;
+  g_mutex_unlock(&s->lock);
   dt_pthread_mutex_unlock(&dev->history_mutex);
   g_list_free_full(pending, _pending_free);
 }

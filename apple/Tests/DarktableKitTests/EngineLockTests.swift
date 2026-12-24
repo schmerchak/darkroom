@@ -69,4 +69,29 @@ import Testing
     engine.forget(photo: photo)
     #expect(dte_image_decoded(Int32(photo), 0) == 0)
   }
+
+  // a new instance waits for the histograms: the value set along with it is
+  // taken from the queue by then, and not yet in the edit
+  @Test func aValueIsSeenWhileItWaitsToBeApplied() throws {
+    let s = try #require(engine.open(path: Fixture.raw))
+    s.sync()
+    dte_test_hold_preview(s.handle, 1)
+    s.set(op: "exposure", field: "exposure", value: 2.5)
+    #expect(s.setEnabled(op: "velvia", true))
+    #expect(s.newInstance(op: "exposure", duplicate: false))
+    let work = Work { s.sync() }
+    work.start()
+    let limit = ContinuousClock.now + .seconds(60)
+    while dte_test_has_queued(s.handle) != 0, ContinuousClock.now < limit { usleep(1000) }
+    #expect(dte_test_has_queued(s.handle) == 0)
+    #expect(s.get(op: "exposure", field: "exposure") == 2.5)
+    #expect(s.modules().first { $0.op == "velvia" }?.enabled == true)
+    // a newer one still wins
+    s.set(op: "exposure", field: "exposure", value: 1.5)
+    #expect(s.get(op: "exposure", field: "exposure") == 1.5)
+    dte_test_hold_preview(s.handle, 0)
+    #expect(work.ended())
+    s.sync()
+    #expect(s.get(op: "exposure", field: "exposure") == 1.5)
+  }
 }

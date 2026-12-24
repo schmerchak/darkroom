@@ -55,7 +55,8 @@ dte_session *dte_session_open_photo(int image);
    next save writes both again */
 int dte_session_save(dte_session *session);
 /* save the edit as it was at a checkpoint (dte_session_checkpoint())
-   instead of as it stands, which a later save writes */
+   instead of as it stands, which a later save writes. 3 if there is no such
+   checkpoint any more */
 int dte_session_save_checkpoint(dte_session *session, uint64_t checkpoint);
 /* the library's id of the session's image */
 int dte_session_image_id(const dte_session *session);

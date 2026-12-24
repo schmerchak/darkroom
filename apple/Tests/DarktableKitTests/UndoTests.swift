@@ -1,3 +1,4 @@
+import CDTEngine
 import Foundation
 import Testing
 @testable import DarktableKit
@@ -473,5 +474,64 @@ struct EditUndoTaskTests {
     m.undo()
     #expect(e.values == start)
     #expect(!m.canUndo)
+  }
+
+  // a mask drawn in darktable
+  @Test func undoingAResetBringsTheMasksBack() throws {
+    let path = Fixture.raw
+    let first = try #require(Fixture.engine.open(path: path)), photo = first.libraryID
+    first.set(op: "exposure", field: "exposure", value: 1)
+    #expect(first.save())
+    // a circle: its center, radius and border
+    #expect(dte_library_exec("""
+      INSERT INTO main.masks_history (imgid, num, formid, form, name, version, points, points_count, source)
+      SELECT imgid, MAX(num), 1234, 1, 'circle', 6, x'0000003F0000003F0000803E0000003D', 1, zeroblob(8)
+      FROM main.history WHERE imgid = \(photo)
+      """) == 0)
+    let session = try #require(Fixture.engine.open(photo: photo))
+    #expect(dte_test_mask_count(session.handle) == 1)
+    let before = session.checkpoint()
+    session.discardHistory()
+    session.sync()
+    #expect(dte_test_mask_count(session.handle) == 0)
+    let after = session.checkpoint()
+    session.restore(before)
+    session.sync()
+    #expect(dte_test_mask_count(session.handle) == 1)
+    // and a redo has none again
+    session.restore(after)
+    session.sync()
+    #expect(dte_test_mask_count(session.handle) == 0)
+  }
+}
+
+/// what is queued before a pass takes it
+@Suite(.serialized) @MainActor
+struct QueueTests {
+  // a value switches its module on, so the order counts
+  @Test func theLastChangeToAModuleWins() throws {
+    let session = try #require(Fixture.engine.open(path: Fixture.raw))
+    session.setEnabled(op: "velvia", true)
+    session.set(op: "velvia", field: "strength", value: 40)
+    session.setEnabled(op: "velvia", false)
+    #expect(session.isEnabled(op: "velvia") == false)
+    session.sync()
+    #expect(session.isEnabled(op: "velvia") == false)
+    #expect(session.get(op: "velvia", field: "strength") == 40)
+    session.set(op: "velvia", field: "strength", value: 30)
+    session.setEnabled(op: "velvia", false)
+    session.set(op: "velvia", field: "strength", value: 50)
+    session.sync()
+    #expect(session.isEnabled(op: "velvia") == true)
+    #expect(session.get(op: "velvia", field: "strength") == 50)
+  }
+
+  @Test func aCheckpointThatIsGoneIsNotSaved() throws {
+    let session = try #require(Fixture.engine.open(path: Fixture.raw))
+    let id = dte_session_checkpoint(session.handle)
+    session.set(op: "exposure", field: "exposure", value: 1)
+    dte_session_forget(session.handle, id)
+    #expect(dte_session_save_checkpoint(session.handle, id) != 0)
+    #expect(session.save())
   }
 }
