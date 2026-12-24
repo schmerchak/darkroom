@@ -23,18 +23,7 @@ struct BottomBar: View {
           if model.gridShown {
             SizeSlider(model: model)
           } else {
-            ViewThatFits(in: .horizontal) {
-              HStack(spacing: 8) {
-                ZoomControl(model: model)
-                BeforeButton(model: model)
-                FilmstripButton(model: model)
-              }
-              HStack(spacing: 8) {
-                ZoomMenu(model: model, symbol: "ellipsis", title: "More")
-                BeforeButton(model: model)
-                FilmstripButton(model: model)
-              }
-            }
+            PhotoButtons(model: model)
           }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -45,6 +34,31 @@ struct BottomBar: View {
       .frame(maxWidth: .infinity)
     }
     .background(Color(nsColor: .windowBackgroundColor))
+  }
+}
+
+/// the zoom, in its menu alone where there is no room for more, the photo
+/// before the edit, and the filmstrip. not in a ViewThatFits: at each step of a
+/// panel's slide that makes both ways to lay it out anew, half the layout's time
+private struct PhotoButtons: View {
+  let model: EditorModel
+  @State private var fits = true
+  /// with the whole zoom control
+  @State private var needed = 0.0
+
+  /// with the menu alone: three slots and the gaps
+  private static let least = ModuleHeader.slotWidth * 3 + 8 * 2
+
+  var body: some View {
+    HStack(spacing: 8) {
+      if fits { ZoomControl(model: model) } else { ZoomMenu(model: model, symbol: "ellipsis", title: "More") }
+      BeforeButton(model: model)
+      FilmstripButton(model: model)
+    }
+    .fixedSize()
+    .onGeometryChange(for: Double.self) { $0.size.width } action: { if fits { needed = $0 } }
+    .frame(minWidth: Self.least, maxWidth: .infinity, alignment: .trailing)
+    .onGeometryChange(for: Bool.self) { [needed] in $0.size.width >= needed } action: { fits = $0 }
   }
 }
 
