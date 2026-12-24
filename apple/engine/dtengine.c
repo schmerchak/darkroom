@@ -61,35 +61,45 @@ struct dte_frame
   int crop_input[2];
 };
 
-// what a queued change does to its module's instances, besides setting
-// a value
-typedef enum _action_t
+// what is queued
+typedef enum _kind_t
 {
-  _ACTION_NONE = 0,
-  _ACTION_NEW,       // value 1 to duplicate
-  _ACTION_DELETE,
-  _ACTION_RENAME,    // to text
-  _ACTION_MOVE,      // value 1 later, 0 earlier
-} _action_t;
+  // to an instance of a module (op, instance)
+  _KIND_VALUE,      // a params field's: value, or text for a text field
+  _KIND_ENABLED,    // value 1 on, 0 off
+  _KIND_NEW,        // value 1 to duplicate
+  _KIND_DELETE,
+  _KIND_RENAME,     // to text
+  _KIND_MOVE,       // value 1 later, 0 earlier
+  // to the whole edit
+  _KIND_CHECKPOINT, // take it there: dte_session_checkpoint()
+  _KIND_RESTORE,    // go back to it
+  _KIND_FORGET,     // release it
+  _KIND_DISCARD,    // the history: dte_session_discard_history()
+} _kind_t;
 
-// a queued change to an instance of a module: a params field's value, or
-// with field NULL whether the module is enabled, or with action set a
-// change to its instances. a text field's value is in text, NULL for a
-// number. with op NULL, a mark for undo instead: checkpoint names the
-// checkpoint to take there (dte_session_checkpoint()), or with restore
-// set, the one to go back to, or with forget set, the one to release; or
-// with discard set, the history discarded (dte_session_discard_history())
 typedef struct _pending_t
 {
+  _kind_t kind;
   gchar *op;
   int instance;
   gchar *field;
   double value;
   gchar *text;
-  _action_t action;
   uint64_t checkpoint;
-  gboolean restore, forget, discard;
 } _pending_t;
+
+// it ends an undo step: values queued before and after it are two changes
+static gboolean _ends_step(const _kind_t kind)
+{
+  return kind != _KIND_VALUE && kind != _KIND_ENABLED && kind != _KIND_FORGET;
+}
+
+// it can add, remove or reorder modules
+static gboolean _is_structural(const _kind_t kind)
+{
+  return _ends_step(kind) && kind != _KIND_CHECKPOINT;
+}
 
 // an instance as a checkpoint found it: its number is not in the history
 typedef struct _instance_t
@@ -1510,24 +1520,23 @@ static gboolean _valid(const dt_introspection_field_t *f, double *v)
 
 static gboolean _is(const _pending_t *p, const char *op, const int instance, const char *field)
 {
-  return p->op && !p->action && p->instance == instance && !strcmp(p->op, op)
-    && !g_strcmp0(p->field, field);
+  return (p->kind == _KIND_VALUE || p->kind == _KIND_ENABLED) && p->instance == instance
+    && !strcmp(p->op, op) && !g_strcmp0(p->field, field);
 }
 
-static void _queue_action(dte_session *s, const char *op, const int instance, const char *field,
-                          const double value, const char *text, const _action_t action)
+static void _queue(dte_session *s, const _kind_t kind, const char *op, const int instance,
+                   const char *field, const double value, const char *text)
 {
   g_mutex_lock(&s->lock);
   // a newer value replaces a queued one for the same field, unless an undo
   // mark lies between them: the change before it belongs to the step it
   // ends. a change to instances, which can renumber them, ends a step too
   GList *same = NULL;
-  for(GList *l = s->pending; l && !action; l = g_list_next(l))
+  for(GList *l = s->pending; l && !_ends_step(kind); l = g_list_next(l))
   {
     const _pending_t *p = l->data;
-    if((!p->op && !p->forget) || p->action)
+    if(_ends_step(p->kind))
       same = NULL;
-    // a release mark has no module and ends no step
     else if(_is(p, op, instance, field))
       same = l;
   }
@@ -1545,22 +1554,16 @@ static void _queue_action(dte_session *s, const char *op, const int instance, co
   else
   {
     _pending_t *p = g_new0(_pending_t, 1);
+    p->kind = kind;
     p->op = g_strdup(op);
     p->instance = instance;
     p->field = g_strdup(field);
     p->value = value;
     p->text = g_strdup(text);
-    p->action = action;
     s->pending = g_list_append(s->pending, p);
   }
   s->generation++;
   g_mutex_unlock(&s->lock);
-}
-
-static void _queue(dte_session *s, const char *op, const int instance, const char *field,
-                   const double value, const char *text)
-{
-  _queue_action(s, op, instance, field, value, text, _ACTION_NONE);
 }
 
 // the latest change queued for a field, or being applied. a queued restore is
@@ -1602,7 +1605,7 @@ int dte_session_set_value(dte_session *s, const char *op, const int instance,
   if(!s || !value) return 1;
   dt_introspection_field_t *f = _field(_checked_module(s, op, instance), field);
   if(!f || !_valid(f, value)) return 1;
-  _queue(s, op, instance, field, *value, NULL);
+  _queue(s, _KIND_VALUE, op, instance, field, *value, NULL);
   return 0;
 }
 
@@ -1627,7 +1630,7 @@ int dte_session_set_enabled(dte_session *s, const char *op, const int instance, 
   dt_iop_module_t *m = _checked_module(s, op, instance);
   // modules darktable keeps on, such as rawprepare, have no switch
   if(!m || (m->hide_enable_button && !enabled)) return 1;
-  _queue(s, op, instance, NULL, enabled ? 1.0 : 0.0, NULL);
+  _queue(s, _KIND_ENABLED, op, instance, NULL, enabled ? 1.0 : 0.0, NULL);
   return 0;
 }
 
@@ -1648,13 +1651,12 @@ static void _checkpoint_free(gpointer data)
   g_free(c);
 }
 
-static void _queue_mark(dte_session *s, const uint64_t checkpoint, const gboolean restore,
-                        const gboolean forget)
+// queue what is no module's. call with s->lock held
+static void _queue_mark(dte_session *s, const _kind_t kind, const uint64_t checkpoint)
 {
   _pending_t *p = g_new0(_pending_t, 1);
+  p->kind = kind;
   p->checkpoint = checkpoint;
-  p->restore = restore;
-  p->forget = forget;
   s->pending = g_list_append(s->pending, p);
 }
 
@@ -1666,7 +1668,7 @@ uint64_t dte_session_checkpoint(dte_session *s)
   uint64_t *key = g_new(uint64_t, 1);
   *key = id;
   g_hash_table_insert(s->checkpoints, key, g_new0(_checkpoint_t, 1));
-  _queue_mark(s, id, FALSE, FALSE);
+  _queue_mark(s, _KIND_CHECKPOINT, id);
   g_mutex_unlock(&s->lock);
   return id;
 }
@@ -1678,7 +1680,7 @@ int dte_session_restore(dte_session *s, const uint64_t checkpoint)
   const gboolean known = g_hash_table_contains(s->checkpoints, &checkpoint);
   if(known)
   {
-    _queue_mark(s, checkpoint, TRUE, FALSE);
+    _queue_mark(s, _KIND_RESTORE, checkpoint);
     s->generation++;
   }
   g_mutex_unlock(&s->lock);
@@ -1691,7 +1693,7 @@ void dte_session_forget(dte_session *s, const uint64_t checkpoint)
   // in line: an undo releases the checkpoint it restores right after
   // queuing the restore, which must still find it
   g_mutex_lock(&s->lock);
-  _queue_mark(s, checkpoint, FALSE, TRUE);
+  _queue_mark(s, _KIND_FORGET, checkpoint);
   g_mutex_unlock(&s->lock);
 }
 
@@ -1802,9 +1804,7 @@ int dte_session_discard_history(dte_session *s)
 {
   if(!s || s->before) return 1;
   g_mutex_lock(&s->lock);
-  _pending_t *p = g_new0(_pending_t, 1);
-  p->discard = TRUE;
-  s->pending = g_list_append(s->pending, p);
+  _queue_mark(s, _KIND_DISCARD, 0);
   s->generation++;
   g_mutex_unlock(&s->lock);
   return 0;
@@ -2036,7 +2036,7 @@ int dte_session_set_text(dte_session *s, const char *op, const int instance,
   dt_introspection_field_t *f = _text_field(_module(s, op, instance), field);
   // it must fit with its terminator, or the module would read a cut name
   if(!f || strlen(text) >= f->Array.count) return 1;
-  _queue(s, op, instance, field, 0.0, text);
+  _queue(s, _KIND_VALUE, op, instance, field, 0.0, text);
   return 0;
 }
 
@@ -3289,18 +3289,19 @@ static void _move_instance(dte_session *s, dt_iop_module_t *m, const gboolean la
 
 // apply a queued change to a module's instances. call with the history
 // mutex held
-static void _apply_action(dte_session *s, dt_iop_module_t *m, const _pending_t *p)
+static void _change_instances(dte_session *s, dt_iop_module_t *m, const _pending_t *p)
 {
-  switch(p->action)
+  switch(p->kind)
   {
-    case _ACTION_NEW: _new_instance(s, m, p->value != 0.0); break;
-    case _ACTION_DELETE: _delete_instance(s, m); break;
-    case _ACTION_RENAME: _rename_instance(s, m, p->text); break;
-    case _ACTION_MOVE: _move_instance(s, m, p->value != 0.0); break;
-    case _ACTION_NONE: break;
+    case _KIND_NEW: _new_instance(s, m, p->value != 0.0); break;
+    case _KIND_DELETE: _delete_instance(s, m); break;
+    case _KIND_RENAME: _rename_instance(s, m, p->text); break;
+    case _KIND_MOVE: _move_instance(s, m, p->value != 0.0); break;
+    default: break;
   }
   // the pipe is rebuilt: no module's input is worth keeping in particular
   s->edited = NULL;
+  s->change = ++s->last_change;
 }
 
 int dte_session_new_instance(dte_session *s, const char *op, const int instance, const int duplicate)
@@ -3308,7 +3309,7 @@ int dte_session_new_instance(dte_session *s, const char *op, const int instance,
   if(!s) return 1;
   dt_iop_module_t *m = _module(s, op, instance);
   if(!m || (m->flags() & IOP_FLAGS_ONE_INSTANCE)) return 1;
-  _queue_action(s, op, instance, NULL, duplicate ? 1.0 : 0.0, NULL, _ACTION_NEW);
+  _queue(s, _KIND_NEW, op, instance, NULL, duplicate ? 1.0 : 0.0, NULL);
   return 0;
 }
 
@@ -3320,7 +3321,7 @@ int dte_session_delete_instance(dte_session *s, const char *op, const int instan
   const gboolean other = m && _other_instance(&s->dev, m);
   dt_pthread_mutex_unlock(&s->dev.history_mutex);
   if(!other) return 1;
-  _queue_action(s, op, instance, NULL, 0.0, NULL, _ACTION_DELETE);
+  _queue(s, _KIND_DELETE, op, instance, NULL, 0.0, NULL);
   return 0;
 }
 
@@ -3330,7 +3331,7 @@ int dte_session_rename_instance(dte_session *s, const char *op, const int instan
   if(!s || !name) return 1;
   dt_iop_module_t *m = _checked_module(s, op, instance);
   if(!m || strlen(name) >= sizeof(m->multi_name)) return 1;
-  _queue_action(s, op, instance, NULL, 0.0, name, _ACTION_RENAME);
+  _queue(s, _KIND_RENAME, op, instance, NULL, 0.0, name);
   return 0;
 }
 
@@ -3342,13 +3343,49 @@ int dte_session_move_instance(dte_session *s, const char *op, const int instance
   const gboolean can = m && _can_move(&s->dev, m, later != 0);
   dt_pthread_mutex_unlock(&s->dev.history_mutex);
   if(!can) return 1;
-  _queue_action(s, op, instance, NULL, later ? 1.0 : 0.0, NULL, _ACTION_MOVE);
+  _queue(s, _KIND_MOVE, op, instance, NULL, later ? 1.0 : 0.0, NULL);
   return 0;
 }
 
 static gboolean _names_film_data(const char *field)
 {
   return !strcmp(field, "lut_hash") || !strcmp(field, "pack_hash");
+}
+
+// write a queued value into the module's params and the history. whether
+// every module is to be committed again. call with the history mutex held
+static gboolean _write_value(dte_session *s, dt_iop_module_t *m, const _pending_t *p, const dte_film_stamp film)
+{
+  dt_introspection_field_t *f = p->text ? _text_field(m, p->field) : _field(m, p->field);
+  if(!f) return FALSE;
+  void *before = g_malloc(m->params_size);
+  memcpy(before, m->params, m->params_size);
+  if(p->text)
+    g_strlcpy(m->so->get_p(m->params, p->field), p->text, f->Array.count);
+  else
+    _write(f, _field_ptr(m, m->params, p->field), p->value);
+  // a value the setting already has, picked again from a menu, would
+  // add a history item that changes nothing
+  const gboolean same = m->enabled && !memcmp(before, m->params, m->params_size);
+  const gboolean synch = !same && _colorin_synchs(m, p->field, before);
+  g_free(before);
+  if(same) return FALSE;
+  if(film.module == m && !_names_film_data(p->field)) dte_spektrafilm_take_stamp(m, film);
+  s->change = ++s->last_change;
+  s->edited = m;
+  // as in darktable, changing a module's setting switches it on
+  dt_dev_add_history_item_ext(&s->dev, m, TRUE, FALSE);
+  return synch;
+}
+
+static void _write_enabled(dte_session *s, dt_iop_module_t *m, const gboolean enabled)
+{
+  if(m->enabled == enabled) return;
+  s->change = ++s->last_change;
+  s->edited = m;
+  m->enabled = enabled;
+  // enable FALSE leaves m->enabled as set here
+  dt_dev_add_history_item_ext(&s->dev, m, m->enabled, FALSE);
 }
 
 // write queued changes into the modules' params and the history, and free
@@ -3368,72 +3405,35 @@ static void _write_pending(dte_session *s, GList *pending, const dte_film_stamp 
   for(GList *l = pending; l; l = g_list_next(l))
   {
     const _pending_t *p = l->data;
-    if(!p->op)
+    dt_iop_module_t *m = p->op ? _module(s, p->op, p->instance) : NULL;
+    // unless it was deleted or undone since
+    if(p->op && p->instance == DTE_NEWEST_INSTANCE && s->newest && !strcmp(s->newest->op, p->op)
+       && g_list_find(dev->iop, s->newest))
+      m = s->newest;
+    if(p->op && !m) continue;
+    switch(p->kind)
     {
-      if(p->restore)
-        _restore(s, p->checkpoint);
-      else if(p->discard)
-      {
+      case _KIND_VALUE: synch |= _write_value(s, m, p, film); break;
+      case _KIND_ENABLED: _write_enabled(s, m, p->value != 0.0); break;
+      case _KIND_NEW:
+      case _KIND_DELETE:
+      case _KIND_RENAME:
+      case _KIND_MOVE: _change_instances(s, m, p); break;
+      case _KIND_CHECKPOINT: _take_checkpoint(s, p->checkpoint); break;
+      case _KIND_RESTORE: _restore(s, p->checkpoint); break;
+      case _KIND_FORGET:
+        g_mutex_lock(&s->lock);
+        g_hash_table_remove(s->checkpoints, &p->checkpoint);
+        g_mutex_unlock(&s->lock);
+        break;
+      case _KIND_DISCARD:
         // it writes the library too: not beside a save, which it waits for
         g_mutex_lock(&dte_library_write_lock);
         _discard_history(s);
         s->saved = _UNSAVED;
         g_mutex_unlock(&dte_library_write_lock);
         s->change = ++s->last_change;
-      }
-      else if(p->forget)
-      {
-        g_mutex_lock(&s->lock);
-        g_hash_table_remove(s->checkpoints, &p->checkpoint);
-        g_mutex_unlock(&s->lock);
-      }
-      else
-        _take_checkpoint(s, p->checkpoint);
-      continue;
-    }
-    dt_iop_module_t *m = _module(s, p->op, p->instance);
-    // unless it was deleted or undone since
-    if(p->instance == DTE_NEWEST_INSTANCE && s->newest && !strcmp(s->newest->op, p->op)
-       && g_list_find(dev->iop, s->newest))
-      m = s->newest;
-    if(!m) continue;
-    if(p->action)
-    {
-      _apply_action(s, m, p);
-      s->change = ++s->last_change;
-      continue;
-    }
-    if(p->field)
-    {
-      dt_introspection_field_t *f = p->text ? _text_field(m, p->field) : _field(m, p->field);
-      if(!f) continue;
-      void *before = g_malloc(m->params_size);
-      memcpy(before, m->params, m->params_size);
-      if(p->text)
-        g_strlcpy(m->so->get_p(m->params, p->field), p->text, f->Array.count);
-      else
-        _write(f, _field_ptr(m, m->params, p->field), p->value);
-      // a value the setting already has, picked again from a menu, would
-      // add a history item that changes nothing
-      const gboolean same = m->enabled && !memcmp(before, m->params, m->params_size);
-      if(!same) synch |= _colorin_synchs(m, p->field, before);
-      g_free(before);
-      if(same) continue;
-      if(film.module == m && !_names_film_data(p->field)) dte_spektrafilm_take_stamp(m, film);
-      s->change = ++s->last_change;
-      s->edited = m;
-      // as in darktable, changing a module's setting switches it on
-      dt_dev_add_history_item_ext(dev, m, TRUE, FALSE);
-    }
-    else
-    {
-      const gboolean enabled = p->value != 0.0;
-      if(m->enabled == enabled) continue;
-      s->change = ++s->last_change;
-      s->edited = m;
-      m->enabled = enabled;
-      // enable FALSE leaves m->enabled as set here
-      dt_dev_add_history_item_ext(dev, m, m->enabled, FALSE);
+        break;
     }
   }
   if(synch) dev->full.pipe->changed |= DT_DEV_PIPE_SYNCH;
@@ -3465,8 +3465,8 @@ static void _apply_pending(dte_session *s, GList *pending)
   for(GList *l = pending; l; l = g_list_next(l))
   {
     const _pending_t *p = l->data;
-    structural |= p->action != _ACTION_NONE || (!p->op && (p->restore || p->discard));
-    if(!film && p->op && p->field && !strcmp(p->op, "spektrafilm")) film = _module(s, p->op, p->instance);
+    structural |= _is_structural(p->kind);
+    if(!film && p->kind == _KIND_VALUE && !strcmp(p->op, "spektrafilm")) film = _module(s, p->op, p->instance);
   }
   // before the history mutex: it reads files
   const dte_film_stamp stamp = film ? dte_spektrafilm_stamp(film) : (dte_film_stamp){ 0 };
