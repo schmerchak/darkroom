@@ -12,9 +12,33 @@
    shares the one database connection, so writes overlapping on it share a
    transaction, and one that fails and rolls back takes the others with it.
    today: a session's save, its metadata and tags, an image's stars, flag
-   and labels, the import, adding and first reading of an image, and Reset
-   All. a thread holding it takes no session's render_lock */
+   and labels, the import, adding and first reading of an image, for an
+   export too, and Reset All. nothing is rendered with it held */
 extern GMutex dte_library_write_lock;
+
+/* the order of the locks. a thread that holds one takes only those below it:
+
+   1. a session's hist_lock
+   2. a session's render_lock: of one session at a time
+   3. its preview pipe's mutex
+   4. its history_mutex, which is recursive
+   5. dte_library_write_lock
+   6. a photo's lock, dt_lock_image(): recursive, and shared by all photos 64
+      ids apart
+   7. darktable.dev_threadsafe
+   8. those held for a moment, with none of the above taken under them: a
+      session's `lock`, darktable's metadata_threadsafe and plugin_threadsafe,
+      _format_params()'s and the large preview's, and the image cache's
+
+   - a save has 5 before 4 (_save() in dtengine.c). it has the render_lock then,
+     and so has whoever waits for 5 with that history_mutex held (Reset All, in
+     _write_pending()): the two never meet. it never waits for 5 with the
+     render_lock held, so that a pass waits for no other photo's write
+   - a decoded photo (dte_hold_decoded()) is a lock too, for reading. it may be
+     held while waiting for any of these, and be waited for with any held but
+     the last kind. so with 5 held, nothing drops a decoded photo that another
+     thread may have: dt_mipmap_cache_evict_at_size() waits until it is let go
+   - history_mutex and 6 and 7 are not taken by a thread that decodes */
 
 /* the tag that stands for a pick (dte_marks) */
 #define DTE_PICKED "darktable|picked"

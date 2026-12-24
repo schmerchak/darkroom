@@ -789,6 +789,10 @@ int dte_image_decoded(int image, int forget);
 /* with 1, count the writes of photos' edits to the library that are made
    without the library's write lock; with 0, stop. how many there were */
 int dte_test_unlocked_writes(int count);
+/* call `start`, which has another thread read a photo's edit, with the photo's
+   lock held as darktable's own loading holds it. 1 if that loading could then
+   go on, 0 if the two would wait for each other */
+int dte_test_loading_goes_on(int image, void (*start)(void *), void *data);
 
 #ifdef __cplusplus
 }

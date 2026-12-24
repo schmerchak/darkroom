@@ -1863,10 +1863,13 @@ static void _discard_history(dte_session *s)
     dt_image_cache_write_release_info(image, DT_IMAGE_CACHE_SAFE, "dte_session_discard_history");
   }
 
-  // as dt_dev_load_image() reads it (develop.c:1164-1168)
+  // as dt_dev_load_image() reads it (develop.c:1149-1172), its locks in that
+  // order
+  dt_lock_image(s->imgid);
   dt_pthread_mutex_lock(&darktable.dev_threadsafe);
   dt_dev_read_history_ext(dev, s->imgid, FALSE);
   dt_pthread_mutex_unlock(&darktable.dev_threadsafe);
+  dt_unlock_image(s->imgid);
   dte_release_decoded(&raw);
   dt_dev_pop_history_items_ext(dev, dev->history_end);
   dt_ioppr_resync_iop_list(dev);

@@ -6,8 +6,37 @@
 #include "dte_library.h"
 
 #include "common/database.h"
+#include "common/dtpthread.h"
 
 #include <string.h>
+
+int dte_test_loading_goes_on(const int image, void (*start)(void *), void *data)
+{
+  dt_lock_image(image);
+  start(data);
+  // until it waits for this thread, with the library locked
+  for(int i = 0; i < 20000; i++)
+  {
+    if(!g_mutex_trylock(&dte_library_write_lock)) break;
+    g_mutex_unlock(&dte_library_write_lock);
+    g_usleep(1000);
+  }
+  // it may not be there yet: free now and then is not enough
+  gboolean free = FALSE;
+  for(int i = 0, times = 0; i < 5000 && !free; i++)
+  {
+    g_usleep(1000);
+    if(dt_pthread_mutex_trylock(&darktable.dev_threadsafe))
+      times = 0;
+    else
+    {
+      dt_pthread_mutex_unlock(&darktable.dev_threadsafe);
+      free = ++times == 300;
+    }
+  }
+  dt_unlock_image(image);
+  return free;
+}
 
 static gint _unlocked_writes;
 

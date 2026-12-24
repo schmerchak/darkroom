@@ -150,11 +150,14 @@ gboolean dte_load_edit(dt_develop_t *dev, const dt_imgid_t imgid, const gboolean
     if(end > 0) dt_history_snapshot_create(imgid, snapshot, end);
   }
   if(starting || !has_presets) first = _add_presets(dev, snapshot);
+  // the reading takes the photo's lock too: first, as dt_dev_load_image() has it
+  dt_lock_image(imgid);
   dt_pthread_mutex_lock(&darktable.dev_threadsafe);
   dev->snapshot_id = snapshot;
   dt_dev_read_history_ext(dev, imgid, TRUE);
   dev->snapshot_id = -1;
   dt_pthread_mutex_unlock(&darktable.dev_threadsafe);
+  dt_unlock_image(imgid);
   dt_history_snapshot_clear(imgid, snapshot);
   g_mutex_unlock(&dte_library_write_lock);
 
