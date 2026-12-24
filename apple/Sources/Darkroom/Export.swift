@@ -293,15 +293,7 @@ struct ExportSheet: View {
           Toggle("Include Location", isOn: $export.settings.includeLocation)
         }
         Section {
-          LabeledContent("Folder") {
-            HStack {
-              Text(FileManager.default.displayName(atPath: export.settings.folder))
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .help(export.settings.folder)
-              Button("Choose…") { choosingFolder = true }
-            }
-          }
+          FolderChoice(title: "Folder", path: export.settings.folder) { choosingFolder = true }
           TextField("File Name", text: $export.settings.template)
           Picker("If a File Exists", selection: $export.settings.conflict) {
             Text("Keep Both").tag(ExportSettings.Conflict.uniqueName)
@@ -309,13 +301,7 @@ struct ExportSheet: View {
             Text("Skip").tag(ExportSettings.Conflict.skip)
           }
         } footer: {
-          if let note = nameNote {
-            Text(note)
-              .font(.callout)
-              .foregroundStyle(.secondary)
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .textSelection(.enabled)
-          }
+          if let note = nameNote { Footnote(text: note).textSelection(.enabled) }
         }
       }
       .formStyle(.grouped)

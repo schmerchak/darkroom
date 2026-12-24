@@ -21,7 +21,7 @@ struct CardSheet: View {
         .padding([.horizontal, .top], 20)
       Form {
         Section {
-          folderRow("Copy to", offer.settings.folder, .folder)
+          FolderChoice(title: "Copy to", path: offer.settings.folder) { choose(.folder) }
           Picker("Organize", selection: $offer.settings.organize) {
             Text("By Date").tag(CardOrganize.byDate)
             Text("Into One Folder").tag(CardOrganize.oneFolder)
@@ -31,7 +31,7 @@ struct CardSheet: View {
         }
         Section {
           Toggle("Also Back Up", isOn: backsUp)
-          if offer.settings.backsUp { folderRow("Back up to", offer.settings.backupFolder, .backup) }
+          if offer.settings.backsUp { FolderChoice(title: "Back up to", path: offer.settings.backupFolder) { choose(.backup) } }
         } footer: {
           if let problem = offer.backupProblem { warning(problem) }
         }
@@ -39,7 +39,7 @@ struct CardSheet: View {
           contents
         } footer: {
           if let others = offer.files?.others, others > 0 {
-            footnote(others == 1 ? "1 other file, such as a video, isn’t copied." : "\(others) other files, such as videos, aren’t copied.")
+            Footnote(text: others == 1 ? "1 other file, such as a video, isn’t copied." : "\(others) other files, such as videos, aren’t copied.")
           }
         }
       }
@@ -92,18 +92,6 @@ struct CardSheet: View {
     isChoosing = true
   }
 
-  private func folderRow(_ title: String, _ path: String?, _ what: Choosing) -> some View {
-    LabeledContent(title) {
-      HStack {
-        Text(path.map { FileManager.default.displayName(atPath: $0) } ?? "None")
-          .lineLimit(1)
-          .truncationMode(.middle)
-          .help(path ?? "")
-        Button("Choose…") { choose(what) }
-      }
-    }
-  }
-
   @ViewBuilder private var contents: some View {
     if let files = offer.files {
       if files.groups.isEmpty {
@@ -143,7 +131,32 @@ struct CardSheet: View {
       .frame(maxWidth: .infinity, alignment: .leading)
   }
 
-  private func footnote(_ text: String) -> some View {
+}
+
+/// a folder in a sheet, and the button that chooses another
+struct FolderChoice: View {
+  let title: String
+  let path: String?
+  let choose: () -> Void
+
+  var body: some View {
+    LabeledContent(title) {
+      HStack {
+        Text(path.map { FileManager.default.displayName(atPath: $0) } ?? "None")
+          .lineLimit(1)
+          .truncationMode(.middle)
+          .help(path ?? "")
+        Button("Choose…", action: choose)
+      }
+    }
+  }
+}
+
+/// what a sheet says under a section
+struct Footnote: View {
+  let text: String
+
+  var body: some View {
     Text(text)
       .font(.callout)
       .foregroundStyle(.secondary)
