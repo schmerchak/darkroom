@@ -1,8 +1,10 @@
 import CDTEngine
 import CoreGraphics
+import CoreVideo
 import CryptoKit
 import Foundation
 import ImageIO
+import IOSurface
 import UniformTypeIdentifiers
 
 /// a photo as a grid or a filmstrip shows it, or why it cannot
@@ -18,9 +20,46 @@ public struct Thumbnail: @unchecked Sendable {
   /// decoded, in a color space of its own: sRGB for a camera's, Display P3
   /// for one with an edit
   public let image: CGImage?
+  /// the image for a layer to show. a layer copies a CGImage, and converts its
+  /// colors, on the main thread: 1 ms for each of 512 pixels. this one it
+  /// takes as it is
+  public let surface: IOSurface?
   public let state: State
 
-  init(image: CGImage?, state: State = .ready) { (self.image, self.state) = (image, state) }
+  init(image: CGImage?, state: State = .ready) {
+    let surface = image.flatMap(Self.surface)
+    // one copy of the pixels in memory
+    self.image = surface.flatMap(Self.image) ?? image
+    self.surface = surface
+    self.state = state
+  }
+
+  private static let info = CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+
+  private static func surface(_ image: CGImage) -> IOSurface? {
+    guard let space = image.colorSpace, space.model == .rgb, let named = space.copyPropertyList(),
+          let surface = IOSurface(properties: [.width: image.width, .height: image.height, .bytesPerElement: 4,
+                                               .pixelFormat: kCVPixelFormatType_32BGRA]) else { return nil }
+    surface.lock(options: [], seed: nil)
+    defer { surface.unlock(options: [], seed: nil) }
+    guard let c = CGContext(data: surface.baseAddress, width: image.width, height: image.height, bitsPerComponent: 8,
+                            bytesPerRow: surface.bytesPerRow, space: space, bitmapInfo: info) else { return nil }
+    c.setBlendMode(.copy)
+    c.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+    IOSurfaceSetValue(surface, kIOSurfaceColorSpace, named)
+    return surface
+  }
+
+  private static func image(_ surface: IOSurface) -> CGImage? {
+    guard let list = IOSurfaceCopyValue(surface, kIOSurfaceColorSpace), let space = CGColorSpace(propertyListPlist: list),
+          let data = CGDataProvider(dataInfo: Unmanaged.passRetained(surface).toOpaque(), data: surface.baseAddress,
+                                    size: surface.bytesPerRow * surface.height,
+                                    releaseData: { info, _, _ in Unmanaged<IOSurface>.fromOpaque(info!).release() })
+    else { return nil }
+    return CGImage(width: surface.width, height: surface.height, bitsPerComponent: 8, bitsPerPixel: 32,
+                   bytesPerRow: surface.bytesPerRow, space: space, bitmapInfo: CGBitmapInfo(rawValue: info),
+                   provider: data, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+  }
 
   /// the longest side thumbnails are made at, in pixels
   static let sizes = [256, 512, 1024, 2048]

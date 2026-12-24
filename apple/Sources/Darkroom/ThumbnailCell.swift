@@ -16,7 +16,7 @@ class ThumbnailCellView: NSView {
   private let label = CALayer(), flag = CALayer(), stars = CALayer()
   private(set) var marks = PhotoMarks()
   private var open: () -> Void = {}
-  var image: CGImage? { picture.contents.map { $0 as! CGImage } }
+  private(set) var image: CGImage?
   var isDimmed: Bool { picture.opacity < 1 }
 
   init(problem size: NSFont.TextStyle) {
@@ -58,7 +58,10 @@ class ThumbnailCellView: NSView {
       needsDisplay = true
     }
     if marks != photo.marks || image !== thumbnail?.image { needsLayout = true }
-    if image !== thumbnail?.image { picture.contents = thumbnail?.image }
+    if image !== thumbnail?.image {
+      image = thumbnail?.image
+      picture.contents = thumbnail.flatMap { $0.surface ?? $0.image }
+    }
     let symbol = thumbnail?.state.symbol
     picture.opacity = photo.marks.flag == .reject || symbol != nil ? 0.3 : 1
     problem.image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }

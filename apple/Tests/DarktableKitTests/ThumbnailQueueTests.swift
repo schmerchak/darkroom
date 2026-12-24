@@ -52,6 +52,8 @@ private final class FakeMaker: ThumbnailMaker {
 @MainActor
 struct ThumbnailQueueTests {
   private let maker = FakeMaker()
+  /// of one of its thumbnails: a surface's rows may be longer than the image's
+  private static let bytes = Thumbnail(image: FakeMaker.image()).image.map { $0.bytesPerRow * $0.height }!
 
   @Test func inSightFirstThenNearInOrder() async {
     let q = ThumbnailQueue(maker: maker, workers: 1)
@@ -206,7 +208,7 @@ struct ThumbnailQueueTests {
   // a folder of thousands scrolled through: memory stays within its limit, and
   // what is in sight stays
   @Test func memoryHasALimit() async {
-    let one = 16 * 16 * 4
+    let one = Self.bytes
     let q = ThumbnailQueue(maker: maker, memoryLimit: 100 * one)
     for top in stride(from: 0, to: 2000, by: 50) {
       q.want("grid", visible: Array(top..<top + 50), pixels: 200)
@@ -220,7 +222,7 @@ struct ThumbnailQueueTests {
   // more is wanted than fits: those in sight are made first, and are not
   // dropped for those around them
   @Test func whatIsInSightStaysWhenMemoryIsShort() async {
-    let one = 16 * 16 * 4
+    let one = Self.bytes
     let q = ThumbnailQueue(maker: maker, memoryLimit: 10 * one, workers: 1)
     q.want("grid", visible: Array(196..<200), near: Array(1000..<1010), pixels: 200)
     await until { q.isIdle }

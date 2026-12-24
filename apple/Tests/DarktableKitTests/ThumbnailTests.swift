@@ -1,6 +1,7 @@
 import CDTEngine
 import CoreGraphics
 import Foundation
+import IOSurface
 import ImageIO
 import Synchronization
 import Testing
@@ -217,5 +218,36 @@ struct ThumbnailTests {
       #expect(await made.image != nil)
       #expect(PhotoMarks.read(image: id) == marks)
     }
+  }
+}
+
+struct ThumbnailSurfaceTests {
+  /// what a layer shows is the picture: its pixels, turned no way, and its
+  /// colors
+  @Test(arguments: [CGColorSpace.sRGB, CGColorSpace.displayP3, CGColorSpace.adobeRGB1998].map { $0 as String })
+  func surfaceIsTheImage(_ name: String) throws {
+    let space = try #require(CGColorSpace(name: name as CFString))
+    // a width that leaves room at the end of a surface's rows
+    let c = try #require(CGContext(data: nil, width: 37, height: 5, bitsPerComponent: 8, bytesPerRow: 37 * 4, space: space,
+                                   bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+    let rgba = try #require(c.data).assumingMemoryBound(to: UInt8.self)
+    for y in 0..<5 { for x in 0..<37 { for i in 0..<4 { rgba[(y * 37 + x) * 4 + i] = UInt8([x * 6, y * 50, x + y, 255][i]) } } }
+    let thumbnail = Thumbnail(image: c.makeImage())
+
+    let surface = try #require(thumbnail.surface), image = try #require(thumbnail.image)
+    let sizes: [Int] = [surface.width, surface.height, image.width, image.height]
+    #expect(sizes == [37, 5, 37, 5])
+    #expect(image.colorSpace.map { CFEqual($0, space) } == true)
+    let list = try #require(IOSurfaceCopyValue(surface, kIOSurfaceColorSpace))
+    let itsSpace: CGColorSpace? = CGColorSpace(propertyListPlist: list)
+    #expect(itsSpace.map { CFEqual($0, space) } == true)
+    let shown = surface.baseAddress.assumingMemoryBound(to: UInt8.self)
+    let kept = try #require(image.dataProvider?.data as Data?)
+    for y in 0..<5 { for x in 0..<37 {
+      let at = y * surface.bytesPerRow + x * 4, want = (y * 37 + x) * 4
+      let pixel: [UInt8] = [shown[at + 2], shown[at + 1], shown[at]], was: [UInt8] = [rgba[want], rgba[want + 1], rgba[want + 2]]
+      #expect(pixel == was)
+      #expect(kept[at] == shown[at])
+    } }
   }
 }
