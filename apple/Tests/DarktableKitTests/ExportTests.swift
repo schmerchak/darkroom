@@ -1,3 +1,4 @@
+import CDTEngine
 import Foundation
 import ImageIO
 import Testing
@@ -155,6 +156,49 @@ struct ExportTests {
     #expect(exif?[kCGImagePropertyExifExposureTime] == nil)
     // the profile is not metadata
     #expect((props[kCGImagePropertyProfileName] as? String)?.contains("sRGB") == true)
+  }
+
+  // one the library does not have: it is added, and nothing is written there
+  @Test func aNewPhotoGetsNoSidecar() throws {
+    let raw = Fixture.raw, out = try folder()
+    #expect(Fixture.engine.exportNames(settings(out), paths: [raw])?.first?.count == 1)
+    #expect(!FileManager.default.fileExists(atPath: raw + ".xmp"))
+    #expect(try #require(Fixture.engine.export(settings(out), paths: [raw])).run().files.count == 1)
+    #expect(!FileManager.default.fileExists(atPath: raw + ".xmp"))
+  }
+
+  // another write that failed meanwhile took the photo's edit with it, as
+  // both were on one connection
+  @Test func theLibraryIsLockedWhileItsEditIsRead() throws {
+    let raw = Fixture.raw
+    do {
+      let s = try #require(Fixture.engine.open(path: raw))
+      s.set(op: "exposure", field: "exposure", value: 2)
+    }
+    dte_test_unlocked_writes(1)
+    let result = try #require(Fixture.engine.export(settings(try folder()), paths: [raw])).run()
+    #expect(dte_test_unlocked_writes(0) == 0)
+    #expect(result.files.count == 1)
+    #expect(try #require(Fixture.engine.open(path: raw)).get(op: "exposure", field: "exposure") == 2)
+  }
+
+  // as /tmp is /private/tmp
+  @Test func aPhotoByAnotherWayHasItsEdit() async throws {
+    let real = try folder(), way = Fixture.scratch.appending(path: "way-\(UUID().uuidString)")
+    let path = real.appending(path: "a.cr2").path
+    try FileManager.default.copyItem(atPath: Fixture.raw, toPath: path)
+    try FileManager.default.createSymbolicLink(at: way, withDestinationURL: real)
+    let s = try #require(Fixture.engine.open(path: path))
+    s.set(op: "exposure", field: "exposure", value: 2)
+    #expect(s.save())
+    // in the library only
+    try FileManager.default.removeItem(atPath: path + ".xmp")
+    let out = try folder()
+    let direct = try #require(Fixture.engine.export(settings(out), paths: [path])?.run().files.first)
+    let linked = try #require(Fixture.engine.export(settings(out), paths: [way.path + "/a.cr2"])?.run().files.first)
+    #expect(try abs(meanGray(direct) - meanGray(linked)) < 0.001)
+    #expect(await PhotoLibrary.photos(in: .folder(try #require(PhotoLibrary.photos(in: .all)
+      .first { $0.id == s.libraryID }).folder)).count == 1)
   }
 
   @Test func canceledBeforeItStarts() throws {

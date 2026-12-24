@@ -13,12 +13,15 @@
 #include "common/debug.h"
 #include "common/history.h"
 #include "common/history_snapshot.h"
+#include "common/image.h"
 #include "common/image_cache.h"
 #include "common/iop_order.h"
 #include "common/presets.h"
 #include "control/conf.h"
 #include "develop/develop.h"
 #include "gui/presets.h"
+
+#include <glib/gstdio.h>
 
 static void _exec(const char *query, const int snapshot, const dt_imgid_t imgid, const int count)
 {
@@ -77,6 +80,32 @@ GList *dte_starting_order(const dt_image_t *img)
   return dt_ioppr_get_iop_order_list_version(dt_is_display_referred() ? DT_IOP_ORDER_LEGACY
                                              : dt_image_is_rawprepare_supported(img) ? DT_DEFAULT_IOP_ORDER_RAW
                                                                                      : DT_DEFAULT_IOP_ORDER_JPG);
+}
+
+void dte_begin_loading(dte_loading *l, const dt_imgid_t imgid)
+{
+  char path[PATH_MAX] = { 0 };
+  gboolean from_cache = FALSE;
+  dt_image_full_path(imgid, path, sizeof(path), &from_cache);
+  // a duplicate has a sidecar of its own
+  dt_image_path_append_version(imgid, path, sizeof(path));
+  l->sidecar = g_strconcat(path, ".xmp", NULL);
+  g_mutex_lock(&dte_library_write_lock);
+  l->had_sidecar = g_file_test(l->sidecar, G_FILE_TEST_EXISTS);
+  // for an old edit without a white balance it switches the workflow for a
+  // moment, and back to a string it has freed (develop.c:2242-2247): photos
+  // opened later then started with other settings
+  l->workflow = dt_conf_get_string("plugins/darkroom/workflow");
+}
+
+void dte_end_loading(dte_loading *l)
+{
+  if(!dt_conf_is_equal("plugins/darkroom/workflow", l->workflow))
+    dt_conf_set_string("plugins/darkroom/workflow", l->workflow);
+  if(!l->had_sidecar) g_unlink(l->sidecar);
+  g_mutex_unlock(&dte_library_write_lock);
+  g_free(l->workflow);
+  g_free(l->sidecar);
 }
 
 gboolean dte_load_edit(dt_develop_t *dev, const dt_imgid_t imgid, const gboolean starting)

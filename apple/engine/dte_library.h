@@ -57,6 +57,17 @@ gboolean dte_has_decoded(dt_imgid_t imgid);
    library or beside the photo. FALSE if it cannot be decoded. it takes the
    write lock for a moment */
 gboolean dte_load_edit(struct dt_develop_t *dev, dt_imgid_t imgid, gboolean starting);
+/* around darktable's own reading of a photo's edit (dt_dev_load_image()), which
+   writes the edit it read to the library, and may write a sidecar: with the
+   write lock held between the two, a photo that had no sidecar left without,
+   and the workflow setting put back. nothing is rendered meanwhile */
+typedef struct dte_loading
+{
+  gchar *sidecar, *workflow;
+  gboolean had_sidecar;
+} dte_loading;
+void dte_begin_loading(dte_loading *loading, dt_imgid_t imgid);
+void dte_end_loading(dte_loading *loading);
 /* the order darktable starts such a photo's modules in */
 GList *dte_starting_order(const struct dt_image_t *img);
 /* give the develop's history another order; dt_dev_pop_history_items_ext()

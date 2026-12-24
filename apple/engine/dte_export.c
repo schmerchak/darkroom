@@ -14,7 +14,6 @@
 
 #include "common/colorspaces.h"
 #include "common/darktable.h"
-#include "common/film.h"
 #include "common/image.h"
 #include "common/image_cache.h"
 #include "common/mipmap_cache.h"
@@ -228,7 +227,7 @@ static dt_imageio_module_data_t *_format_params(const _settings_t *s,
   return module->get_params(module);
 }
 
-// the image's id, imported as the darkroom imports it (dte_session_open)
+// the image's id, by that or by its path
 static dt_imgid_t _image(const char *path)
 {
   if(path && g_ascii_isdigit(path[0]))
@@ -239,19 +238,11 @@ static dt_imgid_t _image(const char *path)
     if(img) dt_image_cache_read_release(img);
     return there ? imgid : NO_IMGID;
   }
-  if(!path || !g_file_test(path, G_FILE_TEST_IS_REGULAR)) return NO_IMGID;
-  const dt_imgid_t known = dt_image_get_id_full_path(path);
-  if(dt_is_valid_imgid(known)) return known;
-  dt_film_t film;
-  dt_film_init(&film);
-  gchar *directory = g_path_get_dirname(path);
-  g_mutex_lock(&dte_library_write_lock);
-  const dt_filmid_t filmid = dt_film_new(&film, directory);
-  g_free(directory);
-  const dt_imgid_t imgid = dt_image_import(filmid, path, TRUE, FALSE);
-  g_mutex_unlock(&dte_library_write_lock);
-  dt_film_cleanup(&film);
-  return imgid;
+  // one the library does not have is added to it as it is. nothing is written
+  // beside it
+  int added = NO_IMGID, folder = 0;
+  dte_library_add(path, &added, &folder);
+  return added;
 }
 
 // the file an image is, to be named to the user. release with g_free()
@@ -458,6 +449,29 @@ static gchar *_folder_error(const char *filename)
   return error;
 }
 
+// darktable's export first reads the photo's edit, which writes it to the
+// library, and then renders for seconds. the write lock is held for the first
+// only: what darktable asks the format next, as it makes the pipe, ends it
+// (imageio.c, dt_imageio_export_with_flags). an export runs on one thread
+static _Thread_local struct
+{
+  dte_loading loading;
+  gboolean is_loading;
+  int (*levels)(dt_imageio_module_data_t *data);
+} _reading;
+
+static void _end_reading(void)
+{
+  if(_reading.is_loading) dte_end_loading(&_reading.loading);
+  _reading.is_loading = FALSE;
+}
+
+static int _levels(dt_imageio_module_data_t *data)
+{
+  _end_reading();
+  return _reading.levels(data);
+}
+
 int dte_export_run(dte_export *e)
 {
   if(!e || e->ran) return 1;
@@ -502,6 +516,9 @@ int dte_export_run(dte_export *e)
   dt_variables_params_t *vp = NULL;
   dt_variables_params_init(&vp);
   const char *extension = format->extension(fdata);
+  dt_imageio_module_format_t reading_format = *format;
+  _reading.levels = format->levels;
+  reading_format.levels = _levels;
   int failed = 0;
   for(int i = 0; i < e->count; i++)
   {
@@ -511,8 +528,17 @@ int dte_export_run(dte_export *e)
       continue;
     }
     const dt_imgid_t imgid = _image(e->paths[i]);
-    if(!dt_is_valid_imgid(imgid))
+    // decoded before its edit is read, which holds up the library
+    dt_mipmap_buffer_t raw;
+    const gboolean valid = dt_is_valid_imgid(imgid), loaded = valid && dte_hold_decoded(imgid, &raw);
+    if(!loaded)
     {
+      if(valid)
+      {
+        dte_release_decoded(&raw);
+        // the file may be put right, or its disk back
+        dt_mipmap_cache_evict_at_size(imgid, DT_MIPMAP_FULL);
+      }
       e->status[i] = "failed";
       gchar *source = _source(e->paths[i]);
       e->errors[i] = g_strdup_printf("`%s' could not be opened", source);
@@ -532,13 +558,17 @@ int dte_export_run(dte_export *e)
     for(GList *l = names; l && !error; l = g_list_next(l))
     {
       const char *filename = l->data;
-      if(dt_imageio_export(imgid, filename, format, fdata, s->high_quality, upscale,
+      dte_begin_loading(&_reading.loading, imgid);
+      _reading.is_loading = TRUE;
+      if(dt_imageio_export(imgid, filename, &reading_format, fdata, s->high_quality, upscale,
                            is_scaling, is_scaling ? s->scale : 1.0, TRUE, FALSE,
                            s->profile_type, s->profile_filename, (dt_iop_color_intent_t)-1,
                            storage, sdata, i + 1, e->count, &metadata))
         error = g_strdup_printf("`%s' could not be written", filename);
       else
         e->files[i] = g_list_append(e->files[i], g_strdup(filename));
+      // it failed before it made a pipe
+      _end_reading();
     }
     g_list_free_full(names, g_free);
 
@@ -556,6 +586,7 @@ int dte_export_run(dte_export *e)
       e->files[i] = NULL;
       e->status[i] = "canceled";
     }
+    dte_release_decoded(&raw);
     // darktable-cli: a batch never comes back to an image, so its decoded
     // raw would only keep memory from the next ones
     if(e->count > 1) dt_mipmap_cache_evict_at_size(imgid, DT_MIPMAP_FULL);

@@ -666,29 +666,14 @@ static void _take_decoded_size(const dt_imgid_t imgid)
 // a session of a photo in the library that is decoded and held
 static dte_session *_open(const dt_imgid_t imgid)
 {
-  char path[PATH_MAX] = { 0 };
-  gboolean from_cache = FALSE;
-  dt_image_full_path(imgid, path, sizeof(path), &from_cache);
-  // a duplicate has a sidecar of its own
-  dt_image_path_append_version(imgid, path, sizeof(path));
-
   _take_decoded_size(imgid);
 
   dte_session *s = _new_session(imgid);
   dt_develop_t *dev = &s->dev;
-  // it writes the history it reads: the presets applied to a new image
-  g_mutex_lock(&dte_library_write_lock);
-  const gboolean had = _has_sidecar(path);
-  // for an old edit without a white balance it switches the workflow for a
-  // moment, and back to a string it has freed (develop.c:2242-2247): photos
-  // opened later then started with other settings
-  gchar *workflow = dt_conf_get_string("plugins/darkroom/workflow");
+  dte_loading loading;
+  dte_begin_loading(&loading, imgid);
   dt_dev_load_image(dev, imgid);
-  if(!dt_conf_is_equal("plugins/darkroom/workflow", workflow))
-    dt_conf_set_string("plugins/darkroom/workflow", workflow);
-  g_free(workflow);
-  if(!had) _remove_sidecar(path);
-  g_mutex_unlock(&dte_library_write_lock);
+  dte_end_loading(&loading);
   // dt_dev_load_image() reads the history without replaying it into the
   // modules' params
   dt_dev_pop_history_items_ext(dev, dev->history_end);

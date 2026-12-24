@@ -284,7 +284,8 @@ int dte_wb_temperature(const double cam_to_xyz[12], const double coeffs[4],
        on_conflict: "unique" (a name with _01 and up), "overwrite" or
          "skip" }
    what is left out takes darktable's defaults. images are paths: an image
-   not in the library yet is imported. or a photo's id in the library in
+   not in the library yet is added to it. nothing is written beside a photo.
+   or a photo's id in the library in
    digits, which reaches a duplicate */
 
 /* the formats this build exports to that the frontend offers, in its
@@ -782,6 +783,11 @@ int dte_photo_prepare(int image);
 /* whether a photo is decoded in memory, or being decoded. with `forget` it is
    dropped first, unless it is in use */
 int dte_image_decoded(int image, int forget);
+
+/* for tests (dte_testing.c) */
+/* with 1, count the writes of photos' edits to the library that are made
+   without the library's write lock; with 0, stop. how many there were */
+int dte_test_unlocked_writes(int count);
 
 #ifdef __cplusplus
 }
