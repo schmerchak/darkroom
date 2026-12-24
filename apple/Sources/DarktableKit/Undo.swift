@@ -194,7 +194,7 @@ public final class EditUndo<State> {
     // steps are all undone by then (they lie above it), so the task starts
     // again from here, or its step would bring the undone change back
     if let task, target !== task.owner {
-      undoManager?.removeAllActions(withTarget: task.owner)
+      undoManager?.forget(task.owner)
       self.task = (now(), task.owner, 0, false)
     }
   }

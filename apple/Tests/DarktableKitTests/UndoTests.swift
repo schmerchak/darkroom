@@ -461,6 +461,26 @@ struct EditUndoTaskTests {
     #expect(!m.canUndo)
   }
 
+  /// there the task's own steps are gone from Redo too, with no empty ones
+  /// left in their place
+  @Test func redoAfterUndoPastTheTasksStart() throws {
+    let (e, m) = try editor()
+    e.set("exposure", 1.0)
+    let edited = e.values
+    e.undo.beginTask()
+    e.set("black", 0.01, name: "Black Level")
+    e.set("black", 0.02, name: "Black Level")
+    for _ in 0..<3 { m.undo() }
+    #expect(!m.canUndo && m.canRedo && m.redoActionName == "Exposure")
+    m.redo()
+    #expect(e.values == edited)
+    #expect(!m.canRedo && m.undoActionName == "Exposure")
+    // and the other way: a step redone from before a task
+    m.undo()
+    e.undo.endTask("Crop")
+    #expect(!m.canUndo && m.canRedo)
+  }
+
   @Test func aDragInsideATaskIsOneOfItsSteps() throws {
     let (e, m) = try editor()
     let start = e.values
