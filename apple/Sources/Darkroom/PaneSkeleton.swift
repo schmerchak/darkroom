@@ -10,6 +10,15 @@ private extension EditorModel {
   }
 }
 
+extension View {
+  /// whether VoiceOver reads out what is in a pane. hidden alone, what is in
+  /// a scroll view still is, and all of it where a view around the pane says
+  /// that it is not hidden
+  func readOut(_ shown: Bool) -> some View {
+    accessibilityElement(children: shown ? .contain : .ignore).accessibilityHidden(!shown)
+  }
+}
+
 /// a pane while it fills: laid out and out of sight, then all of it at once
 struct ShownWhole: ViewModifier {
   let model: EditorModel
@@ -21,9 +30,7 @@ struct ShownWhole: ViewModifier {
     let covered = model.covers(mode, fill)
     // of the opacity alone: a photo's rows may come along with it
     content.animation(PaneSkeleton.fade(covered, reduceMotion)) { $0.opacity(covered ? 0 : 1) }
-      // hidden alone, what is in a scroll view is still read out
-      .accessibilityElement(children: covered ? .ignore : .contain)
-      .accessibilityHidden(covered)
+      .readOut(!covered)
   }
 }
 

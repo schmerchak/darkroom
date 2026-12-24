@@ -175,7 +175,7 @@ struct Aside: ViewModifier {
       .background { Color.clear.contentShape(.rect) }
       .offset(x: shown ? 0 : Self.away)
       .animation(nil, value: shown)
-      .accessibilityHidden(!shown)
+      .readOut(shown)
   }
 }
 
@@ -189,7 +189,7 @@ struct UnderPane: ViewModifier {
     content
       .opacity(shown ? 1 : 0.001)
       .animation(nil, value: shown)
-      .accessibilityHidden(!shown)
+      .readOut(shown)
   }
 }
 

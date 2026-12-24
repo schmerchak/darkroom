@@ -126,8 +126,8 @@ final class AwayPane {
   /// the window's focus, watched since the first look
   private var watch: NSKeyValueObservation?
   private weak var watched: NSWindow?
-  /// steps on in a row, bounded in case nothing in sight takes the focus
-  private var bounces = 0
+  /// the focus is being passed on
+  private var passing = false
 
   /// takes out the controls out of sight, and puts back those in it
   func look(in window: NSWindow?) {
@@ -135,8 +135,7 @@ final class AwayPane {
     if window !== watched { watchFocus(in: window) }
     // the focus left in a pane as it went aside, or that went there, goes
     // back to the window, where it is when no field has it
-    var focus = window.firstResponder as? NSView
-    if let editor = focus as? NSTextView, editor.isFieldEditor { focus = editor.delegate as? NSView }
+    let focus = Self.focused(in: window)
     func inSight(_ view: NSView) -> Bool { !Self.isAside(view, in: content) }
     for control in controls.allObjects where inSight(control) {
       control.refusesFirstResponder = false
@@ -184,23 +183,37 @@ final class AwayPane {
   }
 
   private func focusChanged(in window: NSWindow) {
-    guard var view = window.firstResponder as? NSView else { bounces = 0; return }
-    if let editor = view as? NSTextView, editor.isFieldEditor, let owner = editor.delegate as? NSView { view = owner }
-    guard Self.outOfSight(view, in: window) else { bounces = 0; return }
-    bounces += 1
+    guard !passing, let view = Self.focused(in: window), Self.outOfSight(view, in: window) else { return }
+    passing = true
     let back = NSApp.currentEvent?.modifierFlags.contains(.shift) == true
     // not from inside the change of focus
-    DispatchQueue.main.async { [self] in
-      guard window.firstResponder === view || (window.firstResponder as? NSTextView)?.delegate === view else { return }
-      if bounces > 60 {
-        bounces = 0
-        window.makeFirstResponder(nil)
-      } else if back {
-        window.selectKeyView(preceding: view)
-      } else {
-        window.selectKeyView(following: view)
+    DispatchQueue.main.async { [self] in pass(in: window, back: back, left: 60) }
+  }
+
+  /// through the controls out of sight, about 1.5 ms each: as many as fit
+  /// between two frames, then the rest. one at a time, the focus was out of
+  /// sight long enough for the next Tab to start from there. `left` bounds
+  /// it, in case nothing in sight takes the focus
+  private func pass(in window: NSWindow, back: Bool, left: Int) {
+    let start = ContinuousClock.now
+    var left = left
+    while let view = Self.focused(in: window), Self.outOfSight(view, in: window) {
+      guard left > 0 else { window.makeFirstResponder(nil); break }
+      guard ContinuousClock.now - start < .milliseconds(4) else {
+        DispatchQueue.main.async { [self] in pass(in: window, back: back, left: left) }
+        return
       }
+      left -= 1
+      if back { window.selectKeyView(preceding: view) } else { window.selectKeyView(following: view) }
     }
+    passing = false
+  }
+
+  /// the view with the focus, or the field whose editor has it
+  private static func focused(in window: NSWindow) -> NSView? {
+    let view = window.firstResponder as? NSView
+    if let editor = view as? NSTextView, editor.isFieldEditor { return editor.delegate as? NSView }
+    return view
   }
 }
 
