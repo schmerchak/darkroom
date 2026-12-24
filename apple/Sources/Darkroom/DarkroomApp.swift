@@ -1047,7 +1047,7 @@ final class EditorModel {
     for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
       NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated {
-          self?.thumbnails.retryFailed()
+          self?.tryAgain()
           Task { await self?.library.readStates() }
         }
       }
@@ -1218,6 +1218,14 @@ final class EditorModel {
     }
     markSelection()
     grid?.willShow()
+  }
+
+  /// files may be there again: whoever gave up on a photo tries once more
+  private func tryAgain() {
+    thumbnails.retryFailed()
+    previews?.retryFailed()
+    unmeasurable = []
+    measure()
   }
 
   /// the photos whose proportions could not be told
@@ -1603,7 +1611,7 @@ final class EditorModel {
   private func added(_ report: AddReport, since was: Looking?) {
     previews?.make(report.added)
     // files the library missed may be there again
-    if !report.known.isEmpty { thumbnails.retryFailed() }
+    if !report.known.isEmpty { tryAgain() }
     if let last = report.last {
       library.imported(last.source)
       let directory = Paths.support

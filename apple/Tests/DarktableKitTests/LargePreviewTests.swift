@@ -19,7 +19,7 @@ private func texture(_ side: Int = 16, _ format: MTLPixelFormat = .rgba16Float) 
 private final class FakeMaker: LargePreviewMaker {
   struct State {
     var loads: [Int] = [], makes: [Int] = [], framed: [Int] = []
-    var edited: Set<Int> = [], made: Set<Int> = [], broken: Set<Int> = []
+    var edited: Set<Int> = [], made: Set<Int> = [], broken: Set<Int> = [], unmakable: Set<Int> = []
     var holds = false, holdsLoads = false, stopped = false, onMain = false
   }
   let state = Mutex(State())
@@ -49,6 +49,7 @@ private final class FakeMaker: LargePreviewMaker {
     wait { $0.holds && !$0.stopped }
     return state.withLock { s in
       if s.stopped { return .stopped }
+      if s.unmakable.remove(photo) != nil { return .failed }
       s.made.insert(photo)
       return .kept
     }
@@ -183,6 +184,28 @@ struct LargePreviewQueueTests {
     p.want(1, near: [])
     await until { p.isIdle }
     #expect(maker.loads == [1] && p.preview(of: 1) == nil)
+  }
+
+  @Test func onceItsDiskIsBackItIsTriedAgain() async {
+    let p = previews()
+    maker.set { $0.broken = [1] }
+    p.want(1, near: [])
+    await until { p.isIdle }
+    maker.set { $0.broken = [] }
+    p.retryFailed()
+    await until { p.preview(of: 1) != nil }
+    #expect(maker.loads == [1, 1])
+  }
+
+  @Test func aRenderOfAnOlderEditThatFailsSaysNothingOfTheNewOne() async {
+    let p = previews()
+    maker.set { $0.edited = [1]; $0.unmakable = [1]; $0.holds = true }
+    p.want(2, near: [1])
+    await until { maker.makes == [1] }
+    p.changed(1)
+    maker.set { $0.holds = false }
+    await until { p.preview(of: 1) != nil }
+    #expect(maker.makes == [1, 1])
   }
 }
 

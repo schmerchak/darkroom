@@ -158,6 +158,15 @@ public final class LargePreviews: @unchecked Sendable {
     }
   }
 
+  /// a disk was connected, or taken off: photos that could not be read are
+  /// tried again
+  public func retryFailed() {
+    lock.withLock {
+      failed = []
+      start()
+    }
+  }
+
   /// makes them of darktable's render, edited or not, after everything else:
   /// for new photos. one that has its own is passed over
   public func make(_ photos: [Int]) {
@@ -280,7 +289,7 @@ public final class LargePreviews: @unchecked Sendable {
           // memory. not one of a later edit
           if made == .kept, self.changes[photo] == change, let old = self.kept.removeValue(forKey: photo) { self.keptBytes -= old.preview.bytes }
           self.notMade.remove(photo)
-          if made == .failed { self.failed.insert(photo) }
+          if made == .failed, self.changes[photo] == change { self.failed.insert(photo) }
         }
         self.start()
       }
