@@ -333,6 +333,20 @@ final class EditorModel {
   /// from a menu item, which may not be up to date (updateMenus)
   func mark(_ change: (CurrentMarks) -> Void) { if canMark { change(marks) } }
 
+  /// Image > Auto-Advance: a pick or a reject goes on to the next photo
+  static let autoAdvanceKey = "autoAdvance"
+
+  /// a flag's key or menu item. while an area is to be drawn on the photo it
+  /// stays in the window, as with the arrow keys
+  func flag(_ flag: PhotoFlag) {
+    guard canMark else { return }
+    let advance = picking == nil && UserDefaults.standard.object(forKey: Self.autoAdvanceKey) as? Bool ?? true
+    marks.cull(flag, advance: advance, next: { photo(by: 1) }) { next in
+      direction = 1
+      open(next)
+    }
+  }
+
   func showHistogram(_ shown: Bool) {
     // the frames on the canvas are the last image's until its first
     histogram.setShown(shown, frames: framesArrived > 0 ? view?.frames ?? [] : [])
@@ -842,12 +856,16 @@ final class EditorModel {
   /// a preview is on its way to the canvas, and the image last put there
   @ObservationIgnored private var makingPreview = false
   @ObservationIgnored private var previewed: (photo: Int, image: CGImage)?
+  /// of the photos that were in the window: undo can go back to them
+  @ObservationIgnored private var names: [Int: String] = [:]
   /// R pressed before the photo was open
   @ObservationIgnored private var cropsOnceOpen = false
   /// something was changed since the photo was opened
   @ObservationIgnored private var editedSinceOpen = false
   /// cropped when it was left: a box on its way to its params still counts
   @ObservationIgnored private weak var leftCropping: EditSession?
+  /// for test scripts: how much longer a photo takes to open
+  @ObservationIgnored var openingDelay = Duration.zero
   /// for test scripts: how long the last switches took
   @ObservationIgnored var switchTimes: [SwitchTime]?
 
@@ -870,7 +888,6 @@ final class EditorModel {
 
   /// once darktable has started
   private func openLibrary() {
-    library.shown = { [weak self] in self?.photo }
     library.marksWritten = { [weak self] in await self?.marks.flushed() }
     library.onChange = { [weak self] change in
       guard let self else { return }
@@ -878,6 +895,7 @@ final class EditorModel {
       if case .marks = change {} else { wantThumbnails() }
     }
     marks.onChange = { [weak self] marks, photo in self?.library.gave(marks, to: photo) }
+    marks.goTo = { [weak self] photo in self?.goBack(to: photo) }
     // a folder's disk
     for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
       NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -913,27 +931,37 @@ final class EditorModel {
   private static let steppingPause = Duration.milliseconds(400)
   private static let rest = Duration.milliseconds(150)
 
+  /// undo or redo of a mark given to another photo. it may have left the list
+  private func goBack(to photo: Int) {
+    guard photo != self.photo else { return }
+    direction = 1
+    open(photo, name: names[photo] ?? "", marks: PhotoMarks())
+  }
+
+  func open(_ next: LibraryPhoto) { open(next.id, name: next.name, marks: next.marks) }
+
   /// a photo of the library: its preview at once, its render once that is
   /// there. the last photo's edit is saved meanwhile
-  func open(_ next: LibraryPhoto) {
-    guard next.id != photo || problem != nil else { return }
+  private func open(_ next: Int, name: String, marks expected: PhotoMarks) {
+    guard next != photo || problem != nil else { return }
     if !launch.over { openRequested = true }
     start()
-    switchTimes?.append(SwitchTime(photo: next.id, asked: .now))
+    switchTimes?.append(SwitchTime(photo: next, asked: .now))
     let isStepping = lastSwitch.map { .now - $0 < Self.steppingPause } ?? false
     lastSwitch = .now
     leave()
-    photo = next.id
+    photo = next
+    names[next] = name
     // a frame later: the title bar's layout takes 7 ms of the main thread
     Task {
       try? await Task.sleep(for: .milliseconds(16))
-      if photo == next.id { title = next.name }
+      if photo == next { title = name }
     }
     // written only where they differ: the window's views would update
     if !imageOpen { imageOpen = true }
     if busy != nil { busy = nil }
     if error != nil { error = nil }
-    marks.show(next.id, expected: next.marks)
+    marks.show(next, expected: expected)
     view?.nextPhoto()
     setCanvasBusy(true)
     shownLarge = nil
@@ -944,9 +972,9 @@ final class EditorModel {
     Task {
       // nothing of it yet: not the last photo under this one's name
       try? await Task.sleep(for: .milliseconds(500))
-      guard photo == next.id, problem == nil, view?.isWaiting == true else { return }
+      guard photo == next, problem == nil, view?.isWaiting == true else { return }
       view?.clear()
-      busy = "Opening \(next.name)…"
+      busy = "Opening \(name)…"
     }
   }
 
@@ -1032,6 +1060,7 @@ final class EditorModel {
       opening = true
       defer { opening = false }
       await closings.closed(photo)
+      if openingDelay > .zero { try? await Task.sleep(for: openingDelay) }
       guard latest() else { return }
       let (made, state) = await Task.detached(priority: .userInitiated) { () -> (Opened?, FileState) in
         guard let session = engine.open(photo: photo) else { return (nil, PhotoLibrary.state(of: photo)) }
@@ -1118,8 +1147,9 @@ final class EditorModel {
     live = nil
     autosave = nil
     editedSinceOpen = false
-    // undo is per image: the steps hold the last image's session
-    undoManager?.removeAllActions()
+    // undo of an edit is per image: the steps hold the last image's session.
+    // the marks' stay
+    undo?.forget()
     undo = nil
     if cropping {
       cropping = false
@@ -1203,6 +1233,7 @@ final class EditorModel {
     leave()
     photo = made.session.libraryID
     title = url.lastPathComponent
+    names[made.session.libraryID] = title
     imageOpen = true
     marks.show(made.marks, of: made.session.libraryID)
     view?.nextPhoto()

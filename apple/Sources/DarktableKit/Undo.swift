@@ -149,6 +149,14 @@ public final class EditUndo<State> {
     apply(task.before.state)
   }
 
+  /// the photo is left: its steps go, and those of others stay
+  public func forget() {
+    gesture = nil
+    if let task { undoManager?.forget(task.owner) }
+    task = nil
+    undoManager?.forget(self)
+  }
+
   /// whom a step is registered with now: a task's own steps go apart
   private var owner: AnyObject { task?.owner ?? self }
 
@@ -189,5 +197,36 @@ public final class EditUndo<State> {
       undoManager?.removeAllActions(withTarget: task.owner)
       self.task = (now(), task.owner, 0, false)
     }
+  }
+}
+
+extension UndoManager {
+  /// removeAllActions(withTarget:), also during an undo or a redo, and in the
+  /// event that made a step: called then, it left empty steps behind, which
+  /// Undo went through and did nothing. it waits until that is over
+  @MainActor func forget(_ target: AnyObject) {
+    let isRunning = isUndoing || isRedoing
+    guard isRunning || groupingLevel > 0 else { return removeAllActions(withTarget: target) }
+    let after = After(target)
+    let ends: [Notification.Name] = isRunning ? [.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange]
+      : [.NSUndoManagerDidCloseUndoGroup]
+    for name in ends {
+      after.observers.append(NotificationCenter.default.addObserver(forName: name, object: self, queue: nil) { [weak self] _ in
+        MainActor.assumeIsolated {
+          // a group within the event's
+          guard isRunning || self?.groupingLevel == 0 else { return }
+          self?.removeAllActions(withTarget: after.target)
+          after.observers.forEach(NotificationCenter.default.removeObserver)
+          after.observers = []
+        }
+      })
+    }
+  }
+
+  /// it keeps the target: the undo manager does not
+  @MainActor private final class After {
+    let target: AnyObject
+    var observers: [any NSObjectProtocol] = []
+    init(_ target: AnyObject) { self.target = target }
   }
 }

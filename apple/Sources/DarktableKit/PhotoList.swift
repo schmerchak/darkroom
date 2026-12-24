@@ -3,31 +3,28 @@
 public struct PhotoList: Equatable, Sendable {
   public private(set) var photos: [LibraryPhoto]
   private let places: [Int: Int]
-  /// the photo in the window left the list, as one unflagged leaves Picked:
-  /// how many of the list's photos come before where it was. steps go on
-  /// from there
-  private var gap: Gap?
-
-  private struct Gap: Equatable {
-    let photo: Int
-    let place: Int
-  }
+  /// the photos that left the list, as one unflagged leaves Picked: how many
+  /// of the list's come before where each was. steps go on from there, as it
+  /// is still in the window, or undo went back to it
+  private var gaps: [Int: Int] = [:]
 
   public init(_ photos: [LibraryPhoto] = []) {
     self.photos = photos
     places = Dictionary(photos.enumerated().map { ($1.id, $0) }) { first, _ in first }
   }
 
-  /// the same source, read again. `shown` is the photo in the window
-  init(_ photos: [LibraryPhoto], after last: PhotoList, shown: Int?) {
+  /// the same source, read again
+  init(_ photos: [LibraryPhoto], after last: PhotoList) {
     self.init(photos)
-    guard let shown, places[shown] == nil, let was = last.places[shown] ?? last.place(ofGap: shown) else { return }
-    let before = last.photos[..<was].last { places[$0.id] != nil }.flatMap { places[$0.id] }
-    let next = last.photos[was...].first { places[$0.id] != nil }.flatMap { places[$0.id] }
-    gap = Gap(photo: shown, place: before.map { $0 + 1 } ?? next ?? 0)
+    let gone = Dictionary(grouping: last.gaps.keys.filter { places[$0] == nil }) { last.gaps[$0]! }
+    var before = 0
+    for at in 0...last.photos.count {
+      for photo in gone[at] ?? [] { gaps[photo] = before }
+      guard at < last.photos.count else { break }
+      let photo = last.photos[at].id
+      if let place = places[photo] { before = place + 1 } else { gaps[photo] = before }
+    }
   }
-
-  private func place(ofGap photo: Int) -> Int? { gap?.photo == photo ? gap?.place : nil }
 
   public func place(of photo: Int) -> Int? { places[photo] }
 
@@ -38,7 +35,7 @@ public struct PhotoList: Equatable, Sendable {
     let to: Int
     if let photo, let place = places[photo] {
       to = place + step
-    } else if let photo, let place = place(ofGap: photo) {
+    } else if let photo, let place = gaps[photo] {
       to = step > 0 ? place + step - 1 : place + step
     } else {
       to = step > 0 ? step - 1 : photos.count + step

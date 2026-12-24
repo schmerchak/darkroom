@@ -243,7 +243,7 @@ final class Automation {
     }
     if let flag {
       guard let f = [PhotoFlag.pick, .reject].first(where: { String(describing: $0) == flag }) else { return .failure("flag: pick or reject") }
-      marks.click(flag: f)
+      model.flag(marks.clicked(f))
     }
     if let label {
       let l = ColorLabel.allCases.first { String(describing: $0) == label }
@@ -594,9 +594,12 @@ final class Automation {
   }
 
   /// to a photo of that list, by its id or so many places on. it answers at
-  /// once: `wait settled` follows
+  /// once: `wait settled` follows. "delay": from now on each takes so many
+  /// seconds more to open
   private func photo(_ r: AutomationRequest) -> AutomationResponse {
-    if let by = r.number("by") {
+    if let delay = r.number("delay") {
+      model.openingDelay = .seconds(delay)
+    } else if let by = r.number("by") {
       guard model.step(by: Int(by)) else { return .failure("the list ends here, or the photo is not in it") }
     } else {
       guard let id = r.number("id"), let next = model.library.list.photos.first(where: { $0.id == Int(id) }) else {

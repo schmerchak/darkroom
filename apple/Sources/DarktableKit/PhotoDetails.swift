@@ -27,7 +27,7 @@ public final class PhotoDetails {
   /// have something to write
   public func open(_ photo: PhotoInfo, writer: MetadataWriter) -> MetadataWriter? {
     commit()
-    undoManager?.removeAllActions(withTarget: self)
+    undoManager?.forget(self)
     defer { self.writer = writer }
     self.photo = photo
     typedTag = ""
@@ -38,7 +38,7 @@ public final class PhotoDetails {
   /// and takes no change. returns its writer, as open(_:writer:)
   public func close() -> MetadataWriter? {
     commit()
-    undoManager?.removeAllActions(withTarget: self)
+    undoManager?.forget(self)
     defer { writer = nil }
     return writer
   }

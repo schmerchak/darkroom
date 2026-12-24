@@ -19,7 +19,7 @@ struct BottomBar: View {
         HStack(spacing: 16) {
           StarsControl(current: model.marks)
           LabelControl(current: model.marks)
-          FlagsControl(current: model.marks)
+          FlagsControl(model: model)
         }
         .fixedSize()
         ViewThatFits(in: .horizontal) {
@@ -91,7 +91,7 @@ private struct StarsControl: View {
 }
 
 private struct FlagsControl: View {
-  let current: CurrentMarks
+  let model: EditorModel
 
   var body: some View {
     HStack(spacing: 0) {
@@ -101,8 +101,8 @@ private struct FlagsControl: View {
   }
 
   private func button(_ flag: PhotoFlag) -> some View {
-    let on = current.marks.flag == flag
-    return Button { current.click(flag: flag) } label: {
+    let on = model.marks.marks.flag == flag
+    return Button { model.flag(model.marks.clicked(flag)) } label: {
       TwoSymbols(on: on, flag.symbol(on: true), flag.symbol(on: false))
     }
       .buttonStyle(SlotButtonStyle())
@@ -231,13 +231,14 @@ private struct FilmstripButton: View {
 /// own, so that a mark updates these and not every command
 struct MarkCommandItems: View {
   let model: EditorModel
+  @AppStorage(EditorModel.autoAdvanceKey) private var advances = true
 
   var body: some View {
     let stars = model.marks.marks.stars
     Group {
       item(.pick)
       item(.reject)
-      Button(PhotoFlag.none.title) { model.mark { $0.set(PhotoFlag.none) } }
+      Button(PhotoFlag.none.title) { model.flag(PhotoFlag.none) }
         .keyboardShortcut(KeyEquivalent(PhotoFlag.none.key), modifiers: [])
       Menu("Rating") {
         ForEach(PhotoMarks.ratings, id: \.self) { n in
@@ -248,12 +249,14 @@ struct MarkCommandItems: View {
       Menu("Color Label") { LabelItems(current: model.marks) }
     }
     .disabled(!model.canMark)
+    // not grayed out with the flags: it is a setting
+    Toggle("Auto-Advance", isOn: $advances)
   }
 
   private func item(_ flag: PhotoFlag) -> some View {
     // in crop mode X is Swap Crop Orientation's
     let key = flag == .reject && model.cropping ? nil : KeyboardShortcut(KeyEquivalent(flag.key), modifiers: [])
-    return Toggle(flag.title, isOn: Binding(get: { model.marks.marks.flag == flag }, set: { _ in model.mark { $0.set(flag) } }))
+    return Toggle(flag.title, isOn: Binding(get: { model.marks.marks.flag == flag }, set: { _ in model.flag(flag) }))
       .keyboardShortcut(key)
   }
 }

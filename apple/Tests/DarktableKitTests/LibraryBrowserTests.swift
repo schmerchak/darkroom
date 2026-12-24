@@ -10,7 +10,7 @@ private func made(_ id: Int, folder: Int = 1, flag: PhotoFlag = .none) -> Librar
 
 private extension PhotoList {
   init(ids: [Int]) { self.init(ids.map { made($0) }) }
-  init(ids: [Int], after last: PhotoList, shown: Int?) { self.init(ids.map { made($0) }, after: last, shown: shown) }
+  init(ids: [Int], after last: PhotoList) { self.init(ids.map { made($0) }, after: last) }
 }
 
 struct PhotoListTests {
@@ -35,29 +35,32 @@ struct PhotoListTests {
   // was still there, and none is skipped
   @Test func aPhotoThatLeftKeepsItsPlace() {
     var list = PhotoList(ids: [1, 2, 3, 4, 5])
-    list = PhotoList(ids: [1, 2, 4, 5], after: list, shown: 3)
+    list = PhotoList(ids: [1, 2, 4, 5], after: list)
     #expect(list.photo(from: 3, by: 1)?.id == 4)
     #expect(list.photo(from: 3, by: -1)?.id == 2)
     #expect(list.photo(from: 3, by: 2)?.id == 5)
     // others go too
-    list = PhotoList(ids: [1, 5], after: list, shown: 3)
+    list = PhotoList(ids: [1, 5], after: list)
     #expect(list.photo(from: 3, by: 1)?.id == 5)
     #expect(list.photo(from: 3, by: -1)?.id == 1)
+    // undo can go back to any of them
+    #expect(list.photo(from: 4, by: 1)?.id == 5)
+    #expect(list.photo(from: 2, by: -1)?.id == 1)
     // and it comes back
-    list = PhotoList(ids: [1, 3, 5], after: list, shown: 3)
+    list = PhotoList(ids: [1, 3, 5], after: list)
     #expect(list.photo(from: 3, by: 1)?.id == 5)
     #expect(list.place(of: 3) == 1)
   }
 
   @Test func theFirstOrTheLastLeft() {
     let list = PhotoList(ids: [1, 2, 3])
-    let noFirst = PhotoList(ids: [2, 3], after: list, shown: 1)
+    let noFirst = PhotoList(ids: [2, 3], after: list)
     #expect(noFirst.photo(from: 1, by: 1)?.id == 2)
     #expect(noFirst.photo(from: 1, by: -1) == nil)
-    let noLast = PhotoList(ids: [1, 2], after: list, shown: 3)
+    let noLast = PhotoList(ids: [1, 2], after: list)
     #expect(noLast.photo(from: 3, by: 1) == nil)
     #expect(noLast.photo(from: 3, by: -1)?.id == 2)
-    #expect(PhotoList(ids: [], after: list, shown: 3).photo(from: 3, by: -1) == nil)
+    #expect(PhotoList(ids: [], after: list).photo(from: 3, by: -1) == nil)
   }
 }
 
@@ -182,7 +185,6 @@ struct FolderNamesTests {
     let b = browser()
     var changes: [LibraryBrowser.Change] = []
     b.onChange = { changes.append($0) }
-    b.shown = { 2 }
     b.marksWritten = { [library] in library.give(.none, to: 2) }
     await b.load()
     await b.choose(.picked)

@@ -41,8 +41,6 @@ public final class LibraryBrowser {
     case marks([Int])
   }
   @ObservationIgnored public var onChange: ((Change) -> Void)?
-  /// the photo in the window
-  @ObservationIgnored public var shown: () -> Int? = { nil }
   /// returns once the marks given so far are written
   @ObservationIgnored public var marksWritten: () async -> Void = {}
 
@@ -139,10 +137,10 @@ public final class LibraryBrowser {
   private func readPhotos() async {
     asked += 1
     let mine = asked, source = selection, order = order, since = serial
-    let (last, shown) = (list, shown())
+    let last = list
     let isSame = listed == source
     let given = given.mapValues(\.marks)
-    let (made, change) = await Self.made(reader, source, order, after: isSame ? last : nil, shown: shown, given: given)
+    let (made, change) = await Self.made(reader, source, order, after: isSame ? last : nil, given: given)
     guard mine == asked else { return }
     // what was given meanwhile is not in it
     var list = made, late: [Int] = []
@@ -150,8 +148,6 @@ public final class LibraryBrowser {
       if g.serial > since { if list.set(g.marks, of: photo) { late.append(photo) } }
     }
     listed = source
-    // left the list, or was opened, while it was read
-    if self.shown() != shown, isSame { list = PhotoList(list.photos, after: last, shown: self.shown()) }
     guard list != self.list || !isSame else { return }
     self.list = list
     switch change {
@@ -163,14 +159,14 @@ public final class LibraryBrowser {
 
   /// off the main thread: a list can hold tens of thousands. no change: nil
   private nonisolated static func made(_ reader: Reader, _ source: PhotoSource, _ order: PhotoOrder, after last: PhotoList?,
-                                       shown: Int?, given: [Int: PhotoMarks]) async -> (PhotoList, Change?) {
+                                       given: [Int: PhotoMarks]) async -> (PhotoList, Change?) {
     let photos = await reader.photos(source, order)
     guard let last else {
       var list = PhotoList(photos)
       for (photo, marks) in given { list.set(marks, of: photo) }
       return (list, .source)
     }
-    var list = PhotoList(photos, after: last, shown: shown)
+    var list = PhotoList(photos, after: last)
     for (photo, marks) in given { list.set(marks, of: photo) }
     guard list.photos.elementsEqual(last.photos, by: { $0.id == $1.id }) else { return (list, .photos) }
     let other = zip(list.photos, last.photos).filter { $0.marks != $1.marks }.map(\.0.id)

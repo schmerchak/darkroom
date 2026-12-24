@@ -80,11 +80,11 @@ struct PhotoMarksTests {
   @Test func aClickOnAFlagThePhotoHasTakesItOff() {
     let c = CurrentMarks(writer: LibraryWriter { _ in true })
     c.show(PhotoMarks(stars: 2, flag: .none, labels: []), of: 1)
-    c.click(flag: .pick)
+    c.set(c.clicked(.pick))
     #expect(c.marks.flag == .pick)
-    c.click(flag: .reject)
+    c.set(c.clicked(.reject))
     #expect(c.marks.flag == .reject)
-    c.click(flag: .reject)
+    c.set(c.clicked(.reject))
     #expect(c.marks == PhotoMarks(stars: 2, flag: .none, labels: []))
   }
 
@@ -122,7 +122,6 @@ struct PhotoMarksTests {
   @Test func withoutAPhotoNothingHappens() {
     current.set(.pick)
     current.show(PhotoMarks(), of: nil)
-    #expect(!undo.canUndo)
     current.set(.pick)
     #expect(current.marks == PhotoMarks() && changes.count == 1)
   }
