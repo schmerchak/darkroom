@@ -282,10 +282,11 @@ int dte_wb_temperature(const double cam_to_xyz[12], const double coeffs[4],
          darktable's variables ($(FILE_NAME), see common/variables.c),
          without an extension: the format adds its own,
        on_conflict: "unique" (a name with _01 and up), "overwrite" or
-         "skip" }
+         "skip". overwriting never replaces the photo itself: the file
+         then gets a number too }
    what is left out takes darktable's defaults. images are paths: an image
-   not in the library yet is added to it. nothing is written beside a photo.
-   or a photo's id in the library in
+   not in the library yet is added to it. nothing is written beside a photo,
+   and a file is there only once it is whole. or a photo's id in the library in
    digits, which reaches a duplicate */
 
 /* the formats this build exports to that the frontend offers, in its
@@ -310,7 +311,7 @@ dte_export *dte_export_new(const char *settings, const char *const *paths, int c
    order. 0 if each was exported or skipped */
 int dte_export_run(dte_export *e);
 /* stop before the next image. darktable cannot stop an image's render
-   once started: its file is finished, then removed. any thread */
+   once started: it is finished, and what was there stays. any thread */
 void dte_export_cancel(dte_export *e);
 /* how many images are done, exported or not. any thread */
 int dte_export_done(const dte_export *e);

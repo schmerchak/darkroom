@@ -23,8 +23,10 @@
 #include "imageio/imageio_common.h"
 #include "imageio/imageio_module.h"
 
+#include <errno.h>
 #include <glib/gstdio.h>
 #include <json-glib/json-glib.h>
+#include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -254,9 +256,18 @@ static gchar *_source(const char *path)
   return g_strdup(full[0] ? full : path);
 }
 
+// one file, whatever ways lead to it
+static gboolean _is_same_file(const char *a, const char *b)
+{
+  GStatBuf one, other;
+  return !g_stat(a, &one) && !g_stat(b, &other) && one.st_dev == other.st_dev && one.st_ino == other.st_ino;
+}
+
 // the files an image goes to, as disk.c store() names them: the pattern
 // expanded, the extension added, and the conflict policy applied. NULL
-// with *error set when it cannot be; an empty list when skipped
+// with *error set when it cannot be; an empty list when skipped. unlike
+// there, overwriting never means the photo itself, which is kept: the
+// export gets the name with a number that a second one gets too
 static GList *_names(const _settings_t *s, dt_variables_params_t *vp, const dt_imgid_t imgid,
                      const char *extension, const int max_width, const int max_height,
                      const int num, const int total, gchar **error)
@@ -314,6 +325,9 @@ static GList *_names(const _settings_t *s, dt_variables_params_t *vp, const dt_i
     }
     else if(s->on_conflict == _CONFLICT_SKIP && g_file_test(filename, G_FILE_TEST_EXISTS))
       continue;
+    else
+      for(int seq = 1; _is_same_file(filename, input); seq++)
+        snprintf(c, free_space, "_%.2d.%s", seq, extension);
     names = g_list_append(names, g_strdup(filename));
   }
   g_list_free_full(expanded, g_free);
@@ -449,6 +463,59 @@ static gchar *_folder_error(const char *filename)
   return error;
 }
 
+// where a file is written until it is whole: beside its place, which a rename
+// then gives it
+static gchar *_part_of(const char *filename)
+{
+  gchar *folder = g_path_get_dirname(filename), *name = g_path_get_basename(filename);
+  gchar *part = g_strdup_printf("%s/.%s.part", folder, name);
+  g_free(name);
+  g_free(folder);
+  return part;
+}
+
+// darktable's TIFFs tell the path they are written to (tiff.c,
+// TIFFTAG_DOCUMENTNAME): the one of their place, which is shorter
+static void _name_tiff(const char *part, const char *filename)
+{
+  FILE *f = g_fopen(part, "r+b");
+  if(!f) return;
+  // little-endian, as this machine and darktable's TIFFs are
+  struct { char kind[4]; uint32_t directory; } head;
+  struct __attribute__((packed)) { uint16_t tag, type; uint32_t count, at; } entry;
+  uint16_t entries = 0;
+  const size_t length = strlen(part) + 1;
+  gchar *there = g_malloc0(length), *name = g_malloc0(length);
+  g_strlcpy(name, filename, length);
+  if(fread(&head, sizeof(head), 1, f) == 1 && !memcmp(head.kind, "II*", 4) && !fseeko(f, head.directory, SEEK_SET)
+     && fread(&entries, sizeof(entries), 1, f) == 1)
+    for(; entries && fread(&entry, sizeof(entry), 1, f) == 1; entries--)
+    {
+      if(entry.tag != 269) continue;
+      if(entry.count == length && !fseeko(f, entry.at, SEEK_SET) && fread(there, length, 1, f) == 1
+         && !memcmp(there, part, length) && !fseeko(f, entry.at, SEEK_SET))
+        fwrite(name, length, 1, f);
+      break;
+    }
+  g_free(name);
+  g_free(there);
+  fclose(f);
+}
+
+// give a whole file its place. one that came there since its name was chosen
+// stays, unless files are to be replaced
+static gboolean _take_place(const char *part, const char *filename, const char *input, const gboolean replace)
+{
+  if(_is_same_file(filename, input)) return FALSE;
+  if(!replace)
+  {
+    if(!renamex_np(part, filename, RENAME_EXCL)) return TRUE;
+    // FAT cannot do that
+    if(errno != ENOTSUP || g_file_test(filename, G_FILE_TEST_EXISTS)) return FALSE;
+  }
+  return !g_rename(part, filename);
+}
+
 // darktable's export first reads the photo's edit, which writes it to the
 // library, and then renders for seconds. the write lock is held for the first
 // only: what darktable asks the format next, as it makes the pipe, ends it
@@ -555,20 +622,45 @@ int dte_export_run(dte_export *e)
     dt_pthread_mutex_unlock(&darktable.plugin_threadsafe);
 
     e->status[i] = names || error ? "exported" : "skipped";
-    for(GList *l = names; l && !error; l = g_list_next(l))
+    char input[PATH_MAX] = { 0 };
+    dt_image_full_path(imgid, input, sizeof(input), NULL);
+    // all of them are rendered before any takes its place: one that fails or
+    // is canceled leaves what was there
+    int written = 0;
+    for(GList *l = names; l && !error && !g_atomic_int_get(&e->canceled); l = g_list_next(l))
     {
-      const char *filename = l->data;
+      gchar *part = _part_of(l->data);
+      // left by a crash
+      g_unlink(part);
+      written++;
       dte_begin_loading(&_reading.loading, imgid);
       _reading.is_loading = TRUE;
-      if(dt_imageio_export(imgid, filename, &reading_format, fdata, s->high_quality, upscale,
+      if(dt_imageio_export(imgid, part, &reading_format, fdata, s->high_quality, upscale,
                            is_scaling, is_scaling ? s->scale : 1.0, TRUE, FALSE,
                            s->profile_type, s->profile_filename, (dt_iop_color_intent_t)-1,
                            storage, sdata, i + 1, e->count, &metadata))
-        error = g_strdup_printf("`%s' could not be written", filename);
-      else
-        e->files[i] = g_list_append(e->files[i], g_strdup(filename));
+        error = g_strdup_printf("`%s' could not be written", (const char *)l->data);
+      else if(!strcmp(s->format->name, "tiff"))
+        _name_tiff(part, l->data);
       // it failed before it made a pipe
       _end_reading();
+      g_free(part);
+    }
+    const gboolean canceled = names && g_atomic_int_get(&e->canceled);
+    for(GList *l = names; l && written > 0; l = g_list_next(l), written--)
+    {
+      const char *filename = l->data;
+      gchar *part = _part_of(filename);
+      if(error || canceled)
+        g_unlink(part);
+      else if(!_take_place(part, filename, input, s->on_conflict == _CONFLICT_OVERWRITE))
+      {
+        error = g_strdup_printf("`%s' could not be written", filename);
+        g_unlink(part);
+      }
+      else
+        e->files[i] = g_list_append(e->files[i], g_strdup(filename));
+      g_free(part);
     }
     g_list_free_full(names, g_free);
 
@@ -578,14 +670,8 @@ int dte_export_run(dte_export *e)
       e->errors[i] = error;
       failed++;
     }
-    else if(e->files[i] && g_atomic_int_get(&e->canceled))
-    {
-      // asked to stop while it rendered: what it wrote was not wanted
-      for(GList *l = e->files[i]; l; l = g_list_next(l)) g_unlink(l->data);
-      g_list_free_full(e->files[i], g_free);
-      e->files[i] = NULL;
+    else if(canceled)
       e->status[i] = "canceled";
-    }
     dte_release_decoded(&raw);
     // darktable-cli: a batch never comes back to an image, so its decoded
     // raw would only keep memory from the next ones

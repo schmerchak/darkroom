@@ -166,8 +166,8 @@ public final class ExportJob: @unchecked Sendable {
       ?? ExportResult(canceled: false, images: [])
   }
 
-  /// stop before the next image; an image being rendered is finished,
-  /// then its file removed. any thread
+  /// stop before the next image; an image being rendered is finished, but
+  /// not written: a file it was to replace stays. any thread
   public func cancel() { dte_export_cancel(handle) }
 
   /// images done, exported or not. any thread

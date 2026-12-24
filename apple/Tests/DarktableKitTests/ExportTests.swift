@@ -158,6 +158,83 @@ struct ExportTests {
     #expect((props[kCGImagePropertyProfileName] as? String)?.contains("sRGB") == true)
   }
 
+  func data(_ path: String) -> Data? { FileManager.default.contents(atPath: path) }
+
+  /// a photo that is a JPEG, alone in a folder
+  func jpeg() throws -> String {
+    let made = try #require(Fixture.engine.export(settings(try folder()), paths: [Fixture.raw])?.run().files.first)
+    let path = try folder().appending(path: "a.jpg").path
+    try FileManager.default.moveItem(atPath: made, toPath: path)
+    return path
+  }
+
+  // "Replace" replaces an earlier export, never the photo it is made from
+  @Test func theOriginalIsNeverReplaced() throws {
+    let path = try jpeg(), before = try #require(data(path))
+    let folder = URL(filePath: path).deletingLastPathComponent()
+    var s = settings(folder)
+    s.longEdge = 200
+    s.conflict = .overwrite
+    let beside = folder.appending(path: "a_01.jpg").path
+    // twice: the second replaces the first
+    for _ in 0..<2 {
+      #expect(Fixture.engine.exportNames(s, paths: [path]) == [[beside]])
+      let result = try #require(Fixture.engine.export(s, paths: [path])).run()
+      #expect(result.files == [beside])
+      #expect(data(path) == before)
+      #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["a.jpg", "a_01.jpg"])
+    }
+    // by another name of the same file
+    let link = try self.folder()
+    try FileManager.default.linkItem(atPath: path, toPath: link.appending(path: "a.jpg").path)
+    s.folder = link.path
+    #expect(Fixture.engine.exportNames(s, paths: [path]) == [[link.appending(path: "a_01.jpg").path]])
+  }
+
+  // canceled while it renders: what was there stays, and nothing else does
+  @Test func aCanceledExportLeavesTheEarlierFile() async throws {
+    let raw = Fixture.raw, out = try folder()
+    let id = try #require(Fixture.engine.open(path: raw)).libraryID
+    let earlier = out.appending(path: stem(raw) + ".jpg").path
+    try Data("earlier".utf8).write(to: URL(filePath: earlier))
+    var s = settings(out)
+    s.sizeMode = .original
+    s.conflict = .overwrite
+    Fixture.engine.forget(photo: id)
+    let job = try #require(Fixture.engine.export(s, paths: [raw]))
+    let run = Task.detached { job.run() }
+    let limit = ContinuousClock.now + .seconds(60)
+    while dte_image_decoded(Int32(id), 0) == 0, ContinuousClock.now < limit { try await Task.sleep(for: .milliseconds(1)) }
+    job.cancel()
+    let result = await run.value
+    #expect(result.images.map(\.status) == [.canceled] && result.files.isEmpty)
+    #expect(data(earlier) == Data("earlier".utf8))
+    #expect(try FileManager.default.contentsOfDirectory(atPath: out.path) == [stem(raw) + ".jpg"])
+  }
+
+  // each writes to a file of another name first: no format minds
+  @Test func everyFormatWritesItsFile() throws {
+    let raw = Fixture.raw
+    for format in Fixture.engine.exportFormats() {
+      let out = try folder()
+      var s = settings(out)
+      s.format = format.name
+      s.longEdge = 200
+      s.conflict = .overwrite
+      let result = try #require(Fixture.engine.export(s, paths: [raw])).run()
+      let name = "\(stem(raw)).\(format.extension)"
+      #expect(result.files == [out.appending(path: name).path] && result.failures.isEmpty, "\(format.name)")
+      #expect(try FileManager.default.contentsOfDirectory(atPath: out.path) == [name], "\(format.name)")
+      #expect((data(out.appending(path: name).path)?.count ?? 0) > 1000, "\(format.name)")
+      // darktable's TIFFs tell where they are
+      guard format.name == "tiff" else { continue }
+      let source = try #require(CGImageSourceCreateWithURL(out.appending(path: name) as CFURL, nil))
+      let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+      let document = (props?[kCGImagePropertyTIFFDictionary] as? [CFString: Any])?[kCGImagePropertyTIFFDocumentName]
+      #expect(document as? String == out.appending(path: name).path)
+    }
+  }
+
   // one the library does not have: it is added, and nothing is written there
   @Test func aNewPhotoGetsNoSidecar() throws {
     let raw = Fixture.raw, out = try folder()
