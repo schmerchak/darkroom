@@ -141,7 +141,7 @@ typedef struct _settings_t
   int quality, depth;
   int max_size;
   double scale;
-  gboolean upscale, high_quality;
+  gboolean upscale;
   dt_colorspaces_color_profile_type_t profile_type;
   gchar *profile_filename;
   gboolean metadata, location;
@@ -187,8 +187,6 @@ static gboolean _parse(const char *json, _settings_t *s)
   s->max_size = MAX(0, json_object_get_int_member_with_default(o, "max_size", 0));
   s->scale = MAX(0.0, json_object_get_double_member_with_default(o, "scale", 0.0));
   s->upscale = json_object_get_boolean_member_with_default(o, "upscale", FALSE);
-  // darktable's default (darktableconfig.xml.in, high_quality_processing)
-  s->high_quality = json_object_get_boolean_member_with_default(o, "high_quality", FALSE);
   s->profile_type = json_object_get_int_member_with_default(o, "profile_type", DT_COLORSPACE_NONE);
   s->profile_filename = g_strdup(json_object_get_string_member_with_default(o, "profile_filename", ""));
   s->metadata = json_object_get_boolean_member_with_default(o, "metadata", TRUE);
@@ -579,7 +577,9 @@ static gboolean _export_image(dte_export *e, const int i, _writer_t *w)
     written++;
     dte_begin_loading(&_reading.loading, imgid);
     _reading.is_loading = TRUE;
-    if(dt_imageio_export(imgid, part, w->format, w->fdata, s->high_quality, w->upscale,
+    // not in high quality: darktable's default (darktableconfig.xml.in,
+    // high_quality_processing)
+    if(dt_imageio_export(imgid, part, w->format, w->fdata, FALSE, w->upscale,
                          is_scaling, is_scaling ? s->scale : 1.0, TRUE, FALSE,
                          s->profile_type, s->profile_filename, (dt_iop_color_intent_t)-1,
                          w->storage, w->sdata, i + 1, e->count, &w->metadata))

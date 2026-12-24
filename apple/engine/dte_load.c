@@ -67,7 +67,7 @@ static int _add_presets(dt_develop_t *dev, const int snapshot)
 
 void dte_order_modules(dt_develop_t *dev, GList *order)
 {
-  g_list_free_full(dev->iop_order_list, free);
+  dt_ioppr_iop_order_list_free(dev->iop_order_list);
   dev->iop_order_list = order;
   for(GList *l = dev->history; l; l = g_list_next(l))
   {

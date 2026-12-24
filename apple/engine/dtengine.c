@@ -95,7 +95,7 @@ static gboolean _ends_step(const _kind_t kind)
   return kind != _KIND_VALUE && kind != _KIND_ENABLED && kind != _KIND_FORGET;
 }
 
-// it can add, remove or reorder modules
+// it can add, remove, rename or reorder modules
 static gboolean _is_structural(const _kind_t kind)
 {
   return _ends_step(kind) && kind != _KIND_CHECKPOINT;
@@ -135,6 +135,7 @@ struct dte_session
   // cannot disagree about the edit, only lag it until they next render.
   // only the render thread touches it
   dt_dev_viewport_t draft_port;
+
   // the curve modules' histograms come from darktable's preview pipe,
   // dev.preview_pipe, run as darktable runs it: without a viewport, on the
   // small DT_MIPMAP_F input, the whole image. the full pipe renders only
@@ -142,6 +143,7 @@ struct dte_session
   // region means a curve's output taken from its cache was binned from
   // the same input. only dte_session_render_histograms() runs it, on a
   // thread of its own
+
   // the module the latest change was to: _cache_hint()
   dt_iop_module_t *edited;
   // instances deleted, or undone, while the session is open. they are
@@ -177,9 +179,8 @@ struct dte_session
   // starts: known when it opened unedited or was reset since
   uint64_t edit_hash, start_hash;
   gboolean start_known;
-  // dte_session_set_crop_editing(), and whether it changed since a pass
-  // last took it
-  gboolean crop_editing, crop_editing_changed;
+  // dte_session_set_crop_editing()
+  gboolean crop_editing;
   // _checkpoint_t by id, and the next id
   GHashTable *checkpoints;
   uint64_t next_checkpoint;
@@ -429,13 +430,6 @@ int dte_start_opencl(void)
 #endif
 }
 
-void dte_shutdown(void)
-{
-  if(!_initialized) return;
-  dt_cleanup();
-  _initialized = FALSE;
-}
-
 // what the image looks like as the edit stands: each switched-on
 // module's place, params and blending. the modules' state, not the
 // history's, which darktable's library hashes (_history_hash_compute_from_db,
@@ -584,6 +578,12 @@ static dte_session *_new_session(const dt_imgid_t imgid)
   return s;
 }
 
+// a pipe's cache.mem_fraction for so many MB
+static size_t _cache_fraction(const size_t mb)
+{
+  return MAX(1, dt_get_available_mem() / (mb * DT_MEGA));
+}
+
 // once its history has been read: what rendering needs
 static void _ready(dte_session *s)
 {
@@ -607,13 +607,13 @@ static void _ready(dte_session *s)
   // (dt_dev_pixelpipe_cache_checkmem): an eighth, 1.5 GB here, which a
   // drag fills with dozens of draft outputs no later pass reads. a few
   // lines are all drafts use, the edited module's input among them
-  s->draft_port.pipe->cache.mem_fraction = MAX(1, dt_get_available_mem() / (_DRAFT_CACHE_MB * DT_MEGA));
+  s->draft_port.pipe->cache.mem_fraction = _cache_fraction(_DRAFT_CACHE_MB);
   s->draft_port.pipe->loading = TRUE;
   s->draft_port.pipe->changed |= DT_DEV_PIPE_SYNCH;
 
   // dt_dev_init() made the preview pipe; dt_dev_load_image() marked it
   // loading. its cache, as the draft pipe's, keeps a few lines
-  dev->preview_pipe->cache.mem_fraction = MAX(1, dt_get_available_mem() / (_PREVIEW_CACHE_MB * DT_MEGA));
+  dev->preview_pipe->cache.mem_fraction = _cache_fraction(_PREVIEW_CACHE_MB);
 
   s->width = 1024;
   s->height = 768;
@@ -1001,7 +1001,7 @@ static int _save(dte_session *s, const uint64_t checkpoint)
       s->saved_geometry = geometry;
     }
     g_list_free_full(copy->history, dt_dev_free_history_item);
-    g_list_free_full(copy->iop_order_list, free);
+    dt_ioppr_iop_order_list_free(copy->iop_order_list);
     free(copy);
   }
   g_mutex_unlock(&dte_library_write_lock);
@@ -1646,7 +1646,7 @@ static void _checkpoint_free(gpointer data)
 {
   _checkpoint_t *c = data;
   g_list_free_full(c->history, dt_dev_free_history_item);
-  g_list_free_full(c->iop_order_list, free);
+  dt_ioppr_iop_order_list_free(c->iop_order_list);
   g_free(c->instances);
   g_free(c);
 }
@@ -1737,6 +1737,16 @@ static gboolean _same_modules(GList *a, GList *b)
   return !a && !b;
 }
 
+// all modules may be other ones than `before`, or in another order, which needs
+// new nodes. it takes the list
+static void _modules_replaced(dte_session *s, GList *before)
+{
+  s->dev.full.pipe->changed |= _same_modules(before, s->dev.iop) ? DT_DEV_PIPE_SYNCH : DT_DEV_PIPE_REMOVE;
+  g_list_free(before);
+  // no one module was edited
+  s->edited = NULL;
+}
+
 // bring back the edit a checkpoint took, as darktable's undo swaps
 // histories (src/libs/history.c, _pop_undo): the instances there were,
 // with their numbers, the modules' order, and the history, from which
@@ -1775,7 +1785,7 @@ static void _restore(dte_session *s, const uint64_t id)
   for(GList *l = before; l; l = g_list_next(l))
     if(!g_list_find(iop, l->data)) _retire(s, l->data);
   dev->iop = iop;
-  g_list_free_full(dev->iop_order_list, free);
+  dt_ioppr_iop_order_list_free(dev->iop_order_list);
   dev->iop_order_list = order;
   g_list_free_full(dev->history, dt_dev_free_history_item);
   dev->history = history;
@@ -1793,11 +1803,7 @@ static void _restore(dte_session *s, const uint64_t id)
     if(h->forms) forms = h->forms;
   }
   dt_masks_replace_current_forms(dev, forms);
-  // other instances, or the same in another order, need new nodes
-  dev->full.pipe->changed |= _same_modules(before, dev->iop) ? DT_DEV_PIPE_SYNCH : DT_DEV_PIPE_REMOVE;
-  g_list_free(before);
-  // no one module was edited
-  s->edited = NULL;
+  _modules_replaced(s, before);
 }
 
 int dte_session_discard_history(dte_session *s)
@@ -1871,10 +1877,7 @@ static void _discard_history(dte_session *s)
   dt_ioppr_resync_iop_list(dev);
   dt_ioppr_resync_modules_order(dev);
 
-  // other instances, or the same in another order, need new nodes
-  dev->full.pipe->changed |= _same_modules(before, dev->iop) ? DT_DEV_PIPE_SYNCH : DT_DEV_PIPE_REMOVE;
-  g_list_free(before);
-  s->edited = NULL;
+  _modules_replaced(s, before);
   _note_edit(s, TRUE);
 }
 
@@ -1982,7 +1985,7 @@ int dte_session_follow_geometry(dte_session *b, dte_session *s)
   else
     g_list_free_full(items, dt_dev_free_history_item);
   g_mutex_unlock(&b->render_lock);
-  g_list_free_full(more, free);
+  dt_ioppr_iop_order_list_free(more);
   return moved;
 }
 
@@ -2002,7 +2005,7 @@ dte_session *dte_session_before(dte_session *s)
   pipe->loading = b->dev.preview_pipe->loading = b->dev.preview2.pipe->loading = TRUE;
   pipe->status = b->dev.preview_pipe->status = b->dev.preview2.pipe->status = DT_DEV_PIXELPIPE_DIRTY;
   // beside the edit's own pipe: it is looked at now and then
-  pipe->cache.mem_fraction = MAX(1, dt_get_available_mem() / (_BEFORE_CACHE_MB * DT_MEGA));
+  pipe->cache.mem_fraction = _cache_fraction(_BEFORE_CACHE_MB);
   b->start_items = b->dev.history_end;
   _ready(b);
   dt_pthread_mutex_lock(&b->dev.history_mutex);
@@ -2748,7 +2751,6 @@ void dte_session_set_crop_editing(dte_session *s, const int on)
   if(!on != !s->crop_editing)
   {
     s->crop_editing = on != 0;
-    s->crop_editing_changed = TRUE;
     s->generation++;
   }
   g_mutex_unlock(&s->lock);
@@ -2845,6 +2847,12 @@ static uint64_t _geometry(dt_develop_t *dev, dt_dev_pixelpipe_t *pipe, const gbo
     hash = dt_hash(hash, tag, sizeof(tag));
   }
   return hash;
+}
+
+// the full pipe's, as its last pass had it. any thread
+static uint64_t _full_geometry(dte_session *s)
+{
+  return _geometry(&s->dev, s->dev.full.pipe, __atomic_load_n(&s->full_crop_bypass, __ATOMIC_ACQUIRE));
 }
 
 // where crop's first instance lies in what the pipe's last pass output,
@@ -3752,8 +3760,6 @@ dte_frame *dte_session_render(dte_session *s)
   const int width = s->width, height = s->height;
   const float zoom_scale = s->zoom_scale, zoom_x = s->zoom_x, zoom_y = s->zoom_y;
   const gboolean crop_editing = s->crop_editing;
-  const gboolean crop_editing_changed = s->crop_editing_changed;
-  s->crop_editing_changed = FALSE;
   g_mutex_unlock(&s->lock);
 
   // changes are applied here, between passes: written into the history
@@ -3762,7 +3768,7 @@ dte_frame *dte_session_render(dte_session *s)
   // restart at the end of the job)
   _apply_pending(s, pending);
   // after the changes: a crop instance they added is wrapped too
-  if(crop_editing_changed || s->crop_bypass) _set_crop_bypass(s, crop_editing);
+  if(crop_editing || s->crop_bypass) _set_crop_bypass(s, crop_editing);
 
   // both viewports follow the view, so that either is ready to render it;
   // the draft's is the same view in fewer pixels: a smaller viewport, and
@@ -3961,8 +3967,7 @@ uint64_t dte_session_geometry(dte_session *s)
   dt_pthread_mutex_lock(&s->dev.history_mutex);
   const gboolean built = pipe->nodes != NULL;
   dt_pthread_mutex_unlock(&s->dev.history_mutex);
-  return built ? _geometry(&s->dev, pipe, __atomic_load_n(&s->full_crop_bypass, __ATOMIC_ACQUIRE))
-               : 0;
+  return built ? _full_geometry(s) : 0;
 }
 
 // the raw clipping mask takes every GRID-th pixel back through the
@@ -3983,8 +3988,7 @@ unsigned char *dte_session_raw_clipping(dte_session *s, int *width, int *height,
   dt_develop_t *dev = &s->dev;
   dt_dev_pixelpipe_t *pipe = dev->full.pipe;
 
-  const dt_hash_t before =
-    _geometry(dev, pipe, __atomic_load_n(&s->full_crop_bypass, __ATOMIC_ACQUIRE));
+  const dt_hash_t before = _full_geometry(s);
   // the white point as rawprepare last applied it, which an edit can
   // move; the threshold rawoverexposed.c computes is that, at its default
   // of 1.0
@@ -4054,7 +4058,7 @@ unsigned char *dte_session_raw_clipping(dte_session *s, int *width, int *height,
   // a pass that changed the geometry meanwhile leaves a mask of the old
   // one, or of a mix of both
   if(mask
-     && (_geometry(dev, pipe, __atomic_load_n(&s->full_crop_bypass, __ATOMIC_ACQUIRE)) != before
+     && (_full_geometry(s) != before
          || pipe->processed_width != w || pipe->processed_height != h))
   {
     g_free(mask);

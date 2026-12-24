@@ -38,7 +38,6 @@ int dte_init(const char *root, const char *configdir, const char *library);
 int dte_start_opencl(void);
 /* how many times OpenCL was initialized: never more than once */
 int dte_opencl_inits(void);
-void dte_shutdown(void);
 
 /* import and open one image for editing, its history replayed. NULL on
    failure */
@@ -120,7 +119,7 @@ int dte_session_get_value(dte_session *session, const char *op, int instance,
 int dte_session_set_text(dte_session *session, const char *op, int instance,
                          const char *field, const char *text);
 /* the text field's value, a queued one if there is one, or NULL if the
-   field is not text. release with dte_free() */
+   field is not text. for tests. release with dte_free() */
 char *dte_session_get_text(dte_session *session, const char *op, int instance,
                            const char *field);
 /* queue switching a module on or off. modules darktable keeps on (no
@@ -131,6 +130,7 @@ int dte_session_set_enabled(dte_session *session, const char *op, int instance, 
    together, in one pass, as one edit. a pass that starts meanwhile
    renders the edit as it was. holds nest. any thread */
 void dte_session_hold(dte_session *session, int hold);
+/* whether it is on, or queued to be. for tests. 0 on success */
 int dte_session_get_enabled(dte_session *session, const char *op, int instance, int *enabled);
 
 /* instances, as darktable's module menu makes them (develop.c,

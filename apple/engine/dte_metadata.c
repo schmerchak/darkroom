@@ -49,7 +49,7 @@ static void _add_positive(JsonBuilder *b, const char *name, const double value)
 static void _add_time(JsonBuilder *b, const char *name, const GTimeSpan since_origin)
 {
   if(!since_origin) return;
-  GDateTime *t = g_date_time_add(darktable.origin_gdt, since_origin);
+  GDateTime *t = dt_datetime_gtimespan_to_gdatetime(since_origin);
   if(!t) return;
   _add_number(b, name, g_date_time_to_unix(t));
   g_date_time_unref(t);
