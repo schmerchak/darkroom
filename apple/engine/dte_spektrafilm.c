@@ -12,6 +12,7 @@
 #include "common/spektra_fetch.h"
 #include "common/spektra_sim.h"
 
+#include <glib/gstdio.h>
 #include <json-glib/json-glib.h>
 #include <string.h>
 
@@ -216,6 +217,37 @@ static JsonNode *_stocks(const GPtrArray *files)
   return stocks;
 }
 
+// _stocks(), read again only when a file is another: photos are stepped
+// through, and parsing them all takes tens of ms. call it, and use what it
+// returns, with the lock held: json-glib counts references without one
+static GMutex _stocks_lock;
+static JsonNode *_known_stocks(const GPtrArray *files)
+{
+  static gchar *known;
+  static JsonNode *stocks;
+  GString *key = g_string_new(NULL);
+  for(guint i = 0; i < files->len; i++)
+  {
+    const char *path = g_ptr_array_index(files, i);
+    // the time of its last change of any kind: a copy can keep the time of
+    // the original's last writing
+    GStatBuf there = { 0 };
+    g_stat(path, &there);
+    g_string_append_printf(key, "%s\n%lld %ld %lld\n", path, (long long)there.st_ctimespec.tv_sec,
+                           there.st_ctimespec.tv_nsec, (long long)there.st_size);
+  }
+  if(!stocks || strcmp(known, key->str))
+  {
+    if(stocks) json_node_unref(stocks);
+    stocks = _stocks(files);
+    g_free(known);
+    known = g_string_free(key, FALSE);
+  }
+  else
+    g_string_free(key, TRUE);
+  return json_node_copy(stocks);
+}
+
 char *dte_spektrafilm_pack_json(const uint32_t pack_hash, const uint32_t lut_hash,
                                 const uint32_t upsampling_hash)
 {
@@ -226,7 +258,8 @@ char *dte_spektrafilm_pack_json(const uint32_t pack_hash, const uint32_t lut_has
   json_builder_begin_object(b);
   dte_json_string(b, "directory", dir);
   GPtrArray *files = state == DTE_SPEKTRAFILM_PACK_NONE ? g_ptr_array_new() : _profile_files(dir);
-  JsonNode *stocks = _stocks(files);
+  g_mutex_lock(&_stocks_lock);
+  JsonNode *stocks = _known_stocks(files);
   g_ptr_array_unref(files);
   // found, but nothing in it loads
   if(state != DTE_SPEKTRAFILM_PACK_NONE && !json_array_get_length(json_node_get_array(stocks)))
@@ -240,7 +273,9 @@ char *dte_spektrafilm_pack_json(const uint32_t pack_hash, const uint32_t lut_has
   dte_json_string(b, "state", _state_name(state));
   json_builder_end_object(b);
 
-  return dte_json_finish(b);
+  char *json = dte_json_finish(b);
+  g_mutex_unlock(&_stocks_lock);
+  return json;
 }
 
 // the lightest and the darkest tone a stock can give, as spektrafilm

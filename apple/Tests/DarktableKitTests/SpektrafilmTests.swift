@@ -324,4 +324,50 @@ struct SpektrafilmPackTests {
       #expect(found?.state == .ok && found?.directory == own.path)
     }
   }
+
+  // it is not parsed anew for each photo, but what is shown is what is there.
+  // in a process of its own, with a pack that can be changed
+  @Test(.enabled(if: isInstalled, "the film data pack is not installed"))
+  func aPackIsReadAgainAfterAFileChanges() async throws {
+    await #expect(processExitsWith: .success) {
+      let config = URL(filePath: StartupTests.configDirectory()), files = FileManager.default
+      let data = config.appending(path: "darktable/spektrafilm"), profiles = data.appending(path: "profiles")
+      let installed = SpektrafilmPackTests.installed
+      try files.createDirectory(at: profiles, withIntermediateDirectories: true)
+      for part in ["pack.json", "spectra_lut.f32"] {
+        try files.createSymbolicLink(at: data.appending(path: part), withDestinationURL: installed.appending(path: part))
+      }
+      let trix = profiles.appending(path: "kodak_trix.json"), doublex = profiles.appending(path: "kodak_doublex.json")
+      for file in [trix, doublex] {
+        try files.copyItem(at: installed.appending(path: "profiles/" + file.lastPathComponent), to: file)
+      }
+      let engine = try await Engine.start(root: Fixture.repo.appending(path: "build").path, configDirectory: config.path,
+                                          library: ":memory:")
+      func names() -> [String: String] {
+        Dictionary(uniqueKeysWithValues: (engine.spektrafilmPack()?.stocks ?? []).map { ($0.stock, $0.name) })
+      }
+      let first = names()
+      #expect(Set(first.keys) == ["kodak_trix", "kodak_doublex"] && names() == first)
+
+      // in place, to the same length and with the time it had
+      let before = try files.attributesOfItem(atPath: trix.path)[.modificationDate] as! Date
+      let text = try String(contentsOf: trix, encoding: .utf8)
+      let changed = text.replacing("Tri-X", with: "Tri-Y")
+      #expect(changed != text)
+      let file = try FileHandle(forWritingTo: trix)
+      try file.write(contentsOf: Data(changed.utf8))
+      try file.close()
+      try files.setAttributes([.modificationDate: before], ofItemAtPath: trix.path)
+      #expect(names()["kodak_trix"] == first["kodak_trix"]?.replacing("Tri-X", with: "Tri-Y"))
+
+      try files.removeItem(at: doublex)
+      #expect(Set(names().keys) == ["kodak_trix"])
+      // found, but nothing in it loads
+      try Data("{}".utf8).write(to: trix)
+      #expect(engine.spektrafilmPack()?.state == .unreadable)
+      try Data(text.utf8).write(to: trix)
+      try files.copyItem(at: installed.appending(path: "profiles/kodak_doublex.json"), to: doublex)
+      #expect(names() == first && engine.spektrafilmPack()?.state == .ok)
+    }
+  }
 }

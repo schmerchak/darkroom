@@ -414,8 +414,9 @@ enum
        stocks: [{ stock, name, hash, printing, positive, bw, target_print,
                   development_times: [minutes] }] }
    directory is the pack's, or for none where one is installed by hand;
-   table is the default spectral table's id. it parses every profile,
-   tens of ms: call it from a worker. release with dte_free() */
+   table is the default spectral table's id. it parses every profile, tens
+   of ms, the first time and after one of them changed: call it from a
+   worker. release with dte_free() */
 char *dte_spektrafilm_pack_json(uint32_t pack_hash, uint32_t lut_hash, uint32_t upsampling_hash);
 /* the lightest and the darkest tone each stock of that pack renders, a
    paper with a film printed on it, a film scanned (a slide with the point
