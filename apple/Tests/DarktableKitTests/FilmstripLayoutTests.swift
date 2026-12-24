@@ -60,7 +60,7 @@ struct FilmstripMarksTests {
   func placed(_ marks: PhotoMarks, _ aspect: Double?, height: Double) -> (photo: CGRect, marks: FilmstripMarks) {
     let side = FilmstripLayout(height: height).side
     let photo = FilmstripLayout.photo(aspect.map { CGSize(width: 1000 * $0, height: 1000) }, in: CGRect(x: 4, y: 4, width: side, height: side))
-    return (photo, FilmstripMarks(marks, on: photo))
+    return (photo, FilmstripMarks(marks, on: photo, side: side))
   }
 
   @Test func thePhotoHasTheWholeHeight() {
@@ -79,6 +79,13 @@ struct FilmstripMarksTests {
     #expect(abs(label.minX - photo.minX - 4) <= 0.5 && abs(label.minY - photo.minY - 4) <= 0.5)
     #expect(abs(photo.maxX - flag.maxX - 4) <= 0.5 && flag.minY == label.minY)
     #expect(abs(stars.midX - photo.midX) <= 0.5 && abs(photo.maxY - stars.maxY - 4) <= 0.5)
+  }
+
+  @Test func theyGrowWithTheStrip() {
+    let sizes = [60.0, 95, 96, 127, 128, 175, 176, 200].map { placed(Self.all, 1.5, height: $0).marks.size }
+    #expect(sizes == [8, 8, 9, 9, 12, 12, 14, 14])
+    // no photo loses its stars as the strip gets higher
+    for height in 96...200 { #expect(!placed(Self.all, 2.0 / 3, height: Double(height)).marks.isCompact, "\(height)") }
   }
 
   @Test func oneStarAndACount() {
@@ -103,7 +110,7 @@ struct FilmstripMarksTests {
     #expect(marks.label == nil && marks.flag == nil && marks.stars == nil && !marks.isCompact)
   }
 
-  @Test(arguments: [60.0, 61, 75, 96, 133, 200]) func neverOverEachOther(height: Double) {
+  @Test(arguments: [60.0, 61, 75, 95, 96, 127, 128, 133, 175, 176, 200]) func neverOverEachOther(height: Double) {
     let cell = CGRect(origin: .zero, size: FilmstripLayout(height: height).cell)
     for aspect in [nil, 0.05, 0.2, 1.0 / 3, 0.5, 2.0 / 3, 0.8, 1, 1.25, 1.5, 16.0 / 9, 2.4, 3, 3.6, 5, 20] as [Double?] {
       for stars in 0...5 {
@@ -115,7 +122,7 @@ struct FilmstripMarksTests {
               #expect(cell.contains(rect))
               #expect(rects[(i + 1)...].allSatisfy { !$0.intersects(rect) }, "\(aspect ?? 0), \(stars), \(flag), \(labels)")
               // off the photo only where there is too little of it
-              #expect(photo.contains(rect) || min(photo.width, photo.height) < 26)
+              #expect(photo.contains(rect) || min(photo.width, photo.height) < 3.25 * marks.size)
             }
           }
         }

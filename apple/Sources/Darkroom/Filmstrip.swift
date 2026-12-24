@@ -425,7 +425,7 @@ private final class PhotoCellView: ThumbnailCellView {
     picture.frame = bounds.insetBy(dx: m, dy: m)
     problem.frame = picture.frame
     let photo = FilmstripLayout.photo(image.map { CGSize(width: $0.width, height: $0.height) }, in: picture.frame)
-    let places = FilmstripMarks(marks, on: photo)
+    let places = FilmstripMarks(marks, on: photo, side: picture.frame.width)
     place(label, places.label, marks.label.map { .label($0) })
     place(flag, places.flag, .flag(marks.flag))
     place(stars, places.stars, places.isCompact ? .count(marks.stars) : .stars(marks.stars))
@@ -435,7 +435,8 @@ private final class PhotoCellView: ThumbnailCellView {
     guard let frame, let mark else { return layer.contents = nil }
     let scale = window?.backingScaleFactor ?? 2
     layer.contents = MarkImage.of(mark, frame.size, scale)
-    layer.frame = frame.insetBy(dx: -MarkImage.margin, dy: -MarkImage.margin)
+    let margin = MarkImage.margin(frame.height)
+    layer.frame = frame.insetBy(dx: -margin, dy: -margin)
   }
 
   override func viewDidChangeBackingProperties() {
@@ -448,22 +449,21 @@ private final class PhotoCellView: ThumbnailCellView {
   }
 }
 
-/// the marks in the strip, light and with a soft shadow. each is drawn once,
-/// shadow and all, and every cell shows the same picture of it: a layer's own
-/// shadow would be worked out for each cell as the strip scrolls
+/// the marks in the strip, light and with a soft shadow. each is drawn once at
+/// a size, shadow and all, and every cell shows the same picture of it: a
+/// layer's own shadow would be worked out for each cell as the strip scrolls
 @MainActor private enum MarkImage {
   enum Mark: Hashable { case label(ColorLabel), flag(PhotoFlag), stars(Int), count(Int) }
-  private struct Key: Hashable { let mark: Mark, scale: Double }
+  private struct Key: Hashable { let mark: Mark, size: Double, scale: Double }
   private static var made: [Key: CGImage] = [:]
   /// the system's opaque white. the dark appearance's label color lets some
   /// of the photo through, and was lost on a busy one
   private static let light = NSColor.alternateSelectedControlTextColor
-  private static let blur = 4.0
-  /// around the mark, for its shadow
-  static let margin = 4.0
+  /// around a mark of a size, for its shadow
+  static func margin(_ size: Double) -> Double { (size / 2).rounded(.up) }
 
   static func of(_ mark: Mark, _ size: CGSize, _ scale: Double) -> CGImage? {
-    let key = Key(mark: mark, scale: scale)
+    let key = Key(mark: mark, size: size.height, scale: scale)
     if let image = made[key] { return image }
     let image = draw(mark, size, scale)
     made[key] = image
@@ -471,29 +471,33 @@ private final class PhotoCellView: ThumbnailCellView {
   }
 
   private static func draw(_ mark: Mark, _ size: CGSize, _ scale: Double) -> CGImage? {
+    let margin = margin(size.height)
     guard let context = CGContext(data: nil, width: Int((size.width + 2 * margin) * scale), height: Int((size.height + 2 * margin) * scale),
                                   bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.displayP3)!,
                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
     context.scaleBy(x: scale, y: scale)
     context.translateBy(x: margin, y: margin)
-    // in pixels, whatever the scale
-    context.setShadow(offset: .zero, blur: blur * scale, color: NSColor.black.cgColor)
-    context.beginTransparencyLayer(auxiliaryInfo: nil)
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
-    // the same colors in both appearances
-    NSAppearance(named: .darkAqua)?.performAsCurrentDrawingAppearance { draw(mark, size) }
+    // a soft one, and close to the edge a dense one: white on a white photo is
+    // seen by nothing else. in pixels, whatever the scale
+    for blur in [margin, 2, 2] {
+      context.setShadow(offset: .zero, blur: blur * scale, color: NSColor.black.cgColor)
+      context.beginTransparencyLayer(auxiliaryInfo: nil)
+      // the same colors in both appearances
+      NSAppearance(named: .darkAqua)?.performAsCurrentDrawingAppearance { draw(mark, size) }
+      context.endTransparencyLayer()
+    }
     NSGraphicsContext.restoreGraphicsState()
-    context.endTransparencyLayer()
     return context.makeImage()
   }
 
   private static func draw(_ mark: Mark, _ size: CGSize) {
-    func symbol(_ name: String, _ color: NSColor, x: Double = 0) {
+    func symbol(_ name: String, _ color: NSColor, x: Double = 0, _ weight: NSFont.Weight = .regular) {
       // drawn large and scaled down: a small one has an edge around it, and
       // is as wide as it likes
       let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-        .withSymbolConfiguration(.init(pointSize: 128, weight: .regular).applying(.init(paletteColors: [color])))
+        .withSymbolConfiguration(.init(pointSize: 128, weight: weight).applying(.init(paletteColors: [color])))
       guard let image else { return }
       let scale = size.height / max(image.size.width, image.size.height)
       let width = image.size.width * scale, height = image.size.height * scale
@@ -501,12 +505,13 @@ private final class PhotoCellView: ThumbnailCellView {
     }
     switch mark {
     case .label(let label): symbol("circle.fill", label.nsColor)
-    case .flag(let flag): symbol(flag.symbol(on: true), light)
-    case .stars(let stars): for i in 0..<stars { symbol("star.fill", light, x: Double(i) * FilmstripMarks.pitch) }
+    // the slash leaves little of the flag
+    case .flag(let flag): symbol(flag.symbol(on: true), light, flag == .reject ? .bold : .regular)
+    case .stars(let stars): for i in 0..<stars { symbol("star.fill", light, x: Double(i) * FilmstripMarks.pitch(size.height)) }
     case .count(let stars):
       symbol("star.fill", light)
       let count = NSAttributedString(string: "\(stars)", attributes: [
-        .font: NSFont.systemFont(ofSize: 10, weight: .semibold), .foregroundColor: light])
+        .font: NSFont.systemFont(ofSize: size.height * 1.25, weight: .semibold), .foregroundColor: light])
       let box = count.size()
       count.draw(at: NSPoint(x: size.width - box.width, y: (size.height - box.height) / 2))
     }

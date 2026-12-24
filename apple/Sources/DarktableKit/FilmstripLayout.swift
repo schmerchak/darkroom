@@ -70,15 +70,11 @@ public struct FilmstripLayout: Equatable, Sendable {
 /// its stars in the middle at the bottom
 public struct FilmstripMarks: Equatable, Sendable {
   /// a symbol's height, and its width
-  public static let size = 8.0
-  /// from the photo's edge
-  static let inset = 4.0
-  /// between two marks, at the least
-  static let gap = 2.0
+  public let size: Double
   /// from one star to the next
-  public static let pitch = size + 1
+  public static func pitch(_ size: Double) -> Double { size + (size / 8).rounded() }
   /// one star and how many there are
-  public static let compact = CGSize(width: pitch + 6, height: size)
+  static func compact(_ size: Double) -> Double { pitch(size) + (size * 0.75).rounded(.up) }
 
   public private(set) var label: CGRect?
   public private(set) var flag: CGRect?
@@ -86,20 +82,37 @@ public struct FilmstripMarks: Equatable, Sendable {
   /// the stars are one and a count
   public private(set) var isCompact = false
 
-  public init(_ marks: PhotoMarks, on photo: CGRect) {
-    let size = Self.size, inset = Self.inset, gap = Self.gap
+  /// they grow with the photo's square, less than it does. in few steps: the
+  /// strip draws them once for each size. in the standard strip it is the
+  /// largest that leaves room for five stars across a 2:3 photo
+  static func size(side: Double) -> Double {
+    switch side {
+    case ..<80: 8
+    case ..<112: 9
+    case ..<160: 12
+    default: 14
+    }
+  }
+
+  /// `side`: of the square the photo is fitted into
+  public init(_ marks: PhotoMarks, on photo: CGRect, side: Double) {
+    let size = Self.size(side: side)
+    self.size = size
+    // from the photo's edge, and at the least between two marks
+    let inset = (size / 2).rounded(.down), gap = (size / 4).rounded()
     let hasLabel = marks.label != nil, hasFlag = marks.flag != .none
     // too flat for the stars to lie below the corners: in line, between them
     let isInLine = photo.height < 2 * (size + inset) + gap && marks.stars > 0 && (hasLabel || hasFlag)
     /// how wide a photo has to be for its marks, the stars taking up so much
     func needed(_ stars: Double) -> Double {
       let corners = (hasLabel ? size : 0) + (hasFlag ? size : 0) + (hasLabel && hasFlag ? gap : 0)
-      return max(corners, isInLine ? stars + 2 * (size + gap) : stars) + 2 * inset
+      // a row of stars may come closer to the edge than what is in a corner
+      return max(corners + 2 * inset, isInLine ? stars + 2 * (size + gap + inset) : stars + 2 * gap)
     }
-    var width = marks.stars == 0 ? 0 : Double(marks.stars) * Self.pitch - 1
+    var width = marks.stars == 0 ? 0 : Double(marks.stars - 1) * Self.pitch(size) + size
     if marks.stars > 1, needed(width) > photo.width {
       isCompact = true
-      width = Self.compact.width
+      width = Self.compact(size)
     }
     // on a photo too narrow or too flat even so they reach past its edges,
     // as far on one side as on the other, and not over each other
