@@ -18,6 +18,16 @@ var args = Array(CommandLine.arguments.dropFirst())
 
 func die(_ code: Int32, _ msg: String) -> Never { print(msg); exit(code) }
 
+/// waits with the run loop running: NSWorkspace learns of launches, exits and
+/// the frontmost app only there, and answers as before without it
+func pause(_ seconds: Double) {
+  let end = Date().addingTimeInterval(seconds)
+  repeat {
+    // with nothing to wait for it returns at once
+    if CFRunLoopRunInMode(.defaultMode, end.timeIntervalSinceNow, false) == .finished { usleep(1000) }
+  } while Date() < end
+}
+
 // MARK: our process
 
 func ourApp() -> NSRunningApplication? {
@@ -378,7 +388,7 @@ func refuse(_ why: String) -> Never {
 func ensureFront() {
   if !frontmost() {
     running.activate()
-    for _ in 0..<20 where !frontmost() { usleep(50_000) }
+    for _ in 0..<20 where !frontmost() { pause(0.05) }
   }
   guard frontmost() else { refuse("our app is not frontmost (frontmost: \(frontmostDesc())) and did not come forward") }
 }
@@ -424,7 +434,7 @@ func click(_ p: CGPoint, count: Int = 1) {
       let e = CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: p, mouseButton: .left)!
       e.setIntegerValueField(.mouseEventClickState, value: Int64(n))
       e.post(tap: .cghidEventTap)
-      usleep(30_000)
+      pause(0.03)
     }
   }
 }
@@ -450,7 +460,7 @@ func postKey(_ code: CGKeyCode, _ flags: CGEventFlags, text: String? = nil) {
     // the HID tap, behind the frontmost guard: posting to the pid did not
     // reach SwiftUI's text fields
     e.post(tap: .cghidEventTap)
-    usleep(12_000)
+    pause(0.012)
   }
 }
 
@@ -524,7 +534,7 @@ func waitFor(_ what: String, timeout: Double, _ check: (State) -> (done: Bool, f
       printState(last, verbose: false)
       exit(0)
     }
-    usleep(100_000)
+    pause(0.1)
   } while Date() < end
   print(String(format: "TIMEOUT   %.1f s waiting for %@", timeout, what))
   printState(last, verbose: false)
@@ -555,7 +565,7 @@ let rest = Array(args.dropFirst())
 
 func after(_ what: String) -> Never {
   // let the app react before reading it back
-  usleep(UInt32((Double(env["APPSTATE_SETTLE_MS"] ?? "250") ?? 250) * 1000))
+  pause((Double(env["APPSTATE_SETTLE_MS"] ?? "250") ?? 250) / 1000)
   print("DONE      \(what)")
   if !quiet { printState(readState(maxRows: maxRows), verbose: false) }
   exit(0)
@@ -663,14 +673,16 @@ case "type":
   }
   let before = valueText(target) ?? ""
   for ch in text { postKey(0, [], text: String(ch)) }
-  // read it back: the field must show what was typed
+  // read it back: the field must show what was typed, and have changed. it
+  // may have had the text before
+  func typed(_ now: String) -> Bool { now.contains(text) && now != before }
   var now = before
   for _ in 0..<20 {
     now = valueText(target) ?? ""
-    if now.hasSuffix(text) || now.contains(text) { break }
-    usleep(50_000)
+    if typed(now) { break }
+    pause(0.05)
   }
-  if now.contains(text) {
+  if typed(now) {
     print("TYPED     \"\(text)\" into \(into): field now \"\(now)\"")
     after("typed")
   }
@@ -754,7 +766,7 @@ case "open":
   }
   func poll(_ seconds: Double, _ cond: () -> Bool) -> Bool {
     let end = Date().addingTimeInterval(seconds)
-    repeat { if cond() { return true }; usleep(50_000) } while Date() < end
+    repeat { if cond() { return true }; pause(0.05) } while Date() < end
     return false
   }
   func panel() -> Modal? { modals().first { $0.kind.contains("open panel") } }

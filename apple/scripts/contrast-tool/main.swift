@@ -35,6 +35,9 @@ func verdict(_ r: Double) -> String { r >= 4.5 ? "text ok" : r >= 3 ? "large/non
 if args.first == "--pixels" {
   let n = args.dropFirst().compactMap { Int($0) }
   guard n.count == 4 else { die("--pixels x1 y1 x2 y2") }
+  guard [n[0], n[2]].allSatisfy((0..<w).contains), [n[1], n[3]].allSatisfy((0..<h).contains) else {
+    die("a point is outside the image, \(w) x \(h)")
+  }
   let a = pixel(n[0], n[1]), b = pixel(n[2], n[3])
   print(String(format: "%@ vs %@  %.2f:1  %@", a.description, b.description, Contrast.ratio(a, b), verdict(Contrast.ratio(a, b))))
   exit(0)
@@ -45,7 +48,7 @@ while args.count >= 4 {
   args.removeFirst(4)
   var label = ""
   if let next = args.first, Int(next) == nil { label = args.removeFirst() }
-  let x0 = max(0, n[0]), y0 = max(0, n[1]), x1 = min(w, n[0] + n[2]), y1 = min(h, n[1] + n[3])
+  let x0 = max(0, n[0]), y0 = max(0, n[1]), x1 = max(x0, min(w, n[0] + n[2])), y1 = max(y0, min(h, n[1] + n[3]))
   var pixels: [Contrast.RGB] = []
   for y in y0..<y1 { for x in x0..<x1 { pixels.append(pixel(x, y)) } }
   guard let s = Contrast.sample(pixels) else { print("\(label): empty region"); continue }

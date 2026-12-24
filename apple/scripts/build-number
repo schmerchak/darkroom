@@ -7,9 +7,11 @@ set -e
 state=$1 bin=$2
 today=$(date +%Y.%m.%d)
 hash=$(shasum "$bin" | cut -d' ' -f1)
-[ -f "$state" ] && read -r day n last < "$state"
+# an empty or missing file starts the count over
+{ read -r day n last < "$state"; } 2>/dev/null || true
 if [ "$day" != "$today" ]; then n=0; last=; fi
 if [ "$hash" != "$last" ]; then n=$((10#${n:-0} + 1)); fi
 printf -v n '%03d' "$((10#$n))"
-echo "$today $n $hash" > "$state"
+echo "$today $n $hash" > "$state.new"
+mv "$state.new" "$state"
 echo "$today $n"
