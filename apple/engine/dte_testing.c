@@ -87,6 +87,18 @@ char *dte_test_rows(const int image)
   return g_string_free(rows, FALSE);
 }
 
+// only what writes the library: what is in memory cannot run out of disk.
+// from here vdbeCommit() fails as it does where a write to the disk did
+static int _refuse(void *data)
+{
+  return sqlite3_txn_state(dt_database_get(darktable.db), "main") == SQLITE_TXN_WRITE;
+}
+
+void dte_test_fail_commits(const int fail)
+{
+  sqlite3_commit_hook(dt_database_get(darktable.db), fail ? _refuse : NULL, NULL);
+}
+
 static gint _unlocked_writes;
 
 // on the thread that writes. that the lock can be had says that thread does

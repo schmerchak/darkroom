@@ -438,13 +438,6 @@ static void _forget_cached(const GArray *ids, const GArray *others)
 
 #define _GROUPED "SELECT id FROM memory.kept_groups WHERE led IN " _LEAVING
 
-// TRUE if it is in the library, or gone from it, for good
-static gboolean _commit(void)
-{
-  dt_database_release_transaction(darktable.db);
-  return !dte_end_failed_commit();
-}
-
 // all the library has of a photo's file; NULL for a photo it does not have
 static GArray *_all_of(const int image)
 {
@@ -499,17 +492,16 @@ static int _take_out(const int image, const dte_move_files move, void *data, con
         g_ptr_array_free(files, TRUE);
         files = _files(folder, name);
       }
-      dt_database_start_transaction(darktable.db);
-      const gboolean out = (files || !move) && _keep() && _delete();
+      // kept first: what is taken back here must not take the copies along
+      const gboolean begun = (files || !move) && _keep() && dte_begin(), out = begun && _delete();
       const char *const *paths = files ? (const char *const *)files->pdata : NULL;
       const gboolean moved = out && (!move || !move(data, FALSE, paths, files->len));
       if(!moved)
       {
-        dt_database_rollback_transaction(darktable.db);
-        dte_end_failed_commit();
+        if(begun) dte_rollback();
         if(out) result = DTE_OUT_REFUSED;
       }
-      else if(_commit())
+      else if(dte_commit())
       {
         GArray *others = _ids(_GROUPED);
         _forget_cached(ids, others);
@@ -518,6 +510,7 @@ static int _take_out(const int image, const dte_move_files move, void *data, con
       }
       else if(move)
         move(data, TRUE, paths, files->len);
+      if(result != DTE_OUT_DONE) _forget_kept();
     }
   }
   if(files) g_ptr_array_free(files, TRUE);
@@ -581,20 +574,19 @@ static int _put_back(const GArray *ids, const dte_move_files move, void *data)
     result = DTE_OUT_KNOWN;
   else
   {
-    dt_database_start_transaction(darktable.db);
+    const gboolean begun = dte_begin();
     // the paths of its folder each have their own. all but the first keep
     // theirs: a folder's number goes with nothing but its removal
     const gboolean is_one = _number("SELECT COUNT(DISTINCT film_id) FROM memory.kept_images WHERE id IN " _LEAVING) == 1;
-    const int film = is_one ? _film_of(folder) : 0;
-    const gboolean in = (!is_one || film) && _insert(film);
+    const int film = begun && is_one ? _film_of(folder) : 0;
+    const gboolean in = begun && (!is_one || film) && _insert(film);
     const gboolean moved = in && (!move || !move(data, FALSE, NULL, 0));
     if(!moved)
     {
-      dt_database_rollback_transaction(darktable.db);
-      dte_end_failed_commit();
+      if(begun) dte_rollback();
       if(in) result = DTE_OUT_REFUSED;
     }
-    else if(_commit())
+    else if(dte_commit())
     {
       GArray *others = _ids(_GROUPED);
       _forget_cached(ids, others);

@@ -970,13 +970,43 @@ gboolean dte_write_sidecar(const dt_imgid_t imgid)
   return failed;
 }
 
-gboolean dte_end_failed_commit(void)
+// darktable counts its transactions, and those it starts within ours are part
+// of ours only if that is counted too. what ends one there does not say
+// whether it could: ours has ended by then, and it is given an empty one
+static void _count_out(void)
 {
-  // not dt_database_rollback_transaction(), which counts transactions: the
-  // failed commit counted this one as ended
+  sqlite3_exec(dt_database_get(darktable.db), "BEGIN", NULL, NULL, NULL);
+  dt_database_release_transaction(darktable.db);
+}
+
+gboolean dte_begin(void)
+{
+  dt_database_start_transaction(darktable.db);
+  if(!sqlite3_get_autocommit(dt_database_get(darktable.db))) return TRUE;
+  _count_out();
+  return FALSE;
+}
+
+void dte_rollback(void)
+{
+  // on a full disk SQLite may have done it by itself
   sqlite3 *db = dt_database_get(darktable.db);
-  if(sqlite3_get_autocommit(db)) return FALSE;
-  sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
+  if(!sqlite3_get_autocommit(db)) sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
+  _count_out();
+}
+
+gboolean dte_commit(void)
+{
+  // only its own result tells: that no transaction is open after it is so too
+  // where it failed, and SQLite took all of it back
+  sqlite3 *db = dt_database_get(darktable.db);
+  if(sqlite3_exec(db, "COMMIT", NULL, NULL, NULL) != SQLITE_OK)
+  {
+    dt_print(DT_DEBUG_ALWAYS, "[dtengine] could not write to the library: %s", sqlite3_errmsg(db));
+    dte_rollback();
+    return FALSE;
+  }
+  _count_out();
   return TRUE;
 }
 
@@ -1025,13 +1055,18 @@ static int _save(dte_session *s, const uint64_t checkpoint)
 
   if(copy)
   {
-    _note_library_ahead(s->imgid);
     // the items' modules live as long as the session
-    dt_dev_write_history(copy);
-    if(!_library_holds(s->imgid, copy))
+    gboolean written = dte_begin();
+    if(written)
+    {
+      _note_library_ahead(s->imgid);
+      dt_dev_write_history_ext(copy, s->imgid);
+      written = _library_holds(s->imgid, copy);
+      if(!written) dte_rollback();
+    }
+    if(!written || !dte_commit())
     {
       dt_print(DT_DEBUG_ALWAYS, "[dtengine] could not write the edit to the library");
-      dte_end_failed_commit();
       failed = 1;
     }
     else if(dte_write_sidecar(s->imgid))
@@ -1058,22 +1093,19 @@ int dte_session_image_id(const dte_session *s)
 
 int dte_image_write(const dt_imgid_t imgid, const dte_write write, gconstpointer data)
 {
-  int failed = 0;
-  dt_database_start_transaction(darktable.db);
-  _note_library_ahead(imgid);
-  if(write(imgid, data))
-    dt_database_release_transaction(darktable.db);
-  else
+  gboolean written = dte_begin();
+  if(written)
   {
-    dt_database_rollback_transaction(darktable.db);
-    failed = 1;
+    _note_library_ahead(imgid);
+    written = write(imgid, data);
+    if(!written) dte_rollback();
   }
-  if(dte_end_failed_commit()) failed = 1;
-  if(failed)
+  if(!written || !dte_commit())
+  {
     dt_print(DT_DEBUG_ALWAYS, "[dtengine] could not write to the library");
-  else if(dte_write_sidecar(imgid))
-    failed = 2;
-  return failed;
+    return 1;
+  }
+  return dte_write_sidecar(imgid) ? 2 : 0;
 }
 
 int dte_session_write(dte_session *s, const dte_write write, gconstpointer data)

@@ -838,6 +838,9 @@ void dte_test_hold_decoded(int image, int hold);
 /* everything the library has of a photo, in whichever table names photos.
    empty for none. release with dte_free() */
 char *dte_test_rows(int image);
+/* with 1, no write to the library arrives: SQLite takes it back as it is
+   committed, by itself, as on a full disk. with 0, they do again */
+void dte_test_fail_commits(int fail);
 
 #ifdef __cplusplus
 }

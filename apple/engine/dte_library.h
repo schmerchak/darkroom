@@ -88,10 +88,14 @@ void dte_spektrafilm_take_stamp(dt_iop_module_t *m, dte_film_stamp stamp);
 /* the tag that stands for a pick (dte_marks) */
 #define DTE_PICKED "darktable|picked"
 
-/* a commit that failed, on a full disk, leaves its transaction open, and the
-   next write would join it: end it. whether there was one. call it with the
-   write lock held */
-gboolean dte_end_failed_commit(void);
+/* a transaction of the facade's: darktable's own do not say whether they were
+   written, and a full disk is met no sooner than at the end. FALSE: none was
+   begun, or nothing of it is in the library, and either way none is open. the
+   in-memory database is of the same connection, and is taken back with it.
+   call them with the write lock held */
+gboolean dte_begin(void);
+gboolean dte_commit(void);
+void dte_rollback(void);
 
 /* an image's marks from its flags in the library, whether it has that tag, and
    a bit for each of its labels */

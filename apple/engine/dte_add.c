@@ -214,11 +214,11 @@ static int _add_new(const char *real, const gboolean is_known_kind, const gboole
   // there anew
   gchar *sidecars = dt_conf_get_string("write_sidecar_files");
   dt_conf_set_string("write_sidecar_files", "never");
-  dt_database_start_transaction(darktable.db);
+  const gboolean begun = dte_begin();
   dt_film_t film;
   dt_film_init(&film);
-  const dt_filmid_t filmid = dt_film_new(&film, folder);
-  const dt_imgid_t imgid = dte_library_import(filmid, own);
+  const dt_filmid_t filmid = begun ? dt_film_new(&film, folder) : NO_FILMID;
+  const dt_imgid_t imgid = begun ? dte_library_import(filmid, own) : NO_IMGID;
   dt_film_cleanup(&film);
   gboolean is_photo = is_known_kind;
   if(dt_is_valid_imgid(imgid) && !is_photo)
@@ -236,15 +236,13 @@ static int _add_new(const char *real, const gboolean is_known_kind, const gboole
     dte_note_sidecar_read(imgid, sidecar);
     g_free(sidecar);
     if(has_preview) dte_take_preview_size(imgid, width, height);
-    dt_database_release_transaction(darktable.db);
-    result = DTE_ADD_ADDED;
+    if(dte_commit()) result = DTE_ADD_ADDED;
   }
-  else
+  else if(begun)
   {
-    dt_database_rollback_transaction(darktable.db);
+    dte_rollback();
     if(dt_is_valid_imgid(imgid)) result = DTE_ADD_NO_PHOTO;
   }
-  if(dte_end_failed_commit()) result = DTE_ADD_FAILED;
   if(result == DTE_ADD_ADDED && dt_image_get_id(filmid, name) != imgid) result = DTE_ADD_FAILED;
   if(result == DTE_ADD_ADDED)
     *image = imgid;

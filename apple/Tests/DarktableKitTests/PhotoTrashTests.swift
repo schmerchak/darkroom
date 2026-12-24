@@ -181,6 +181,53 @@ struct PhotoTrashTests {
     #expect(files(folder) == there && rows(photo) == before)
   }
 
+  // SQLite takes a transaction back by itself then, and looks as if it had
+  // committed it
+  @Test func aLibraryThatCannotBeWrittenKeepsItsPhotos() throws {
+    let photo = try shot("A.jpg")
+    #expect(marks(4, .pick, [.red]).write(image: photo))
+    let before = rows(photo), there = files(folder)
+    dte_test_fail_commits(1)
+    defer { dte_test_fail_commits(0) }
+    for trash in [trash, nil] {
+      #expect(refused(photo, to: trash) == "The library could not be written.")
+      #expect(rows(photo) == before && files(folder) == there && names(bin).isEmpty)
+    }
+    dte_test_fail_commits(0)
+    let removed = try out(photo), gone = files(bin)
+    dte_test_fail_commits(1)
+    for _ in 0..<2 {
+      #expect(stays(removed) == "The library could not be written.")
+      #expect(rows(photo).isEmpty && names(folder).isEmpty && files(bin) == gone)
+    }
+    dte_test_fail_commits(0)
+    #expect(stays(removed) == nil)
+    #expect(rows(photo) == before && files(folder) == there && names(bin).isEmpty)
+  }
+
+  @Test func whatWasNotWrittenIsNotSaidToBe() throws {
+    let photo = try shot("A.jpg")
+    #expect(marks(2).write(image: photo))
+    let session = try #require(Fixture.engine.open(photo: photo))
+    #expect(session.write(.text(.title, "Dunes")) && session.save())
+    let before = rows(photo), there = files(folder)
+    session.set(op: "exposure", field: "exposure", value: 1.25)
+    let new = folder.appending(path: "B.jpg")
+    try Self.picture.write(to: new)
+    dte_test_fail_commits(1)
+    defer { dte_test_fail_commits(0) }
+    #expect(!marks(5, .pick, [.blue]).write(image: photo))
+    #expect(!session.write(.text(.title, "Sea")) && !session.write(.tag("coast", attached: true)) && !session.save())
+    #expect(throws: EngineError.self) { try add(new) }
+    #expect(rows(photo) == before && files(folder).filter { $0.key != "B.jpg" } == there)
+    dte_test_fail_commits(0)
+    // nor does what is remembered of it get there later
+    #expect(PhotoMarks.read(image: photo) == marks(2))
+    #expect(session.save() && session.write(.tag("coast", attached: true)))
+    #expect(PhotoMarks.read(image: photo) == marks(2) && session.photoInfo(path: new.path)[.title] == "Dunes")
+    #expect(try add(new) > 0)
+  }
+
   @Test func aClosedFolderKeepsItsPhotos() throws {
     let photo = try shot("A.jpg"), rated = try shot("B.jpg")
     let before = rows(photo)
