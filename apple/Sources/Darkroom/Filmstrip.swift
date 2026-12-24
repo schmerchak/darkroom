@@ -276,9 +276,14 @@ final class StripCollectionView: NSCollectionView {
   }
 
   // the arrow keys step through the photos wherever the window has no other
-  // use for them (LeftoverKeys). straight there: in the active window a
-  // SwiftUI view on the way took them, and did nothing
-  override func keyDown(with event: NSEvent) { window?.nextResponder?.keyDown(with: event) }
+  // use for them (LeftoverKeys). straight there: the window, while it is the
+  // active one, takes them from a focused view and does nothing. the rest go
+  // by the window, which asks the menus for a plain letter
+  override func keyDown(with event: NSEvent) {
+    let isArrow = (123...126).contains(event.keyCode)
+      && event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift])
+    (isArrow ? window?.nextResponder : nextResponder)?.keyDown(with: event)
+  }
 }
 
 /// a mouse's wheel, which only scrolls up and down, scrolls it along
