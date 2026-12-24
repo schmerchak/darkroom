@@ -862,7 +862,8 @@ final class MetalImageView: NSView {
   /// the last size told of, and one not told yet
   private var toldSize = CGSize.zero
   private var newSize: CGSize?
-  private var sizeRest: Task<Void, Never>?
+  /// longer than a step of a panel's slide takes, on a busy machine too
+  private let sizeRest = DelayedWork(delay: 0.1)
   /// the canvas is being resized: its picture is scaled, and rendered again
   /// once that ends
   var isResizing: Bool { newSize != nil }
@@ -870,8 +871,6 @@ final class MetalImageView: NSView {
   var holdsSize = false {
     didSet { if !holdsSize, oldValue { restSize() } }
   }
-  /// longer than a step of a panel's slide takes, on a busy machine too
-  private static let sizeRests = Duration.milliseconds(100)
 
   private func resized(to size: CGSize) {
     guard size != newSize ?? toldSize else { return }
@@ -882,12 +881,10 @@ final class MetalImageView: NSView {
   }
 
   private func restSize() {
-    sizeRest?.cancel()
+    sizeRest.cancel()
     guard newSize != nil, !holdsSize, !inLiveResize else { return }
-    sizeRest = Task { [weak self] in
-      try? await Task.sleep(for: Self.sizeRests)
-      guard !Task.isCancelled, let self, let size = newSize else { return }
-      tell(size)
+    sizeRest.after { [weak self] in
+      if let self, let size = newSize { tell(size) }
     }
   }
 

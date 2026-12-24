@@ -874,7 +874,7 @@ final class EditorModel {
     } else {
       swap()
     }
-    saveChromeLater()
+    chromeSave.after { [weak self] in self?.chrome.save() }
     if !interface, filmstripShown != c.filmstripShown { withAnimation { slideFilmstrip() } }
     if interface { withAnimation { showInterface(!c.interfaceHidden) } }
     if !c.inspectorPresented { findWhenShown = false }
@@ -894,23 +894,10 @@ final class EditorModel {
   /// the last mode but crop, stored once the inspector has slid and
   /// its rows are in: UserDefaults tells every view that reads a default,
   /// about 7 ms more of the frame that shows it
-  @ObservationIgnored private var chromeSave: Task<Void, Never>?
-
-  private func saveChromeLater() {
-    chromeSave?.cancel()
-    chromeSave = Task {
-      try? await Task.sleep(for: .seconds(1))
-      if !Task.isCancelled { saveChrome() }
-    }
-  }
+  @ObservationIgnored private let chromeSave = DelayedWork(delay: 1)
 
   /// stores it now if it is still to be stored, as when the app quits
-  func saveChrome() {
-    guard let pending = chromeSave else { return }
-    pending.cancel()
-    chromeSave = nil
-    chrome.save()
-  }
+  func saveChrome() { chromeSave.now() }
 
   private func showInterface(_ shown: Bool) {
     interfaceHidden = !shown
