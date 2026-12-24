@@ -272,9 +272,8 @@ int dte_library_add(const char *path, int *image, int *folder_id)
     }
     if(dt_is_valid_imgid(imgid) && is_photo)
     {
-      // as opening one does: a sidecar changed later is newer
       gchar *sidecar = g_strconcat(own, ".xmp", NULL);
-      if(!g_stat(sidecar, &there)) dt_image_set_write_timestamp(imgid, there.st_mtime);
+      dte_note_sidecar_read(imgid, sidecar);
       g_free(sidecar);
       if(has_preview) dte_take_preview_size(imgid, width, height);
       dt_database_release_transaction(darktable.db);

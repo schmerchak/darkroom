@@ -124,6 +124,9 @@ void dte_drop_decoded(dt_imgid_t imgid);
 /* dt_image_import() for a file of a folder, whose sidecar it reads. NO_IMGID if
    the library cannot be written. call it with the write lock held */
 dt_imgid_t dte_library_import(dt_filmid_t folder, const char *path);
+/* the library has read this sidecar of the photo's, if it is there: one changed
+   later is newer */
+void dte_note_sidecar_read(dt_imgid_t imgid, const char *sidecar);
 /* the library is without a file that was just imported and is no photo, its
    duplicates, and with `folder` the folder too if it has no other */
 void dte_library_take_back(dt_imgid_t imgid, gboolean folder);

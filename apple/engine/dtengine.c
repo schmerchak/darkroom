@@ -497,10 +497,16 @@ static void _note_library_ahead(const dt_imgid_t imgid)
   g_free(sidecar);
 }
 
-static gboolean _library_is_ahead(const dt_imgid_t imgid, const char *path)
+void dte_note_sidecar_read(const dt_imgid_t imgid, const char *sidecar)
+{
+  const int64_t time = _sidecar_time(sidecar);
+  if(time > 0) dt_image_set_write_timestamp(imgid, time);
+}
+
+static gboolean _library_is_ahead(const dt_imgid_t imgid, const char *sidecar)
 {
   if(!dt_is_valid_imgid(imgid)) return FALSE;
-  gchar *directory = g_path_get_dirname(path), *sidecar = g_strconcat(path, ".xmp", NULL);
+  gchar *directory = g_path_get_dirname(sidecar);
   const int64_t time = _sidecar_time(sidecar);
   int64_t known = 0;
   sqlite3_stmt *stmt;
@@ -514,14 +520,13 @@ static gboolean _library_is_ahead(const dt_imgid_t imgid, const char *path)
   const gboolean ahead = time > 0
                          && (known < 0 ? time <= -known
                                        : g_access(directory, W_OK) != 0 && (known == 0 || time <= known));
-  g_free(sidecar);
   g_free(directory);
   return ahead;
 }
 
 // import an image, or find it in the library, which then takes over what
 // its sidecar says (image.c, _image_import_internal), unless it is ahead
-static dt_imgid_t _import(const char *path)
+static dt_imgid_t _import(const char *path, const char *sidecar)
 {
   // dt_film_new() needs a zeroed film: it holds a mutex
   dt_film_t film;
@@ -534,16 +539,13 @@ static dt_imgid_t _import(const char *path)
   const dt_imgid_t known = dt_image_get_id(filmid, name);
   const int before = dte_rating_bits(known);
   if(before > 0) dt_conf_set_int("ui_last/import_initial_rating", before & DT_VIEW_RATINGS_MASK);
-  const gboolean ahead = _library_is_ahead(known, path);
+  const gboolean ahead = _library_is_ahead(known, sidecar);
   gchar *edit = dte_edit_name(known);
   darktable.prefer_library_history = ahead;
   const dt_imgid_t imgid = dte_library_import(filmid, path);
   darktable.prefer_library_history = FALSE;
   dt_conf_set_int("ui_last/import_initial_rating", 0);
-  gchar *sidecar = g_strconcat(path, ".xmp", NULL);
-  const int64_t time = _sidecar_time(sidecar);
-  if(!ahead && dt_is_valid_imgid(imgid) && time > 0) dt_image_set_write_timestamp(imgid, time);
-  g_free(sidecar);
+  if(!ahead && dt_is_valid_imgid(imgid)) dte_note_sidecar_read(imgid, sidecar);
   // another edit may leave it another size
   gchar *now = dte_edit_name(imgid);
   if(dt_is_valid_imgid(known) && g_strcmp0(edit, now)) dte_set_final_size(imgid, 0, 0);
@@ -567,28 +569,6 @@ static dt_imgid_t _known(const char *path)
   g_free(name);
   g_free(directory);
   return imgid;
-}
-
-// both read an image's sidecar and write it (image.c,
-// dt_image_synch_all_xmp in the import; develop.c, dt_dev_read_history_ext).
-// an image that had none is left without: it gets one with its first edit,
-// _save()'s. darktable's own setting for that, write_sidecar_files "after
-// edit", would delete the sidecar of an image without an edit, and what
-// others wrote in it. call these with dte_library_write_lock held: a
-// sidecar that is there then was written on purpose
-static gboolean _has_sidecar(const char *path)
-{
-  gchar *sidecar = g_strconcat(path, ".xmp", NULL);
-  const gboolean has = g_file_test(sidecar, G_FILE_TEST_EXISTS);
-  g_free(sidecar);
-  return has;
-}
-
-static void _remove_sidecar(const char *path)
-{
-  gchar *sidecar = g_strconcat(path, ".xmp", NULL);
-  g_unlink(sidecar);
-  g_free(sidecar);
 }
 
 static dte_session *_new_session(const dt_imgid_t imgid)
@@ -758,14 +738,21 @@ dte_session *dte_session_open(const char *path)
   const gboolean has_preview = !dt_is_valid_imgid(known) && dte_preview_size(path, &width, &height);
 
   g_mutex_lock(&dte_library_write_lock);
-  const gboolean had = _has_sidecar(path);
+  // the import may write a sidecar (image.c, dt_image_synch_all_xmp). a photo
+  // that had none is left without: it gets one with its first edit, _save()'s.
+  // darktable's own setting for that, write_sidecar_files "after edit", would
+  // delete the sidecar of a photo without an edit, and what others wrote in
+  // it. one that is there with the lock held was written on purpose
+  gchar *sidecar = g_strconcat(path, ".xmp", NULL);
+  const gboolean had = g_file_test(sidecar, G_FILE_TEST_EXISTS);
   gchar *directory = g_path_get_dirname(path);
   const gboolean had_folder = dt_is_valid_filmid(dt_film_get_id(directory));
   g_free(directory);
   // it may have been added meanwhile
   const gboolean is_new = !dt_is_valid_imgid(known) && !dt_is_valid_imgid(dte_photo_at(path));
-  const dt_imgid_t imgid = _import(path);
-  if(!had) _remove_sidecar(path);
+  const dt_imgid_t imgid = _import(path, sidecar);
+  if(!had) g_unlink(sidecar);
+  g_free(sidecar);
   if(has_preview && dt_is_valid_imgid(imgid)) dte_take_preview_size(imgid, width, height);
   g_mutex_unlock(&dte_library_write_lock);
   if(imgid != known)
