@@ -15,14 +15,7 @@ struct InfoPane: View {
   @State private var showsMore = false
 
   var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 8) {
-        if model.imageOpen, fill.info > 0 { panels(model.details.photo, fill.info) }
-      }
-      .padding(.horizontal, 16)
-      .padding(.vertical, 8)
-      .frame(maxWidth: .infinity, alignment: .leading)
-    }
+    PaneStack { if model.imageOpen, fill.info > 0 { panels(model.details.photo, fill.info) } }
     .onChange(of: fill.info) { model.paneMoved() }
   }
 

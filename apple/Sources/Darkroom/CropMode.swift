@@ -296,36 +296,31 @@ struct CropPane: View {
   }
 
   private func pane(_ shown: Int) -> some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 8) {
-        if let crop = model.cropModule {
-          TitledPanel {
-            // as Adjust's titles (DisclosureTitle), which are a slot tall
-            Text("Crop")
-              .font(.subheadline.bold())
-              .frame(height: ModuleHeader.slotWidth)
-          } content: {
-            if shown > 1 { CropAspectControls(model: model, module: crop) }
-            // rotation is ashift's: without the module, no angle
-            if shown > 2, model.ashiftModule != nil { CropAngleControls(model: model) }
-            if shown > 3 {
-              LabeledContent("Rotate & Flip") { OrientationControls(model: model) }.readableLabel()
-            }
-          }
-          // nothing to take back: dimmed, as a button with nothing to
-          // do is (HIG, buttons)
-          if shown > 4 {
-            Button("Reset") { model.resetCrop() }
-              .disabled(model.cropAtDefaults)
-              .help("Take the crop, its aspect and its angle away; the orientation stays")
-              .settingRowSize()
-              .frame(maxWidth: .infinity, alignment: .trailing)
+    PaneStack {
+      if let crop = model.cropModule {
+        TitledPanel {
+          // as Adjust's titles (DisclosureTitle), which are a slot tall
+          Text("Crop")
+            .font(.subheadline.bold())
+            .frame(height: ModuleHeader.slotWidth)
+        } content: {
+          if shown > 1 { CropAspectControls(model: model, module: crop) }
+          // rotation is ashift's: without the module, no angle
+          if shown > 2, model.ashiftModule != nil { CropAngleControls(model: model) }
+          if shown > 3 {
+            LabeledContent("Rotate & Flip") { OrientationControls(model: model) }.readableLabel()
           }
         }
+        // nothing to take back: dimmed, as a button with nothing to
+        // do is (HIG, buttons)
+        if shown > 4 {
+          Button("Reset") { model.resetCrop() }
+            .disabled(model.cropAtDefaults)
+            .help("Take the crop, its aspect and its angle away; the orientation stays")
+            .settingRowSize()
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        }
       }
-      .padding(.horizontal, 16)
-      .padding(.vertical, 8)
-      .frame(maxWidth: .infinity, alignment: .leading)
     }
   }
 }

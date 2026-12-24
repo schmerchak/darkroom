@@ -203,6 +203,21 @@ struct OverPane: ViewModifier {
   }
 }
 
+/// a pane's panels, one under the other, set out as the module list sets out
+/// its rows
+struct PaneStack<Content: View>: View {
+  @ViewBuilder let content: Content
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: PanelStyle.gap) { content }
+        .padding(.horizontal, PanelStyle.margin)
+        .padding(.vertical, PanelStyle.gap)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+  }
+}
+
 /// the Adjust pane: the everyday edits (design-adjust.md 1). a stack set out
 /// as the module list sets out its rows, not a List: beside the window a
 /// List drops its rows when one comes or goes, and makes them all again
@@ -213,15 +228,8 @@ struct AdjustPane: View {
 
   var body: some View {
     ScrollViewReader { proxy in
-      ScrollView {
-        VStack(alignment: .leading, spacing: 8) {
-          if fill.adjust > 0 { rows }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-      }
-      .onChange(of: model.inspector.highlighted) { reveal(proxy) }
+      PaneStack { if fill.adjust > 0 { rows } }
+        .onChange(of: model.inspector.highlighted) { reveal(proxy) }
     }
     .onChange(of: fill.adjust) { model.paneMoved() }
   }

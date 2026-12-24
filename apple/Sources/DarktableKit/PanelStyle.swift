@@ -23,6 +23,10 @@ public enum PanelStyle {
   public static let minContentHeight = 20.0
   /// from a title to its panel, in points
   public static let titleGap = 4.0
+  /// from a pane's sides to its panels' settings, in points
+  public static let margin = 16.0
+  /// from a panel to the next, and above the first, in points
+  public static let gap = 8.0
   /// a Divider's
   public static let separatorWidth = 1.0
 

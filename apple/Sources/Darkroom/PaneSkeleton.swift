@@ -78,12 +78,12 @@ private struct SkeletonPane: View {
     Group {
       switch mode {
       case .modules: modules
-      case .adjust: adjust.padding(.vertical, 8)
-      case .info: info.padding(.vertical, 8)
-      case .crop: crop.padding(.vertical, 8)
+      case .adjust: adjust.padding(.vertical, PanelStyle.gap)
+      case .info: info.padding(.vertical, PanelStyle.gap)
+      case .crop: crop.padding(.vertical, PanelStyle.gap)
       }
     }
-    .padding(.horizontal, 16)
+    .padding(.horizontal, PanelStyle.margin)
     // as tall as in a scroll view, cut off at the pane's end
     .fixedSize(horizontal: false, vertical: true)
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -98,7 +98,7 @@ private struct SkeletonPane: View {
   }
 
   private var adjust: some View {
-    VStack(alignment: .leading, spacing: 8) {
+    VStack(alignment: .leading, spacing: PanelStyle.gap) {
       PanelBackground(position: .init(index: 0, of: 1)).frame(height: HistogramPanel.panel)
       ForEach(Adjust.Group.allCases, id: \.self) { group in
         TitledPanel(isExpanded: group != .film && model.inspector.adjustOpen(group)) {
@@ -147,7 +147,7 @@ private struct SkeletonPane: View {
   private static let names = [64.0, 88, 112, 56, 96, 72, 128, 80]
 
   private var info: some View {
-    VStack(alignment: .leading, spacing: 8) {
+    VStack(alignment: .leading, spacing: PanelStyle.gap) {
       StackedSettingsPanel {
         VStack(alignment: .leading, spacing: 0) { ForEach([104, 144, 120], id: \.self) { SkeletonText(width: $0).frame(height: 18) } }
         rows(.value, [72, 80, 56, 24])

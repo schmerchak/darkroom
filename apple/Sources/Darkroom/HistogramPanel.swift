@@ -74,12 +74,10 @@ struct HistogramPanel: View {
   /// that the settings are in place before it is made
   static func height(_ model: EditorModel) -> CGFloat {
     guard model.imageOpen else { return 0 }
-    return top + graph + gap + (model.exposure.items.isEmpty ? 0 : line + gap)
+    return PanelStyle.gap + graph + gap + (model.exposure.items.isEmpty ? 0 : line + gap)
   }
   /// the panel itself, with the line
   static let panel = graph + gap + line + gap
-  /// from the pane's top, as the search field in Modules
-  private static let top = 8.0
 
   var body: some View {
     let items = model.exposure.items
@@ -117,8 +115,8 @@ struct HistogramPanel: View {
     }
     .padding(.bottom, Self.gap)
     .background { PanelBackground(position: .init(index: 0, of: 1)) }
-    .padding(.horizontal, 16)
-    .padding(.top, Self.top)
+    .padding(.horizontal, PanelStyle.margin)
+    .padding(.top, PanelStyle.gap)
   }
 }
 
