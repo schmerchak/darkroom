@@ -30,9 +30,6 @@ public struct PhotoGridLayout: Sendable {
     let count: Int
     var y: Double
     let height: Double
-    /// how far from the slider's height it is before it is rounded to pixels:
-    /// the logarithm of their ratio
-    var off = 0.0
   }
 
   public static let heights = 100.0...400.0
@@ -43,12 +40,9 @@ public struct PhotoGridLayout: Sendable {
   public static let unknown = 1.5
   /// a thinner strip could not be seen, nor clicked: the picture is fitted into it
   static let aspects = 0.1...20.0
-  /// a row is not stretched past this many times its height, nor lowered past
-  /// it, unless its photos leave no other way
-  private static let mostOff = 1.5
-  /// `set` keeps the rows from so many after the last change on, to be quick
-  /// in a large library: nearly always they would come out the same
-  private static let reach = 64
+  /// a row is not stretched past this many times its height for the sake of
+  /// a wide photo after it
+  private static let mostStretch = 1.5
 
   public let metrics: Metrics
   private var aspects: [Double]
@@ -61,14 +55,14 @@ public struct PhotoGridLayout: Sendable {
   public init(_ aspects: [Double?], _ metrics: Metrics) {
     self.metrics = metrics
     self.aspects = aspects.map(Self.usable)
-    build(from: 0, Self.gap)
+    build()
   }
 
   /// the same photos at another size
   public func with(_ metrics: Metrics) -> PhotoGridLayout {
     var other = PhotoGridLayout([], metrics)
     other.aspects = aspects
-    other.build(from: 0, Self.gap)
+    other.build()
     return other
   }
 
@@ -89,99 +83,64 @@ public struct PhotoGridLayout: Sendable {
     return (Int(across), (inside - (across - 1) * Self.gap) / across)
   }
 
-  /// one way to fill the row that begins at some photo
-  private struct Choice {
-    let count: Int
-    let height: Double
-    /// as the row's
-    let off: Double
-    /// of this row and of the best ones after it
-    let cost: Double
-    /// the row after it, in `choices`
-    let next: Int
-  }
-
-  /// adds the rows from `place` on, up to where `later` begins if there is
-  /// such a row: of all divisions the one whose heights are closest to the
-  /// slider's and to their neighbors', by squares. worked out from the end, so
-  /// what follows a row depends on that row alone and not on those before it.
-  /// false, and none added, if no row can end where `later` begins
-  @discardableResult
-  private mutating func build(from place: Int, _ y: Double, to later: Row? = nil) -> Bool {
-    let end = later?.first ?? count
+  /// how many photos the row beginning at `first` has, and its height
+  private func row(at first: Int) -> (count: Int, height: Double) {
     let pixel = 1 / metrics.scale
-    var place = place, y = y
-    func add(_ n: Int, _ height: Double, off: Double = 0) {
-      let height = max(rounded(height), pixel)
-      rows.append(Row(first: place, count: n, y: y, height: height, off: off))
-      place += n
-      y += height + Self.gap
-    }
     if metrics.style == .square {
       let (across, side) = squares
-      while place < end { add(min(across, end - place), side) }
-      return true
+      return (min(across, count - first), max(rounded(side), pixel))
     }
-    guard place < end else { return true }
-    let start = place, wanted = metrics.rowHeight
-    var choices: [Choice] = []
-    // which of them are for the row at a place, counted from `start`
-    var those = Array(repeating: 0..<0, count: end - start)
-    func best(_ range: Range<Int>, after last: Double) -> (cost: Double, choice: Int) {
-      var least = (cost: Double.infinity, choice: range.lowerBound)
-      for i in range {
-        let step = choices[i].off - last, cost = choices[i].cost + step * step
-        // of equal ones always the same, whatever the rounding
-        if cost < least.cost - 1e-9 { least = (cost, i) }
+    var sum = 0.0, last = Double.infinity
+    for place in first..<count {
+      sum += aspects[place]
+      let n = place - first + 1, height = (inside - Double(n - 1) * Self.gap) / sum
+      if height <= metrics.rowHeight {
+        // with this one too low, or without it too high: whichever is closer
+        let without = last / metrics.rowHeight, with = metrics.rowHeight / max(height, pixel)
+        let leavesIt = n > 1 && without <= Self.mostStretch && without < with
+        return leavesIt ? (n - 1, rounded(last)) : (n, max(rounded(height), pixel))
       }
-      return least
+      last = height
     }
-    for first in stride(from: end - 1, through: start, by: -1) {
-      let begin = choices.count
-      var sum = 0.0
-      for next in first + 1...end {
-        sum += aspects[next - 1]
-        var height = max((inside - Double(next - first - 1) * Self.gap) / sum, pixel)
-        // the last row is not stretched
-        if next == count { height = min(height, wanted) }
-        if height > wanted * Self.mostOff { continue }
-        if height < wanted / Self.mostOff, choices.count > begin { break }
-        let off = log(height / wanted), step = later.map { $0.off - off } ?? 0
-        let rest = next < end ? best(those[next - start], after: off) : (cost: step * step, choice: 0)
-        choices.append(Choice(count: next - first, height: height, off: off, cost: off * off + rest.cost, next: rest.choice))
-      }
-      those[first - start] = begin..<choices.count
-    }
-    var (cost, at) = best(those[0], after: rows.last?.off ?? 0)
-    guard cost.isFinite else { return false }
-    while place < end {
-      add(choices[at].count, choices[at].height, off: choices[at].off)
-      at = choices[at].next
-    }
-    return true
+    // the last row is not stretched
+    return (count - first, rounded(metrics.rowHeight))
   }
 
-  /// some photos have other proportions. the rows before the first of them
-  /// stay, and its row begins where it did: a new layout may divide some before
-  /// it otherwise, which would move what is in sight. those well after them
-  /// only move up or down, if the photos between can be divided to meet them
+  /// the row beginning at `place`, and on to the next
+  private mutating func addRow(_ place: inout Int, _ y: inout Double) {
+    let (n, height) = row(at: place)
+    rows.append(Row(first: place, count: n, y: y, height: height))
+    place += n
+    y += height + Self.gap
+  }
+
+  private mutating func build() {
+    var place = 0, y = Self.gap
+    rows.reserveCapacity(count / 4 + 1)
+    while place < count { addRow(&place, &y) }
+  }
+
+  /// some photos have other proportions. rows before them stay, and so do
+  /// those after them from where the photos are divided into the same ones:
+  /// they only move up or down
   public mutating func set(_ changes: [Int: Double?]) {
     let changes = changes.mapValues(Self.usable).filter { aspects.indices.contains($0.key) && aspects[$0.key] != $0.value }
     guard let first = changes.keys.min(), let last = changes.keys.max() else { return }
     for (place, aspect) in changes { aspects[place] = aspect }
     guard metrics.style == .photo else { return }
-    let from = row(of: first), to = row(of: last) + Self.reach, start = rows[from]
-    let later = Array(rows.dropFirst(to))
+    // the row before took its first photo into account
+    let from = max(row(of: first) - 1, 0)
+    let old = Array(rows[from...])
     rows.removeSubrange(from...)
-    guard let next = later.first, build(from: start.first, start.y, to: next) else {
-      build(from: start.first, start.y)
-      return
-    }
-    let down = height - next.y
-    rows += later.map { row in
-      var row = row
-      row.y += down
-      return row
+    var place = old[0].first, y = old[0].y, next = 0
+    while place < count {
+      while next < old.count, old[next].first < place { next += 1 }
+      if place > last, next < old.count, old[next].first == place {
+        let down = y - old[next].y
+        rows += old[next...].map { Row(first: $0.first, count: $0.count, y: $0.y + down, height: $0.height) }
+        return
+      }
+      addRow(&place, &y)
     }
   }
 
