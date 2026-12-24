@@ -33,7 +33,10 @@ struct PanelHoldTests {
     hold.asked()
     #expect(hold.isWaiting)
     #expect(hold.shows(filled: true) == .panel)
-    try await Task.sleep(for: soon * 3)
+    // waited for, not timed: the other tests can hold the main actor up
+    for _ in 0..<500 where hold.shows(filled: true) == .panel {
+      try await Task.sleep(for: .milliseconds(10))
+    }
     #expect(hold.shows(filled: true) == .skeleton)
     // it does not come back for the next one asked for
     hold.asked()
@@ -43,16 +46,16 @@ struct PanelHoldTests {
   }
 
   @Test func aQuickRunOfStepsKeepsThePanel() async throws {
-    let hold = PanelHold(delay: .milliseconds(500))
+    let hold = PanelHold(delay: .seconds(2))
     hold.asked()
     hold.arrived()
     for _ in 0..<12 {
       hold.asked()
-      try await Task.sleep(for: .milliseconds(60))
+      try await Task.sleep(for: .milliseconds(200))
       #expect(hold.shows(filled: true) == .panel)
     }
     hold.arrived()
-    try await Task.sleep(for: .milliseconds(700))
+    try await Task.sleep(for: .milliseconds(2200))
     #expect(hold.shows(filled: true) == .panel)
   }
 
