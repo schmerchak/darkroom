@@ -191,6 +191,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   // under it: put the window away, and quit once it has started. likewise
   // while the last image's session closes, which saves its edit
   private func quit(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    model.endTyping()
     model.finishCrop()
     guard model.starting || model.isBusyToQuit else { return .terminateNow }
     for window in sender.windows { window.orderOut(nil) }
@@ -2926,7 +2927,7 @@ final class EditorModel {
   }
 
   /// what is typed in the inspector is done, and stored for this photo
-  private func endTyping() {
+  func endTyping() {
     if controls.finishTyping() || pane == .info && window?.firstResponder is NSText { window?.makeFirstResponder(nil) }
     details.commit()
   }
