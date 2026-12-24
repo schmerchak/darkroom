@@ -72,7 +72,8 @@ struct FailuresButton: View {
   var body: some View {
     Button(title) { isShown = true }
       .popover(isPresented: $isShown) {
-        List(failures) { failure in
+        // by place: a file can be there twice, for the Mac and the backup
+        List(Array(failures.enumerated()), id: \.offset) { _, failure in
           VStack(alignment: .leading) {
             Text(failure.name).lineLimit(1).truncationMode(.middle)
             Text(failure.reason).font(.callout).foregroundStyle(.secondary)

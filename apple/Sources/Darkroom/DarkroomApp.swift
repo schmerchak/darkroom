@@ -97,7 +97,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       // an outline swallows left and right, which fold its rows, though none
       // of the sidebar's or the inspector's do: they step through the photos.
       // not in the list's onKeyPress, which got them before a field in it
-      if let step = [123: -1, 124: 1][event.keyCode],
+      // nor of a list in a popover
+      if event.window === model.window, let step = [123: -1, 124: 1][event.keyCode],
          event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]) {
         model.view?.arrow(step)
         return true
@@ -251,8 +252,6 @@ enum Paths {
   }()
 }
 
-/// what negadoctor measures on an area drawn on the canvas
-/// the controls' values, as undo keeps them: per module, in the order of
 /// the film data and table an edit names; zeros before the module is used
 struct FilmHashes: Hashable, Sendable {
   let pack, table, upsampling: UInt32
@@ -284,6 +283,7 @@ extension Engine {
   }
 }
 
+/// the controls' values, as undo keeps them: per module, in the order of
 /// EditorModel.modules, and what goes with them
 struct EditorSnapshot {
   struct Module {
@@ -304,6 +304,7 @@ struct EditorSnapshot {
   var makingFilmLevels = false
 }
 
+/// what negadoctor measures on an area drawn on the canvas
 enum NegativePick: Hashable {
   /// Sample Film Base: the film base
   case filmBase

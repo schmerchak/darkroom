@@ -22,12 +22,7 @@ struct BottomBar: View {
           SortMenu(model: model)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        HStack(spacing: 16) {
-          StarsControl(current: model.marks)
-          LabelControl(current: model.marks)
-          FlagsControl(model: model)
-        }
-        .fixedSize()
+        MarkControls(model: model)
         ZStack {
           if model.gridShown {
             SizeSlider(model: model)
@@ -54,6 +49,26 @@ struct BottomBar: View {
       .frame(maxWidth: .infinity)
     }
     .background(Color(nsColor: .windowBackgroundColor))
+  }
+}
+
+/// not there without a photo to mark. they keep their place, so that the bar
+/// is not laid out again
+private struct MarkControls: View {
+  let model: EditorModel
+
+  var body: some View {
+    let canMark = model.canMark
+    HStack(spacing: 16) {
+      StarsControl(current: model.marks)
+      LabelControl(current: model.marks)
+      FlagsControl(model: model)
+    }
+    .fixedSize()
+    .opacity(canMark ? 1 : 0)
+    .disabled(!canMark)
+    .allowsHitTesting(canMark)
+    .accessibilityHidden(!canMark)
   }
 }
 

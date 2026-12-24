@@ -195,6 +195,8 @@ final class FilmstripView: NSView, NSCollectionViewDataSource {
 
   /// the thumbnails in sight, and those a strip's width around
   private func want() {
+    // it hears of the list, and is laid out, out of sight too
+    guard model.filmstripShown else { return }
     let photos = model.library.list.photos, visible = scroll.contentView.bounds
     let pixels = Int(layoutOfCells.strip.side * (window?.backingScaleFactor ?? 2))
     let places = layoutOfCells.strip.places(from: visible.minX, to: visible.maxX, of: photos.count)

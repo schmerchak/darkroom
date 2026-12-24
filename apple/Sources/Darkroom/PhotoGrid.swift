@@ -82,6 +82,7 @@ final class GridView: NSView, NSCollectionViewDataSource {
 
   init(_ model: EditorModel) {
     self.model = model
+    order = model.library.order
     super.init(frame: .zero)
     grid.owner = self
     grid.collectionViewLayout = cellsLayout
@@ -260,12 +261,14 @@ final class GridView: NSView, NSCollectionViewDataSource {
 
   // MARK: following the model
 
-  private lazy var order = model.library.order
+  private var order: PhotoOrder
   /// the list changed while the grid was hidden
   private var stale: Place?
 
   func listChanged(_ change: LibraryBrowser.Change) {
     let next = model.library.list
+    let sorts = order != model.library.order
+    order = model.library.order
     guard model.gridShown else {
       stale = change == .source || stale == .toTop ? .toTop : .held
       return
@@ -275,8 +278,7 @@ final class GridView: NSView, NSCollectionViewDataSource {
     case .photos:
       // sorted another way, the top is the new first ones, unless a photo is
       // selected there
-      let sorts = order != model.library.order, isTop = scroll.contentView.bounds.minY <= 0
-      order = model.library.order
+      let isTop = scroll.contentView.bounds.minY <= 0
       holdStaying(in: next)
       arrange(next, sorts && isTop && held?.photo != model.gridSelection.current ? .toTop : .held)
     case .marks(let photos):
