@@ -90,6 +90,14 @@ void dte_spektrafilm_take_stamp(dt_iop_module_t *m, dte_film_stamp stamp);
    write lock held */
 gboolean dte_end_failed_commit(void);
 
+/* an image's marks from its flags in the library, whether it has that tag, and
+   a bit for each of its labels */
+dte_marks dte_marks_of(int flags, gboolean picked, int labels);
+/* whether an image has an edit of the user's, by its row `h` of
+   main.history_hash: as dt_history_hash_get_status() tells it for one */
+#define DTE_IS_EDITED_SQL                                                                                    \
+  "(h.current_hash IS NOT NULL AND h.current_hash IS NOT h.basic_hash AND h.current_hash IS NOT h.auto_hash)"
+
 #define DTE_RATING_BITS (DT_IMAGE_REJECTED | DT_VIEW_RATINGS_MASK)
 /* an image's stars and reject, as its flags have them; -1 without one */
 int dte_rating_bits(dt_imgid_t imgid);

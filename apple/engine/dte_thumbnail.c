@@ -26,8 +26,7 @@ int dte_photo_look(const int image, dte_look *look)
   sqlite3_stmt *stmt;
   DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db),
                               "SELECT f.folder || '/' || i.filename,"
-                              "       CASE WHEN h.current_hash IS NOT h.basic_hash"
-                              "                 AND h.current_hash IS NOT h.auto_hash THEN HEX(h.current_hash) END"
+                              "       CASE WHEN " DTE_IS_EDITED_SQL " THEN HEX(h.current_hash) END"
                               " FROM main.images AS i JOIN main.film_rolls AS f ON f.id = i.film_id"
                               " LEFT JOIN main.history_hash AS h ON h.imgid = i.id"
                               " WHERE i.id = ?1", -1, &stmt, NULL);

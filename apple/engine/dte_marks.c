@@ -47,14 +47,24 @@ static gboolean _picked(const dt_imgid_t imgid)
   return dt_tag_exists(DTE_PICKED, &tag) && dt_is_tag_attached(tag, imgid);
 }
 
+dte_marks dte_marks_of(const int flags, const gboolean picked, const int labels)
+{
+  // 6 is darktable's value for a reject, and 7 none
+  return (dte_marks){ .stars = MIN(flags & DT_VIEW_RATINGS_MASK, _MAX_STARS),
+                      .flag = flags & DT_IMAGE_REJECTED ? DTE_FLAG_REJECT : picked ? DTE_FLAG_PICK : DTE_FLAG_NONE,
+                      .labels = labels & _LABELS };
+}
+
+static int _rating_bits_of(const dte_marks *marks)
+{
+  return marks->stars | (marks->flag == DTE_FLAG_REJECT ? DT_IMAGE_REJECTED : 0);
+}
+
 static gboolean _read(const dt_imgid_t imgid, dte_marks *marks)
 {
   const int flags = dt_is_valid_imgid(imgid) ? _library_flags(imgid) : -1;
   if(flags < 0) return FALSE;
-  // 6 is darktable's value for a reject, and 7 none
-  marks->stars = MIN(flags & DT_VIEW_RATINGS_MASK, _MAX_STARS);
-  marks->flag = flags & DT_IMAGE_REJECTED ? DTE_FLAG_REJECT : _picked(imgid) ? DTE_FLAG_PICK : DTE_FLAG_NONE;
-  marks->labels = dt_colorlabels_get_labels(imgid) & _LABELS;
+  *marks = dte_marks_of(flags, !(flags & DT_IMAGE_REJECTED) && _picked(imgid), dt_colorlabels_get_labels(imgid));
   return TRUE;
 }
 
@@ -118,7 +128,7 @@ static gboolean _write_marks(const dt_imgid_t imgid, gconstpointer data)
 {
   const _change_t *c = data;
   if(c->to.stars != c->from.stars || c->to.flag != c->from.flag)
-    dte_set_rating_bits(imgid, c->to.stars | (c->to.flag == DTE_FLAG_REJECT ? DT_IMAGE_REJECTED : 0));
+    dte_set_rating_bits(imgid, _rating_bits_of(&c->to));
   if(c->to.flag != c->from.flag)
   {
     guint tag = 0;
@@ -171,8 +181,7 @@ int dte_image_set_marks(const int image, const dte_marks *marks)
       dte_release_decoded(&buf);
     }
     // the library is as it was: the image cache too
-    if(failed == 1)
-      dte_set_rating_bits(image, change.from.stars | (change.from.flag == DTE_FLAG_REJECT ? DT_IMAGE_REJECTED : 0));
+    if(failed == 1) dte_set_rating_bits(image, _rating_bits_of(&change.from));
   }
   g_mutex_unlock(&dte_library_write_lock);
   return failed;

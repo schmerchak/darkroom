@@ -8,11 +8,9 @@
 
 #include "dte_library.h"
 
-#include "common/colorlabels.h"
 #include "common/database.h"
 #include "common/datetime.h"
 #include "common/debug.h"
-#include "common/ratings.h"
 
 // darktable's times count microseconds from the year 1
 #define _UNIX_EPOCH_SECONDS 62135596800.0
@@ -117,14 +115,12 @@ dte_photo *dte_library_photos(const int source, const int64_t value, const int s
   if(!darktable.db || source < 0 || source >= G_N_ELEMENTS(_wheres) || sort < 0 || sort >= G_N_ELEMENTS(sorts))
     return NULL;
   const char *way = descending ? " DESC" : "";
-  // edited: as dt_history_hash_get_status() tells it for one photo.
   // the id settles two photos of one name in different folders
   gchar *query = g_strdup_printf(
       "SELECT i.id, film_id, version, flags, datetime_taken, import_timestamp, filename,"
       "       " _PICKED_COLUMN ","
       "       (SELECT SUM(1 << color) FROM main.color_labels WHERE imgid = i.id),"
-      "       h.current_hash IS NOT NULL AND h.current_hash IS NOT h.basic_hash"
-      "         AND h.current_hash IS NOT h.auto_hash,"
+      "       " DTE_IS_EDITED_SQL ","
       "       output_width, output_height, width, height, orientation, aspect_ratio"
       " FROM main.images AS i LEFT JOIN main.history_hash AS h ON h.imgid = i.id"
       " WHERE %s ORDER BY %s%s, filename%s, version, i.id", _wheres[source], sorts[sort], way, way);
@@ -144,10 +140,7 @@ dte_photo *dte_library_photos(const int source, const int64_t value, const int s
       .captured = _seconds(stmt, 4),
       .added = _seconds(stmt, 5),
       .name = g_strdup((const char *)sqlite3_column_text(stmt, 6)),
-      .marks = { .stars = MIN(flags & DT_VIEW_RATINGS_MASK, 5),
-                 .flag = flags & DT_IMAGE_REJECTED ? DTE_FLAG_REJECT
-                         : sqlite3_column_int(stmt, 7) ? DTE_FLAG_PICK : DTE_FLAG_NONE,
-                 .labels = sqlite3_column_int(stmt, 8) & ((1 << DT_COLORLABELS_LAST) - 1) },
+      .marks = dte_marks_of(flags, sqlite3_column_int(stmt, 7), sqlite3_column_int(stmt, 8)),
       .edited = sqlite3_column_int(stmt, 9),
     };
     p.aspect = _aspect(sqlite3_column_int(stmt, 10), sqlite3_column_int(stmt, 11), sqlite3_column_int(stmt, 12),
