@@ -155,17 +155,10 @@ private struct ClippingButton: View {
 
 /// an icon in a slot, as the headers' buttons, that keeps its fill while on
 private struct CornerToggleStyle: ToggleStyle {
-  @Environment(\.colorScheme) private var colorScheme
-
   func makeBody(configuration: Configuration) -> some View {
     Button { configuration.isOn.toggle() } label: { configuration.label }
       .buttonStyle(SlotButtonStyle())
-      .background {
-        if configuration.isOn {
-          RoundedRectangle(cornerRadius: ButtonHighlight.cornerRadius)
-            .fill((colorScheme == .dark ? Color.white : .black).opacity(ButtonHighlight.fillAlpha(.pressed)))
-        }
-      }
+      .background { if configuration.isOn { HighlightFill(alpha: ButtonHighlight.fillAlpha(.pressed)) } }
       .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label } }
   }
 }
@@ -220,8 +213,7 @@ final class HistogramView: NSView {
 
   // the colors follow the appearance, and Increase Contrast
   override func updateLayer() {
-    let dark = [.darkAqua, .vibrantDark].contains(
-      effectiveAppearance.bestMatch(from: [.aqua, .darkAqua, .vibrantLight, .vibrantDark]))
+    let dark = effectiveAppearance.isDark
     for (layer, part) in zip(fills, HistogramPart.allCases) {
       let c = part.color(dark: dark)
       layer.fillColor = CGColor(srgbRed: c.r, green: c.g, blue: c.b, alpha: 1)

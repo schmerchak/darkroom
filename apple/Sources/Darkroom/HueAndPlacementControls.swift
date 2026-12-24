@@ -153,10 +153,7 @@ private struct PlacementCell: ButtonStyle {
   /// and dark (#262626), with its white symbol at 4:1 or more. the
   /// selected segment's 0.4 was 2.6:1 on the dark panel
   static let selection = Color(nsColor: NSColor(name: "placementSelection") { appearance in
-    let dark = appearance.bestMatch(from: [.aqua, .darkAqua, .vibrantLight, .vibrantDark]).map {
-      [.darkAqua, .vibrantDark].contains($0)
-    } ?? false
-    return NSColor(white: dark ? 0.5 : 0.4, alpha: 1)
+    NSColor(white: appearance.isDark ? 0.5 : 0.4, alpha: 1)
   })
 
   func makeBody(configuration: Configuration) -> some View {

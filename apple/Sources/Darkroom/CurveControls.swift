@@ -456,7 +456,7 @@ extension NSColor {
 
   private static func histogramFill(_ tint: CurveHistogramShape.Tint) -> NSColor {
     NSColor(name: nil) { appearance in
-      let dark = [.darkAqua, .vibrantDark].contains(appearance.bestMatch(from: [.aqua, .darkAqua, .vibrantLight, .vibrantDark]))
+      let dark = appearance.isDark
       let panel = dark ? contrastBackgrounds.dark : contrastBackgrounds.light
       let c = tint.color(dark: dark)
       return NSColor(srgbRed: c.r, green: c.g, blue: c.b, alpha: tint.alpha(over: panel, dark: dark))

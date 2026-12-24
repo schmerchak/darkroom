@@ -23,7 +23,7 @@ extension NSColor {
 
   private static func raised(_ base: NSColor, to target: Contrast.Target, name: String) -> NSColor {
     NSColor(name: NSColor.Name(name)) { appearance in
-      let dark = [.darkAqua, .vibrantDark].contains(appearance.bestMatch(from: [.aqua, .darkAqua, .vibrantLight, .vibrantDark]))
+      let dark = appearance.isDark
       // in a vibrant appearance, as a view drawing itself in the inspector
       // has, label colors are opaque grays for the system to blend with
       // what is behind: drawn as they are, the curve's grid was 1.6:1
@@ -40,6 +40,11 @@ extension NSColor {
       return resolved.withAlphaComponent(CGFloat(alpha))
     }
   }
+}
+
+extension NSAppearance {
+  /// the vibrant ones too, as a view drawing itself in the inspector has
+  var isDark: Bool { [.darkAqua, .vibrantDark].contains(bestMatch(from: [.aqua, .darkAqua, .vibrantLight, .vibrantDark])) }
 }
 
 extension ShapeStyle where Self == Color {

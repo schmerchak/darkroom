@@ -1295,7 +1295,6 @@ struct SlotHighlight<Content: View>: View {
   @ViewBuilder let content: Content
   @State private var hovered = false
   @Environment(\.isEnabled) private var isEnabled
-  @Environment(\.colorScheme) private var colorScheme
 
   var body: some View {
     let phase = ButtonHighlight.phase(hovered: hovered, pressed: pressed, enabled: isEnabled)
@@ -1304,11 +1303,21 @@ struct SlotHighlight<Content: View>: View {
       .frame(width: ModuleHeader.slotWidth, height: ModuleHeader.slotWidth)
       .foregroundStyle(ButtonHighlight.iconIsPrimary(phase) ? AnyShapeStyle(.primary)
                                                             : AnyShapeStyle(.readableSecondary))
-      .background(
-        RoundedRectangle(cornerRadius: ButtonHighlight.cornerRadius)
-          .fill((colorScheme == .dark ? Color.white : .black).opacity(ButtonHighlight.fillAlpha(phase))))
+      .background(HighlightFill(alpha: ButtonHighlight.fillAlpha(phase)))
       .contentShape(.rect)
       .onHover { hovered = $0 }
+  }
+}
+
+/// the fill behind an icon button or a focused header. not .primary, which is
+/// no pure black or white
+struct HighlightFill: View {
+  let alpha: Double
+  @Environment(\.colorScheme) private var colorScheme
+
+  var body: some View {
+    RoundedRectangle(cornerRadius: ButtonHighlight.cornerRadius)
+      .fill((colorScheme == .dark ? Color.white : .black).opacity(alpha))
   }
 }
 
