@@ -40,6 +40,10 @@ struct RemovingNote: View {
         CornerNote {
           Text(trouble.summary).frame(maxWidth: 360, alignment: .leading).fixedSize(horizontal: false, vertical: true)
           if trouble.total > 1 { FailuresButton(failures: trouble.failures) }
+          if trouble.canGoOn {
+            Button("Remove Anyway") { removing.removeAnyway() }
+              .help("Remove from the library, with edits saved nowhere else. You can undo this until you quit.")
+          }
           CloseButton { removing.dismissTrouble() }
         }
       }

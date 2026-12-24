@@ -186,6 +186,9 @@ typedef gboolean (*dte_write)(dt_imgid_t imgid, gconstpointer data);
 /* write an image's sidecar from what the library holds of it. TRUE on failure.
    call it with the write lock held */
 gboolean dte_write_sidecar(dt_imgid_t imgid);
+/* the same to another file, with what else is in the one at `path`. if that says
+   all of it already, no file is written */
+gboolean dte_write_sidecar_to(dt_imgid_t imgid, const char *path, const char *to);
 /* the fields of a sidecar by their exiv2 names, as text; empty for none, or one
    that cannot be read. g_hash_table_destroy() it */
 GHashTable *dte_sidecar_fields(const char *path);

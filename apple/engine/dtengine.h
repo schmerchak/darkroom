@@ -756,11 +756,14 @@ enum { DTE_OUT_FAILED = 0,  /* the library could not be written */
 typedef int (*dte_move_files)(void *data, int undo, const char *const *paths, int count);
 /* take the file of a photo out of the library, with all its versions, once
    their sidecars have what the library has of them. `move` gets the files that
-   go with it, itself last; NULL: they stay. `ids`: the photos the library had of
-   it, dte_free() it. until the app ends it can be put back. anything but
+   go with it, itself last; NULL: they stay, and with `anyway` it goes also if
+   its edits cannot be saved beside it. a sidecar that another application wrote
+   is kept beside the one with the library's edits (*.other.xmp), until it is put
+   back. `ids`: the photos the library had of it, dte_free() it. until the app
+   ends it can be put back. anything but
    DTE_OUT_DONE has changed nothing. from a worker: it waits for the disk, and
    until no session is open of them and nothing renders them */
-int dte_photo_take_out(int image, dte_move_files move, void *data, int **ids, int *count);
+int dte_photo_take_out(int image, int anyway, dte_move_files move, void *data, int **ids, int *count);
 /* and put it back, all of `ids`, as it was. `move` gets no paths */
 int dte_photo_put_back(const int *ids, int count, dte_move_files move, void *data);
 

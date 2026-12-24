@@ -9,23 +9,24 @@ import Testing
   final class Library: Sendable {
     let inside: Mutex<Set<Int>>
     let log = Mutex<[String]>([])
-    let bad: Set<Int>, lost: Set<Int>
+    let bad: Set<Int>, lost: Set<Int>, unsaved: Set<Int>
     let took: Duration
     /// it waits here after so many
     let holdsAfter: Int
     let goOn = Mutex(false)
 
-    init(_ photos: ClosedRange<Int>, bad: Set<Int> = [], lost: Set<Int> = [], took: Duration = .zero, holdsAfter: Int = .max) {
+    init(_ photos: ClosedRange<Int>, bad: Set<Int> = [], lost: Set<Int> = [], unsaved: Set<Int> = [], took: Duration = .zero, holdsAfter: Int = .max) {
       inside = Mutex(Set(photos))
-      (self.bad, self.lost, self.took, self.holdsAfter) = (bad, lost, took, holdsAfter)
+      (self.bad, self.lost, self.unsaved, self.took, self.holdsAfter) = (bad, lost, unsaved, took, holdsAfter)
     }
     var photos: [Int] { inside.withLock { $0.sorted() } }
 
-    func out(_ photo: Int, _ trash: TrashCan?) throws(RemovalProblem) -> RemovedPhoto? {
+    func out(_ photo: Int, _ trash: TrashCan?, _ anyway: Bool) throws(RemovalProblem) -> RemovedPhoto? {
       if took > .zero { Thread.sleep(forTimeInterval: took / .seconds(1)) }
       if log.withLock({ $0.append("out \(photo)"); return $0.count }) > holdsAfter {
         while !goOn.withLock({ $0 }) { usleep(1000) }
       }
+      if unsaved.contains(photo), !anyway { throw RemovalProblem(reason: "Unsaved.", losesEdits: true) }
       if bad.contains(photo) { throw RemovalProblem(reason: "Bad.") }
       guard inside.withLock({ $0.remove(photo) }) != nil else { return nil }
       return RemovedPhoto(photos: [photo], path: "/p/\(photo).jpg", files: [])
@@ -89,6 +90,26 @@ import Testing
     undo.undo()
     #expect(r.trouble == nil)
     await r.finished()
+  }
+
+  @Test func thoseWithUnsavedEditsGoOnlyIfAskedAgain() async {
+    let library = Library(1...4, bad: [4], unsaved: [2, 3]), r = removing(library)
+    // never the file itself
+    r.remove([2], .trash, names: [2: "B.jpg"])
+    await r.finished()
+    #expect(r.trouble?.canGoOn == false)
+    r.remove([1, 2, 3, 4], .library, names: [2: "B.jpg", 3: "C.jpg"])
+    await r.finished()
+    #expect(library.photos == [2, 3, 4] && r.trouble?.canGoOn == true && r.trouble?.failures.count == 3)
+    r.removeAnyway()
+    await r.finished()
+    #expect(library.photos == [4] && r.trouble == nil && undo.undoActionName == "Remove from Library (2 Photos)")
+    undo.undo()
+    await r.finished()
+    #expect(library.photos == [2, 3, 4])
+    undo.redo()
+    await r.finished()
+    #expect(library.photos == [4])
   }
 
   // undo would do nothing

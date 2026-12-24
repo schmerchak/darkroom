@@ -33,6 +33,9 @@ public final class PhotoRemoving {
     public let isBack: Bool
     public let total: Int
     public let failures: [FileFailure]
+    /// those that can be removed all the same: only the library has their edits
+    var losing: [Int: String] = [:]
+    public var canGoOn: Bool { !losing.isEmpty }
   }
 
   /// what takes longer than about a second
@@ -59,12 +62,16 @@ public final class PhotoRemoving {
     let kind: Kind
     let photos: [Int]
     let names: [Int: String]
+    /// also those whose edits only the library has
+    let anyway: Bool
     /// what is out now, in the order it went
     var out: [RemovedPhoto] = []
     /// undone, or stopped, on the way: the rest stays
     let isStopped = Flag()
 
-    init(_ kind: Kind, _ photos: [Int], _ names: [Int: String]) { (self.kind, self.photos, self.names) = (kind, photos, names) }
+    init(_ kind: Kind, _ photos: [Int], _ names: [Int: String], anyway: Bool) {
+      (self.kind, self.photos, self.names, self.anyway) = (kind, photos, names, anyway)
+    }
   }
   /// the undo manager does not keep them
   @ObservationIgnored private var steps: [Step] = []
@@ -74,7 +81,7 @@ public final class PhotoRemoving {
 
   @ObservationIgnored private let trash: TrashCan
   @ObservationIgnored private let patience: Duration
-  @ObservationIgnored private let takeOut: @Sendable (Int, TrashCan?) throws(RemovalProblem) -> RemovedPhoto?
+  @ObservationIgnored private let takeOut: @Sendable (Int, TrashCan?, Bool) throws(RemovalProblem) -> RemovedPhoto?
   @ObservationIgnored private let putBack: @Sendable (RemovedPhoto) throws(RemovalProblem) -> FileFailure?
   private static let queue = DispatchQueue(label: "photo-removing", qos: .userInitiated)
 
@@ -82,7 +89,7 @@ public final class PhotoRemoving {
     self.init(trash: trash, patience: .seconds(1), takeOut: PhotoRemoval.takeOut, putBack: PhotoRemoval.putBack)
   }
 
-  init(trash: TrashCan, patience: Duration, takeOut: @escaping @Sendable (Int, TrashCan?) throws(RemovalProblem) -> RemovedPhoto?,
+  init(trash: TrashCan, patience: Duration, takeOut: @escaping @Sendable (Int, TrashCan?, Bool) throws(RemovalProblem) -> RemovedPhoto?,
        putBack: @escaping @Sendable (RemovedPhoto) throws(RemovalProblem) -> FileFailure?) {
     (self.trash, self.patience, self.takeOut, self.putBack) = (trash, patience, takeOut, putBack)
   }
@@ -91,7 +98,16 @@ public final class PhotoRemoving {
   /// it is a step of undo from now on, whichever the steps after it are
   public func remove(_ photos: [Int], _ kind: Kind, names: [Int: String]) {
     guard !photos.isEmpty else { return }
-    let step = Step(kind, photos, names)
+    begin(Step(kind, photos, names, anyway: false))
+  }
+
+  /// what stayed as its edits would be lost: undo has them until the app ends
+  public func removeAnyway() {
+    guard let trouble, trouble.canGoOn else { return }
+    begin(Step(.library, trouble.losing.keys.sorted(), trouble.losing, anyway: true))
+  }
+
+  private func begin(_ step: Step) {
     steps.append(step)
     remove(step)
   }
@@ -103,22 +119,23 @@ public final class PhotoRemoving {
     onLeaving?(step.photos)
     enqueue(step) { [self] in
       await prepare?(step.photos)
-      let (trash, takeOut) = (step.kind == .trash ? trash : nil, takeOut)
-      var out: [RemovedPhoto] = [], failures: [FileFailure] = [], stayed: [Int] = []
+      let (trash, takeOut, anyway) = (step.kind == .trash ? trash : nil, takeOut, step.anyway)
+      var out: [RemovedPhoto] = [], failures: [FileFailure] = [], stayed: [Int] = [], losing: [Int: String] = [:]
       let known = Set(step.out.flatMap(\.photos))
       await work(step, isBack: false, step.photos.filter { !known.contains($0) }) { photo in
-        Result { () throws(RemovalProblem) in try takeOut(photo, trash) }
+        Result { () throws(RemovalProblem) in try takeOut(photo, trash, anyway) }
       } each: { photo, result in
         switch result {
         case .success(let removed): if let removed { out.append(removed) }
         case .failure(let problem):
           failures.append(FileFailure(path: step.names[photo] ?? "", reason: problem.reason))
           stayed.append(photo)
+          if problem.losesEdits, step.kind == .library { losing[photo] = step.names[photo] ?? "" }
         case nil: stayed.append(photo)
         }
       }
       step.out += out
-      tell(step, isBack: false, failures)
+      tell(step, isBack: false, failures, losing: losing)
       await onOut?(step.photos, stayed)
       // it did nothing, and undo would do nothing
       if step.out.isEmpty, waiting == 1 {
@@ -202,8 +219,8 @@ public final class PhotoRemoving {
     progress = nil
   }
 
-  private func tell(_ step: Step, isBack: Bool, _ failures: [FileFailure]) {
-    if !failures.isEmpty { trouble = Trouble(kind: step.kind, isBack: isBack, total: step.photos.count, failures: failures) }
+  private func tell(_ step: Step, isBack: Bool, _ failures: [FileFailure], losing: [Int: String] = [:]) {
+    if !failures.isEmpty { trouble = Trouble(kind: step.kind, isBack: isBack, total: step.photos.count, failures: failures, losing: losing) }
   }
 
   /// what is out by now stays out, and undo brings it back

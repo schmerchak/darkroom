@@ -82,6 +82,8 @@ public struct RemovedPhoto: Equatable, Sendable {
 /// why something was left as it was, as a sentence
 struct RemovalProblem: Error, Equatable {
   let reason: String
+  /// only the library has its edits, and nothing else is in the way
+  var losesEdits = false
 }
 
 /// a photo's way out of the library and back, one file after another. it can
@@ -89,12 +91,13 @@ struct RemovalProblem: Error, Equatable {
 enum PhotoRemoval {
   /// out of the library with all its versions, and its files with their
   /// sidecars to `trash`; nil: they stay. nil for one that is not in the
-  /// library any more: it went with another version of it
-  static func takeOut(_ photo: Int, to trash: TrashCan?) throws(RemovalProblem) -> RemovedPhoto? {
+  /// library any more: it went with another version of it. `anyway`: out of the
+  /// library also if only that has its edits
+  static func takeOut(_ photo: Int, to trash: TrashCan?, anyway: Bool = false) throws(RemovalProblem) -> RemovedPhoto? {
     let path = PhotoLibrary.path(of: photo)
     let move = Moving(trash)
     var ids: UnsafeMutablePointer<Int32>?, count: Int32 = 0
-    let result = dte_photo_take_out(Int32(photo), trash == nil ? nil : Moving.run, Unmanaged.passUnretained(move).toOpaque(), &ids, &count)
+    let result = dte_photo_take_out(Int32(photo), anyway ? 1 : 0, trash == nil ? nil : Moving.run, Unmanaged.passUnretained(move).toOpaque(), &ids, &count)
     defer { dte_free(ids) }
     switch Int(result) {
     case DTE_OUT_DONE:
@@ -102,9 +105,13 @@ enum PhotoRemoval {
     case DTE_OUT_GONE: return nil
     case DTE_OUT_MISSING where path.map { FileState(path: $0) } == .offline: throw .offline
     case DTE_OUT_MISSING: throw RemovalProblem(reason: "The file is no longer there. You can remove the photo from the library instead.")
-    case DTE_OUT_UNSAVED where path.map { FileState(path: $0) } != .present:
-      throw RemovalProblem(reason: "Its edits aren’t saved beside it yet, and would be lost.")
-    case DTE_OUT_UNSAVED: throw RemovalProblem(reason: "Its edits couldn’t be saved beside it, and would be lost.")
+    case DTE_OUT_UNSAVED:
+      let reason = switch path.map({ FileState(path: $0) }) {
+      case .missing: "Its file is missing, and only the library has its edits. To keep them, put the file back in its folder first."
+      case .offline: "Its disk isn’t connected, and only the library has its latest edits. To keep them, connect the disk first."
+      default: "Its edits couldn’t be saved beside it. To keep them, make sure you can write to its folder."
+      }
+      throw RemovalProblem(reason: reason, losesEdits: true)
     case DTE_OUT_SHARED: throw RemovalProblem(reason: "One of its sidecar files may belong to another photo.")
     case DTE_OUT_BUSY: throw RemovalProblem(reason: "It’s still being saved or exported.")
     case DTE_OUT_USED: throw RemovalProblem(reason: "Another photo uses it as an overlay.")
@@ -226,8 +233,8 @@ private final class Moving {
       do { try rename(file.to, to: file.from) } catch { throw RemovalProblem(error, moving: file.from) }
       done.append((file.to, file.from))
     }
-    // the library writes a sidecar anew
-    lost = gone.first { !$0.hasSuffix(".xmp") }.map { FileFailure(path: $0, reason: RemovalProblem.emptied.reason) }
+    // the library writes a sidecar anew, but not another application's
+    lost = gone.first { !$0.hasSuffix(".xmp") || $0.hasSuffix(".other.xmp") }.map { FileFailure(path: $0, reason: RemovalProblem.emptied.reason) }
   }
 
   private func takeBack() {

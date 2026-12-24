@@ -149,9 +149,10 @@ struct PhotoTrashTests {
     #expect(names(bin) == ["A.jpg", "A.jpg.xmp", "B.jpg"])
   }
 
-  @Test func anotherApplicationsNewerSidecarStaysAsItIs() throws {
+  // nothing of the library's is lost by it: there is nothing
+  @Test func anotherApplicationsSidecarOfAPhotoWithoutEditsStaysAsItIs() throws {
     let photo = try shot("A.jpg")
-    #expect(marks(2).write(image: photo))
+    #expect(marks(2).write(image: photo) && marks(0).write(image: photo))
     let sidecar = folder.appending(path: "A.jpg.xmp")
     try Data((String(decoding: files(folder)["A.jpg.xmp"]!, as: UTF8.self) + "\n<!-- theirs -->\n").utf8).write(to: sidecar)
     try FileManager.default.setAttributes([.modificationDate: Date.now + 100], ofItemAtPath: sidecar.path)
@@ -161,6 +162,56 @@ struct PhotoTrashTests {
     #expect(try PhotoRemoval.putBack(removed) == nil)
     #expect(files(folder)["A.jpg.xmp"] == theirs)
   }
+
+  // another application wrote the sidecar anew, without what was ours in it
+  @Test func whereTheSidecarIsAnothersBothAreKept() throws {
+    let url = folder.appending(path: "A.jpg"), sidecar = folder.appending(path: "A.jpg.xmp")
+    let ours = marks(4, .pick, [.red]), photo = try shot("A.jpg")
+    #expect(ours.write(image: photo))
+    try Data(Self.theirs.utf8).write(to: sidecar)
+    try FileManager.default.setAttributes([.modificationDate: Date.now - 1000], ofItemAtPath: sidecar.path)
+    let before = rows(photo), there = files(folder)
+    for trash in [trash, nil] {
+      let removed = try #require(try PhotoRemoval.takeOut(photo, to: trash))
+      let kept = files(trash == nil ? folder : bin)
+      #expect(kept.keys.sorted() == ["A.jpg", "A.jpg.other.xmp", "A.jpg.xmp"])
+      #expect(kept["A.jpg.other.xmp"] == there["A.jpg.xmp"])
+      // what else theirs says is in ours too
+      #expect(String(decoding: kept["A.jpg.xmp"]!, as: UTF8.self).contains("Lisbon"))
+      #expect(stays(removed) == nil)
+      #expect(rows(photo) == before && files(folder) == there && names(bin).isEmpty)
+    }
+    // one that did not go is as it was
+    #expect(refused(photo, to: TrashCan { $0 }) == "It couldn’t be moved to the Trash.")
+    #expect(rows(photo) == before && files(folder) == there)
+    dte_test_fail_commits(1)
+    #expect(refused(photo, to: trash) == "The library could not be written.")
+    dte_test_fail_commits(0)
+    #expect(rows(photo) == before && files(folder) == there && names(bin).isEmpty)
+    // without theirs in the Trash any more, that is told
+    var removed = try out(photo)
+    try FileManager.default.removeItem(at: bin.appending(path: "A.jpg.other.xmp"))
+    #expect(try PhotoRemoval.putBack(removed)?.reason == "It’s no longer in the Trash.")
+    #expect(names(folder) == ["A.jpg", "A.jpg.xmp"] && rows(photo) == before)
+
+    // put back in the Finder and added again it has our edits
+    removed = try out(photo)
+    for file in removed.files { try FileManager.default.moveItem(atPath: file.to, toPath: file.from) }
+    #expect(PhotoMarks.read(image: try add(url)) == ours)
+  }
+  // copied by a backup or a cloud service: another time, and all that is ours
+  @Test func aSidecarThatOnlyLooksChangedIsNotKeptTwice() throws {
+    let photo = try shot("A.jpg")
+    #expect(marks(4).write(image: photo))
+    try FileManager.default.setAttributes([.modificationDate: Date.now + 100], ofItemAtPath: folder.path + "/A.jpg.xmp")
+    let before = rows(photo), there = files(folder), removed = try out(photo)
+    #expect(files(bin) == there && stays(removed) == nil && rows(photo) == before && files(folder) == there)
+  }
+  static let theirs = """
+    <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+    <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmp:Rating="1" photoshop:City="Lisbon"/>
+    </rdf:RDF></x:xmpmeta>
+    """
 
   // MARK: what goes wrong on the way out
 
@@ -235,10 +286,11 @@ struct PhotoTrashTests {
     try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
     defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
     #expect(refused(photo, to: trash) == "You don’t have permission to move it.")
+    let unsaved = "Its edits couldn’t be saved beside it. To keep them, make sure you can write to its folder."
     #expect(rows(photo) == before && names(folder) == ["A.jpg", "B.jpg"])
     // not even its edits can be saved
-    #expect(refused(rated, to: trash) == "Its edits couldn’t be saved beside it, and would be lost.")
-    #expect(refused(rated, to: nil) == "Its edits couldn’t be saved beside it, and would be lost.")
+    #expect(refused(rated, to: trash) == unsaved)
+    #expect(refused(rated, to: nil) == unsaved)
     #expect(!rows(rated).isEmpty)
   }
 
@@ -259,10 +311,27 @@ struct PhotoTrashTests {
     #expect(!rows(away).isEmpty)
     // but not with marks given meanwhile, which only the library has
     #expect(!marks(5).write(image: away) && PhotoMarks.read(image: away) == marks(5))
-    #expect(refused(away, to: nil) == "Its edits aren’t saved beside it yet, and would be lost.")
+    #expect(refused(away, to: nil) == "Its disk isn’t connected, and only the library has its latest edits. To keep them, connect the disk first.")
     // its sidecar was written last, and has them
     #expect(dte_library_exec("UPDATE main.images SET write_timestamp = 1700000000 WHERE id = \(away)") == 0)
     #expect(try PhotoRemoval.takeOut(away, to: nil) != nil)
+  }
+
+  // moved without its sidecar, or both deleted: only the library has its edits
+  @Test func editsOfAPhotoThatIsGoneAreNotDropped() throws {
+    let photo = try shot("A.jpg"), plain = try shot("B.jpg")
+    #expect(marks(4).write(image: photo))
+    for name in ["A.jpg", "A.jpg.xmp", "B.jpg"] { try FileManager.default.removeItem(at: folder.appending(path: name)) }
+    let before = rows(photo)
+    #expect(refused(photo, to: nil) == "Its file is missing, and only the library has its edits. To keep them, put the file back in its folder first.")
+    #expect(rows(photo) == before)
+    #expect(try PhotoRemoval.takeOut(plain, to: nil) != nil)
+    // asked again it goes, and undo has them
+    let removed = try #require(try PhotoRemoval.takeOut(photo, to: nil, anyway: true))
+    #expect(rows(photo).isEmpty && stays(removed) == nil && rows(photo) == before && names(folder).isEmpty)
+    try Self.picture.write(to: folder.appending(path: "A.jpg"))
+    #expect(try PhotoRemoval.takeOut(photo, to: nil) != nil)
+    #expect(names(folder) == ["A.jpg", "A.jpg.xmp"])
   }
 
   @Test func oneThatAnotherShowsStays() throws {
@@ -285,6 +354,33 @@ struct PhotoTrashTests {
     _ = try out(later)
     #expect(names(bin) == ["IMG_1_01.jpg", "IMG_1_01.jpg.xmp"])
     #expect(names(folder).contains("IMG_1.jpg.xmp"))
+  }
+
+  // as the disk has them: with another case or Unicode form it is the same file
+  @Test func aNameIsWhatTheDiskTakesItFor() throws {
+    let photo = try shot("CAFÉ.JPG"), twin = photo + 4_000_000
+    #expect(marks(2).write(image: photo))
+    try FileManager.default.moveItem(atPath: folder.path + "/CAFÉ.JPG.xmp", toPath: folder.path + "/cafe\u{301}.jpg.xmp")
+    makeFile(folder.appending(path: "cafe\u{301}_7.jpg.dtdata"), "left")
+    #expect(dte_library_exec("""
+      INSERT INTO main.images (id, group_id, film_id, filename, version, flags) SELECT \(twin), \(twin), film_id, 'cafe\u{301}.jpg', 0, 0 FROM main.images WHERE id = \(photo)
+      """) == 0)
+    let before = [photo, twin].map(rows), there = files(folder)
+    let removed = try out(photo)
+    #expect(removed.photos == [photo, twin] && names(folder).isEmpty && names(bin).count == 3)
+    #expect(stays(removed) == nil)
+    #expect([photo, twin].map(rows) == before && files(folder) == there)
+    // removed with the file gone, too
+    try FileManager.default.removeItem(at: folder.appending(path: "CAFÉ.JPG"))
+    #expect(try PhotoRemoval.takeOut(photo, to: nil)?.photos == [photo, twin])
+  }
+
+  @Test func aSidecarOfAMissingPhotoIsStillItsOwn() throws {
+    let photo = try shot("DSC.jpg"), missing = try shot("DSC_0001.jpg")
+    #expect(marks(1).write(image: photo) && marks(5).write(image: missing))
+    try FileManager.default.removeItem(at: folder.appending(path: "DSC_0001.jpg"))
+    let removed = try out(photo)
+    #expect(removed.files.count == 2 && names(folder) == ["DSC_0001.jpg.xmp"])
   }
 
   // the second version of the one and the first of the other are in one file

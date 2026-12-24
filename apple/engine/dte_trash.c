@@ -20,9 +20,11 @@
 #include "common/image_cache.h"
 
 #include <glib/gstdio.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 // the tables with rows of a photo, and the column that names it. not images
 static const struct { const char *name, *photo; } _tables[] = {
@@ -144,7 +146,10 @@ static gboolean _prepare(void)
                      "CREATE TABLE IF NOT EXISTS memory.coming AS SELECT * FROM main.images WHERE 0;"
                      "CREATE TABLE IF NOT EXISTS memory.kept_folders (id INTEGER PRIMARY KEY, folder VARCHAR);"
                      // the photos a group was left with: the one that led them, and leads now
-                     "CREATE TABLE IF NOT EXISTS memory.kept_groups (id INTEGER, led INTEGER, leads INTEGER)");
+                     "CREATE TABLE IF NOT EXISTS memory.kept_groups (id INTEGER, led INTEGER, leads INTEGER);"
+                     // the sidecars set aside (_set_aside()), in that order
+                     "CREATE TABLE IF NOT EXISTS memory.kept_aside"
+                     " (n INTEGER PRIMARY KEY, id INTEGER, sidecar VARCHAR, aside VARCHAR, ours INTEGER)");
   for(size_t i = 0; ok && i < G_N_ELEMENTS(_tables); i++)
     ok = _run("CREATE TABLE IF NOT EXISTS memory.kept_%s AS SELECT * FROM main.%s WHERE 0;"
               "CREATE INDEX IF NOT EXISTS memory.kept_%s_photo ON kept_%s (%s)",
@@ -157,7 +162,8 @@ static gboolean _prepare(void)
 static gboolean _forget_kept(void)
 {
   gboolean ok = _run("DELETE FROM memory.kept_images WHERE id IN " _LEAVING
-                     "; DELETE FROM memory.kept_groups WHERE led IN " _LEAVING);
+                     "; DELETE FROM memory.kept_groups WHERE led IN " _LEAVING
+                     "; DELETE FROM memory.kept_aside WHERE id IN " _LEAVING);
   for(size_t i = 0; ok && i < G_N_ELEMENTS(_tables); i++)
     ok = _run("DELETE FROM memory.kept_%s WHERE %s IN " _LEAVING, _tables[i].name, _tables[i].photo);
   return ok;
@@ -178,64 +184,156 @@ static GArray *_ids(const char *sql)
 }
 
 // a photo's folder as the library has it, and its file's name there. from
-// `images` of the library, or of what was kept
-static gboolean _file_of(const int image, const char *images, const char *folders, gchar **folder, gchar **name)
+// `images` of the library, or of what was kept. DTE_OUT_DONE, _GONE, or _FAILED
+// for a library that cannot be read, as after a write to a full disk
+static int _file_of(const int image, const char *images, const char *folders, gchar **folder, gchar **name)
 {
   gchar *sql = g_strdup_printf("SELECT f.folder, i.filename FROM %s AS i JOIN %s AS f ON f.id = i.film_id WHERE i.id = %d",
                                images, folders, image);
   sqlite3_stmt *stmt;
   DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db), sql, -1, &stmt, NULL);
-  const gboolean found = sqlite3_step(stmt) == SQLITE_ROW;
-  if(found)
+  const int step = sqlite3_step(stmt);
+  if(step == SQLITE_ROW)
   {
     *folder = g_strdup((const char *)sqlite3_column_text(stmt, 0));
     *name = g_strdup((const char *)sqlite3_column_text(stmt, 1));
   }
   sqlite3_finalize(stmt);
   g_free(sql);
-  return found;
+  return step == SQLITE_ROW ? DTE_OUT_DONE : step == SQLITE_DONE ? DTE_OUT_GONE : DTE_OUT_FAILED;
 }
 
-// into memory.leaving: all the library has of the file. its folder may be
-// there by two paths. a hard link of the name in another folder is another file
-static gboolean _gather(const char *folder, const char *name)
+// two names but for their Unicode form, and with `folded` their case
+static gboolean _is_same_text(const char *a, const char *b, const gboolean folded)
+{
+  gchar *form_a = g_utf8_normalize(a, -1, G_NORMALIZE_NFD), *form_b = g_utf8_normalize(b, -1, G_NORMALIZE_NFD);
+  if(folded && form_a && form_b)
+  {
+    gchar *folded_a = g_utf8_casefold(form_a, -1), *folded_b = g_utf8_casefold(form_b, -1);
+    g_free(form_a);
+    g_free(form_b);
+    form_a = folded_a;
+    form_b = folded_b;
+  }
+  const gboolean same = form_a && form_b && !strcmp(form_a, form_b);
+  g_free(form_a);
+  g_free(form_b);
+  return same;
+}
+
+// two names in a folder are one file's. the disk says so if it has the file; if
+// not, what it does with such names
+static gboolean _is_same_name(const char *folder, const char *a, const char *b)
+{
+  if(!strcmp(a, b)) return TRUE;
+  if(g_str_is_ascii(a) && g_str_is_ascii(b) && g_ascii_strcasecmp(a, b)) return FALSE;
+  const long minds_case = pathconf(folder, _PC_CASE_SENSITIVE);
+  const gboolean same_case = _is_same_text(a, b, FALSE);
+  if(!same_case && (minds_case == 1 || !_is_same_text(a, b, TRUE))) return FALSE;
+  gchar *path_a = g_build_filename(folder, a, NULL), *path_b = g_build_filename(folder, b, NULL);
+  GStatBuf there_a, there_b;
+  const gboolean has_a = !g_lstat(path_a, &there_a), has_b = !g_lstat(path_b, &there_b);
+  const gboolean same = has_a && has_b ? there_a.st_dev == there_b.st_dev && there_a.st_ino == there_b.st_ino
+                                       : !has_a && !has_b && (same_case || minds_case == 0);
+  g_free(path_a);
+  g_free(path_b);
+  return same;
+}
+
+// all the library has of a file, or of one version. its folder may be there by
+// two paths. a hard link of the name in another folder is another file. NULL:
+// the library cannot be read
+static GArray *_photos_of(const char *folder, const char *name, const int version)
 {
   GStatBuf own, other;
   const gboolean is_there = !g_stat(folder, &own);
-  GArray *films = g_array_new(FALSE, FALSE, sizeof(int));
+  GArray *films = g_array_new(FALSE, FALSE, sizeof(int)), *photos = g_array_new(FALSE, FALSE, sizeof(int));
   sqlite3_stmt *stmt;
-  DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db),
-                              "SELECT DISTINCT f.id, f.folder FROM main.images AS i"
-                              " JOIN main.film_rolls AS f ON f.id = i.film_id WHERE i.filename = ?1",
-                              -1, &stmt, NULL);
-  DT_DEBUG_SQLITE3_BIND_TEXT(stmt, 1, name, -1, SQLITE_TRANSIENT);
-  while(sqlite3_step(stmt) == SQLITE_ROW)
+  DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db), "SELECT id, folder FROM main.film_rolls", -1, &stmt, NULL);
+  int step;
+  while((step = sqlite3_step(stmt)) == SQLITE_ROW)
   {
     const int film = sqlite3_column_int(stmt, 0);
     const char *path = (const char *)sqlite3_column_text(stmt, 1);
     if(!g_strcmp0(path, folder)
-       || (is_there && !g_stat(path, &other) && other.st_dev == own.st_dev && other.st_ino == own.st_ino))
+       || (is_there && path && !g_stat(path, &other) && other.st_dev == own.st_dev && other.st_ino == own.st_ino))
       g_array_append_val(films, film);
   }
   sqlite3_finalize(stmt);
-  gboolean ok = TRUE;
+  gboolean ok = step == SQLITE_DONE;
+  // those that may be the same: _is_same_name() tells
+  DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db),
+                              "SELECT id, filename FROM main.images WHERE film_id = ?1 AND (?3 < 0 OR version = ?3)"
+                              " AND (filename = ?2 COLLATE NOCASE OR filename GLOB '*[^ -~]*')", -1, &stmt, NULL);
   for(guint i = 0; ok && i < films->len; i++)
   {
-    DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db),
-                                "INSERT OR IGNORE INTO memory.leaving"
-                                " SELECT id FROM main.images WHERE film_id = ?1 AND filename = ?2",
-                                -1, &stmt, NULL);
     DT_DEBUG_SQLITE3_BIND_INT(stmt, 1, g_array_index(films, int, i));
     DT_DEBUG_SQLITE3_BIND_TEXT(stmt, 2, name, -1, SQLITE_TRANSIENT);
-    ok = sqlite3_step(stmt) == SQLITE_DONE;
-    sqlite3_finalize(stmt);
+    DT_DEBUG_SQLITE3_BIND_INT(stmt, 3, version);
+    while((step = sqlite3_step(stmt)) == SQLITE_ROW)
+    {
+      const int photo = sqlite3_column_int(stmt, 0);
+      if(_is_same_name(folder, name, (const char *)sqlite3_column_text(stmt, 1))) g_array_append_val(photos, photo);
+    }
+    ok = step == SQLITE_DONE;
+    sqlite3_reset(stmt);
   }
+  sqlite3_finalize(stmt);
   g_array_free(films, TRUE);
+  if(ok) return photos;
+  g_array_free(photos, TRUE);
+  return NULL;
+}
+
+// or it cannot be told
+static gboolean _has(const char *folder, const char *name, const int version)
+{
+  GArray *photos = _photos_of(folder, name, version);
+  const gboolean has = !photos || photos->len > 0;
+  if(photos) g_array_free(photos, TRUE);
+  return has;
+}
+
+// into memory.leaving
+static gboolean _gather(const char *folder, const char *name)
+{
+  GArray *photos = _photos_of(folder, name, -1);
+  if(!photos) return FALSE;
+  gboolean ok = photos->len > 0;
+  for(guint i = 0; ok && i < photos->len; i++)
+    ok = _run("INSERT OR IGNORE INTO memory.leaving VALUES (%d)", g_array_index(photos, int, i));
+  g_array_free(photos, TRUE);
   return ok;
 }
 
-// the library has more of a photo than its file and its sidecar tell
-static gboolean _holds_more(const int image, const gboolean has_sidecar)
+// a file is there, or its disk is not and nobody can tell
+static gboolean _may_be_there(const char *path)
+{
+  GStatBuf there;
+  if(!g_lstat(path, &there)) return TRUE;
+  if(errno != ENOENT && errno != ENOTDIR) return TRUE;
+  // as FileState has it in PhotoLibrary.swift
+  gchar **parts = g_strsplit(path, "/", 4);
+  gboolean is_away = FALSE;
+  if(g_strv_length(parts) == 4 && !strcmp(parts[1], "Volumes"))
+  {
+    gchar *volume = g_strconcat("/Volumes/", parts[2], NULL);
+    is_away = g_stat(volume, &there) != 0;
+    g_free(volume);
+  }
+  g_strfreev(parts);
+  return is_away;
+}
+
+// what of a photo's edits would be lost with its rows
+typedef enum _lack_t
+{
+  _LACKS_NOTHING,
+  _LACKS_EDITS,  // its sidecar is without them
+  _IS_ANOTHERS   // so is its sidecar, which another application wrote
+} _lack_t;
+
+static _lack_t _lack(const int image, const char *sidecar)
 {
   sqlite3_stmt *stmt;
   DT_DEBUG_SQLITE3_PREPARE_V2(
@@ -251,16 +349,113 @@ static gboolean _holds_more(const int image, const gboolean has_sidecar)
     " FROM main.images AS i LEFT JOIN main.history_hash AS h ON h.imgid = i.id WHERE i.id = ?1",
     -1, &stmt, NULL);
   DT_DEBUG_SQLITE3_BIND_INT(stmt, 1, image);
-  gboolean more = FALSE;
+  // so it is said if the library cannot be read
+  _lack_t lack = _LACKS_EDITS;
   if(sqlite3_step(stmt) == SQLITE_ROW)
   {
-    // _note_library_ahead() in dtengine.c. one changed later is another
-    // application's: it stays as it is
+    lack = _LACKS_NOTHING;
+    // _note_library_ahead() in dtengine.c
     const sqlite3_int64 written = sqlite3_column_int64(stmt, 0);
-    more = written < -1 || ((written <= 0 || !has_sidecar) && sqlite3_column_int(stmt, 1));
+    const gboolean is_ahead = written < -1, has_edits = is_ahead || sqlite3_column_int(stmt, 1);
+    GStatBuf there;
+    if(!g_stat(sidecar, &there))
+    {
+      if(there.st_mtime != ABS(written))
+        lack = has_edits ? _IS_ANOTHERS : _LACKS_NOTHING;
+      else if(is_ahead)
+        lack = _LACKS_EDITS;
+    }
+    else if(is_ahead || (has_edits && (written <= 0 || !_may_be_there(sidecar))))
+      lack = _LACKS_EDITS;
   }
   sqlite3_finalize(stmt);
-  return more;
+  return lack;
+}
+
+static gboolean _lacks_nothing(const int image)
+{
+  gchar *sidecar = dte_sidecar_of(image);
+  const _lack_t lack = _lack(image, sidecar);
+  g_free(sidecar);
+  return lack == _LACKS_NOTHING;
+}
+
+// by its fields: written anew, their order can change
+static gboolean _says_the_same(const char *sidecar, const char *other)
+{
+  GHashTable *a = dte_sidecar_fields(sidecar), *b = dte_sidecar_fields(other);
+  gboolean same = g_hash_table_size(a) == g_hash_table_size(b);
+  GHashTableIter each;
+  gpointer key, value;
+  g_hash_table_iter_init(&each, a);
+  while(same && g_hash_table_iter_next(&each, &key, &value)) same = !g_strcmp0(value, g_hash_table_lookup(b, key));
+  g_hash_table_destroy(a);
+  g_hash_table_destroy(b);
+  return same;
+}
+
+// where another application wrote the sidecar anew, both versions are kept: the
+// one with the library's edits takes its name, which is the one that is read as
+// the photo is added again, and the other's is beside it, "IMG_1.CR2.other.xmp",
+// untouched. the library is not told, as it would be of a sidecar of its own:
+// it is as it was once they are back (_put_asides_back())
+static gboolean _set_aside(const int image, const char *sidecar)
+{
+  gchar *stem = g_strndup(sidecar, strlen(sidecar) - strlen(".xmp")), *aside = g_strconcat(stem, ".other.xmp", NULL);
+  gchar *directory = g_path_get_dirname(sidecar), *name = g_path_get_basename(sidecar);
+  gchar *ours = g_strdup_printf("%s/.%s.ours", directory, name);
+  GStatBuf there;
+  for(int n = 2; !g_lstat(aside, &there); n++)
+  {
+    g_free(aside);
+    aside = g_strdup_printf("%s.%d.other.xmp", stem, n);
+  }
+  g_unlink(ours);
+  gboolean ok = !dte_write_sidecar_to(image, sidecar, ours);
+  // none is written if theirs has all of it. it may only have been copied
+  if(ok && !g_stat(ours, &there) && !_says_the_same(sidecar, ours))
+  {
+    sqlite3_stmt *stmt;
+    DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db),
+                                "INSERT INTO memory.kept_aside (id, sidecar, aside, ours) VALUES (?1, ?2, ?3, ?4)", -1,
+                                &stmt, NULL);
+    DT_DEBUG_SQLITE3_BIND_INT(stmt, 1, image);
+    DT_DEBUG_SQLITE3_BIND_TEXT(stmt, 2, sidecar, -1, SQLITE_TRANSIENT);
+    DT_DEBUG_SQLITE3_BIND_TEXT(stmt, 3, aside, -1, SQLITE_TRANSIENT);
+    DT_DEBUG_SQLITE3_BIND_INT64(stmt, 4, there.st_mtime);
+    ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    ok = ok && !g_rename(sidecar, aside);
+    if(ok && g_rename(ours, sidecar))
+    {
+      g_rename(aside, sidecar);
+      ok = FALSE;
+    }
+  }
+  g_unlink(ours);
+  g_free(aside);
+  g_free(ours);
+  g_free(name);
+  g_free(directory);
+  g_free(stem);
+  return ok;
+}
+
+// ours goes, unless it was changed since: the library has what it says
+static void _put_asides_back(void)
+{
+  sqlite3_stmt *stmt;
+  DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db),
+                              "SELECT sidecar, aside, ours FROM memory.kept_aside WHERE id IN " _LEAVING " ORDER BY n DESC",
+                              -1, &stmt, NULL);
+  while(sqlite3_step(stmt) == SQLITE_ROW)
+  {
+    const char *sidecar = (const char *)sqlite3_column_text(stmt, 0), *aside = (const char *)sqlite3_column_text(stmt, 1);
+    GStatBuf there, other;
+    if(!g_lstat(aside, &other) && (g_lstat(sidecar, &there) || there.st_mtime == sqlite3_column_int64(stmt, 2)))
+      g_rename(aside, sidecar);
+  }
+  sqlite3_finalize(stmt);
 }
 
 // so that each version's sidecar has what the library has of it. FALSE: one
@@ -273,14 +468,23 @@ static gboolean _flush(const GArray *ids, gboolean *wrote)
   {
     const int image = g_array_index(ids, int, i);
     gchar *sidecar = dte_sidecar_of(image);
-    if(_holds_more(image, g_file_test(sidecar, G_FILE_TEST_EXISTS)))
-    {
-      ok = !dte_write_sidecar(image) && g_file_test(sidecar, G_FILE_TEST_EXISTS);
-      *wrote = TRUE;
-    }
+    const _lack_t lack = _lack(image, sidecar);
+    if(lack == _LACKS_EDITS) ok = !dte_write_sidecar(image) && g_file_test(sidecar, G_FILE_TEST_EXISTS);
+    if(lack == _IS_ANOTHERS) ok = _set_aside(image, sidecar);
+    if(lack != _LACKS_NOTHING) *wrote = TRUE;
     g_free(sidecar);
   }
   return ok;
+}
+
+static void _write_missing(const GArray *ids)
+{
+  for(guint i = 0; i < ids->len; i++)
+  {
+    gchar *sidecar = dte_sidecar_of(g_array_index(ids, int, i));
+    if(_lack(g_array_index(ids, int, i), sidecar) == _LACKS_EDITS) dte_write_sidecar(g_array_index(ids, int, i));
+    g_free(sidecar);
+  }
 }
 
 // "IMG_1_02.CR2": 2, and the length of "IMG_1"; -1 for a name without a number
@@ -295,20 +499,6 @@ static int _version_in(const char *name, size_t *stem)
   return atoi(digits);
 }
 
-static gboolean _has_version(const char *folder, const char *name, const int version)
-{
-  sqlite3_stmt *stmt;
-  DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db),
-                              "SELECT 1 FROM main.images AS i JOIN main.film_rolls AS f ON f.id = i.film_id"
-                              " WHERE f.folder = ?1 AND i.filename = ?2 AND i.version = ?3", -1, &stmt, NULL);
-  DT_DEBUG_SQLITE3_BIND_TEXT(stmt, 1, folder, -1, SQLITE_TRANSIENT);
-  DT_DEBUG_SQLITE3_BIND_TEXT(stmt, 2, name, -1, SQLITE_TRANSIENT);
-  DT_DEBUG_SQLITE3_BIND_INT(stmt, 3, version);
-  const gboolean has = sqlite3_step(stmt) == SQLITE_ROW;
-  sqlite3_finalize(stmt);
-  return has;
-}
-
 // the files that go with a photo, itself last. a version's are named after it,
 // "IMG_1_01.CR2.xmp", and so are those of another photo IMG_1_01.CR2: they are
 // that one's, or if both use them nobody can tell. then it is NULL
@@ -320,43 +510,65 @@ static GPtrArray *_files(const char *folder, const char *name)
   {
     const char *end = strrchr(name, '.');
     gchar *other = g_strdup_printf("%.*s%s", (int)stem, name, end ? end : "");
-    const gboolean shared = _has_version(folder, other, number);
+    const gboolean shared = _has(folder, other, number);
     g_free(other);
     if(shared) return NULL;
   }
   const char *end = strrchr(name, '.');
-  const size_t length = end ? (size_t)(end - name) : strlen(name);
+  gchar *own_stem = g_strndup(name, end ? (size_t)(end - name) : strlen(name));
   GPtrArray *files = g_ptr_array_new_with_free_func(g_free);
   gboolean shared = FALSE;
   GDir *directory = g_dir_open(folder, 0, NULL);
   const char *file;
   while(directory && !shared && (file = g_dir_read_name(directory)))
   {
-    const char *kind = g_str_has_suffix(file, ".xmp") ? ".xmp" : g_str_has_suffix(file, DT_DTDATA_EXT) ? DT_DTDATA_EXT : NULL;
-    if(!kind || strncmp(file, name, length)) continue;
-    gchar *of = g_strndup(file, strlen(file) - strlen(kind));
-    gboolean is_own = !strcmp(of, name);
-    size_t of_stem = 0;
-    const int version = is_own ? 0 : _version_in(of, &of_stem);
-    const char *of_end = strrchr(of, '.');
-    if(!is_own && version >= 0 && of_stem == length && !g_strcmp0(of_end, end))
+    static const char *const kinds[] = { ".xmp", DT_DTDATA_EXT };
+    const char *kind = NULL;
+    for(size_t i = 0; i < G_N_ELEMENTS(kinds); i++)
     {
-      gchar *photo = g_build_filename(folder, of, NULL);
-      GStatBuf there;
-      const gboolean is_others = !g_lstat(photo, &there);
-      g_free(photo);
-      shared = is_others && _has_version(folder, name, version);
-      is_own = !is_others;
+      const size_t all = strlen(file), its = strlen(kinds[i]);
+      if(all > its && !g_ascii_strcasecmp(file + all - its, kinds[i])) kind = kinds[i];
+    }
+    if(!kind) continue;
+    gchar *of = g_strndup(file, strlen(file) - strlen(kind)), *as = g_strconcat(name, kind, NULL);
+    gboolean is_own = _is_same_name(folder, file, as);
+    size_t of_stem = 0;
+    const int version = is_own ? -1 : _version_in(of, &of_stem);
+    if(version >= 0)
+    {
+      // as it would be called if it is a version's
+      const char *of_end = strrchr(of, '.');
+      g_free(as);
+      as = g_strdup_printf("%s%.*s%s%s", own_stem, (int)((of_end ? (size_t)(of_end - of) : strlen(of)) - of_stem), of + of_stem,
+                           end ? end : "", kind);
+      if(_is_same_name(folder, file, as))
+      {
+        // the photo of that name may be missing
+        gchar *photo = g_build_filename(folder, of, NULL);
+        GStatBuf there;
+        const gboolean is_others = !g_lstat(photo, &there) || _has(folder, of, -1);
+        g_free(photo);
+        shared = is_others && _has(folder, name, version);
+        is_own = !is_others;
+      }
     }
     if(is_own) g_ptr_array_add(files, g_build_filename(folder, file, NULL));
+    g_free(as);
     g_free(of);
   }
+  g_free(own_stem);
   if(directory) g_dir_close(directory);
   if(shared)
   {
     g_ptr_array_free(files, TRUE);
     return NULL;
   }
+  // with its sidecars, those of theirs that were set aside
+  sqlite3_stmt *stmt;
+  DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db),
+                              "SELECT aside FROM memory.kept_aside WHERE id IN " _LEAVING " ORDER BY n", -1, &stmt, NULL);
+  while(sqlite3_step(stmt) == SQLITE_ROW) g_ptr_array_add(files, g_strdup((const char *)sqlite3_column_text(stmt, 0)));
+  sqlite3_finalize(stmt);
   g_ptr_array_add(files, g_build_filename(folder, name, NULL));
   return files;
 }
@@ -364,8 +576,7 @@ static GPtrArray *_files(const char *folder, const char *name)
 // a copy of the rows goes to memory
 static gboolean _keep(void)
 {
-  gboolean ok = _forget_kept()
-                && _run("INSERT INTO memory.kept_images SELECT * FROM main.images WHERE id IN " _LEAVING
+  gboolean ok = _run("INSERT INTO memory.kept_images SELECT * FROM main.images WHERE id IN " _LEAVING
                         "; INSERT OR REPLACE INTO memory.kept_folders SELECT id, folder FROM main.film_rolls"
                         " WHERE id IN (SELECT film_id FROM main.images WHERE id IN " _LEAVING ")"
                         "; INSERT INTO memory.kept_groups SELECT id, group_id,"
@@ -438,33 +649,39 @@ static void _forget_cached(const GArray *ids, const GArray *others)
 
 #define _GROUPED "SELECT id FROM memory.kept_groups WHERE led IN " _LEAVING
 
-// all the library has of a photo's file; NULL for a photo it does not have
-static GArray *_all_of(const int image)
+// all the library has of a photo's file. DTE_OUT_DONE, or why not
+static int _all_of(const int image, GArray **ids)
 {
   gchar *folder = NULL, *name = NULL;
-  GArray *ids = NULL;
   g_mutex_lock(&dte_library_write_lock);
-  if(_file_of(image, "main.images", "main.film_rolls", &folder, &name) && _prepare() && _gather(folder, name))
-    ids = _ids("SELECT id FROM memory.leaving ORDER BY id");
+  int result = _file_of(image, "main.images", "main.film_rolls", &folder, &name);
+  if(result == DTE_OUT_DONE)
+  {
+    if(_prepare() && _gather(folder, name))
+      *ids = _ids("SELECT id FROM memory.leaving ORDER BY id");
+    else
+      result = DTE_OUT_FAILED;
+  }
   g_mutex_unlock(&dte_library_write_lock);
   g_free(name);
   g_free(folder);
-  return ids;
+  return result;
 }
 
 // of a file nothing uses, all of `ids`. call it with the lock held
-static int _take_out(const int image, const dte_move_files move, void *data, const GArray *ids)
+static int _take_out(const int image, const gboolean anyway, const dte_move_files move, void *data, const GArray *ids)
 {
   gchar *folder = NULL, *name = NULL;
-  if(!_file_of(image, "main.images", "main.film_rolls", &folder, &name)) return DTE_OUT_GONE;
-  int result = DTE_OUT_FAILED;
+  int result = _file_of(image, "main.images", "main.film_rolls", &folder, &name);
+  if(result != DTE_OUT_DONE) return result;
+  result = DTE_OUT_FAILED;
   GPtrArray *files = NULL;
   gchar *path = g_build_filename(folder, name, NULL);
   GStatBuf there;
   const gboolean is_there = !g_lstat(path, &there);
   if(move && !is_there)
     result = DTE_OUT_MISSING;
-  else if(!_prepare() || !_gather(folder, name))
+  else if(!_prepare() || !_gather(folder, name) || !_forget_kept())
     result = DTE_OUT_FAILED;
   else if(_number("SELECT COUNT(*) FROM memory.leaving") != (int)ids->len)
     // another version came just now
@@ -472,17 +689,16 @@ static int _take_out(const int image, const dte_move_files move, void *data, con
   else
   {
     // without its file nothing can be written beside it: what is in no sidecar
-    // would be lost with the app's end
+    // is lost with the app's end
     gboolean ok = TRUE, wrote = FALSE;
-    for(guint i = 0; !is_there && ok && i < ids->len; i++)
-      if(_holds_more(g_array_index(ids, int, i), TRUE)) ok = FALSE;
+    for(guint i = 0; !is_there && !anyway && ok && i < ids->len; i++) ok = _lacks_nothing(g_array_index(ids, int, i));
     if(!ok)
       result = DTE_OUT_UNSAVED;
     else if(_number("SELECT 1 FROM main.overlay WHERE overlay_id IN " _LEAVING " AND imgid NOT IN " _LEAVING))
       result = DTE_OUT_USED;
     else if(move && !(files = _files(folder, name)))
       result = DTE_OUT_SHARED;
-    else if(is_there && !_flush(ids, &wrote))
+    else if(is_there && !_flush(ids, &wrote) && !anyway)
       result = DTE_OUT_UNSAVED;
     else
     {
@@ -510,7 +726,11 @@ static int _take_out(const int image, const dte_move_files move, void *data, con
       }
       else if(move)
         move(data, TRUE, paths, files->len);
-      if(result != DTE_OUT_DONE) _forget_kept();
+    }
+    if(result != DTE_OUT_DONE)
+    {
+      _put_asides_back();
+      _forget_kept();
     }
   }
   if(files) g_ptr_array_free(files, TRUE);
@@ -520,18 +740,19 @@ static int _take_out(const int image, const dte_move_files move, void *data, con
   return result;
 }
 
-int dte_photo_take_out(const int image, const dte_move_files move, void *data, int **ids, int *count)
+int dte_photo_take_out(const int image, const int anyway, const dte_move_files move, void *data, int **ids, int *count)
 {
   *ids = NULL;
   *count = 0;
   if(!darktable.db) return DTE_OUT_FAILED;
-  GArray *photos = _all_of(image);
-  if(!photos) return DTE_OUT_GONE;
-  int result = DTE_OUT_BUSY;
+  GArray *photos = NULL;
+  int result = _all_of(image, &photos);
+  if(result != DTE_OUT_DONE) return result;
+  result = DTE_OUT_BUSY;
   if(_end_uses(photos))
   {
     g_mutex_lock(&dte_library_write_lock);
-    result = _take_out(image, move, data, photos);
+    result = _take_out(image, anyway && !move, move, data, photos);
     g_mutex_unlock(&dte_library_write_lock);
     if(result != DTE_OUT_DONE) _let_use(photos);
   }
@@ -564,12 +785,12 @@ static int _put_back(const GArray *ids, const dte_move_files move, void *data)
   for(guint i = 0; i < ids->len; i++)
     if(!_run("INSERT OR IGNORE INTO memory.leaving VALUES (%d)", g_array_index(ids, int, i))) return DTE_OUT_FAILED;
   if(_number("SELECT COUNT(*) FROM memory.kept_images WHERE id IN " _LEAVING) != (int)ids->len
-     || !_file_of(g_array_index(ids, int, 0), "memory.kept_images", "memory.kept_folders", &folder, &name))
+     || _file_of(g_array_index(ids, int, 0), "memory.kept_images", "memory.kept_folders", &folder, &name) != DTE_OUT_DONE)
     return DTE_OUT_GONE;
   int result = DTE_OUT_FAILED;
   gchar *path = g_build_filename(folder, name, NULL);
   if(_number("SELECT 1 FROM main.images WHERE id IN " _LEAVING) || dt_is_valid_imgid(dt_image_get_id_full_path(path))
-     || dt_is_valid_imgid(dte_photo_at(path)))
+     || dt_is_valid_imgid(dte_photo_at(path)) || _has(folder, name, -1))
     // it was added again
     result = DTE_OUT_KNOWN;
   else
@@ -591,12 +812,12 @@ static int _put_back(const GArray *ids, const dte_move_files move, void *data)
       GArray *others = _ids(_GROUPED);
       _forget_cached(ids, others);
       g_array_free(others, TRUE);
+      _put_asides_back();
       _forget_kept();
       // one that did not come back from the Trash is written anew. without the
       // file, on a disk that is not there, nothing is
       GStatBuf there;
-      gboolean wrote;
-      if(!g_lstat(path, &there)) _flush(ids, &wrote);
+      if(!g_lstat(path, &there)) _write_missing(ids);
       result = DTE_OUT_DONE;
     }
     else if(move)

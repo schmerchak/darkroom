@@ -938,17 +938,10 @@ static gboolean _write_text_file(const char *path, const char *text)
 // dt_exif_xmp_write() truncates the file it writes and does not notice a
 // failed write: it is given a copy beside the sidecar, which then takes
 // its place. a copy, as it keeps what other applications wrote there
-gboolean dte_write_sidecar(const dt_imgid_t imgid)
+gboolean dte_write_sidecar_to(const dt_imgid_t imgid, const char *path, const char *to)
 {
-  gchar *path = dte_sidecar_of(imgid);
-  if(!strcmp(path, ".xmp"))
-  {
-    // the photo is gone from the library
-    g_free(path);
-    return TRUE;
-  }
-  gchar *directory = g_path_get_dirname(path);
-  gchar *name = g_path_get_basename(path);
+  gchar *directory = g_path_get_dirname(to);
+  gchar *name = g_path_get_basename(to);
   gchar *temp = g_strdup_printf("%s/.%s.part", directory, name);
 
   gchar *before = NULL, *after = NULL;
@@ -957,10 +950,10 @@ gboolean dte_write_sidecar(const dt_imgid_t imgid)
   g_unlink(temp);
   if(g_file_get_contents(path, &before, NULL, NULL))
   {
-    GFile *from = g_file_new_for_path(path), *to = g_file_new_for_path(temp);
-    failed = !g_file_copy(from, to, G_FILE_COPY_OVERWRITE | G_FILE_COPY_ALL_METADATA, NULL, NULL, NULL, NULL);
+    GFile *from = g_file_new_for_path(path), *copy = g_file_new_for_path(temp);
+    failed = !g_file_copy(from, copy, G_FILE_COPY_OVERWRITE | G_FILE_COPY_ALL_METADATA, NULL, NULL, NULL, NULL);
     g_object_unref(from);
-    g_object_unref(to);
+    g_object_unref(copy);
   }
   failed = failed || dt_exif_xmp_write(imgid, temp, FALSE)
            || !g_file_get_contents(temp, &after, NULL, NULL);
@@ -976,19 +969,26 @@ gboolean dte_write_sidecar(const dt_imgid_t imgid)
   if(!failed && before && !strcmp(g_strchomp(before), after))
     g_unlink(temp);
   else if(!failed)
-    failed = g_rename(temp, path) != 0;
+    failed = g_rename(temp, to) != 0;
   if(failed)
   {
     g_unlink(temp);
-    dt_print(DT_DEBUG_ALWAYS, "[dtengine] could not write %s", path);
+    dt_print(DT_DEBUG_ALWAYS, "[dtengine] could not write %s", to);
   }
-  else
-    dt_image_set_write_timestamp(imgid, _sidecar_time(path));
   g_free(before);
   g_free(after);
   g_free(temp);
   g_free(name);
   g_free(directory);
+  return failed;
+}
+
+gboolean dte_write_sidecar(const dt_imgid_t imgid)
+{
+  gchar *path = dte_sidecar_of(imgid);
+  // the photo is gone from the library
+  const gboolean failed = !strcmp(path, ".xmp") || dte_write_sidecar_to(imgid, path, path);
+  if(!failed) dt_image_set_write_timestamp(imgid, _sidecar_time(path));
   g_free(path);
   return failed;
 }
