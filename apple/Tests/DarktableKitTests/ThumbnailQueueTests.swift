@@ -222,6 +222,18 @@ struct ThumbnailQueueTests {
     #expect(maker.quicks.count == 2000 && q.thumbnail(of: 0, pixels: 200) == nil)
   }
 
+  // more is wanted than fits: those in sight are made first, and are not
+  // dropped for those around them
+  @Test func whatIsInSightStaysWhenMemoryIsShort() async {
+    let one = 16 * 16 * 4
+    let q = ThumbnailQueue(maker: maker, memoryLimit: 10 * one, workers: 1)
+    q.want("grid", visible: Array(196..<200), near: Array(1000..<1010), pixels: 200)
+    await until { q.isIdle }
+    func isKept(_ photo: Int) -> Bool { q.thumbnail(of: photo, pixels: 200) != nil }
+    #expect((196..<200).allSatisfy(isKept) && isKept(1000) && !isKept(1008))
+    #expect(q.memoryBytes <= 10 * one)
+  }
+
   @Test func anotherSizeUntilItsOwnIsThere() async {
     let q = ThumbnailQueue(maker: maker)
     q.want("filmstrip", visible: [1], pixels: 200)

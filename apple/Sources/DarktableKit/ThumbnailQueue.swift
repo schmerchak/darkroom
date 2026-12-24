@@ -47,8 +47,9 @@ public final class ThumbnailQueue: @unchecked Sendable {
   private let lock = NSLock()
   // the lock's
   private var wants: [String: Want] = [:]
-  /// what is wanted, first to last
+  /// what is wanted, first to last: `inSight` of them, then those around
   private var rank: [Key: Int] = [:]
+  private var inSight = 0
   /// to start, the last one first
   private var quick: [Key] = []
   private var renders: [Key] = []
@@ -155,11 +156,15 @@ public final class ThumbnailQueue: @unchecked Sendable {
   private func sort() {
     rank.removeAll(keepingCapacity: true)
     let views = wants.sorted { $0.key < $1.key }.map(\.value)
-    for key in views.flatMap(\.visible) + views.flatMap(\.near) where rank[key] == nil {
-      rank[key] = rank.count
-      // the last to go when memory is short
-      kept[key]?.used = clock + 1
+    func add(_ keys: [Key]) {
+      for key in keys where rank[key] == nil {
+        rank[key] = rank.count
+        kept[key]?.used = clock + 1
+      }
     }
+    add(views.flatMap(\.visible))
+    inSight = rank.count
+    add(views.flatMap(\.near))
     clock += 1
     needsRender = needsRender.filter { rank[$0] != nil }
     let open = rank.filter { isOpen($0.key) }.sorted { $0.value > $1.value }.map(\.key)
@@ -222,10 +227,17 @@ public final class ThumbnailQueue: @unchecked Sendable {
     kept[key] = Kept(thumbnail: thumbnail, bytes: bytes, used: clock)
     needsRender.remove(key)
     guard keptBytes > memoryLimit else { return }
-    for (old, k) in kept.sorted(by: { $0.value.used < $1.value.used }) where old != key && k.bytes > 0 {
+    // those not wanted first, then the farthest. those in sight stay: their
+    // cells would be empty until the next scroll
+    let order = kept.compactMap { old, k -> (key: Key, bytes: Int, order: Int)? in
+      let r = rank[old]
+      guard k.bytes > 0, r.map({ $0 >= inSight }) ?? true else { return nil }
+      return (old, k.bytes, r.map { Int.max - $0 } ?? k.used)
+    }.sorted { $0.order < $1.order }
+    for old in order {
       guard keptBytes > memoryLimit / 10 * 9 else { return }
-      kept[old] = nil
-      keptBytes -= k.bytes
+      kept[old.key] = nil
+      keptBytes -= old.bytes
     }
   }
 
