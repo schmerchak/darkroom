@@ -205,7 +205,7 @@ final class GridView: NSView, NSCollectionViewDataSource {
     } else if was <= 0, wasFirst == self.list.photos.first?.id {
       scroll(to: 0)
       // the selected one stays in sight all the same
-      if let held, held.photo == model.gridSelection.current, let place = self.list.place(of: held.photo),
+      if let held, held.photo == model.selection.current, let place = self.list.place(of: held.photo),
          layout.frame(of: place).maxY > bounds.height { keepHeld() }
     } else {
       keepHeld()
@@ -237,7 +237,7 @@ final class GridView: NSView, NSCollectionViewDataSource {
   /// the current photo if it is in sight, or else the first that is whole
   private func hold() {
     let visible = scroll.contentView.bounds, places = layoutOfPhotos.places(from: visible.minY, to: visible.maxY)
-    let current = model.gridSelection.current.flatMap { list.place(of: $0) }.flatMap { places.contains($0) ? $0 : nil }
+    let current = model.selection.current.flatMap { list.place(of: $0) }.flatMap { places.contains($0) ? $0 : nil }
     guard let place = current ?? places.first(where: { layoutOfPhotos.frame(of: $0).minY >= visible.minY }) ?? places.first else {
       held = nil
       return
@@ -280,10 +280,12 @@ final class GridView: NSView, NSCollectionViewDataSource {
       // selected there
       let isTop = scroll.contentView.bounds.minY <= 0
       holdStaying(in: next)
-      arrange(next, sorts && isTop && held?.photo != model.gridSelection.current ? .toTop : .held)
+      arrange(next, sorts && isTop && held?.photo != model.selection.current ? .toTop : .held)
     case .marks(let photos):
       if pending == nil { list = next } else { pending!.list = next }
-      for photo in photos { refresh(photo) }
+      // of thousands, few are in sight
+      let these = Set(photos)
+      refill { these.contains($0) }
     case .shapes(let photos):
       guard pending == nil else { return arrange(next, .held) }
       asked += 1
@@ -297,13 +299,15 @@ final class GridView: NSView, NSCollectionViewDataSource {
     }
   }
 
-  func selectionChanged(from last: GridSelection) {
-    let now = model.gridSelection
-    guard now != last else { return }
+  func selectionChanged(from last: PhotoSelection) {
+    let now = model.selection
+    refill { now.photos.contains($0) != last.photos.contains($0) || (now.current == $0) != (last.current == $0) }
+  }
+
+  private func refill(where changed: (Int) -> Bool) {
     for item in grid.visibleItems() {
       guard let path = grid.indexPath(for: item), list.photos.indices.contains(path.item), let cell = item as? GridCell else { continue }
-      let photo = list.photos[path.item].id
-      if now.photos.contains(photo) != last.photos.contains(photo) || (now.current == photo) != (last.current == photo) { fill(cell, path.item) }
+      if changed(list.photos[path.item].id) { fill(cell, path.item) }
     }
   }
 
@@ -335,7 +339,7 @@ final class GridView: NSView, NSCollectionViewDataSource {
       if how == .held { holdStaying(in: model.library.list) }
       arrange(model.library.list, how)
     }
-    if let current = model.gridSelection.current { reveal(current) }
+    if let current = model.selection.current { reveal(current) }
     wanted = nil
     want()
     takeFocus()
@@ -391,7 +395,7 @@ final class GridView: NSView, NSCollectionViewDataSource {
     var photo = list.photos[place]
     // while a list is laid out, marks given are only in that one
     if let pending, let now = pending.list.place(of: photo.id) { photo = pending.list.photos[now] }
-    let selection = model.gridSelection
+    let selection = model.selection
     cell.show(photo, model.thumbnails.thumbnail(of: photo.id, pixels: pixels(of: place)),
               selected: selection.photos.contains(photo.id) ? (selection.current == photo.id ? .current : .beside) : .no) { [weak model] in
       model?.openInGrid(photo.id)
@@ -402,18 +406,18 @@ final class GridView: NSView, NSCollectionViewDataSource {
 
   /// a rectangle being drawn: where it began, in the grid, and what was
   /// selected then, if that stays
-  private var drawing: (from: NSPoint, start: GridSelection?, last: NSEvent)?
+  private var drawing: (from: NSPoint, start: PhotoSelection?, last: NSEvent)?
   private var autoscroll: Timer?
 
   fileprivate func press(_ event: NSEvent) {
     window?.makeFirstResponder(grid)
     column = nil
     let at = grid.convert(event.locationInWindow, from: nil), flags = event.modifierFlags
-    var selection = model.gridSelection
+    var selection = model.selection
     guard let place = layoutOfPhotos.place(at: at), list.photos.indices.contains(place) else {
       let adds = !flags.isDisjoint(with: [.command, .shift])
       drawing = (at, adds ? selection : nil, event)
-      if !adds { model.select(GridSelection()) }
+      if !adds { model.select(PhotoSelection()) }
       return
     }
     let photo = list.photos[place].id
@@ -458,7 +462,7 @@ final class GridView: NSView, NSCollectionViewDataSource {
       box.layer?.backgroundColor = NSColor.quaternaryLabelColor.cgColor
     }
     box.layer?.zPosition = 1
-    var selection = model.gridSelection
+    var selection = model.selection
     selection.box(layoutOfPhotos.places(in: rect).map { list.photos[$0].id }, adding: drawing.start)
     model.select(selection)
   }
@@ -474,7 +478,7 @@ final class GridView: NSView, NSCollectionViewDataSource {
   func take(_ event: NSEvent) -> Bool {
     let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
     switch event.keyCode {
-    case 123...126 where flags.subtracting(.shift).isEmpty: move(event.keyCode, extending: flags == .shift)
+    case 123...126 where [[], .shift, .command].contains(flags): move(event.keyCode, extending: !flags.isEmpty)
     case 36 where flags.isEmpty, 76 where flags.isEmpty: model.openInGrid(nil)
     // there is nothing it could end; taken all the same, or AppKit plays the
     // alert sound
@@ -488,14 +492,8 @@ final class GridView: NSView, NSCollectionViewDataSource {
     return true
   }
 
-  func selectAllPhotos() {
-    var selection = model.gridSelection
-    selection.selectAll(of: list)
-    model.select(selection)
-  }
-
   private func move(_ key: UInt16, extending: Bool) {
-    var selection = model.gridSelection
+    var selection = model.selection
     let kept = column
     column = nil
     guard let from = selection.current, let place = list.place(of: from) else {
@@ -577,26 +575,22 @@ final class GridCollectionView: NSCollectionView {
   override func mouseDragged(with event: NSEvent) { owner?.drag(event) }
   override func mouseUp(with event: NSEvent) { owner?.letGo() }
   override func keyDown(with event: NSEvent) { if owner?.take(event) != true { nextResponder?.keyDown(with: event) } }
-  override func selectAll(_ sender: Any?) { owner?.selectAllPhotos() }
 }
 
 final class GridCell: NSCollectionViewItem {
-  enum Selected { case no, beside, current }
   static let id = NSUserInterfaceItemIdentifier("gridPhoto")
   /// for test scripts: what it draws
-  var drawn: (marks: PhotoMarks, image: CGImage?, selected: Selected, isDimmed: Bool, hasProblem: Bool)? { (view as? GridCellView)?.drawn }
+  var drawn: (marks: PhotoMarks, image: CGImage?, selected: ThumbnailCellView.Selected, isDimmed: Bool, hasProblem: Bool)? { (view as? GridCellView)?.drawn }
 
   override func loadView() { view = GridCellView() }
 
-  func show(_ photo: LibraryPhoto, _ thumbnail: Thumbnail?, selected: Selected, open: @escaping () -> Void) {
+  func show(_ photo: LibraryPhoto, _ thumbnail: Thumbnail?, selected: ThumbnailCellView.Selected, open: @escaping () -> Void) {
     (view as? GridCellView)?.show(photo, thumbnail, selected, open: open)
   }
 }
 
 private final class GridCellView: ThumbnailCellView {
-  private let ring = CALayer()
-  private var selected = GridCell.Selected.no
-  var drawn: (marks: PhotoMarks, image: CGImage?, selected: GridCell.Selected, isDimmed: Bool, hasProblem: Bool) {
+  var drawn: (marks: PhotoMarks, image: CGImage?, selected: Selected, isDimmed: Bool, hasProblem: Bool) {
     (marks, image, selected, isDimmed, problem.image != nil)
   }
 
@@ -606,21 +600,12 @@ private final class GridCellView: ThumbnailCellView {
     layer?.masksToBounds = false
     picture.masksToBounds = true
     ring.borderWidth = 3
-    addStill(ring)
   }
 
   required init?(coder: NSCoder) { fatalError("not from a nib") }
 
   // the grid gets the clicks
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-  func show(_ photo: LibraryPhoto, _ thumbnail: Thumbnail?, _ selected: GridCell.Selected, open: @escaping () -> Void) {
-    show(photo, thumbnail, isSelected: selected != .no, open: open)
-    if self.selected != selected || picture.backgroundColor == nil {
-      self.selected = selected
-      needsDisplay = true
-    }
-  }
 
   /// the cell's proportions are the picture's but for the rounding, whose
   /// pixel would show as an edge
@@ -640,9 +625,7 @@ private final class GridCellView: ThumbnailCellView {
   }
 
   override func updateLayer() {
+    super.updateLayer()
     picture.backgroundColor = NSColor.quaternaryLabelColor.cgColor
-    // neutral: the accent color beside a photo misleads the eye
-    ring.borderColor = (selected == .current ? NSColor.labelColor : .secondaryLabelColor).cgColor
-    ring.isHidden = selected == .no
   }
 }

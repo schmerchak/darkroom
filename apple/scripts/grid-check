@@ -180,6 +180,30 @@ with checks.checked(work):
         expect("all", grid()["count"], 60)
         key("esc")
         expect("Esc leaves them", grid()["count"], 60)
+        key("d", command=True)
+        expect("Command-D", (grid()["count"], grid()["current"]), (0, None))
+        items = {i["title"]: i["enabled"] for i in channel("menu", path=["Edit"])["items"]}
+        expect("Edit's items with none", (items["Select All"], items["Deselect All"]), (True, False))
+        run("menu", "Edit", "Select All")
+        expect("Edit > Select All", grid()["several"], 60)
+        run("menu", "Edit", "Deselect All")
+        expect("Edit > Deselect All", (grid()["count"], grid()["several"]), (0, None))
+        for held in ("command", "shift"):
+            click(p[1])
+            key("right", real=True, **{held: True})
+            key("right", real=True, **{held: True})
+            expect(f"{held} and right", selected(), (p[1:4], p[3]))
+            key("left", real=True, **{held: True})
+            expect(f"{held} and left", selected(), (p[1:3], p[2]))
+            key("down", real=True, **{held: True})
+            names_now, now = selected()
+            expect(f"{held} and down", names_now, p[1:p.index(now) + 1])
+            expect(f"{held} and down: a row on", p.index(now) > 3, True)
+            key("up", real=True, **{held: True})
+            expect(f"{held} and up", selected(), (p[1:3], p[2]))
+            channel("focus", on="sidebar")
+            key("right", real=True, **{held: True})
+            expect(f"{held} and right, the focus in the sidebar", selected(), (p[1:4], p[3]))
         # the keys with the sidebar's focus
         click(p[0])
         channel("focus", on="sidebar")
@@ -395,14 +419,16 @@ with checks.checked(work):
         expect("that photo", channel("state")["title"], p[1])
         key("esc")
         until("Esc ends the crop alone", lambda: (channel("state")["crop"]["mode"], grid()["shown"]), (False, False))
-        # marks of the photo in the window are its own again
+        # what is selected stays so in the photo, and is marked there
+        had = marks(p[2])[0]
         key("g")
         key("a", command=True)
         key("d")
         key("2")
-        expect("one is marked in the photo", (marks(p[1])[0], marks(p[2])[0] == 2), (2, False))
+        expect("all are marked in the photo", (marks(p[1])[0], marks(p[2])[0]), (2, 2))
+        run("undo")
         key("g")
-        expect("the selection is as it was", grid()["count"], 60)
+        expect("the selection is as it was", (grid()["count"], marks(p[2])[0]), (60, had))
         trouble("opening")
 
     if "import" in parts:
@@ -500,6 +526,8 @@ with checks.checked(work):
         expect("no stall of 100 ms on the way back", back["worstStallMs"] if back["worstStallMs"] >= 100 else True, True)
         key("a", command=True)
         expect("all 20,000", grid()["count"], 20000)
+        for told in (channel("marks", label="red", stall=True), channel("undo", stall=True)):
+            expect("no stall of 100 ms as all are marked, or that undone", told["worstStallMs"] if told["worstStallMs"] >= 100 else True, True)
         for more in ({"style": "square"}, {"size": 100}, {"style": "photo"}):
             g = grid(stall=True, **more)
             until(f"20,000 {more}", lambda: grid()["laidOut"], True)

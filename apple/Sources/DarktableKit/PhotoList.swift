@@ -39,6 +39,8 @@ public struct PhotoList: Equatable, Sendable {
   }
 
   public func place(of photo: Int) -> Int? { places[photo] }
+  /// it is in the list, or was before it left
+  func knew(_ photo: Int) -> Bool { places[photo] != nil || gaps[photo] != nil }
 
   /// the photo that many places on from another; nil past the list's ends.
   /// from none, or one that was never in the list, the first, or going back

@@ -55,7 +55,7 @@ final class ModeControl: NSSegmentedControl {
   /// shows the model's mode, now and after each change to it
   private func follow() {
     withObservationTracking {
-      let (mode, canCrop, any) = (model.chrome.shownMode, model.canCrop, !model.gridShown || model.gridHasSelection)
+      let (mode, canCrop, any) = (model.chrome.shownMode, model.canCrop, !model.gridShown || model.hasSelection)
       for (i, m) in Self.modes.enumerated() {
         if isSelected(forSegment: i) != (m == mode) { setSelected(m == mode, forSegment: i) }
         let enabled = any && (m != .crop || canCrop)

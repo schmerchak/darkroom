@@ -19,7 +19,7 @@ struct ShortcutTests {
   // alert if that one is off
   @Test func noTwoAreTheSame() {
     let ordinary: [Shortcut] = [
-      .open, .export, .exportWithPreset, .find, .zoomIn, .zoomOut, .zoomToFit, .actualSize, .beforeAfter, .clipping,
+      .open, .export, .exportWithPreset, .find, .selectAll, .deselectAll, .zoomIn, .zoomOut, .zoomToFit, .actualSize, .beforeAfter, .clipping,
       .rawClipping, .grid, .detail, .sidebar, .filmstrip, .inspector, .interface, .hiddenSettings, .hiddenModules,
       .rotateLeft, .rotateRight, .resetAll, .duplicateModule, .nextCropOverlay, .confirm, .cancel,
     ] + InspectorMode.allCases.map(\.shortcut) + PhotoMarks.ratings.map(PhotoMarks.shortcut)

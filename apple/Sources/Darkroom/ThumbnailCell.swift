@@ -3,9 +3,13 @@ import DarktableKit
 
 /// what a photo's cell in the filmstrip and in the grid share: its picture
 /// with its marks on it, the symbol of a file that cannot be shown, and what
-/// VoiceOver has of them. where the picture goes and how the selected ones
-/// look is each one's own
+/// VoiceOver has of them, and the ring of the selected ones. where the picture
+/// and the ring go is each one's own
 class ThumbnailCellView: NSView {
+  /// one of several is the current one
+  enum Selected { case no, beside, current }
+  private(set) var selected = Selected.no
+  let ring = CALayer()
   let picture = CALayer()
   let problem = NSImageView()
   /// not in the picture's layer, which is dimmed for a reject
@@ -23,6 +27,7 @@ class ThumbnailCellView: NSView {
     problem.contentTintColor = .secondaryLabelColor
     problem.symbolConfiguration = .init(textStyle: size)
     addSubview(problem)
+    addStill(ring)
     for mark in [label, flag, stars] { addStill(mark) }
     setAccessibilityElement(true)
     setAccessibilityRole(.button)
@@ -41,7 +46,17 @@ class ThumbnailCellView: NSView {
     layer?.addSublayer(new)
   }
 
-  func show(_ photo: LibraryPhoto, _ thumbnail: Thumbnail?, isSelected: Bool, open: @escaping () -> Void) {
+  override func updateLayer() {
+    // neutral: the accent color beside a photo misleads the eye
+    ring.borderColor = (selected == .current ? NSColor.labelColor : .secondaryLabelColor).cgColor
+    ring.isHidden = selected == .no
+  }
+
+  func show(_ photo: LibraryPhoto, _ thumbnail: Thumbnail?, _ selected: Selected, open: @escaping () -> Void) {
+    if self.selected != selected {
+      self.selected = selected
+      needsDisplay = true
+    }
     if marks != photo.marks || image !== thumbnail?.image { needsLayout = true }
     if image !== thumbnail?.image { picture.contents = thumbnail?.image }
     let symbol = thumbnail?.state.symbol
@@ -52,7 +67,7 @@ class ThumbnailCellView: NSView {
     toolTip = photo.name
     setAccessibilityLabel(photo.name)
     setAccessibilityValue(photo.marks.summary + (thumbnail?.state.note.map { ", \($0)" } ?? ""))
-    setAccessibilitySelected(isSelected)
+    setAccessibilitySelected(selected != .no)
   }
 
   /// once the picture has its place. `side` as in MarksLayout

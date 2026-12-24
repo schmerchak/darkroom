@@ -36,6 +36,11 @@ extension Shortcut {
   public static let export = Shortcut("e", [.shift, .command])
   public static let exportWithPreset = Shortcut("e", [.option, .shift, .command])
   public static let find = Shortcut("f", .command)
+  // the photos
+  /// the system's own
+  public static let selectAll = Shortcut("a", .command)
+  /// Lightroom's
+  public static let deselectAll = Shortcut("d", .command)
   // the canvas
   public static let zoomIn = Shortcut("+", .command)
   public static let zoomOut = Shortcut("-", .command)
@@ -62,8 +67,8 @@ extension Shortcut {
   public static let rotateRight = Shortcut("r", .command)
   /// Lightroom Classic's
   public static let resetAll = Shortcut("r", [.shift, .command])
-  /// Finder's, Keynote's and Photos' for Duplicate
-  public static let duplicateModule = Shortcut("d", .command)
+  /// ⌘D is Deselect All
+  public static let duplicateModule = Shortcut("d", [.shift, .command])
   /// Lightroom's, for both. in crop mode only
   public static let nextCropOverlay = Shortcut("o")
   public static let swapCrop = Shortcut("x")

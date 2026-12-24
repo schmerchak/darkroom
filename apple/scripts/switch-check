@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3 -B
-"""switch-check <image> [modules] [modes] [marks] [before] [steady] [library] [culling] [arrows] [panel] [opening] [tooltips]: all of it, or the parts
+"""switch-check <image> [modules] [modes] [marks] [before] [steady] [library] [culling] [arrows] [select] [panel] [opening] [tooltips]: all of it, or the parts
 named, each under a minute and from a start of its own, through the app's
 automation channel, in the background.
 modules: what a module header's switch does to the inspector. On opens the
@@ -30,6 +30,9 @@ begin with the same letters; the last photo stays; undo and redo go back to the
 photo, past edits; random keys, a killed app, and what the library has then.
 arrows: left and right step through the photos wherever the focus is, except
 in what uses them itself.
+select: several photos of the filmstrip, by clicks and keys wherever the focus
+is; their marks and undo; what the bar says; the grid has the same ones; a list
+that changes; an edit is saved as the selection opens another photo.
 panel: the inspector shows whole: each pane, at a launch, opened the first time
 and again, goes from the skeleton to all its rows, and from the last photo's to
 the next one's, with nothing in between; photos flipped through leave it alone.
@@ -42,7 +45,7 @@ import json, os, random, re, shutil, subprocess, tempfile, time
 import checks
 from checks import appstate, attempt, channel, counted, failures, prefer, run, until
 
-photo, parts = checks.begin(["modules", "modes", "marks", "before", "steady", "library", "culling", "arrows", "panel", "opening", "tooltips"], apart=True)
+photo, parts = checks.begin(["modules", "modes", "marks", "before", "steady", "library", "culling", "arrows", "select", "panel", "opening", "tooltips"], apart=True)
 work = tempfile.mkdtemp(prefix="switch-check-")
 # a library of its own
 home = os.environ["DARKROOM_HOME"] = os.path.join(work, "home")
@@ -642,7 +645,7 @@ with checks.checked(work):
         prefer(librarySelection="folder:/not/there")
         run("launch", copy)
         listed("a folder the library has no more", "all", "".join(p["name"][0] for p in channel("library")["photos"]))
-    if "culling" in parts or "arrows" in parts:
+    if {"culling", "arrows", "select"} & set(parts):
 
         def shoot(folder, names):
             os.makedirs(os.path.join(work, folder))
@@ -928,6 +931,196 @@ with checks.checked(work):
         got.append(int(real("left")["steps"]))
         if got != [1, 0]:
             failures.append(f"a curve without and with a point picked steps {got}")
+    if "select" in parts:
+        shoot("s1", "abcdef")
+        run("chrome", "sidebar")
+        row("s1", 6)
+        # all six in sight, beside the inspector too
+        channel("window", frame=[100, 100, 1500, 900])
+        ids = {p["name"][0]: p["id"] for p in channel("library")["photos"]}
+        letters = {i: n for n, i in ids.items()}
+
+        def seen():
+            """what is selected, the open photo, what the bar says and how the cells look"""
+            c = channel("strip")
+            look = "".join({"no": "-", "beside": "s", "current": "S"}[x["selected"]] for x in c["cells"])
+            return "".join(letters[i] for i in c["selected"]), channel("state")["title"][0], int(c["several"] or 0), look
+
+        def chosen(what, names, current):
+            look = "".join("S" if n == current else "s" if n in names else "-" for n in "abcdef")
+            until(what, seen, (names, current, len(names) if len(names) > 1 else 0, look), 5)
+
+        def press(name, **held):
+            # back from the grid the filmstrip slides in
+            until(f"a click on {name}", lambda: attempt("json", json.dumps({"cmd": "strip", "click": ids[name], **held})), True, 5)
+
+        def given():
+            return "".join({"pick": "z", "reject": "x", "none": "-"}[p["flag"]] for p in channel("library")["photos"])
+
+        def arrow(key, held="command"):
+            return channel("key", key=key, real=True, **{held: True})
+
+        def edit(title, path="Edit"):
+            return next(i for i in channel("menu", path=[path])["items"] if i["title"] == title)
+
+        press("b")
+        chosen("a click", "b", "b")
+        press("d", command=True)
+        chosen("Command and a click: the photo stays", "bd", "b")
+        press("e", shift=True)
+        chosen("Shift and a click", "bcde", "b")
+        press("c", command=True)
+        chosen("one taken out", "bde", "b")
+        press("b", command=True)
+        chosen("the open one taken out", "de", "d")
+        press("d", command=True)
+        press("e", command=True)
+        chosen("the last one stays", "e", "e")
+        press("a", command=True)
+        press("a")
+        chosen("a click is one again", "a", "a")
+
+        # the keys, from wherever the focus is
+        for on in ("photo", "sidebar", "filmstrip"):
+            press("b")
+            channel("focus", on=on)
+            for held in ("command", "shift"):
+                arrow("right", held)
+            chosen(f"Command, then Shift and right, the focus on the {on}", "bcd", "d")
+            arrow("left")
+            chosen(f"and back, the focus on the {on}", "bc", "c")
+            if on != "sidebar":  # its rows are up and down
+                arrow("down")
+                arrow("up", "shift")
+                chosen(f"up and down do nothing, the focus on the {on}", "bc", "c")
+            channel("key", key="a", command=True)
+            chosen(f"Command-A, the focus on the {on}", "abcdef", "c")
+            arrow("right")
+            chosen(f"extended, all stay, the focus on the {on}", "abcdef", "d")
+            run("key", "d", "cmd")
+            chosen(f"Command-D, the focus on the {on}", "d", "d")
+            channel("key", key="a", command=True)
+            real("right")
+            chosen(f"a plain arrow is one again, the focus on the {on}", "e", "e")
+        press("f")
+        press("e", command=True)
+        arrow("right")
+        chosen("past the end", "ef", "f")
+        real("right")
+        chosen("a plain arrow at the end", "f", "f")
+        for m in ("adjust", "modules", "info"):
+            press("b")
+            run("mode", m)
+            arrow("right")
+            chosen(f"in {m}", "bc", "c")
+        # in a text field they are the text's
+        channel("info", focus="title")
+        run("key", "title")
+        arrow("left", "shift")
+        chosen("in a text field", "bc", "c")
+        # in the background it finds no field to act on, and is off
+        checks.expect("Edit > Select All is the text's", edit("Select All")["enabled"], False)
+        run("key", "esc")
+        run("mode", "preview")
+        # the menu
+        channel("focus", on="sidebar")
+        run("menu", "Edit", "Select All")
+        chosen("Edit > Select All", "abcdef", "c")
+        run("menu", "Edit", "Deselect All")
+        chosen("Edit > Deselect All", "c", "c")
+        checks.expect("with one there is nothing to deselect", (edit("Deselect All")["enabled"], edit("Select All")["enabled"]), (False, True))
+        checks.expect("their keys", (edit("Deselect All")["key"], edit("Select All")["key"]), ("⌘D", "⌘A"))
+        run("mode", "modules")
+        run("expand", "exposure", "on")
+        checks.expect("Duplicate's key", [i["key"] for i in channel("menu", path=["Module"])["items"] if i["title"].startswith("Duplicate")], ["⇧⌘D"])
+        run("mode", "preview")
+
+        # marks: all of them, none steps on, and one undo for all
+        press("a")
+        real("x")
+        until("a reject of one steps on", lambda: (given(), seen()[1]), ("x-----", "b"))
+        press("d", shift=True)
+        chosen("three", "bcd", "b")
+        press("a", command=True)
+        real("z")
+        until("a pick of four", given, "zzzz--")
+        chosen("they stay selected", "abcd", "b")
+        checks.expect("its undo", channel("state")["undo"]["undoName"], "Pick (4 Photos)")
+        real("3")
+        # an edit of the open photo is that one's, and a step between
+        run("wait", "settled", "--timeout", "30")
+        channel("set", module="exposure#0", field="exposure", value=2)
+        run("wait", "settled", "--timeout", "30")
+        arrow("right")
+        chosen("on with the edit open", "abcd", "c")
+        run("wait", "settled", "--timeout", "30")
+        checks.expect("the next one has no edit", channel("get", module="exposure", field="exposure")["fields"]["exposure"] != 2, True)
+        press("f")
+        run("undo")
+        until("the stars gone back, from another photo", lambda: [p["stars"] for p in channel("library")["photos"]], [0] * 6)
+        chosen("they are selected again", "abcd", "b")
+        run("wait", "settled", "--timeout", "30")
+        checks.expect("the edit was saved", channel("get", module="exposure", field="exposure")["fields"]["exposure"], 2)
+        run("key", "g")
+        until("the grid", lambda: channel("grid")["shown"], True)
+        checks.expect("has the same ones", (channel("grid")["count"], letters[channel("grid")["current"]]), (4, "b"))
+        run("undo")
+        until("undone in the grid, each to its own", given, "x-----")
+        run("key", "d")
+        chosen("back in the strip", "abcd", "b")
+        run("redo")
+        until("redone in the strip", given, "zzzz--")
+        press("e")
+        run("undo")
+        until("and undone", given, "x-----")
+        chosen("selected again", "abcd", "b")
+
+        # the grid's selection in the strip
+        run("key", "g")
+        until("the grid again", lambda: channel("grid")["shown"], True)
+        channel("grid", click=ids["c"])
+        channel("grid", click=ids["f"], command=True)
+        run("key", "d")
+        chosen("the grid's, the current one open", "cf", "f")
+        run("key", "g")
+        until("the grid once more", lambda: channel("grid")["shown"], True)
+        run("key", "d", "cmd")
+        checks.expect("Command-D there", channel("grid")["count"], 0)
+        run("key", "d")
+        chosen("none selected: the last one open", "f", "f")
+
+        # over the photo alone
+        press("d", shift=True)
+        run("chrome", "interface")
+        until("it tells how many", lambda: channel("marks")["marks"]["badge"], "selected 3", 1)
+        real("x")
+        until("and how many were marked", lambda: (channel("marks")["marks"]["badge"], given()), ("flag(DarktableKit.PhotoFlag.reject) 3", "x--xxx"), 2)
+        run("key", "esc")
+        # crop mode keeps its keys, and its filmstrip its selection
+        run("wait", "settled", "--timeout", "30")
+        run("mode", "crop")
+        run("aspect", "5:4")
+        before = channel("state")["crop"]["shown"]
+        arrow("right")
+        arrow("right", "shift")
+        checks.expect("in crop mode the arrows move the box", channel("state")["crop"]["shown"] != before, True)
+        checks.expect("and nothing is selected or not", (channel("strip")["count"], edit("Select All")["enabled"], edit("Deselect All")["enabled"]), (3, False, False))
+        run("crop", "cancel")
+
+        # what leaves the list
+        channel("library", choose="rejected")
+        until("Rejected", lambda: len(channel("library")["photos"]), 4)
+        until("one alone in another list", lambda: channel("strip")["count"], 1)
+        channel("key", key="a", command=True)
+        real("u")
+        until("they left, and the photo stays", lambda: (len(channel("library")["photos"]), channel("strip")["count"], channel("state")["title"][0]), (0, 1, "f"))
+        run("undo")
+        until("undo brings them back, selected", lambda: (len(channel("library")["photos"]), channel("strip")["count"]), (4, 4))
+        real("u")
+        run("key", "g")
+        until("none in an empty grid", lambda: (channel("grid")["shown"], channel("grid")["count"]), (True, 0))
+        run("undo")
+        until("back in the grid", lambda: channel("grid")["count"], 4)
     if "panel" in parts or "opening" in parts:
         folder = os.path.join(work, "p")
         os.makedirs(folder)

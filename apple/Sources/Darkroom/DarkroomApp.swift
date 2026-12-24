@@ -47,6 +47,8 @@ struct DarkroomApp: App {
         .disabled(!model.canExport || model.export.quickPreset == nil)
       }
       ChromeCommands(model: model)
+      // under the system's Select All (AppDelegate.aimSelectAll)
+      CommandGroup(after: .pasteboard) { DeselectItem(model: model) }
       CommandGroup(after: .textEditing) {
         Button("Find…") { model.find() }
           .keyboardShortcut(.find)
@@ -74,6 +76,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     NotificationCenter.default.addObserver(self, selector: #selector(windowWillClose), name: NSWindow.willCloseNotification,
                                            object: nil)
+    NotificationCenter.default.addObserver(self, selector: #selector(menusWillOpen), name: NSMenu.didBeginTrackingNotification,
+                                           object: nil)
+    NotificationCenter.default.addObserver(self, selector: #selector(menuGotItem), name: NSMenu.didAddItemNotification,
+                                           object: nil)
     NotificationCenter.default.addObserver(self, selector: #selector(toolbarWillAdd), name: NSToolbar.willAddItemNotification,
                                            object: nil)
   }
@@ -94,15 +100,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
   /// a key press, before anything else gets it: true if that is all it does
   static func takes(_ event: NSEvent, _ model: EditorModel) -> Bool {
-    let focus = event.window?.firstResponder
-    if model.gridShown, event.window === model.window, !(focus is NSText), let grid = model.grid {
-      let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+    let focus = event.window?.firstResponder, flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+    if flags == .command, event.charactersIgnoringModifiers?.lowercased() == String(Shortcut.selectAll.key) {
       // with a folder just chosen too: the sidebar's list would take it
-      if flags == .command, event.charactersIgnoringModifiers == "a" {
-        grid.selectAllPhotos()
+      if event.window === model.window, !(focus is NSText), model.canSelectAll {
+        model.selectAll()
         return true
       }
-      if focus is NSTableView, [123, 124, 36, 76].contains(event.keyCode), grid.take(event) { return true }
+      aimSelectAll(model)
+    }
+    if event.window === model.window, !(focus is NSText) {
+      // here, as the active window swallows an arrow key that a focused view
+      // leaves
+      let arrows: ClosedRange<UInt16> = focus is NSTableView ? 123...124 : 123...126
+      if arrows.contains(event.keyCode), !usesArrows(focus), model.extendSelection(event) { return true }
+      if model.gridShown, focus is NSTableView, [123, 124, 36, 76].contains(event.keyCode), model.grid?.take(event) == true { return true }
     }
     if let list = focus as? NSTableView {
       // Z, X and 3 are the menus': with a folder just clicked they chose the
@@ -118,9 +130,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
       }
     }
-    if event.charactersIgnoringModifiers == "d" {
-      setDictationKey(focus is NSText || event.modifierFlags.contains(.function))
-    }
     // a box just moved with the arrow keys is what ⌘Z takes back
     if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers?.lowercased() == "z", !(focus is NSText) {
       model.settleCropBox()
@@ -128,7 +137,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     if event.modifierFlags.contains(.command) || !(focus is NSText) {
       updateMenus(for: event.charactersIgnoringModifiers ?? "")
     }
+    // after that: Deselect All is in Edit too, whose items are then new ones
+    if event.charactersIgnoringModifiers == "d" {
+      setDictationKey(focus is NSText || event.modifierFlags.contains(.function))
+    }
     return false
+  }
+
+  /// a control beside the photos has the focus, and may have a use for the
+  /// arrow keys, with Shift or Command too: a slider, a header that folds, a
+  /// curve
+  private static func usesArrows(_ focus: NSResponder?) -> Bool {
+    guard let view = focus as? NSView else { return false }
+    return !(view is NSCollectionView || view is NSTableView || view is MetalImageView)
+  }
+
+  @objc private func menusWillOpen(_ notification: Notification) {
+    if notification.object as? NSMenu === NSApp.mainMenu { Self.aimSelectAll(model) }
+  }
+  /// SwiftUI makes the items anew as their menu opens
+  @objc private func menuGotItem(_ notification: Notification) {
+    guard let menu = notification.object as? NSMenu, let at = notification.userInfo?["NSMenuItemIndex"] as? Int, menu.items.indices.contains(at) else { return }
+    Self.aim(menu.items[at], model)
+  }
+
+  /// Edit > Select All is the system's, and goes to what has the focus: text
+  /// has a use for it. it means the photos everywhere else, but the sidebar's
+  /// list would keep it from them
+  static func aimSelectAll(_ model: EditorModel) {
+    for item in menus.flatMap(\.items) { aim(item, model) }
+  }
+  private static func aim(_ item: NSMenuItem, _ model: EditorModel) {
+    guard item.action == #selector(NSResponder.selectAll) else { return }
+    let isForText = model.window?.attachedSheet != nil || model.window?.firstResponder is NSText
+    item.target = isForText ? nil : model.selectsAll
   }
 
   /// Edit > Start Dictation has Globe-D, but AppKit gives it a plain D too,
@@ -476,15 +518,10 @@ final class EditorModel {
   /// stays in the window, as with the arrow keys
   func flag(_ flag: PhotoFlag) {
     guard canMark else { return }
-    let advance = picking == nil && UserDefaults.standard.object(forKey: Self.autoAdvanceKey) as? Bool ?? true
-    if gridShown {
-      // the next one is selected, and with several nothing is
-      let current = gridSelection.photos.count == 1 ? gridSelection.current : nil
-      return marks.cull(flag, advance: advance && current != nil, next: { library.list.photo(from: current, by: 1) }) { next in
-        selectInGrid(next.id)
-      }
-    }
-    marks.cull(flag, advance: advance, next: { photo(by: 1) }) { next in
+    // several stay selected
+    let advance = picking == nil && selection.photos.count == 1 && UserDefaults.standard.object(forKey: Self.autoAdvanceKey) as? Bool ?? true
+    marks.cull(flag, advance: advance, next: { library.list.photo(from: selection.current, by: 1) }) { next in
+      if gridShown { return selectInGrid(next.id) }
       direction = 1
       open(next)
     }
@@ -649,7 +686,7 @@ final class EditorModel {
       self?.kickShown(sharp: true, change)
     }
     view.onArrow = { [weak self] step in self?.step(by: step) }
-    view.onGridKey = { [weak self] event in self?.gridShown == true && self?.grid?.take(event) == true }
+    view.onPhotosKey = { [weak self] event in self?.gridShown == true ? self?.grid?.take(event) == true : self?.extendSelection(event) == true }
     view.onPresented = { [weak self] generation in self?.presented(generation) }
     // only the latest view is rendered: a request replaces one the engine
     // has not started on
@@ -919,6 +956,7 @@ final class EditorModel {
     slideFilmstrip()
     barShown = chrome.barShown
     marks.tellsChanges = !shown
+    marks.tellSelected()
     view?.interfaceHidden = !shown
     showTitleBar(shown)
   }
@@ -1101,11 +1139,7 @@ final class EditorModel {
     marks.onChange = { [weak self] in self?.library.gave($0) }
     marks.listed = { [weak self] photo in self?.listed(photo)?.marks }
     marks.goTo = { [weak self] photo in self?.goBack(to: photo) }
-    marks.goToAll = { [weak self] photos in
-      guard let self, gridShown else { return }
-      selectsOnceListed = photos
-      selectReturned()
-    }
+    marks.goToAll = { [weak self] in self?.goBack(toAll: $0) }
     // a folder's disk
     for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
       NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -1133,21 +1167,120 @@ final class EditorModel {
   /// the photo that many places on in the list; nil past its ends
   func photo(by step: Int) -> LibraryPhoto? { library.list.photo(from: photo, by: step) }
 
-  /// to the next photo or the one before. false at the list's end
+  /// to the next photo or the one before. false at the list's end. several
+  /// selected are one again
   @discardableResult func step(by step: Int) -> Bool {
-    guard let next = photo(by: step) else { return false }
+    guard let next = photo(by: step) else {
+      if let photo { selectOne(photo) }
+      return false
+    }
     direction = step < 0 ? -1 : 1
+    selectOne(next.id)
     open(next)
     return true
+  }
+
+  // MARK: the selection
+
+  /// the grid's and the filmstrip's: what is selected in one is in the other.
+  /// the marks go to all of them. while the grid does not show, the current
+  /// one is the photo in the window
+  @ObservationIgnored private(set) var selection = PhotoSelection()
+  /// apart: the menus, the toolbar and the bar read only these
+  private(set) var hasSelection = false
+  /// how many, if more than one
+  private(set) var severalSelected: Int?
+
+  /// not in crop mode, whose filmstrip takes no clicks either
+  var canSelectAll: Bool { (gridShown || photo != nil && !cropping) && !library.list.photos.isEmpty }
+  var canDeselect: Bool { gridShown ? hasSelection : severalSelected != nil && !cropping }
+
+  func selectAll() {
+    guard canSelectAll else { return }
+    var all = selection
+    all.selectAll(of: library.list)
+    select(all)
+  }
+
+  /// none in the grid; the photo in the window stays selected
+  func deselect() {
+    guard canDeselect else { return }
+    var one = selection
+    one.select(gridShown ? nil : photo)
+    select(one)
+  }
+
+  /// Edit > Select All's target
+  @MainActor final class SelectsAll: NSObject, NSMenuItemValidation {
+    fileprivate weak var model: EditorModel?
+    @objc func selectAll(_ sender: Any?) { model?.selectAll() }
+    func validateMenuItem(_ item: NSMenuItem) -> Bool { model?.canSelectAll == true }
+  }
+  @ObservationIgnored private(set) lazy var selectsAll: SelectsAll = {
+    let target = SelectsAll()
+    target.model = self
+    return target
+  }()
+
+  /// a photo pressed in the filmstrip. as in Lightroom the one in the window
+  /// stays there with Command and Shift, unless it is taken out
+  func click(_ clicked: LibraryPhoto, _ flags: NSEvent.ModifierFlags = []) {
+    var next = selection
+    if flags.contains(.shift) {
+      next.extend(to: clicked.id, in: library.list, keepingCurrent: true)
+    } else if flags.contains(.command) {
+      next.toggle(clicked.id, in: library.list, keepingCurrent: true)
+    } else {
+      next.select(clicked.id)
+      select(next)
+      return open(clicked)
+    }
+    openCurrent(of: next)
+  }
+
+  /// Shift or Command and an arrow key: on to the next photo, which is selected
+  /// too. false where the key means something else
+  func extendSelection(_ event: NSEvent) -> Bool {
+    let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+    guard flags == .command || flags == .shift else { return false }
+    if gridShown { return grid?.take(event) == true }
+    guard photo != nil, !cropping, picking == nil else { return false }
+    // up and down have no use, as without a key held
+    guard let step = [123: -1, 124: 1][event.keyCode], let to = photo(by: step) else { return true }
+    direction = step
+    var next = selection
+    next.extend(to: to.id, in: library.list)
+    openCurrent(of: next)
+    return true
+  }
+
+  /// selected in the filmstrip: the current one is opened, if it is another
+  private func openCurrent(of next: PhotoSelection) {
+    select(next)
+    if let current = next.current, current != photo, let photo = listed(current) { open(photo) }
+  }
+
+  private func selectOne(_ photo: Int) {
+    var one = selection
+    one.select(photo)
+    select(one)
+  }
+
+  /// a photo is in the window: it is the current one, of several if it is
+  /// among them, and the marks are for those
+  private func selectOpened() {
+    guard let photo else { return }
+    if selection.current != photo {
+      var next = selection
+      next.makeCurrent(photo)
+      select(next)
+    }
+    marks.others = selection.photos
   }
 
   // MARK: the grid
 
   @ObservationIgnored weak var grid: GridView?
-  /// it stays as a photo is opened, and is there on the way back
-  @ObservationIgnored private(set) var gridSelection = GridSelection()
-  /// apart: the menus and the toolbar read only this
-  private(set) var gridHasSelection = false
   /// the photos that undo of a mark went back to, and may bring into the list
   /// again
   @ObservationIgnored private var selectsOnceListed: [Int] = []
@@ -1160,55 +1293,59 @@ final class EditorModel {
     return library.folders.first { $0.id == id }?.name ?? ""
   }
 
-  func select(_ selection: GridSelection) {
-    let last = gridSelection
-    guard selection != last else { return }
-    gridSelection = selection
-    if let current = selection.current, !selectsOnceListed.contains(current) { selectsOnceListed = [] }
-    if gridHasSelection == selection.isEmpty { gridHasSelection = !selection.isEmpty }
-    if gridShown { markSelection() }
+  /// `isReturning`: photos that undo went back to may still come into the list
+  func select(_ next: PhotoSelection, isReturning: Bool = false) {
+    if !isReturning { selectsOnceListed = [] }
+    let last = selection
+    guard next != last else { return }
+    selection = next
+    if hasSelection == next.isEmpty { hasSelection = !next.isEmpty }
+    let several = next.photos.count > 1 ? next.photos.count : nil
+    if severalSelected != several { severalSelected = several }
+    if gridShown { markSelection() } else if marks.image == next.current { marks.others = next.photos }
     grid?.selectionChanged(from: last)
+    filmstrip?.selectionChanged(from: last)
   }
 
   private func selectReturned() {
-    let listed = selectsOnceListed.filter { self.listed($0) != nil }
+    let listed = selectsOnceListed.filter { self.listed($0) != nil || !gridShown && $0 == photo }
     guard let first = listed.first else { return }
-    var selection = GridSelection()
-    selection.select(listed)
-    select(selection)
+    var next = PhotoSelection()
+    next.select(listed)
+    if !gridShown, let photo { next.makeCurrent(photo) }
+    select(next, isReturning: true)
     if listed.count == selectsOnceListed.count { selectsOnceListed = [] }
-    grid?.reveal(first)
+    if gridShown { grid?.reveal(first) }
   }
 
   private func selectInGrid(_ photo: Int) {
-    var selection = gridSelection
-    selection.select(photo)
-    select(selection)
+    selectOne(photo)
     grid?.reveal(photo)
   }
 
   /// the marks shown and given are the selected photos'
   private func markSelection() {
-    if let current = gridSelection.current, let photo = listed(current) {
+    if let current = selection.current, let photo = listed(current) {
       names[current] = photo.name
       if marks.image != current { marks.show(current, expected: photo.marks) }
-      marks.others = gridSelection.photos
+      marks.others = selection.photos
     } else if let image = marks.image, !selectsOnceListed.contains(image) {
       marks.show(PhotoMarks(), of: nil)
     }
     // the photo that would be opened
-    previews?.want(gridSelection.current, near: [])
+    previews?.want(selection.current, near: [])
   }
 
   private func followList(_ change: LibraryBrowser.Change) {
-    var selection = gridSelection
+    var next = selection
+    let open = gridShown ? nil : photo
     if change == .source {
       // what was selected elsewhere would be marked unseen
-      selection.select(selection.current.flatMap { listed($0) == nil ? nil : $0 })
+      next.select(next.current.flatMap { $0 != open && listed($0) == nil ? nil : $0 })
     } else {
-      selection.follow(library.list)
+      next.follow(library.list, keeping: open)
     }
-    select(selection)
+    select(next, isReturning: true)
     selectReturned()
     if gridShown { markSelection() }
   }
@@ -1246,7 +1383,7 @@ final class EditorModel {
   /// given: the current one, or if none is selected the one opened last
   func openInGrid(_ asked: Int?) {
     guard gridShown else { return }
-    if let next = asked ?? gridSelection.current, let photo = listed(next) { return open(photo) }
+    if let next = asked ?? selection.current, let photo = listed(next) { return open(photo) }
     if photo != nil { changeChrome { $0.showPhoto() } }
   }
 
@@ -1261,7 +1398,7 @@ final class EditorModel {
       if hadFocus, !chrome.interfaceHidden { window?.makeFirstResponder(nil) }
       if let photo {
         if marks.image != photo { marks.show(photo, expected: listed(photo)?.marks ?? PhotoMarks()) }
-        marks.others = []
+        selectOpened()
       }
       loop?.resume()
       if session != nil, !settled { setCanvasBusy(true) }
@@ -1275,11 +1412,10 @@ final class EditorModel {
     setCanvasBusy(false)
     autosaveNow()
     thumbnails.want("photo", visible: [], pixels: 1)
-    if let photo, listed(photo) != nil, gridSelection.current != photo {
-      var selection = gridSelection
-      selection.makeCurrent(photo)
-      select(selection)
-    }
+    // the photo may have left the list while it was in the window
+    var next = selection
+    next.follow(library.list)
+    select(next, isReturning: true)
     markSelection()
     grid?.willShow()
   }
@@ -1353,6 +1489,16 @@ final class EditorModel {
     open(photo, name: names[photo] ?? "", marks: PhotoMarks())
   }
 
+  /// the same of a mark given to several: they are selected again
+  private func goBack(toAll photos: [Int]) {
+    if !gridShown, let first = photos.first, !photos.contains(where: { $0 == photo }) {
+      direction = 1
+      open(first, name: names[first] ?? listed(first)?.name ?? "", marks: listed(first)?.marks ?? PhotoMarks())
+    }
+    selectsOnceListed = photos
+    selectReturned()
+  }
+
   func open(_ next: LibraryPhoto) { open(next.id, name: next.name, marks: next.marks) }
 
   /// a photo of the library: its preview at once, its render once that is
@@ -1379,6 +1525,7 @@ final class EditorModel {
     if busy != nil { busy = nil }
     if error != nil { error = nil }
     marks.show(next, expected: expected)
+    selectOpened()
     view?.nextPhoto()
     setCanvasBusy(true)
     shownLarge = nil
@@ -1646,9 +1793,9 @@ final class EditorModel {
     let source: PhotoSource
     let edit: UInt64?
     /// in the grid, what is selected
-    let selected: GridSelection?
+    let selected: PhotoSelection?
   }
-  private var looking: Looking { Looking(photo: photo, source: library.selection, edit: session?.generation, selected: gridShown ? gridSelection : nil) }
+  private var looking: Looking { Looking(photo: photo, source: library.selection, edit: session?.generation, selected: gridShown ? selection : nil) }
   @ObservationIgnored private var lookingAtStart: Looking?
   @ObservationIgnored private var lookingAtCopy: Looking?
   /// the sidebar's lists are being read, and photos came since
@@ -1800,6 +1947,7 @@ final class EditorModel {
     imageOpen = true
     changeChrome { $0.showPhoto() }
     marks.show(made.marks, of: made.session.libraryID)
+    selectOpened()
     view?.nextPhoto()
     setCanvasBusy(true)
     take(made)
@@ -2245,7 +2393,7 @@ final class EditorModel {
   var cropModule: ModuleState? { firstInstance(of: CropAspect.op) }
 
   /// Image > Crop can enter crop mode, or leave it
-  var canCrop: Bool { gridShown ? gridHasSelection : imageOpen && cropModule != nil }
+  var canCrop: Bool { gridShown ? hasSelection : imageOpen && cropModule != nil }
 
   /// crop mode starts: what it changes until it ends is one step of undo.
   /// the canvas keeps the frame it shows until a sharp frame of the whole
@@ -3714,6 +3862,18 @@ struct ZoomCommands: Commands {
   }
 }
 
+/// Edit > Deselect All. a view of its own: a change of the selection updates
+/// no other command
+private struct DeselectItem: View {
+  let model: EditorModel
+
+  var body: some View {
+    Button("Deselect All") { model.deselect() }
+      .keyboardShortcut(.deselectAll)
+      .disabled(!model.canDeselect)
+  }
+}
+
 /// View menu: the inspector's modes, with a checkmark on the one that is
 /// on, then the inspector and the rest of the window's interface, as
 /// toggling pairs. the modes' keys and F, which hides the toolbar,
@@ -3729,7 +3889,7 @@ struct ChromeCommands: Commands {
 
   var body: some Commands {
     CommandGroup(replacing: .sidebar) {
-      let hasPhoto = !model.gridShown || model.gridHasSelection
+      let hasPhoto = !model.gridShown || model.hasSelection
       // Lightroom's keys for both
       ForEach(PhotoGridLayout.Style.allCases, id: \.self) { style in
         Toggle(style.title, isOn: Binding(get: { model.gridShown && model.gridStyle == style }, set: { _ in model.showGrid(style) }))

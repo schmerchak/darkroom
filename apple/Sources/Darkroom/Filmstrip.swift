@@ -28,9 +28,7 @@ private struct Filmstrip: NSViewRepresentable {
   let model: EditorModel
 
   func makeNSView(context: Context) -> FilmstripView { FilmstripView(model) }
-  func updateNSView(_ view: FilmstripView, context: Context) { view.isClickable = !model.cropping
-    view.isShown = model.filmstripShown
-  }
+  func updateNSView(_ view: FilmstripView, context: Context) { view.isClickable = !model.cropping }
 }
 
 /// it follows the model by itself: another photo changes two cells, and no
@@ -62,9 +60,9 @@ final class FilmstripView: NSView, NSCollectionViewDataSource {
     strip.register(PhotoCell.self, forItemWithIdentifier: PhotoCell.id)
     strip.dataSource = self
     strip.backgroundColors = [.clear]
-    strip.onClick = { [weak self] place in
-      guard let self, model.library.list.photos.indices.contains(place) else { return }
-      model.open(model.library.list.photos[place])
+    strip.onClick = { [weak model] place, flags in
+      guard let model, model.library.list.photos.indices.contains(place) else { return }
+      model.click(model.library.list.photos[place], flags)
     }
     strip.setAccessibilityLabel("Filmstrip")
     scroll.documentView = strip
@@ -87,9 +85,9 @@ final class FilmstripView: NSView, NSCollectionViewDataSource {
   required init?(coder: NSCoder) { fatalError("not from a nib") }
 
   override var isFlipped: Bool { true }
-  /// closed, it still lies behind the bar under it
-  var isShown = true
-  override func hitTest(_ point: NSPoint) -> NSView? { isClickable && isShown ? super.hitTest(point) : nil }
+  /// closed, it still lies behind the bar under it. asked of the model: SwiftUI
+  /// left out the update on the way back from the grid, and it took no clicks
+  override func hitTest(_ point: NSPoint) -> NSView? { isClickable && model.filmstripShown ? super.hitTest(point) : nil }
 
   override func layout() {
     super.layout()
@@ -119,7 +117,10 @@ final class FilmstripView: NSView, NSCollectionViewDataSource {
     case .photos: reload(centered: false)
     // its cells are all one size
     case .shapes: list = model.library.list
-    case .marks(let photos): for photo in photos { refresh(photo) }
+    case .marks(let photos):
+      // of thousands, few are in sight
+      let these = Set(photos)
+      refill { these.contains($0) }
     }
   }
 
@@ -166,7 +167,20 @@ final class FilmstripView: NSView, NSCollectionViewDataSource {
     reveal(shown)
   }
 
-  /// a thumbnail came, or the marks are others
+  func selectionChanged(from last: PhotoSelection) {
+    let now = model.selection
+    refill { now.photos.contains($0) != last.photos.contains($0) }
+  }
+
+  private func refill(where changed: (Int) -> Bool) {
+    let photos = model.library.list.photos
+    for item in strip.visibleItems() {
+      guard let path = strip.indexPath(for: item), photos.indices.contains(path.item), let cell = item as? PhotoCell else { continue }
+      if changed(photos[path.item].id) { fill(cell, path.item) }
+    }
+  }
+
+  /// a thumbnail came, or the photo is or was the one in the window
   func refresh(_ photo: Int) {
     guard let place = model.library.list.place(of: photo),
           let cell = strip.item(at: IndexPath(item: place, section: 0)) as? PhotoCell else { return }
@@ -230,8 +244,8 @@ final class FilmstripView: NSView, NSCollectionViewDataSource {
   private func fill(_ cell: PhotoCell, _ place: Int) {
     let photo = model.library.list.photos[place]
     let pixels = Int(layoutOfCells.strip.side * (window?.backingScaleFactor ?? 2))
-    cell.show(photo, model.thumbnails.thumbnail(of: photo.id, pixels: pixels), isCurrent: photo.id == model.photo) { [weak model] in
-      model?.open(photo)
+    cell.show(photo, model.thumbnails.thumbnail(of: photo.id, pixels: pixels), isSelected: model.selection.photos.contains(photo.id), isCurrent: photo.id == model.photo) { [weak model] in
+      model?.click(photo)
     }
   }
 }
@@ -258,7 +272,7 @@ final class StripLayout: NSCollectionViewLayout {
 }
 
 final class StripCollectionView: NSCollectionView {
-  var onClick: ((Int) -> Void)?
+  var onClick: ((Int, NSEvent.ModifierFlags) -> Void)?
 
   override var acceptsFirstResponder: Bool { true }
 
@@ -272,7 +286,7 @@ final class StripCollectionView: NSCollectionView {
   // as it is pressed, as in Lightroom
   override func mouseDown(with event: NSEvent) {
     window?.makeFirstResponder(self)
-    if let path = indexPathForItem(at: convert(event.locationInWindow, from: nil)) { onClick?(path.item) }
+    if let path = indexPathForItem(at: convert(event.locationInWindow, from: nil)) { onClick?(path.item, event.modifierFlags) }
   }
 
   // the arrow keys step through the photos wherever the window has no other
@@ -333,46 +347,43 @@ private final class StripEdge: NSView {
 /// a photo in the strip: its thumbnail in a square, with its marks on it
 final class PhotoCell: NSCollectionViewItem {
   /// for test scripts: what it draws
-  var drawn: (marks: PhotoMarks, image: CGImage?, isCurrent: Bool, isDimmed: Bool)? { (view as? PhotoCellView)?.drawn }
+  var drawn: (marks: PhotoMarks, image: CGImage?, selected: ThumbnailCellView.Selected, isDimmed: Bool)? { (view as? PhotoCellView)?.drawn }
   static let id = NSUserInterfaceItemIdentifier("photo")
 
   override func loadView() { view = PhotoCellView() }
 
-  func show(_ photo: LibraryPhoto, _ thumbnail: Thumbnail?, isCurrent: Bool, open: @escaping () -> Void) {
-    (view as? PhotoCellView)?.show(photo, thumbnail, isSelected: isCurrent, open: open)
+  func show(_ photo: LibraryPhoto, _ thumbnail: Thumbnail?, isSelected: Bool, isCurrent: Bool, open: @escaping () -> Void) {
+    (view as? PhotoCellView)?.show(photo, thumbnail, isCurrent ? .current : isSelected ? .beside : .no, open: open)
   }
 }
 
 private final class PhotoCellView: ThumbnailCellView {
-  private var isCurrent = false
-  var drawn: (marks: PhotoMarks, image: CGImage?, isCurrent: Bool, isDimmed: Bool) { (marks, image, isCurrent, isDimmed) }
+  var drawn: (marks: PhotoMarks, image: CGImage?, selected: Selected, isDimmed: Bool) { (marks, image, selected, isDimmed) }
 
   init() {
     super.init(problem: .title3)
     layer?.cornerRadius = 6
+    ring.cornerRadius = 6
+    ring.borderWidth = 2
   }
 
   required init?(coder: NSCoder) { fatalError("not from a nib") }
 
   override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
 
-  override func show(_ photo: LibraryPhoto, _ thumbnail: Thumbnail?, isSelected: Bool, open: @escaping () -> Void) {
-    super.show(photo, thumbnail, isSelected: isSelected, open: open)
-    if isCurrent != isSelected || layer?.backgroundColor == nil {
-      isCurrent = isSelected
-      needsDisplay = true
-    }
-  }
-
   override func layout() {
     super.layout()
     let m = FilmstripLayout.margin
     picture.frame = bounds.insetBy(dx: m, dy: m)
     problem.frame = picture.frame
+    ring.frame = bounds
     placeMarks(side: picture.frame.width)
   }
 
   override func updateLayer() {
-    layer?.backgroundColor = isCurrent ? NSColor.unemphasizedSelectedContentBackgroundColor.cgColor : .clear
+    super.updateLayer()
+    // the ground tells the others apart from the rest. in the grid a photo has none
+    ring.isHidden = selected != .current
+    layer?.backgroundColor = selected != .no ? NSColor.unemphasizedSelectedContentBackgroundColor.cgColor : .clear
   }
 }

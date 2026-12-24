@@ -133,7 +133,8 @@
 #                                click there gives it: photo, sidebar or
 #                                filmstrip
 #   appstate json '{"cmd":"strip"}'   the filmstrip: height, scroll, the cells
-#                                in sight as drawn; "click": a photo's id,
+#                                in sight as drawn, what is selected; "click":
+#                                a photo's id, with "command" or "shift",
 #                                "scroll": to a place, "drag": its edge up by
 #                                so many points in "events" steps
 #   appstate chrome [inspector|sidebar|filmstrip|interface|esc] [--stall] [--after s]

@@ -17,11 +17,7 @@ struct BottomBar: View {
       HStack(spacing: 16) {
         // each side as wide as the other, so that the marks stay in the middle
         // it all fits a photo area of 460 points, the least there is
-        HStack(spacing: 4) {
-          ViewButtons(model: model)
-          SortMenu(model: model)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        BarStart(model: model).frame(maxWidth: .infinity, alignment: .leading)
         MarkControls(model: model)
         ZStack {
           if model.gridShown {
@@ -49,6 +45,48 @@ struct BottomBar: View {
       .frame(maxWidth: .infinity)
     }
     .background(Color(nsColor: .windowBackgroundColor))
+  }
+}
+
+/// how many are selected stays in the narrowest bar too, as that many a key
+/// marks: the rest is in the View menu
+private struct BarStart: View {
+  let model: EditorModel
+
+  var body: some View {
+    if let count = model.severalSelected {
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 8) {
+          HStack(spacing: 4) { buttons }
+          SelectedCount(count: count)
+        }
+        HStack(spacing: 8) {
+          ViewButtons(model: model)
+          SelectedCount(count: count)
+        }
+        SelectedCount(count: count)
+      }
+    } else {
+      HStack(spacing: 4) { buttons }
+    }
+  }
+
+  @ViewBuilder private var buttons: some View {
+    ViewButtons(model: model)
+    SortMenu(model: model)
+  }
+}
+
+private struct SelectedCount: View {
+  let count: Int
+
+  var body: some View {
+    Text("\(count.formatted()) Selected")
+      .font(.subheadline)
+      .monospacedDigit()
+      .foregroundStyle(.readableSecondary)
+      .lineLimit(1)
+      .fixedSize()
   }
 }
 
@@ -86,7 +124,7 @@ private struct ViewButtons: View {
           .accessibilityAddTraits(on ? .isSelected : [])
       }
       Button { model.openInGrid(nil) } label: { TwoSymbols(on: !model.gridShown, "photo.fill", "photo") }
-        .disabled(model.gridShown && !model.gridHasSelection)
+        .disabled(model.gridShown && !model.hasSelection)
         .help("Detail", .detail)
         .accessibilityLabel("Detail")
         .accessibilityAddTraits(model.gridShown ? [] : .isSelected)

@@ -90,7 +90,7 @@ final class Automation {
     case "pipeline": return pipeline(r)
     case "section": return section(r)
     case "select": return select(r)
-    case "undo", "redo": return undo(r.command == "redo")
+    case "undo", "redo": return await undo(r.command == "redo", r)
     case "rotate": return rotate(r)
     case "zoom": return zoom(r)
     case "mode": return await mode(r)
@@ -113,7 +113,7 @@ final class Automation {
     case "adjust": return adjust(r)
     case "histogram": return histogram(r)
     case "info": return info(r)
-    case "marks": return marks(r)
+    case "marks": return await marks(r)
     case "before": return before(r)
     case "choices": return choices(r)
     case "click": return click(r)
@@ -219,27 +219,29 @@ final class Automation {
   }
 
   /// a click in the bottom bar: "star" 1 to 5, "flag" pick or reject, or
-  /// "label" by its name or none
-  private func marks(_ r: AutomationRequest) -> AutomationResponse {
+  /// "label" by its name or none. "stall" as in grid
+  private func marks(_ r: AutomationRequest) async -> AutomationResponse {
     let marks = model.marks
+    var answer: [String: JSONValue] = [:]
     let star = r.arguments["star"]?.number.map(Int.init), flag = r.string("flag"), label = r.string("label")
     if star != nil || flag != nil || label != nil {
       guard model.barShown, marks.image != nil else { return .failure("the bottom bar is not there") }
     }
     if let star {
       guard PhotoMarks.ratings.dropFirst().contains(star) else { return .failure("star: 1 to 5") }
-      marks.click(star: star)
+      answer = await measuringStall(r) { marks.click(star: star) }
     }
     if let flag {
       guard let f = [PhotoFlag.pick, .reject].first(where: { String(describing: $0) == flag }) else { return .failure("flag: pick or reject") }
-      model.flag(marks.clicked(f))
+      answer = await measuringStall(r) { model.flag(marks.clicked(f)) }
     }
     if let label {
       let l = ColorLabel.allCases.first { String(describing: $0) == label }
       guard l != nil || label == "none" else { return .failure("no label \"\(label)\"") }
-      marks.set(l)
+      answer = await measuringStall(r) { marks.set(l) }
     }
-    return .success(["marks": marksState()])
+    answer["marks"] = marksState()
+    return .success(answer)
   }
 
   /// the bottom bar's Before/After button: "shown" true or false clicks it
@@ -963,13 +965,14 @@ final class Automation {
   }
 
   /// Edit > Undo and Redo act on the window's undo manager
-  private func undo(_ redo: Bool) -> AutomationResponse {
+  private func undo(_ redo: Bool, _ r: AutomationRequest) async -> AutomationResponse {
     guard let u = model.undoManager else { return .failure("no undo manager: is the window up?") }
     let name = redo ? u.redoActionName : u.undoActionName
     guard redo ? u.canRedo : u.canUndo else { return .failure("nothing to \(redo ? "redo" : "undo")") }
     model.settleCropBox()
-    if redo { u.redo() } else { u.undo() }
-    return .success([redo ? "redid" : "undid": .string(name)])
+    var answer = await measuringStall(r) { if redo { u.redo() } else { u.undo() } }
+    answer[redo ? "redid" : "undid"] = .string(name)
+    return .success(answer)
   }
 
   /// the Image menu's items
@@ -1340,6 +1343,8 @@ final class Automation {
     let path = r.arguments["path"]?.array?.compactMap(\.string) ?? []
     guard let main = NSApp.mainMenu, let top = path.first else { return .failure("menu needs a \"path\" of titles") }
     func plain(_ s: String) -> String { s.replacingOccurrences(of: "…", with: "").replacingOccurrences(of: "...", with: "") }
+    // as when the menu bar is clicked
+    AppDelegate.aimSelectAll(model)
     guard var menu = main.items.first(where: { $0.title == top })?.submenu else {
       return .failure("no menu \"\(top)\"; menus: \(main.items.map(\.title).joined(separator: ", "))")
     }
@@ -2151,7 +2156,7 @@ final class Automation {
     ]
     let keys: [(UInt16, String)] = named[name].map { [$0] } ?? name.map { (0, String($0)) }
     let flags: NSEvent.ModifierFlags = r.bool("command") == true ? .command : r.bool("option") == true ? .option : r.bool("shift") == true ? .shift : []
-    if r.bool("real") == true || flags.isEmpty && [123, 124].contains(keys[0].0) { return await press(keys, in: window) }
+    if r.bool("real") == true || flags.isEmpty && [123, 124].contains(keys[0].0) { return await press(keys, flags, in: window) }
     for (code, chars) in keys {
       guard let press = window.key(.keyDown, code, chars, flags) else { return .failure("could not make the event") }
       if AppDelegate.takes(press, model) { continue }
@@ -2200,11 +2205,11 @@ final class Automation {
     return .success(["typed": .string(name)])
   }
 
-  /// "real": plain keys as events alone, in the app's queue at once, so that
+  /// "real": keys as events alone, in the app's queue at once, so that
   /// each finds what the one before it left, and is a step of undo of its own:
   /// the focused view comes before the menus. it answers how many alert sounds
   /// that made, and how often the arrow keys were left for the photo
-  private func press(_ keys: [(UInt16, String)], in window: NSWindow) async -> AutomationResponse {
+  private func press(_ keys: [(UInt16, String)], _ flags: NSEvent.ModifierFlags, in window: NSWindow) async -> AutomationResponse {
     let alerts = AlertMute.swallowed ?? 0, arrows = model.view?.arrowsLeft ?? 0
     var left = keys.count * 2
     // NSApp gives keys to the key window, which a background app has none of:
@@ -2220,7 +2225,7 @@ final class Automation {
     defer { if let watch { NSEvent.removeMonitor(watch) } }
     for (code, chars) in keys {
       for type in [NSEvent.EventType.keyDown, .keyUp] {
-        guard let e = window.key(type, code, chars) else { return .failure("could not make the event") }
+        guard let e = window.key(type, code, chars, flags) else { return .failure("could not make the event") }
         NSApp.postEvent(e, atStart: false)
       }
     }
@@ -2256,7 +2261,8 @@ final class Automation {
   }
 
   /// the filmstrip: its height, where it is scrolled to and the cells in
-  /// sight as drawn. "click" a photo's id among them, "scroll" to a place,
+  /// sight as drawn, and the selection as in the grid. "click" a photo's id
+  /// among them, with "command" or "shift", "scroll" to a place,
   /// "drag" its edge up by so many points in "events" steps at 120 Hz
   private func strip(_ r: AutomationRequest) async -> AutomationResponse {
     guard let strip = model.filmstrip else { return .failure("the filmstrip was not shown yet") }
@@ -2266,7 +2272,7 @@ final class Automation {
       let at = cell.convert(NSPoint(x: cell.bounds.midX, y: cell.bounds.midY), to: nil)
       // where the click lands, as the window finds it
       let hit = strip.window?.contentView?.superview.flatMap { $0.hitTest($0.convert(at, from: nil)) }
-      guard let hit, hit.isDescendant(of: strip), let event = strip.window?.mouse(.leftMouseDown, at)
+      guard let hit, hit.isDescendant(of: strip), let event = strip.window?.mouse(.leftMouseDown, at, flags: held(r))
       else { return .failure("the click goes to \(String(describing: hit))") }
       hit.mouseDown(with: event)
     }
@@ -2284,6 +2290,7 @@ final class Automation {
         }
       }
     }
+    answer.merge(selection()) { $1 }
     answer["height"] = .number(model.filmstripHeight)
     answer["shown"] = .bool(model.filmstripShown)
     answer["scrolled"] = .number(strip.scrolledTo)
@@ -2292,12 +2299,25 @@ final class Automation {
     answer["cells"] = .array(strip.cells.map { photo, cell in
       let d = cell.drawn
       return .object(describe(photo, d?.marks, dimmed: d?.isDimmed, image: d?.image).merging([
-                      "current": .bool(d?.isCurrent ?? false),
+                      "current": .bool(d?.selected == .current), "selected": .string(d.map { String(describing: $0.selected) } ?? "-"),
                       // another one, once it was made again
                       "made": .string(d?.image.map { String(UInt(bitPattern: Unmanaged.passUnretained($0).toOpaque()), radix: 16) } ?? ""),
                       "x": .number(cell.view.convert(cell.view.bounds, to: strip).minX), "width": .number(cell.view.bounds.width)]) { $1 })
     })
     return .success(answer)
+  }
+
+  private func held(_ r: AutomationRequest) -> NSEvent.ModifierFlags {
+    r.bool("shift") == true ? .shift : r.bool("command") == true ? .command : []
+  }
+
+  private func selection() -> [String: JSONValue] {
+    let selection = model.selection
+    return ["selected": .array(model.library.list.photos.filter { selection.photos.contains($0.id) }.prefix(200).map { .number(Double($0.id)) }),
+            "count": .number(Double(selection.photos.count)), "current": selection.current.map { .number(Double($0)) } ?? .null,
+            // what the bar says, and whose marks it shows
+            "several": model.severalSelected.map { .number(Double($0)) } ?? .null,
+            "marked": model.marks.image.map { .number(Double($0)) } ?? .null]
   }
 
   /// a photo's cell, as drawn, in the filmstrip or the grid
@@ -2334,7 +2354,7 @@ final class Automation {
       answer["shown"] = .bool(model.gridShown)
       return .success(answer)
     }
-    let flags: NSEvent.ModifierFlags = r.bool("shift") == true ? .shift : r.bool("command") == true ? .command : []
+    let flags = held(r)
     /// where a press there lands, as the window finds it
     func hit(_ at: NSPoint) -> NSView? {
       window.contentView?.superview.flatMap { $0.hitTest($0.convert(at, from: nil)) }.flatMap { $0.isDescendant(of: view) ? $0 : nil }
@@ -2384,10 +2404,7 @@ final class Automation {
     answer["laidOut"] = .bool(view.isLaidOut)
     answer["photos"] = .number(Double(model.library.list.photos.count))
     answer["title"] = .string(window.title)
-    answer["selected"] = .array(model.library.list.photos.filter { model.gridSelection.photos.contains($0.id) }.prefix(200).map { .number(Double($0.id)) })
-    answer["count"] = .number(Double(model.gridSelection.photos.count))
-    answer["current"] = model.gridSelection.current.map { .number(Double($0)) } ?? .null
-    answer["marked"] = model.marks.image.map { .number(Double($0)) } ?? .null
+    answer.merge(selection()) { $1 }
     answer["scrolled"] = .number(view.scrolledTo)
     answer["height"] = .number(view.layoutOfPhotos.height)
     answer["visible"] = .array([.number(view.bounds.width), .number(view.visibleHeight)])
