@@ -185,15 +185,14 @@ public final class AutomationChannel: @unchecked Sendable {
     }
     let fd = socket(AF_UNIX, SOCK_STREAM, 0)
     guard fd >= 0 else { throw Failure.socket("socket: \(String(cString: strerror(errno)))") }
-    // owner-only from the start: the directory already keeps others out
-    let mask = umask(0o077)
     let bound = withUnsafePointer(to: &address) {
       $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
         bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
       }
     }
-    umask(mask)
-    guard bound == 0, listen(fd, 8) == 0 else {
+    // the directory keeps others out already. not by umask(), which is the
+    // whole process's: files other threads made meanwhile were the owner's alone
+    guard bound == 0, chmod(path, 0o600) == 0, listen(fd, 8) == 0 else {
       let why = String(cString: strerror(errno))
       close(fd)
       throw Failure.socket("bind \(path): \(why)")
@@ -212,13 +211,12 @@ public final class AutomationChannel: @unchecked Sendable {
 
   /// stop listening, leaving the socket file as a crash would
   func stopListening() {
-    let open: Set<Int32> = lock.withLock {
-      guard !stopped else { return [] }
+    lock.withLock {
+      // the accept loop sees this within its poll and closes the listener
       stopped = true
-      return connections
+      // while they are held open: once closed, a number may be another file's
+      for c in connections { shutdown(c, SHUT_RDWR) }
     }
-    // the accept loop sees this within its poll and closes the listener
-    for c in open { shutdown(c, SHUT_RDWR) }
   }
 
   private var isStopped: Bool { lock.withLock { stopped } }
@@ -230,8 +228,9 @@ public final class AutomationChannel: @unchecked Sendable {
       guard poll(&ready, 1, 100) > 0 else { continue }
       let c = accept(fd, nil, nil)
       guard c >= 0 else {
-        if errno == EINTR { continue }
-        return
+        // the client has gone, or no more files can be open for now
+        if errno != EINTR { usleep(10_000) }
+        continue
       }
       // only this user's processes: the directory keeps others out, and
       // this holds if it is ever loosened
@@ -242,7 +241,14 @@ public final class AutomationChannel: @unchecked Sendable {
       }
       var on: Int32 = 1
       setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
-      lock.withLock { _ = connections.insert(c) }
+      let isServed = lock.withLock {
+        if !stopped { connections.insert(c) }
+        return !stopped
+      }
+      guard isServed else {
+        close(c)
+        return
+      }
       let thread = Thread { [self] in serve(c) }
       thread.name = "automation connection"
       thread.start()
