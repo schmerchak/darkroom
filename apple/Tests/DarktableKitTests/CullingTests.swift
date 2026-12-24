@@ -60,14 +60,6 @@ import Testing
     marks.cull(flag, advance: advance, next: { list.photos.photo(from: marks.image, by: 1) },
                open: { marks.show($0.id, expected: $0.marks) })
   }
-  func settle() async {
-    for _ in 0..<5 {
-      await marks.flushed()
-      await Task { @MainActor in }.value
-      try? await Task.sleep(for: .milliseconds(2))
-    }
-  }
-
   @Test func aPickAndARejectGoOnAndTheLastPhotoStays() async {
     give(.pick)
     #expect(marks.image == 2 && marks.marks == PhotoMarks())
@@ -80,7 +72,7 @@ import Testing
     #expect(marks.image == 2)
     for _ in 0..<8 { give(.pick) }
     #expect(marks.image == 6 && marks.marks.flag == .pick)
-    await settle()
+    await marks.settle()
     #expect(library.flags(1...6) == "zzzzzz")
   }
 
@@ -99,7 +91,7 @@ import Testing
       give(.reject)
     }
     #expect(seen == [1, 2, 3, 4, 5, 6] && list.photos.photos.isEmpty && marks.image == 6)
-    await settle()
+    await marks.settle()
     #expect(library.flags(1...6) == "xxxxxx")
     undo.undo()
     undo.undo()
@@ -136,11 +128,11 @@ import Testing
     undo.undo()
     #expect(marks.image == 1 && !undo.canUndo)
     if shut { library.open() }
-    await settle()
+    await marks.settle()
     #expect(library.flags(1...3) == "-z-")
     #expect(library[2] == PhotoMarks(stars: 3, flag: .pick, labels: [.red]))
     while undo.canRedo { undo.redo() }
-    await settle()
+    await marks.settle()
     #expect(marks.image == 3 && library.flags(1...3) == "zxx" && library[2]?.stars == 4)
   }
 
@@ -152,7 +144,7 @@ import Testing
     give(.reject)
     marks.rate(2)
     library.open()
-    await settle()
+    await marks.settle()
     #expect(library.flags(1...6) == "zxxx--" && library[5]?.stars == 2)
   }
 
@@ -176,14 +168,14 @@ import Testing
     give(.pick)
     give(.pick)
     marks.rate(1)
-    await settle()
+    await marks.settle()
     library[2] = nil
     undo.undo()
     undo.undo()
-    await settle()
+    await marks.settle()
     #expect(marks.image == nil && marks.marks == PhotoMarks())
     while undo.canUndo { undo.undo() }
-    await settle()
+    await marks.settle()
     #expect(marks.image == 1 && library.flags(1...3) == "- -")
   }
 }

@@ -100,40 +100,10 @@ struct ClippingTests {
   private func draw(_ fragment: String, _ input: MTLTexture, width n: Int, clipping: Bool = false) throws
     -> [SIMD4<Float>]
   {
-    let device = input.device
-    let lib = try device.makeLibrary(source: CanvasShader.source, options: nil)
-    let d = MTLRenderPipelineDescriptor()
-    d.vertexFunction = lib.makeFunction(name: "vmain")
-    d.fragmentFunction = lib.makeFunction(name: fragment)
-    d.colorAttachments[0].pixelFormat = .rgba32Float
-    let pipeline = try device.makeRenderPipelineState(descriptor: d)
-
-    let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Float, width: n, height: 1, mipmapped: false)
-    td.storageMode = .shared
-    td.usage = [.renderTarget]
-    let target = try #require(device.makeTexture(descriptor: td))
-
-    let queue = try #require(device.makeCommandQueue())
-    let cmd = try #require(queue.makeCommandBuffer())
-    let pass = MTLRenderPassDescriptor()
-    pass.colorAttachments[0].texture = target
-    pass.colorAttachments[0].loadAction = .clear
-    pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
-    pass.colorAttachments[0].storeAction = .store
-    let enc = try #require(cmd.makeRenderCommandEncoder(descriptor: pass))
-    enc.setRenderPipelineState(pipeline)
-    var rect = SIMD4<Float>(-1, 1, 1, -1)
-    enc.setVertexBytes(&rect, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
-    var overlay = CanvasOverlay(clipping: clipping)
-    enc.setFragmentBytes(&overlay, length: MemoryLayout<CanvasOverlay>.size, index: 0)
-    enc.setFragmentTexture(input, index: 0)
-    enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
-    enc.endEncoding()
-    cmd.commit()
-    cmd.waitUntilCompleted()
-
-    var out = [SIMD4<Float>](repeating: .zero, count: n)
-    target.getBytes(&out, bytesPerRow: n * 16, from: MTLRegionMake2D(0, 0, n, 1), mipmapLevel: 0)
-    return out
+    try ShaderDraw(fragment).draw(width: n, height: 1) { enc in
+      var overlay = CanvasOverlay(clipping: clipping)
+      enc.setFragmentBytes(&overlay, length: MemoryLayout<CanvasOverlay>.size, index: 0)
+      enc.setFragmentTexture(input, index: 0)
+    }
   }
 }

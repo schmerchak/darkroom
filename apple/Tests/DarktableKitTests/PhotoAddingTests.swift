@@ -195,8 +195,7 @@ struct PhotoFilesTests {
     makeFile(root.appending(path: "b/bad.jpg"))
     let a = adding(Library(), stays: .milliseconds(1))
     a.add([root.appending(path: "a")])
-    for _ in 0..<3000 where a.phase != .idle { try? await Task.sleep(for: .milliseconds(10)) }
-    #expect(a.phase == .idle)
+    await until { a.phase == .idle }
     a.add([root.appending(path: "b")])
     await a.finished()
     try? await Task.sleep(for: .milliseconds(50))

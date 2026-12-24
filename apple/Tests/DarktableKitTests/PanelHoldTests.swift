@@ -33,11 +33,7 @@ struct PanelHoldTests {
     hold.asked()
     #expect(hold.isWaiting)
     #expect(hold.shows(filled: true) == .panel)
-    // waited for, not timed: the other tests can hold the main actor up
-    for _ in 0..<500 where hold.shows(filled: true) == .panel {
-      try await Task.sleep(for: .milliseconds(10))
-    }
-    #expect(hold.shows(filled: true) == .skeleton)
+    await until { hold.shows(filled: true) == .skeleton }
     // it does not come back for the next one asked for
     hold.asked()
     #expect(hold.shows(filled: true) == .skeleton)

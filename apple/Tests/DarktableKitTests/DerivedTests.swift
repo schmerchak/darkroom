@@ -19,11 +19,9 @@ struct DerivedTests {
     var on = false
   }
 
-  /// waits for the main actor to run the refresh an edit scheduled
-  private func settle(until done: () -> Bool = { false }) async {
-    for _ in 0..<50 where !done() {
-      try? await Task.sleep(for: .milliseconds(2))
-    }
+  /// long enough for the main actor to run a refresh, were one scheduled
+  private func settle() async {
+    for _ in 0..<50 { try? await Task.sleep(for: .milliseconds(2)) }
   }
 
   @Test func followsItsInputs() async {
@@ -31,12 +29,10 @@ struct DerivedTests {
     let d = Derived { s.a + s.b }
     #expect(d.value == 3)
     s.a = 5
-    await settle { d.value == 7 }
-    #expect(d.value == 7)
+    await until { d.value == 7 }
     // still watching after a refresh
     s.b = 10
-    await settle { d.value == 15 }
-    #expect(d.value == 15)
+    await until { d.value == 15 }
   }
 
   // the point of it: an edit that leaves the outcome as it was reaches no
@@ -52,8 +48,7 @@ struct DerivedTests {
     #expect(!notified)
     #expect(d.value)
     s.a = -1
-    await settle { notified }
-    #expect(notified)
+    await until { notified }
     #expect(!d.value)
   }
 
@@ -72,8 +67,7 @@ struct DerivedTests {
     #expect(computed == before)
     #expect(d.value == 1)
     s.b = 1
-    await settle { d.value == 10 }
-    #expect(d.value == 10)
+    await until { d.value == 10 }
   }
 
   // a photo's settings and their layout change in one update
@@ -91,7 +85,7 @@ struct DerivedTests {
     #expect(computed == before)
     // one watch is left, not one per refresh
     s.a = 9
-    await settle { d.value == 9 }
+    await until { d.value == 9 }
     await settle()
     #expect(d.value == 9)
     #expect(computed == before + 1)
@@ -106,12 +100,11 @@ struct DerivedTests {
     s.a = 3
     try? await Task.sleep(for: .milliseconds(20))
     #expect(d.value == 1)
-    await settle { d.value == 3 }
+    await until { d.value == 3 }
     try? await Task.sleep(for: .milliseconds(100))
     #expect(d.value == 3)
     s.a = 4
-    await settle { d.value == 4 }
-    #expect(d.value == 4)
+    await until { d.value == 4 }
   }
 
   // a drag's edits, one a display frame, do not each compute it again
@@ -123,20 +116,15 @@ struct DerivedTests {
     try? await Task.sleep(for: .milliseconds(250))
     // the first after a rest at once
     s.a = 2
-    await settle { d.value == 2 }
+    await until { d.value == 2 }
     #expect(computed == before + 1)
     let start = ContinuousClock.now
     for v in 3...12 {
       s.a = v
       try? await Task.sleep(for: .milliseconds(2))
     }
-    // the last of them is not lost. the limit starts here: among the whole
-    // suite the edits alone can wait seconds for the main actor
-    let edited = ContinuousClock.now
-    while d.value != 12, ContinuousClock.now - edited < .seconds(30) {
-      try? await Task.sleep(for: .milliseconds(5))
-    }
-    #expect(d.value == 12)
+    // the last of them is not lost
+    await until { d.value == 12 }
     // once every 200 ms at most, however long the edits took
     let periods = Int((ContinuousClock.now - start) / .milliseconds(200))
     #expect(computed <= before + 1 + periods + 1)

@@ -3,11 +3,6 @@ import Foundation
 import Testing
 @testable import DarktableKit
 
-private func near(_ a: CGRect, _ b: CGRect, within: Double) -> Bool {
-  abs(a.minX - b.minX) <= within && abs(a.minY - b.minY) <= within
-    && abs(a.maxX - b.maxX) <= within && abs(a.maxY - b.maxY) <= within
-}
-
 /// a point lies inside a convex polygon, or within `slack` of it
 private func inside(_ p: CGPoint, _ polygon: [CGPoint], slack: Double = 1e-6) -> Bool {
   let o = Straighten.centroid(polygon)

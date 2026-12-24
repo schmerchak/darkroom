@@ -53,11 +53,6 @@ private final class FakeMaker: ThumbnailMaker {
 struct ThumbnailQueueTests {
   private let maker = FakeMaker()
 
-  func until(_ what: @MainActor () -> Bool) async {
-    for _ in 0..<3000 where !what() { try? await Task.sleep(for: .milliseconds(5)) }
-    #expect(what())
-  }
-
   @Test func inSightFirstThenNearInOrder() async {
     let q = ThumbnailQueue(maker: maker, workers: 1)
     maker.hold()

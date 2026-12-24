@@ -141,7 +141,7 @@ struct ThumbnailTests {
     var ready: [Int] = []
     q.onReady = { ready.append($0) }
     q.want("grid", visible: Array(ids[..<12]), near: Array(ids[12...]), pixels: 400)
-    for _ in 0..<6000 where !(q.isIdle && ready.count >= 20) { try await Task.sleep(for: .milliseconds(10)) }
+    await until { q.isIdle && ready.count >= 20 }
     #expect(ready.sorted() == ids.sorted())
     let states = ids.map { q.thumbnail(of: $0, pixels: 400)?.state }
     #expect(states[1] == .missing && states[2] == .damaged && states[3] == .damaged)
@@ -155,8 +155,7 @@ struct ThumbnailTests {
     try FileManager.default.removeItem(atPath: paths[3])
     try FileManager.default.copyItem(atPath: paths[5], toPath: paths[3])
     q.retryFailed()
-    for _ in 0..<3000 where q.thumbnail(of: ids[3], pixels: 400)?.state != .ready { try await Task.sleep(for: .milliseconds(10)) }
-    #expect(q.thumbnail(of: ids[3], pixels: 400)?.state == .ready)
+    await until { q.thumbnail(of: ids[3], pixels: 400)?.state == .ready }
     // the few decoded photos the cache holds are not pushed out by these
     #expect(ids.enumerated().allSatisfy { $0.offset % 4 != 0 || dte_image_decoded(Int32($0.element), 0) == 0 })
   }

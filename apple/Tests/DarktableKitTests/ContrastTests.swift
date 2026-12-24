@@ -1,9 +1,9 @@
 import Testing
 @testable import DarktableKit
 
-struct ContrastTests {
-  private func hex(_ s: String) -> Contrast.RGB { Contrast.RGB(hex: s)! }
+private func hex(_ s: String) -> Contrast.RGB { Contrast.RGB(hex: s)! }
 
+struct ContrastTests {
   @Test func luminanceRunsFromBlackToWhite() {
     #expect(Contrast.luminance(hex("000000")) == 0)
     #expect(abs(Contrast.luminance(hex("ffffff")) - 1) < 1e-12)
@@ -71,8 +71,6 @@ struct ContrastTests {
 }
 
 struct ContrastAlphaTests {
-  private func hex(_ s: String) -> Contrast.RGB { Contrast.RGB(hex: s)! }
-
   @Test func leastAlphaReachingATarget() {
     let black = hex("000000"), white = hex("ffffff")
     // black over white reaches 4.5:1 at 0x76 or darker, about 54% black

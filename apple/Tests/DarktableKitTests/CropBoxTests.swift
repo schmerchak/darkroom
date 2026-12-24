@@ -2,11 +2,6 @@ import CoreGraphics
 import Testing
 @testable import DarktableKit
 
-private func near(_ a: CGRect, _ b: CGRect, within: Double = 1e-6) -> Bool {
-  abs(a.minX - b.minX) <= within && abs(a.minY - b.minY) <= within
-    && abs(a.maxX - b.maxX) <= within && abs(a.maxY - b.maxY) <= within
-}
-
 /// the crop box dragged on the canvas: crop.c's _gui_get_grab, mouse_moved
 /// and _aspect_apply, in image pixels
 struct CropBoxTests {

@@ -36,26 +36,11 @@ struct CanvasDraw {
   func draw(_ z: CanvasZoom, orientation: Orientation = .none, whole: CanvasFrame?, detail: CanvasFrame? = nil,
             clipping: Bool = false, backdrop: SIMD4<Float> = [0, 0, 0, 1]) throws -> [SIMD4<Float>] {
     let w = Int(z.canvas.width), h = Int(z.canvas.height)
-    let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Float, width: w, height: h, mipmapped: false)
-    td.storageMode = .shared
-    td.usage = [.renderTarget]
-    let target = try #require(device.makeTexture(descriptor: td))
-    let cmd = try #require(queue.makeCommandBuffer())
-    let pass = MTLRenderPassDescriptor()
-    pass.colorAttachments[0].texture = target
-    pass.colorAttachments[0].loadAction = .clear
-    pass.colorAttachments[0].clearColor = MTLClearColor(red: Double(backdrop.x), green: Double(backdrop.y),
-                                                        blue: Double(backdrop.z), alpha: 1)
-    pass.colorAttachments[0].storeAction = .store
-    let enc = try #require(cmd.makeRenderCommandEncoder(descriptor: pass))
-    renderer.draw(enc, canvas: z.canvas, zoom: z, orientation: orientation, whole: whole, detail: detail,
-                  overlay: CanvasOverlay(clipping: clipping), backdrop: backdrop)
-    enc.endEncoding()
-    cmd.commit()
-    cmd.waitUntilCompleted()
-    var out = [SIMD4<Float>](repeating: .zero, count: w * h)
-    target.getBytes(&out, bytesPerRow: w * 16, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
-    return out
+    let clear = MTLClearColor(red: Double(backdrop.x), green: Double(backdrop.y), blue: Double(backdrop.z), alpha: 1)
+    return try offscreen(queue, width: w, height: h, clear: clear) { enc in
+      renderer.draw(enc, canvas: z.canvas, zoom: z, orientation: orientation, whole: whole, detail: detail,
+                    overlay: CanvasOverlay(clipping: clipping), backdrop: backdrop)
+    }
   }
 }
 

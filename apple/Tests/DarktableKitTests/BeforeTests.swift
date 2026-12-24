@@ -26,19 +26,13 @@ struct BeforeTests {
     #expect(s.set(op: "ashift", field: "rotation", value: 3))
   }
 
-  /// the largest difference of any channel of any pixel
-  func difference(_ a: Frame, _ b: Frame) -> Float {
-    guard a.width == b.width, a.height == b.height else { return .infinity }
-    return zip(a.pixels, b.pixels).reduce(0) { max($0, abs($1.0 - $1.1)) }
-  }
-
   @Test func itIsThePhotoAsItOpened() throws {
     let s = try open(Fixture.raw)
     let opened = try #require(s.render())
     edit(s)
     let edited = try #require(s.render()), shown = try #require(try before(s).render())
-    #expect(difference(edited, opened) > 0.1)
-    #expect(difference(shown, opened) < 1e-3)
+    #expect(largestDifference(edited, opened) > 0.1)
+    #expect(largestDifference(shown, opened) < 1e-3)
   }
 
   // the edit was there when the photo was opened, from its sidecar
@@ -59,7 +53,7 @@ struct BeforeTests {
     // the crop taken off again, the whole photo is as it opened
     #expect(s.setEnabled(op: "crop", false) && s.setEnabled(op: "ashift", false))
     #expect(b.followGeometry(of: s))
-    #expect(difference(try #require(b.render()), opened) < 1e-3)
+    #expect(largestDifference(try #require(b.render()), opened) < 1e-3)
   }
 
   @Test func theCropAndTurnAreKept() throws {
@@ -68,16 +62,16 @@ struct BeforeTests {
     let cropped = try #require(s.render())
     edit(s)
     let b = try before(s)
-    #expect(difference(try #require(b.render()), cropped) < 1e-3)
+    #expect(largestDifference(try #require(b.render()), cropped) < 1e-3)
     #expect(!b.followGeometry(of: s))
     // turned since: it follows, and back
     #expect(s.set(op: "ashift", field: "rotation", value: -5))
     #expect(b.followGeometry(of: s))
     let turned = try #require(b.render())
     #expect(turned.region.imageSize == (try #require(s.render())).region.imageSize)
-    #expect(difference(turned, cropped) > 0.01)
+    #expect(largestDifference(turned, cropped) > 0.01)
     #expect(s.set(op: "ashift", field: "rotation", value: 3) && b.followGeometry(of: s))
-    #expect(difference(try #require(b.render()), cropped) < 1e-3)
+    #expect(largestDifference(try #require(b.render()), cropped) < 1e-3)
   }
 
   // zoomed in, it shows the same part of the photo
@@ -128,6 +122,6 @@ struct BeforeTests {
     let opened = try #require(s.render())
     #expect(s.setEnabled(op: "spektrafilm", true) && s.setEnabled(op: "sigmoid", false))
     _ = s.render()
-    #expect(difference(try #require(try before(s).render()), opened) < 1e-3)
+    #expect(largestDifference(try #require(try before(s).render()), opened) < 1e-3)
   }
 }

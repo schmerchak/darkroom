@@ -3,19 +3,6 @@ import Foundation
 import Testing
 @testable import DarktableKit
 
-/// the largest difference of a channel between two frames of one size
-private func largestDifference(_ a: Frame, _ b: Frame) -> Float {
-  guard a.width == b.width, a.height == b.height else { return .infinity }
-  var d: Float = 0
-  for i in 0..<a.pixels.count where i % 4 != 3 { d = max(d, abs(a.pixels[i] - b.pixels[i])) }
-  return d
-}
-
-private func near(_ a: CGRect, _ b: CGRect, within: Double) -> Bool {
-  abs(a.minX - b.minX) <= within && abs(a.minY - b.minY) <= within
-    && abs(a.maxX - b.maxX) <= within && abs(a.maxY - b.maxY) <= within
-}
-
 /// crop mode's engine side: while it is on, the canvas pipes render the
 /// image uncropped, as darktable's do while crop has the focus
 /// (crop.c:628-635), and frames say where the crop lies in it
@@ -160,8 +147,7 @@ struct CropEditingTests {
       try await Task.sleep(for: .milliseconds(5))
       let t = ContinuousClock.now
       s.setCropEditing(on)
-      let took = ContinuousClock.now - t
-      worst = max(worst, Double(took.components.attoseconds) / 1e15 + Double(took.components.seconds) * 1e3)
+      worst = max(worst, (ContinuousClock.now - t) / .milliseconds(1))
       _ = await pass.value
       let next = try #require(s.render())
       #expect((next.crop != nil) == on)

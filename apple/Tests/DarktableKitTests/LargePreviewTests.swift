@@ -66,11 +66,6 @@ struct LargePreviewQueueTests {
   private func previews(memoryLimit: Int = 384 << 20, quiet: Duration = .milliseconds(20)) -> LargePreviews {
     LargePreviews(maker: maker, memoryLimit: memoryLimit, workers: 1, quiet: quiet)
   }
-  private func until(_ what: @MainActor () -> Bool) async {
-    for _ in 0..<3000 where !what() { try? await Task.sleep(for: .milliseconds(5)) }
-    #expect(what())
-  }
-
   @Test func thePhotoShownThenItsNeighborsAreLoaded() async {
     let p = previews()
     var ready: [Int] = []

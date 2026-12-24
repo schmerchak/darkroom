@@ -123,11 +123,6 @@ struct FolderNamesTests {
 
   func browser() -> LibraryBrowser { LibraryBrowser(reader: library.reader, defaults: defaults, pause: .milliseconds(1)) }
   func ids(_ b: LibraryBrowser) -> [Int] { b.list.photos.map(\.id) }
-  /// waits for a condition, long enough for a busy machine
-  func until(_ what: () -> Bool) async {
-    for _ in 0..<3000 where !what() { try? await Task.sleep(for: .milliseconds(10)) }
-    #expect(what())
-  }
 
   @Test func aFirstLaunchShowsAllPhotos() async {
     let b = browser()

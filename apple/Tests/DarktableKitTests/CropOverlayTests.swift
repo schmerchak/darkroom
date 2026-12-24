@@ -46,48 +46,15 @@ struct CropOverlayTests {
   }
 
   @Test func theShaderDrawsWhatShadeComputes() throws {
-    let device = try #require(MTLCreateSystemDefaultDevice())
     let w = 48, h = 40
     let e = CropOverlay.Element(CGRect(x: 3.3, y: 4.6, width: 38.2, height: 29.9),
                                 hole: CGRect(x: 12.75, y: 10.1, width: 15.5, height: 11.3),
                                 color: [0.2, 0.4, 0.6, 0.7])
-    let lib = try device.makeLibrary(source: CanvasShader.source, options: nil)
-    let d = MTLRenderPipelineDescriptor()
-    d.vertexFunction = lib.makeFunction(name: "vmain")
-    d.fragmentFunction = lib.makeFunction(name: "frect")
-    let color = try #require(d.colorAttachments[0])
-    color.pixelFormat = .rgba32Float
-    color.isBlendingEnabled = true
-    color.sourceRGBBlendFactor = .sourceAlpha
-    color.destinationRGBBlendFactor = .oneMinusSourceAlpha
-    color.sourceAlphaBlendFactor = .one
-    color.destinationAlphaBlendFactor = .oneMinusSourceAlpha
-    let pipeline = try device.makeRenderPipelineState(descriptor: d)
-    let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Float, width: w, height: h, mipmapped: false)
-    td.storageMode = .shared
-    td.usage = [.renderTarget]
-    let target = try #require(device.makeTexture(descriptor: td))
-    let cmd = try #require(device.makeCommandQueue()?.makeCommandBuffer())
-    let pass = MTLRenderPassDescriptor()
-    pass.colorAttachments[0].texture = target
-    pass.colorAttachments[0].loadAction = .clear
-    pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
-    pass.colorAttachments[0].storeAction = .store
-    let enc = try #require(cmd.makeRenderCommandEncoder(descriptor: pass))
-    enc.setRenderPipelineState(pipeline)
-    var style = e
-    enc.setFragmentBytes(&style, length: MemoryLayout<CropOverlay.Element>.stride, index: 0)
-    // the quad as the canvas places it: the element's own, in clip space
-    let q = e.quad
-    var rect = SIMD4<Float>(Float(q.minX / Double(w) * 2 - 1), Float(1 - q.minY / Double(h) * 2),
-                            Float(q.maxX / Double(w) * 2 - 1), Float(1 - q.maxY / Double(h) * 2))
-    enc.setVertexBytes(&rect, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
-    enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
-    enc.endEncoding()
-    cmd.commit()
-    cmd.waitUntilCompleted()
-    var out = [SIMD4<Float>](repeating: .zero, count: w * h)
-    target.getBytes(&out, bytesPerRow: w * 16, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+    // the quad as the canvas places it: the element's own
+    let out = try ShaderDraw("frect", blended: true).draw(width: w, height: h, quad: e.quad) { enc in
+      var style = e
+      enc.setFragmentBytes(&style, length: MemoryLayout<CropOverlay.Element>.stride, index: 0)
+    }
     for y in 0..<h {
       for x in 0..<w {
         let want = CropOverlay.shade(e, x: x, y: y)
@@ -111,44 +78,17 @@ struct CropOverlayTests {
   }
 
   @Test func theLineShaderDrawsWhatShadeComputes() throws {
-    let device = try #require(MTLCreateSystemDefaultDevice())
     let w = 48, h = 40
     let lines = [CropOverlay.Line(from: CGPoint(x: 4.3, y: 30.2), to: CGPoint(x: 41.7, y: 7.9), width: 3.4,
                                   color: [0.9, 0.8, 0.7, 0.8]),
                  CropOverlay.Line(from: CGPoint(x: 20.5, y: 20.25), to: CGPoint(x: 20.5, y: 20.25), width: 9,
                                   color: [0.1, 0.2, 0.3, 0.6])]
-    let lib = try device.makeLibrary(source: CanvasShader.source, options: nil)
-    let d = MTLRenderPipelineDescriptor()
-    d.vertexFunction = lib.makeFunction(name: "vmain")
-    d.fragmentFunction = lib.makeFunction(name: "fline")
-    let color = try #require(d.colorAttachments[0])
-    color.pixelFormat = .rgba32Float
-    let pipeline = try device.makeRenderPipelineState(descriptor: d)
+    let shader = try ShaderDraw("fline")
     for line in lines {
-      let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Float, width: w, height: h, mipmapped: false)
-      td.storageMode = .shared
-      td.usage = [.renderTarget]
-      let target = try #require(device.makeTexture(descriptor: td))
-      let cmd = try #require(device.makeCommandQueue()?.makeCommandBuffer())
-      let pass = MTLRenderPassDescriptor()
-      pass.colorAttachments[0].texture = target
-      pass.colorAttachments[0].loadAction = .clear
-      pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
-      pass.colorAttachments[0].storeAction = .store
-      let enc = try #require(cmd.makeRenderCommandEncoder(descriptor: pass))
-      enc.setRenderPipelineState(pipeline)
-      var style = line
-      enc.setFragmentBytes(&style, length: MemoryLayout<CropOverlay.Line>.stride, index: 0)
-      let q = line.quad
-      var rect = SIMD4<Float>(Float(q.minX / Double(w) * 2 - 1), Float(1 - q.minY / Double(h) * 2),
-                              Float(q.maxX / Double(w) * 2 - 1), Float(1 - q.maxY / Double(h) * 2))
-      enc.setVertexBytes(&rect, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
-      enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
-      enc.endEncoding()
-      cmd.commit()
-      cmd.waitUntilCompleted()
-      var out = [SIMD4<Float>](repeating: .zero, count: w * h)
-      target.getBytes(&out, bytesPerRow: w * 16, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+      let out = try shader.draw(width: w, height: h, quad: line.quad) { enc in
+        var style = line
+        enc.setFragmentBytes(&style, length: MemoryLayout<CropOverlay.Line>.stride, index: 0)
+      }
       var covered = 0
       for y in 0..<h {
         for x in 0..<w {

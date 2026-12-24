@@ -104,45 +104,11 @@ struct PickOutlineDrawTests {
   /// the outline drawn by foutline, blended as the canvas does, over a
   /// canvas cleared to zero
   private func draw(_ device: MTLDevice, _ rings: [CGRect], _ style: PickOutline.Style) throws -> [SIMD4<Float>] {
-    let lib = try device.makeLibrary(source: CanvasShader.source, options: nil)
-    let d = MTLRenderPipelineDescriptor()
-    d.vertexFunction = lib.makeFunction(name: "vmain")
-    d.fragmentFunction = lib.makeFunction(name: "foutline")
-    let color = try #require(d.colorAttachments[0])
-    color.pixelFormat = .rgba32Float
-    color.isBlendingEnabled = true
-    color.sourceRGBBlendFactor = .sourceAlpha
-    color.destinationRGBBlendFactor = .oneMinusSourceAlpha
-    color.sourceAlphaBlendFactor = .one
-    color.destinationAlphaBlendFactor = .oneMinusSourceAlpha
-    let pipeline = try device.makeRenderPipelineState(descriptor: d)
-
-    let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Float, width: width, height: height,
-                                                      mipmapped: false)
-    td.storageMode = .shared
-    td.usage = [.renderTarget]
-    let target = try #require(device.makeTexture(descriptor: td))
-    let queue = try #require(device.makeCommandQueue())
-    let cmd = try #require(queue.makeCommandBuffer())
-    let pass = MTLRenderPassDescriptor()
-    pass.colorAttachments[0].texture = target
-    pass.colorAttachments[0].loadAction = .clear
-    pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
-    pass.colorAttachments[0].storeAction = .store
-    let enc = try #require(cmd.makeRenderCommandEncoder(descriptor: pass))
-    enc.setRenderPipelineState(pipeline)
-    var bars = rings.map { SIMD4<Float>(Float($0.minX), Float($0.minY), Float($0.maxX), Float($0.maxY)) }
-    var style = style
-    enc.setFragmentBytes(&bars, length: MemoryLayout<SIMD4<Float>>.stride * bars.count, index: 0)
-    enc.setFragmentBytes(&style, length: MemoryLayout<PickOutline.Style>.stride, index: 1)
-    var rect = SIMD4<Float>(-1, 1, 1, -1)
-    enc.setVertexBytes(&rect, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
-    enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
-    enc.endEncoding()
-    cmd.commit()
-    cmd.waitUntilCompleted()
-    var out = [SIMD4<Float>](repeating: .zero, count: width * height)
-    target.getBytes(&out, bytesPerRow: width * 16, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
-    return out
+    try ShaderDraw("foutline", blended: true).draw(width: width, height: height) { enc in
+      var bars = rings.map { SIMD4<Float>(Float($0.minX), Float($0.minY), Float($0.maxX), Float($0.maxY)) }
+      var style = style
+      enc.setFragmentBytes(&bars, length: MemoryLayout<SIMD4<Float>>.stride * bars.count, index: 0)
+      enc.setFragmentBytes(&style, length: MemoryLayout<PickOutline.Style>.stride, index: 1)
+    }
   }
 }

@@ -351,9 +351,6 @@ struct CurveHistogramFillTests {
 /// the pass: while it synchronizes with the history, and while it runs
 @Suite(.serialized, .enabled(if: SonyFixture.present, "examples/_FER2603.ARW is not there")) @MainActor
 struct CurveHistogramLatencyTests {
-  static func ms(_ d: Duration) -> Double {
-    Double(d.components.seconds) * 1e3 + Double(d.components.attoseconds) / 1e15
-  }
 
   /// the sharp frame after a white balance change, then an exposure
   /// change's draft, `after` ms into the histogram pass, or with no pass
@@ -378,16 +375,16 @@ struct CurveHistogramLatencyTests {
       session.setDraft(0.25)
     }
     guard let after else {
-      let pass = Self.ms(clock.measure { session.renderHistograms() })
+      let pass = clock.measure { session.renderHistograms() } / .milliseconds(1)
       edit()
-      return (Self.ms(clock.measure { _ = session.render() }), pass)
+      return (clock.measure { _ = session.render() } / .milliseconds(1), pass)
     }
     let started = DispatchSemaphore(value: 0)
     let done = DispatchSemaphore(value: 0)
     nonisolated(unsafe) var pass = 0.0
     let thread = Thread {
       started.signal()
-      pass = Self.ms(ContinuousClock().measure { session.renderHistograms() })
+      pass = ContinuousClock().measure { session.renderHistograms() } / .milliseconds(1)
       done.signal()
     }
     // as the app's HistogramLoop
@@ -396,7 +393,7 @@ struct CurveHistogramLatencyTests {
     started.wait()
     if after > 0 { Thread.sleep(forTimeInterval: after / 1000) }
     edit()
-    let took = Self.ms(clock.measure { _ = session.render() })
+    let took = clock.measure { _ = session.render() } / .milliseconds(1)
     done.wait()
     return (took, pass)
   }

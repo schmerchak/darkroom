@@ -25,11 +25,6 @@ import Testing
   let exporting = Exporting(), work = Work()
   let gate = AsyncStream.makeStream(of: Void.self)
 
-  func until(_ what: () -> Bool) async {
-    for _ in 0..<3000 where !what() { try? await Task.sleep(for: .milliseconds(5)) }
-    #expect(what())
-  }
-
   // the edit is being saved, which waits for a render
   @Test func stoppedBeforeItsJobIsThereItNeverRuns() async {
     var results: [ExportResult] = []

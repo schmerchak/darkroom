@@ -21,11 +21,6 @@ import Testing
       collect: { [log] in log.entries.withLock { $0.collected += 1 } }
   }
 
-  func until(_ what: () -> Bool) async {
-    for _ in 0..<6000 where !what() { try? await Task.sleep(for: .milliseconds(5)) }
-    #expect(what(), "\(log.widths) \(log.collected)")
-  }
-
   var isSharp: [Bool] { log.widths.map { $0 > 300 } }
 
   // a photo opened with its preview on the canvas

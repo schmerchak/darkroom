@@ -90,14 +90,6 @@ import Testing
     current.undoManager = undo
   }
 
-  func settle() async {
-    for _ in 0..<5 {
-      await current.flushed()
-      await Task { @MainActor in }.value
-      try? await Task.sleep(for: .milliseconds(2))
-    }
-  }
-
   @Test func aMarkGivenBeforeTheyAreReadKeepsTheOthers() async {
     library[1] = PhotoMarks(stars: 4, flag: .none, labels: [.red])
     library.shut()
@@ -107,11 +99,11 @@ import Testing
     current.set(.pick)
     #expect(current.marks == PhotoMarks(stars: 1, flag: .pick, labels: []))
     library.open()
-    await settle()
+    await current.settle()
     let want = PhotoMarks(stars: 4, flag: .pick, labels: [.red])
     #expect(current.marks == want && library[1] == want && undo.undoActionName == "Pick")
     undo.undo()
-    await settle()
+    await current.settle()
     #expect(library[1] == PhotoMarks(stars: 4, flag: .none, labels: [.red]))
   }
 
@@ -124,10 +116,10 @@ import Testing
       if photo % 5 == 0 { current.rate(3) }
       // back to the last, and on again
       if photo % 7 == 0 { current.show(photo - 1, expected: PhotoMarks()); current.set(.blue) }
-      if photo == 25 { library.open(); await settle(); library.shut() }
+      if photo == 25 { library.open(); await current.settle(); library.shut() }
     }
     library.open()
-    await settle()
+    await current.settle()
     for photo in 1...50 {
       var want = PhotoMarks()
       want.set(photo % 2 == 0 ? .pick : .reject)

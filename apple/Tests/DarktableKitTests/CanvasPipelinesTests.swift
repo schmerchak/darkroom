@@ -27,8 +27,9 @@ import Testing
     let source = uncached()
     let load = Task {
       span.start = .now
+      // after a failure too, or the loop below never ends
+      defer { span.end = .now }
       _ = try await CanvasPipelines.load(device: device, pixelFormat: .rgba16Float, source: source)
-      span.end = .now
     }
     var turns: [ContinuousClock.Instant] = []
     while span.end == nil {

@@ -23,9 +23,6 @@ import Testing
     settings.save(in: root.appending(path: "settings"))
     return CardOffer([card], on: [Card(root: card.path, name: "CARD")], settingsIn: root.appending(path: "settings")) { _ in "2026:12:24 10:00:00" }
   }
-  func until(_ isTrue: () -> Bool) async {
-    for _ in 0..<1000 where !isTrue() { try? await Task.sleep(for: .milliseconds(5)) }
-  }
 
   @Test func theOfferTellsWhatIsWrongBeforeItStarts() async {
     let offer = offer(settings(backsUp: true))

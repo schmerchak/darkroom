@@ -2,10 +2,11 @@ import Foundation
 import Testing
 @testable import DarktableKit
 
+private func p(_ x: Double, _ y: Double) -> CurvePoint { CurvePoint(x: x, y: y) }
+
 /// editing a curve's nodes as darktable's curve modules allow
 /// (tonecurve.c, rgbcurve.c)
 struct CurveEditingTests {
-  func p(_ x: Double, _ y: Double) -> CurvePoint { CurvePoint(x: x, y: y) }
   var straight: Curve { Curve(nodes: [p(0, 0), p(1, 1)], interpolation: .monotonic) }
 
   @Test func aNodeIsAddedInXOrder() {
@@ -90,8 +91,6 @@ struct CurveEditingTests {
 
 /// the curve as darktable samples it for its table
 struct CurveSamplingTests {
-  func p(_ x: Double, _ y: Double) -> CurvePoint { CurvePoint(x: x, y: y) }
-
   @Test func aStraightCurveIsTheIdentity() {
     for type in CurveInterpolation.allCases {
       let s = Curve(nodes: [p(0, 0), p(1, 1)], interpolation: type).samples(257)
@@ -124,8 +123,6 @@ struct CurveSamplingTests {
 
 /// where the curves live in tone curve's and rgb curve's params
 struct CurveLayoutTests {
-  func p(_ x: Double, _ y: Double) -> CurvePoint { CurvePoint(x: x, y: y) }
-
   /// a params store: tonecurve's defaults (tonecurve.c init)
   func toneDefaults() -> [String: Double] {
     let l = CurveLayout.tonecurve

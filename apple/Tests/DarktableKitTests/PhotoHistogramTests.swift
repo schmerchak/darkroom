@@ -183,22 +183,22 @@ struct ExposureInfoTests {
     return try PhotoHistogramTests().texture(pixels)
   }
 
-  func idle() async throws { while !live.isIdle { try await Task.sleep(for: .milliseconds(2)) } }
+  func idle() async { await until { live.isIdle } }
 
   @Test func nothingIsCountedWhileItIsNotShown() async throws {
     live.frame(try flat(0.5), edit: 1, whole: true)
     live.frame(try flat(0.5), edit: 2, whole: false)
-    try await idle()
+    await idle()
     #expect(live.counted == 0 && asked.count == 0 && shown.readings.isEmpty)
 
     live.setActive(true)
     live.frame(try flat(0.5), edit: 2, whole: true)
-    try await idle()
+    await idle()
     #expect(live.counted == 1 && shown.readings.count == 1)
 
     live.setActive(false)
     live.frame(try flat(0.1), edit: 3, whole: true)
-    try await idle()
+    await idle()
     #expect(live.counted == 1 && shown.readings.count == 1)
   }
 
@@ -208,11 +208,12 @@ struct ExposureInfoTests {
     live.setActive(true)
     live.frame(try flat(0.5), edit: 1, whole: true)
     // the main actor is not let go, so nothing is shown yet
-    while live.counted == 0 { usleep(1000) }
+    for _ in 0..<30_000 where live.counted == 0 { usleep(1000) }
+    #expect(live.counted == 1)
     live.setActive(false)
     live.setActive(true)
     live.frame(try flat(0.1), edit: 1, whole: false)
-    try await idle()
+    await idle()
     #expect(shown.readings.count == 1 && asked.count == 0)
     // before it was even counted
     live.frame(try flat(0.7), edit: 2, whole: true)
@@ -226,7 +227,7 @@ struct ExposureInfoTests {
     live.setActive(true)
     for i in 1...50 { live.frame(try flat(Float(i) / 100), edit: UInt64(i), whole: true) }
     live.frame(try flat(1), edit: 51, whole: true)
-    try await idle()
+    await idle()
     #expect(shown.readings.last?.histogram.channels[0][255] == 64)
     #expect(live.counted < 51)
     #expect(asked.count == 0)
@@ -238,7 +239,7 @@ struct ExposureInfoTests {
     // a region of the same edit, dark, with a clipped speck that is much
     // of it: what is shown stays the whole image's, its triangles too
     live.frame(try flat(0.01, extra: 1), edit: 1, whole: false)
-    try await idle()
+    await idle()
     #expect(asked.count == 0 && live.counted == 1)
     let r = try #require(shown.readings.last)
     #expect(r.histogram.channels[0].firstIndex(of: 64) == 188)
@@ -248,11 +249,11 @@ struct ExposureInfoTests {
     live.frame(try flat(0.01), edit: 2, whole: false)
     #expect(asked.count == 1 && live.wantsOverview)
     live.overview(nil)
-    try await idle()
+    await idle()
     #expect(shown.readings.last?.histogram.clipping == [])
     // back at fit, the canvas's own frames do
     live.frame(try flat(0.2), edit: 2, whole: true)
-    try await idle()
+    await idle()
     #expect(asked.count == 1)
   }
 }
