@@ -42,15 +42,11 @@ private struct StockPickers: View {
   /// Custom chosen in the format menu while the size is still a preset's
   @State private var customFormat = false
 
-  private var values: [String: Double] {
-    Dictionary(uniqueKeysWithValues: module.fields.map { ($0.info.name, $0.value) })
-  }
-
   /// the undo step a menu's choice is: the module's, or in Adjust the menu's
   private func action(_ control: Adjust.Control) -> String? { adjust ? control.undoName : nil }
 
   var body: some View {
-    let values = values
+    let values = module.values
     let film = pack.film(values)
     // the module's own menu is darktable's "film"
     Picker(adjust ? Adjust.Control.filmStock.label : "Film", selection: Binding(
@@ -156,7 +152,7 @@ private struct StockPickers: View {
     }
     .help("The film's size. Grain, halation and diffusion are sized on the film.")
     .readableLabel()
-    if preset == nil, let field = module.fields.first(where: { $0.info.name == "film_format_mm" }) {
+    if preset == nil, let field = module.field(named: "film_format_mm") {
       // in mm, as the module's rows show their units
       FieldControl(field: field, choices: [],
                    display: ParamRules.display(of: field.info, op: module.info.op, values: values),

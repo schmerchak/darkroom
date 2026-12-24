@@ -1850,11 +1850,10 @@ final class EditorModel {
     inputProfiles = opened.inputProfiles
     whiteBalance = opened.whiteBalance
     lastTemperature = nil
-    if let wb = opened.whiteBalance, let temperature = modules.first(where: { $0.info.id == "temperature#0" }) {
-      let stored = WhiteBalance.channels.map { temperature.field(named: $0)?.value ?? 1 }
-      customWhiteBalance = wb.applied(preset: WhiteBalance.preset(temperature.field(named: "preset")?.value), stored: stored)
+    if let wb = opened.whiteBalance, let temperature = firstInstance(of: "temperature") {
+      customWhiteBalance = wb.applied(in: temperature)
     }
-    let spektrafilm = modules.first { $0.info.id == "spektrafilm#0" }
+    let spektrafilm = filmModule
     filmInUseAtOpen = spektrafilm?.enabled ?? false
     replacedTransforms[photo] = opened.replaced
     filmSwitchWaiting = false
@@ -2147,7 +2146,7 @@ final class EditorModel {
   /// a profile's type and file name, as one choice and one step of undo
   /// named for the menu
   func setProfile(_ module: ModuleState, _ slot: ProfileSlot, _ profile: ColorProfile) {
-    guard let session, let type = module.fields.first(where: { $0.info.name == slot.typeField }),
+    guard let session, let type = module.field(named: slot.typeField),
           module.texts[slot.fileField] != profile.filename || type.value != Double(profile.type)
     else { return }
     focusEdited(module)
@@ -2242,9 +2241,14 @@ final class EditorModel {
     }
   }
 
+  func firstInstance(of op: String) -> ModuleState? {
+    let id = "\(op)#0"
+    return modules.first { $0.id == id }
+  }
+
   /// crop's instance, which crop mode edits: crop has one
   /// (crop.c flags(), IOP_FLAGS_ONE_INSTANCE)
-  var cropModule: ModuleState? { modules.first { $0.info.op == CropAspect.op && $0.info.instance == 0 } }
+  var cropModule: ModuleState? { firstInstance(of: CropAspect.op) }
 
   /// Image > Crop can enter crop mode, or leave it
   var canCrop: Bool { gridShown ? gridHasSelection : imageOpen && cropModule != nil }
@@ -2435,7 +2439,7 @@ final class EditorModel {
   // MARK: the angle (crop mode, design-adjust.md 4, C4)
 
   /// rotation: ashift's first instance, whose angle crop mode sets
-  var ashiftModule: ModuleState? { modules.first { $0.info.op == Straighten.op && $0.info.instance == 0 } }
+  var ashiftModule: ModuleState? { firstInstance(of: Straighten.op) }
 
   /// the angle as the Crop pane shows it, clockwise in degrees as
   /// Lightroom's: ashift's rotation through the orientation. 0 with
@@ -2597,8 +2601,7 @@ final class EditorModel {
   /// settings, so the new mode gets values of its own with it, as darktable
   /// gives them (bilat.c gui_changed, 380-391): one batch, one step of undo
   func setLocalContrastMode(_ module: ModuleState, _ mode: Double) {
-    let values = Dictionary(uniqueKeysWithValues: module.fields.map { ($0.info.name, $0.value) })
-    let change = LocalContrast.switching(to: mode, from: values, memory: &module.localContrast)
+    let change = LocalContrast.switching(to: mode, from: module.values, memory: &module.localContrast)
     set(module, change, action: "\(module.title) Mode")
   }
 
@@ -2744,9 +2747,8 @@ final class EditorModel {
     }
   }
 
-  private var filmHashes: FilmHashes {
-    FilmHashes(modules.first { $0.info.id == "spektrafilm#0" }?.values ?? [:])
-  }
+  private var filmModule: ModuleState? { firstInstance(of: ViewTransforms.film) }
+  private var filmHashes: FilmHashes { FilmHashes(filmModule?.values ?? [:]) }
   /// what `film` was read for; nil before the first
   @ObservationIgnored private var filmRead: FilmHashes?
   /// what was read last for each: photos with film and without are stepped
@@ -2787,7 +2789,7 @@ final class EditorModel {
   /// the engine recorded the film data in the edit, with its first change:
   /// the same data as shown
   private func recorded(_ hashes: FilmHashes) {
-    guard hashes != filmHashes, let module = modules.first(where: { $0.info.id == "spektrafilm#0" }) else { return }
+    guard hashes != filmHashes, let module = filmModule else { return }
     if filmRead == filmHashes {
       filmPacks[hashes] = filmPacks[filmHashes]
       filmRead = hashes
@@ -3001,7 +3003,7 @@ final class EditorModel {
 
   /// the tones the film and paper chosen now can have
   private var stockTones: StockTones {
-    guard let film, let module = modules.first(where: { $0.info.id == "spektrafilm#0" }) else { return .typical }
+    guard let film, let module = filmModule else { return .typical }
     return film.tones(module.values)
   }
 
@@ -3243,9 +3245,7 @@ final class EditorModel {
   /// applies by default
   private var cameraOrientation = Orientation.none
 
-  private var orientationModule: ModuleState? {
-    modules.first { $0.info.op == "flip" && $0.info.instance == 0 }
-  }
+  var orientationModule: ModuleState? { firstInstance(of: "flip") }
 
   /// Image > Rotate Left and the rest can turn the open image
   var canTurn: Bool { photoShown && orientationModule != nil }
@@ -3280,7 +3280,7 @@ final class EditorModel {
   /// switch stays as it was, as crop.c's handler adds its history item
   /// with the module's own enabled state
   private func turnCrop(_ turn: Orientation.Turn) {
-    guard let session, let crop = modules.first(where: { $0.info.op == "crop" && $0.info.instance == 0 }) else { return }
+    guard let session, let crop = cropModule else { return }
     let fields = ["cx", "cy", "cw", "ch"].compactMap { crop.field(named: $0) }
     guard fields.count == 4 else { return }
     let v = fields.map(\.value)
@@ -3481,12 +3481,11 @@ final class EditorModel {
     var worstTick = Duration.zero
     var lateTicks = 0
     var last = clock.now
-    let exposure = modules.first { $0.info.id == "exposure#0" }
-    let ev = exposure?.fields.first { $0.info.name == "exposure" }
+    let exposure = firstInstance(of: "exposure")
+    let ev = exposure?.field(named: "exposure")
     // DARKROOM_BENCH_MODE=curve: a point of tone curve's curve dragged up
     // and down instead, as the curve graph sends it
-    let tone = options.mode == "curve"
-      ? modules.first { $0.info.id == "tonecurve#0" } : nil
+    let tone = options.mode == "curve" ? firstInstance(of: "tonecurve") : nil
     let layout = CurveLayout.tonecurve
     // DARKROOM_BENCH_DRAG=<op>.<field>: that setting swept over the middle
     // of its slider's span, about its center
@@ -3606,7 +3605,7 @@ final class EditorModel {
     } else {
       pinViewport(Self.benchViewport)
     }
-    if options.film, let film = modules.first(where: { $0.info.id == "spektrafilm#0" }) {
+    if options.film, let film = filmModule {
       setEnabled(film, true)
       setup += ", spektrafilm on"
     }
@@ -3806,8 +3805,8 @@ final class EditorModel {
   /// the regions the engine rendered were (bench mode "settle")
   func benchmarkSettle(rounds: Int = 3, _ options: BenchOptions = .environment) async -> String {
     var setup = await prepareBenchmark(options)
-    guard let view, let exposure = modules.first(where: { $0.info.id == "exposure#0" }),
-          let ev = exposure.fields.first(where: { $0.info.name == "exposure" }),
+    guard let view, let exposure = firstInstance(of: "exposure"),
+          let ev = exposure.field(named: "exposure"),
           let canvas = view.zoom?.canvas else { return "no image, or no exposure module" }
     setup += ", canvas \(Int(canvas.width))x\(Int(canvas.height)) px"
     let clock = ContinuousClock()

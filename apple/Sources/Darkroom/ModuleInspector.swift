@@ -481,7 +481,7 @@ final class InspectorState {
       let m = s.info
       guard !m.hidden, !m.deprecated || s.enabled || pinned.contains(s.id) else { return nil }
       // the live values: a hidden setting's reason follows the edits
-      let values = Dictionary(uniqueKeysWithValues: s.fields.map { ($0.info.name, $0.value) })
+      let values = s.values
       let settings = Self.controlled(m, model, values: values).map { field, visibility in
         var why: String?
         if case .hidden(let reason) = visibility { why = reason }
@@ -1923,7 +1923,7 @@ struct ProfilePicker: View {
 
   var body: some View {
     let profiles = model.profiles(for: slot)
-    let type = module.fields.first { $0.info.name == slot.typeField }.flatMap { $0.value.integer() }
+    let type = module.field(named: slot.typeField)?.value.integer()
     let file = module.texts[slot.fileField] ?? ""
     let selected = type.flatMap { ColorProfile.selected(in: profiles, type: $0, filename: file) }
     Picker(slot.label, selection: Binding(
@@ -1992,7 +1992,7 @@ struct OrientationControls: View {
 
   private func button(_ turn: Orientation.Turn) -> some View {
     Button(turn.title, systemImage: turn.symbol) {
-      if let flip = model.modules.first(where: { $0.info.id == "flip#0" }) { model.focusEdited(flip) }
+      if let flip = model.orientationModule { model.focusEdited(flip) }
       model.turn(turn)
     }
       .labelStyle(.iconOnly)

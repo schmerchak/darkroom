@@ -31,15 +31,11 @@ struct WhiteBalanceControls: View {
     case camera(Int)
   }
 
-  private func field(_ name: String) -> FieldState? { module.field(named: name) }
-
-  private var preset: Int { WhiteBalance.preset(field("preset")?.value) }
-  private var stored: [Double] { WhiteBalance.channels.map { field($0)?.value ?? 1 } }
-
   var body: some View {
     if let wb = model.whiteBalance {
       let others = model.others(consultedBy: module.info.op)
       let adapted = ParamRules.colorCalibrationAdapts(image: model.image, others: others)
+      let (preset, stored) = module.whiteBalance
       let applied = wb.applied(preset: preset, stored: stored)
       let mode = wb.mode(preset: preset, stored: stored)
 
@@ -220,7 +216,7 @@ struct WhiteBalanceControls: View {
     let names = model.image.contains(.bayer4)
       ? ["Red", "Green", "Blue", "Fourth channel"] : ["Red", "Green", "Blue"]
     let sliders = ForEach(Array(names.enumerated()), id: \.offset) { c, name in
-      if let f = field(WhiteBalance.channels[c]) {
+      if let f = module.field(named: WhiteBalance.channels[c]) {
         FieldControl(field: shown(f, as: applied[c]), choices: [], label: name) { value in
           // the others as processing applies them, and the mode set by
           // hand (temperature.c gui_changed)
@@ -281,6 +277,21 @@ struct WhiteBalanceControls: View {
     .font(.caption2)
     .foregroundStyle(.readableSecondary)
     .accessibilityHidden(true)
+  }
+}
+
+extension ModuleState {
+  /// temperature's settings as they are stored
+  var whiteBalance: (preset: Int, stored: [Double]) {
+    (WhiteBalance.preset(field(named: "preset")?.value), WhiteBalance.channels.map { field(named: $0)?.value ?? 1 })
+  }
+}
+
+extension WhiteBalance {
+  /// the multipliers processing applies for the module's settings
+  @MainActor func applied(in module: ModuleState) -> [Double] {
+    let (preset, stored) = module.whiteBalance
+    return applied(preset: preset, stored: stored)
   }
 }
 

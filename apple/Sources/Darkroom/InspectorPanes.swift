@@ -156,7 +156,7 @@ struct ShowsPickedAreas: ViewModifier {
 
   private var open: Bool {
     guard model.inspectorPresented, model.pane == .modules,
-          let m = model.modules.first(where: { $0.info.op == "negadoctor" && $0.info.instance == 0 }),
+          let m = model.firstInstance(of: "negadoctor"),
           model.inspector.expanded.contains(m.id) else { return false }
     return model.inspector.lists(m, in: model)
   }
