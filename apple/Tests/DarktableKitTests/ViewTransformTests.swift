@@ -67,4 +67,47 @@ struct ViewTransformTests {
     let off = VT.filmArrived(enabled: ["sigmoid": true, "spektrafilm": false])
     #expect(off.others.isEmpty && off.remembered.isEmpty)
   }
+
+  /// what film replaced, read from an edit's history: "+sigmoid" on, "-" off
+  func replaced(_ steps: String...) -> [String] {
+    VT.replaced(in: steps.map {
+      HistoryItem(op: String($0.dropFirst()), instance: 0, enabled: $0.hasPrefix("+"), hash: "")
+    })
+  }
+
+  @Test func theHistoryTellsWhatFilmReplaced() {
+    #expect(replaced("+sigmoid", "+exposure", "+spektrafilm", "-sigmoid", "+spektrafilm", "+exposure") == ["sigmoid"])
+    // the photo's own, not the workflow's
+    #expect(replaced("+sigmoid", "-sigmoid", "+agx", "+spektrafilm", "-agx") == ["agx"])
+    // the last time film went on
+    #expect(replaced("+sigmoid", "+spektrafilm", "-sigmoid", "+agx", "-spektrafilm", "+spektrafilm", "-agx") == ["agx"])
+    // none was on: none comes back, as when film goes off at once
+    #expect(replaced("+sigmoid", "-sigmoid", "+spektrafilm").isEmpty)
+    #expect(replaced("+exposure", "+spektrafilm").isEmpty)
+    // still on beside film, or on again since
+    #expect(replaced("+sigmoid", "+spektrafilm").isEmpty)
+    #expect(replaced("+sigmoid", "+spektrafilm", "-sigmoid", "+sigmoid").isEmpty)
+    // film is off
+    #expect(replaced("+sigmoid", "+spektrafilm", "-sigmoid", "-spektrafilm", "+sigmoid").isEmpty)
+    #expect(replaced("-sigmoid").isEmpty)
+  }
+
+  // a history compressed in darktable has each module's last state only: what
+  // is off there was on once, and the last to go off is the one replaced
+  @Test func aCompressedHistoryTellsItToo() {
+    #expect(replaced("+exposure", "+spektrafilm", "-sigmoid") == ["sigmoid"])
+    #expect(replaced("-sigmoid", "-filmicrgb", "+spektrafilm") == ["filmicrgb"])
+  }
+
+  /// the edit as another launch finds it
+  @Test @MainActor func filmGoesOffAfterAnotherLaunch() throws {
+    let raw = Fixture.raw
+    do {
+      let session = try #require(Fixture.engine.open(path: raw))
+      #expect(session.isEnabled(op: "sigmoid") == true)
+      #expect(session.setEnabled(op: "spektrafilm", true) && session.setEnabled(op: "sigmoid", false) && session.save())
+    }
+    let session = try #require(Fixture.engine.open(path: raw))
+    #expect(VT.replaced(in: session.history) == ["sigmoid"])
+  }
 }

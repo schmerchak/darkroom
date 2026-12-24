@@ -31,6 +31,29 @@ public enum ViewTransforms {
     return ([:], remembered)
   }
 
+  /// what spektrafilm replaced, by an edit's history, for an edit made in an
+  /// earlier launch: the view transforms that were on as it last went on, and
+  /// are off now. the photo's own, which need not be the one darktable's
+  /// workflow gives new photos; none, if none was on then
+  public static func replaced(in history: [HistoryItem]) -> [String] {
+    var on: [String: Bool] = [:], before: [String] = []
+    var wereOn: Set<String> = [], lastOff: String?
+    for item in history where item.instance == 0 && (item.op == film || replaced.contains(item.op)) {
+      if item.op == film {
+        if item.enabled, on[film] != true { before = replaced.filter { on[$0] == true } }
+      } else if item.enabled {
+        wereOn.insert(item.op)
+      } else {
+        lastOff = item.op
+      }
+      on[item.op] = item.enabled
+    }
+    guard on[film] == true else { return [] }
+    // darktable's compressed history has the last state of each only
+    if before.isEmpty, wereOn.isEmpty, let lastOff { return [lastOff] }
+    return before.filter { on[$0] == false }.sorted()
+  }
+
   /// the switch spektrafilm's data arriving completes, when spektrafilm is
   /// on: the view transforms that are on go off, remembered to come back
   public static func filmArrived(enabled: [String: Bool]) -> (others: [String: Bool], remembered: [String]) {

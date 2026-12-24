@@ -297,7 +297,7 @@ public final class EditSession: @unchecked Sendable {
   /// discardHistory() left it. it follows what is applied (sync())
   public var atDefaults: Bool { dte_session_at_defaults(handle) != 0 }
 
-  /// the history as applied, oldest first, up to its end: for tests
+  /// the history as applied, oldest first, up to its end
   public var history: [HistoryItem] {
     guard let json = dte_session_history_json(handle) else { return [] }
     defer { dte_free(json) }

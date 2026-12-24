@@ -197,7 +197,7 @@ int dte_session_discard_history(dte_session *session);
 int dte_session_at_defaults(dte_session *session);
 /* the history as applied, up to its end, oldest first: a JSON array of
    { op, instance, enabled, hash }, hash being of the item's params and
-   blending, in hex. release with dte_free(). for tests */
+   blending, in hex. release with dte_free() */
 char *dte_session_history_json(dte_session *session);
 
 /* every module in pipeline order, as a JSON array of

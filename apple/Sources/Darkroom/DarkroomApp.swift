@@ -467,7 +467,7 @@ final class EditorModel {
 
   private var engine: Task<Engine?, Never>?
   /// per image, the view transforms spektrafilm replaced, for turning it
-  /// off to bring back. kept while the app runs
+  /// off to bring back. from the edit's history as it opens
   private var replacedTransforms: [Int: [String]] = [:]
   /// spektrafilm was on when the image opened: its edit keeps its film
   private var filmInUseAtOpen = false
@@ -1635,6 +1635,8 @@ final class EditorModel {
     let tags: [String]
     let marks: PhotoMarks
     let atDefaults: Bool
+    /// the view transforms its film replaced, maybe in an earlier launch
+    let replaced: [String]
     /// the edit's film data, if it names other data than the last photo's:
     /// the inspector then has it at once. nil: the same
     let film: FilmData?
@@ -1652,6 +1654,7 @@ final class EditorModel {
       let hashes = FilmHashes(modules)
       self.film = film == nil || film == hashes ? nil : FilmData(pack: engine.spektrafilmPack(hashes))
       atDefaults = session.atDefaults
+      replaced = ViewTransforms.replaced(in: session.history)
     }
   }
 
@@ -1749,6 +1752,7 @@ final class EditorModel {
     }
     let spektrafilm = modules.first { $0.info.id == "spektrafilm#0" }
     filmInUseAtOpen = spektrafilm?.enabled ?? false
+    replacedTransforms[photo] = opened.replaced
     filmSwitchWaiting = false
     spektrafilm?.startingValues = SpektrafilmPack.defaultFilm(hash: Engine.spektrafilmStockHash)
     let pipe = PipeOrder(infos), exposure = session.exposure
