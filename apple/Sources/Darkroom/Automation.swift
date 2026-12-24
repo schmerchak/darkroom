@@ -1378,6 +1378,10 @@ final class Automation {
       "frames": .number(Double(work.count)),
       "lateFrames": .number(Double(measure.length.filter { $0 > ScrollMeasure.late }.count)),
       "workMs": .object(["p50": at(0.5), "p95": at(0.95), "worst": at(1)]),
+      // which frames were late, and the work in each
+      "late": .array(measure.length.indices.filter { measure.length[$0] > ScrollMeasure.late }.map {
+        .array([.number(Double($0)), .number((measure.work[$0] * 10).rounded() / 10)])
+      }),
       "points": .number(measure.distance.rounded()),
       "visible": .bool(window.occlusionState.contains(.visible)),
     ])

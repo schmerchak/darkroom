@@ -1158,10 +1158,14 @@ private struct CompletedAtRest<Complete: View, Early: View>: View {
   }
 
   var body: some View {
-    if isComplete {
-      complete
-    } else {
-      early.task { if await pause.rested() { isComplete = true } }
+    // in a stack, so that the list has one row all along: without it, it took
+    // the change for a row gone and another come, and compared all of them
+    ZStack {
+      if isComplete {
+        complete
+      } else {
+        early.task { if await pause.rested() { isComplete = true } }
+      }
     }
   }
 }
