@@ -349,7 +349,7 @@ float *dte_session_module_input(dte_session *session, const char *op, int instan
 /* the size of the image as it enters a module (op, the instance), in
    full-resolution pixels, as the window's last render laid it out: 0 and
    0 before the first render or for a module the pipe does not have. cheap:
-   it renders nothing */
+   it renders nothing. for tests */
 int dte_session_module_input_size(dte_session *session, const char *op, int instance,
                                   int *width, int *height);
 

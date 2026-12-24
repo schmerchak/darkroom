@@ -2420,28 +2420,26 @@ float *dte_session_module_input(dte_session *s, const char *op, const int instan
   return _module_input(s, op, instance, NULL, max_size, width, height);
 }
 
+// a module's full-resolution input as the pipe's last pass laid it out
+// (develop.c, dt_dev_pixelpipe_get_dimensions); 0, 0 if it has none
+static void _input_size(dte_session *s, dt_dev_pixelpipe_t *pipe, const char *op, const int instance,
+                        int *width, int *height)
+{
+  dt_iop_module_t *m = _module(s, op, instance);
+  // the node list changes under it
+  dt_pthread_mutex_lock(&s->dev.history_mutex);
+  const dt_dev_pixelpipe_iop_t *piece = m ? dt_dev_distort_get_iop_pipe(&s->dev, pipe, m) : NULL;
+  *width = piece ? piece->buf_in.width : 0;
+  *height = piece ? piece->buf_in.height : 0;
+  dt_pthread_mutex_unlock(&s->dev.history_mutex);
+}
+
 int dte_session_module_input_size(dte_session *s, const char *op, const int instance,
                                   int *width, int *height)
 {
   if(!width || !height) return 0;
   *width = *height = 0;
-  if(!s) return 0;
-  dt_iop_module_t *module = _module(s, op, instance);
-  if(!module) return 0;
-  // buf_in is the piece's full-resolution input as dt_dev_process() last
-  // laid the pipe out (develop.c, dt_dev_pixelpipe_get_dimensions); the
-  // node list changes under the history mutex
-  dt_dev_pixelpipe_t *pipe = s->dev.full.pipe;
-  dt_pthread_mutex_lock(&s->dev.history_mutex);
-  for(GList *n = pipe->nodes; n; n = g_list_next(n))
-  {
-    const dt_dev_pixelpipe_iop_t *piece = n->data;
-    if(piece->module != module) continue;
-    *width = piece->buf_in.width;
-    *height = piece->buf_in.height;
-    break;
-  }
-  dt_pthread_mutex_unlock(&s->dev.history_mutex);
+  if(s) _input_size(s, s->dev.full.pipe, op, instance, width, height);
   return *width > 0 && *height > 0;
 }
 
@@ -2859,26 +2857,6 @@ static uint64_t _geometry(dt_develop_t *dev, dt_dev_pixelpipe_t *pipe, const gbo
     hash = dt_hash(hash, tag, sizeof(tag));
   }
   return hash;
-}
-
-// crop's first instance's full-resolution input as the pipe's last pass
-// laid it out: what its aspect ratios are fitted to. the draft pipe lays
-// it out at full resolution too, and before the full pipe renders again
-static void _crop_input(dte_session *s, dt_dev_pixelpipe_t *pipe, int size[2])
-{
-  size[0] = size[1] = 0;
-  dt_iop_module_t *m = _module(s, "crop", 0);
-  if(!m) return;
-  dt_pthread_mutex_lock(&s->dev.history_mutex);
-  for(GList *n = pipe->nodes; n; n = g_list_next(n))
-  {
-    const dt_dev_pixelpipe_iop_t *piece = n->data;
-    if(piece->module != m) continue;
-    size[0] = piece->buf_in.width;
-    size[1] = piece->buf_in.height;
-    break;
-  }
-  dt_pthread_mutex_unlock(&s->dev.history_mutex);
 }
 
 // where crop's first instance lies in what the pipe's last pass output,
@@ -3878,7 +3856,9 @@ dte_frame *dte_session_render(dte_session *s)
     out->geometry = _geometry(dev, pipe, s->crop_bypass);
     out->orientation = _pass_orientation(pipe);
     out->cropping = s->crop_bypass && _crop_frame(s, pipe, out->box, out->bounds, out->image);
-    _crop_input(s, pipe, out->crop_input);
+    // what crop's aspect ratios are fitted to. the draft pipe lays it out at
+    // full resolution too, and before the full pipe renders again
+    _input_size(s, pipe, "crop", 0, &out->crop_input[0], &out->crop_input[1]);
   }
   g_array_free(before_pass, TRUE);
   g_mutex_unlock(&s->render_lock);
