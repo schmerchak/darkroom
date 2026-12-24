@@ -217,16 +217,20 @@ static gboolean _parse(const char *json, _settings_t *s)
 
 // the format's params as its GUI would leave them: get_params() reads
 // darktablerc, which the GUI writes (darktable-cli also goes through it,
-// main.c: "set the bpp without going through the config"). exports run one
-// at a time, so nothing reads the keys between the set and the get
+// main.c: "set the bpp without going through the config"). an export and the
+// sheet's names for other settings may ask at once, on two threads
 static dt_imageio_module_data_t *_format_params(const _settings_t *s,
                                                 dt_imageio_module_format_t *module)
 {
+  static GMutex lock;
   const _format_t *f = s->format;
+  g_mutex_lock(&lock);
   if(f->quality_key) dt_conf_set_int(f->quality_key, s->quality);
   if(f->lossy_key) dt_conf_set_int(f->lossy_key, f->lossy);
   if(f->depth_key) dt_conf_set_int(f->depth_key, s->depth);
-  return module->get_params(module);
+  dt_imageio_module_data_t *data = module->get_params(module);
+  g_mutex_unlock(&lock);
+  return data;
 }
 
 // the image's id, by that or by its path
