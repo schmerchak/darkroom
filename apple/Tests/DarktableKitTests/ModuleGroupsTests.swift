@@ -92,16 +92,10 @@ struct ModuleGroupsTests {
 }
 
 struct FavoritesTests {
-  static func defaults() throws -> (UserDefaults, String) {
-    let suite = "FavoritesTests.\(UUID().uuidString)"
-    return (try #require(UserDefaults(suiteName: suite)), suite)
-  }
-
   // a new user starts with the starter set; once written, even empty,
   // the user's own list is kept
   @Test func starterSetOnlyOnFirstRun() throws {
-    let (defaults, suite) = try Self.defaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = Fixture.defaults()
     #expect(Favorites.load(from: defaults, usedBefore: false) == Favorites.starter)
     // kept from the first run on, so a later starter set changes nobody's
     #expect(defaults.stringArray(forKey: Favorites.key) == Favorites.starter)
@@ -124,8 +118,7 @@ struct FavoritesTests {
   // someone who used the app before the change, and never changed their
   // favorites, keeps the set they had: the change is for new users only
   @Test func anEarlierUserKeepsTheEarlierStarterSet() throws {
-    let (defaults, suite) = try Self.defaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = Fixture.defaults()
     #expect(Favorites.load(from: defaults, usedBefore: true) == Favorites.earlierStarter)
     #expect(Favorites.load(from: defaults, usedBefore: false) == Favorites.earlierStarter)
     Favorites.save(["bilat"], to: defaults)
@@ -134,8 +127,8 @@ struct FavoritesTests {
 
   // whether the app ran before: anything in its defaults
   @Test func usedBeforeIsAnythingInTheDefaults() throws {
-    let (defaults, suite) = try Self.defaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let suite = Fixture.suite()
+    let defaults = try #require(UserDefaults(suiteName: suite))
     #expect(!Favorites.usedBefore(defaults.persistentDomain(forName: suite)))
     defaults.set(true, forKey: "showInspector")
     #expect(Favorites.usedBefore(defaults.persistentDomain(forName: suite)))
@@ -193,10 +186,8 @@ struct PipelineSectionTests {
   }
 
   @Test func storedDefaultsToClosed() throws {
-    let suite = "PipelineSectionTests.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
-    #expect(defaults.bool(forKey: PipelineSection.key) == false)
+    let defaults = Fixture.defaults()
+    #expect(GroupSection.load(.pipeline, from: defaults) == false)
   }
 }
 
@@ -204,9 +195,7 @@ struct GroupSectionTests {
   // Favorites and Modules are open until the user closes one, and stay
   // as the user left them, each under its own key
   @Test func openUntilClosed() throws {
-    let suite = "GroupSectionTests.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = Fixture.defaults()
     #expect(GroupSection.load(.favorites, from: defaults) == true)
     #expect(GroupSection.load(.rest, from: defaults) == true)
     GroupSection.save(.rest, open: false, to: defaults)

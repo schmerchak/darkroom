@@ -8,7 +8,7 @@ import Testing
 /// the settings, apart from the engine
 struct ExportSettingsTests {
   @Test func rememberedPerUser() throws {
-    let defaults = try #require(UserDefaults(suiteName: "export-\(UUID().uuidString)"))
+    let defaults = Fixture.defaults()
     #expect(ExportSettings.load(from: defaults) == ExportSettings())
     var s = ExportSettings()
     s.format = "tiff"

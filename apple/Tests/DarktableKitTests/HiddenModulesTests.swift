@@ -27,9 +27,7 @@ struct HiddenModulesTests {
 
   // the set is kept per user, by op, across launches
   @Test func theSetPersists() throws {
-    let suite = "HiddenModulesTests.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = Fixture.defaults()
     #expect(HiddenModules.load(from: defaults) == [])
     HiddenModules.save(["exposure", "sigmoid"], to: defaults)
     #expect(HiddenModules.load(from: defaults) == ["exposure", "sigmoid"])

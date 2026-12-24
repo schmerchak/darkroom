@@ -173,9 +173,7 @@ struct AdjustPanelTests {
 
   // each sub-group stays as the user left them, open at first
   @Test func openStateIsRememberedPerSubGroup() throws {
-    let suite = "AdjustPanelTests.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = Fixture.defaults()
     #expect(A.Group.allCases.allSatisfy { AdjustSection.load($0, from: defaults) })
     AdjustSection.save(.light, open: false, to: defaults)
     #expect(!AdjustSection.load(.light, from: defaults))

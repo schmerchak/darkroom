@@ -3,12 +3,10 @@ import Testing
 @testable import DarktableKit
 
 struct ExportPresetsTests {
-  private func defaults() throws -> UserDefaults {
-    try #require(UserDefaults(suiteName: "export-presets-\(UUID().uuidString)"))
-  }
+  private func defaults() -> UserDefaults { Fixture.defaults() }
 
   @Test func roundTrip() throws {
-    let defaults = try defaults()
+    let defaults = defaults()
     #expect(ExportPresets.load(from: defaults) == ExportPresets())
     var presets = ExportPresets()
     var s = ExportSettings()

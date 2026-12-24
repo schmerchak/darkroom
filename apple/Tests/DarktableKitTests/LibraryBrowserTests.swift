@@ -115,7 +115,7 @@ struct FolderNamesTests {
   }
 
   let library = Library()
-  let defaults = UserDefaults(suiteName: "library-browser-\(UUID().uuidString)")!
+  let defaults = Fixture.defaults()
 
   func browser() -> LibraryBrowser { LibraryBrowser(reader: library.reader, defaults: defaults, pause: .milliseconds(1)) }
   func ids(_ b: LibraryBrowser) -> [Int] { b.list.photos.map(\.id) }

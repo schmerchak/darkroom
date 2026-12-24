@@ -212,9 +212,7 @@ struct ChromeVisibilityTests {
   // the last mode but crop is remembered, never that it was on or that
   // all was hidden; what earlier versions stored goes
   @Test func onlyTheLastPanelIsSaved() throws {
-    let suite = "ChromeVisibilityTests.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = Fixture.defaults()
     defaults.set(true, forKey: "showInspector")
     #expect(ChromeVisibility.load(from: defaults) == ChromeVisibility())
     var c = chrome(.modules)
@@ -251,7 +249,7 @@ struct ChromeVisibilityTests {
   }
 
   @Test func theyAreKeptOverALaunch() {
-    let defaults = UserDefaults(suiteName: "chrome-\(UUID().uuidString)")!
+    let defaults = Fixture.defaults()
     var c = ChromeVisibility.load(from: defaults)
     c.setSidebar(false)
     // hidden with the interface is not closed

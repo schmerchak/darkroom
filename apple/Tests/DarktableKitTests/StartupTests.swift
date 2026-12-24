@@ -15,10 +15,7 @@ struct StartupTests {
   }
 
   nonisolated static func configDirectory() -> String {
-    let url = FileManager.default.temporaryDirectory
-      .appending(path: "dtengine-startup-\(ProcessInfo.processInfo.processIdentifier)")
-    try! FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-    return url.path
+    Fixture.folder("dtengine-startup").path
   }
 
   @Test func startingOffTheMainThreadChangesNoProcessState() async {
