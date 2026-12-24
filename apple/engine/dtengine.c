@@ -680,7 +680,15 @@ dte_session *dte_session_open(const char *path)
   dt_mipmap_buffer_t raw;
   gboolean loaded = FALSE;
   g_mutex_lock(&dte_library_write_lock);
-  const dt_imgid_t known = _known(path);
+  const dt_imgid_t known = dte_photo_at(path);
+  char own[PATH_MAX] = { 0 };
+  if(dt_is_valid_imgid(known) && !dt_is_valid_imgid(_known(path)))
+  {
+    // the library has it by another way there
+    gboolean from_cache = FALSE;
+    dt_image_full_path(known, own, sizeof(own), &from_cache);
+    path = own;
+  }
   g_mutex_unlock(&dte_library_write_lock);
   if(dt_is_valid_imgid(known)) loaded = dte_hold_decoded(known, &raw);
 

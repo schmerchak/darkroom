@@ -31,8 +31,9 @@ struct DarkroomApp: App {
     .windowToolbarStyle(.unified)
     .commands {
       CommandGroup(replacing: .newItem) {
-        Button("Open…") { model.importing = true }
+        Button("Open…") { model.choose(.files) }
           .keyboardShortcut("o")
+        Button("Add Folder to Library…") { model.choose(.folder) }
       }
       // ⇧⌘E, as Photos exports
       CommandGroup(replacing: .importExport) {
@@ -330,8 +331,16 @@ final class EditorModel {
   private(set) var film: SpektrafilmPack?
   /// a download of it
   private(set) var filmDownload: Engine.DownloadState = .idle
-  /// the open panel is showing
+  /// the open panel is showing, for files and folders, or for a folder to add
+  enum Choosing { case files, folder }
   var importing = false
+  private(set) var choosing = Choosing.files
+  func choose(_ what: Choosing) {
+    choosing = what
+    importing = true
+  }
+  /// files and folders on their way into the library
+  let adding = PhotoAdding()
   /// Edit > Find asked for the inspector's search field; it takes the
   /// keyboard focus and clears this
   var findRequested = false
@@ -843,16 +852,19 @@ final class EditorModel {
   }
 
   /// something of a photo is still to be saved, or to be opened
-  var isBusyToQuit: Bool { !closings.isEmpty || opening || (cropping && cropCommit != nil) }
+  var isBusyToQuit: Bool { !closings.isEmpty || adding.isRunning || opening || (cropping && cropCommit != nil) }
 
   /// what quitting waits for. a crop goes on as it stands, as with Done
   func finishToQuit() async {
     opens.cancel()
+    // what was added stays
+    adding.cancel()
     // ends the one being made
     previews?.isCanvasBusy = true
     await cropCommit?.value
     await opens.finished()
     await closings.closed()
+    await adding.finished()
   }
 
   /// the arrow keys move the crop's box ahead of the engine
@@ -967,6 +979,9 @@ final class EditorModel {
         }
       }
     }
+    adding.onAdded = { [weak self] _ in self?.listSoon() }
+    adding.onFinished = { [weak self] in self?.added($0) }
+    if let last = LastImport(in: Paths.support) { library.imported(last.source) }
     Task { await library.load() }
   }
 
@@ -1038,8 +1053,13 @@ final class EditorModel {
       guard photo == next, problem == nil, view?.isWaiting == true else { return }
       view?.clear()
       busy = "Opening \(name)…"
+      busyWith = next
     }
   }
+
+  /// the photo of the library `busy` tells of: its preview ends it, or its
+  /// render, which can come first for one just added
+  @ObservationIgnored private var busyWith: Int?
 
   private func setCanvasBusy(_ busy: Bool) {
     guard busy != canvasBusy else { return }
@@ -1233,12 +1253,87 @@ final class EditorModel {
     lastFrameGeneration = 0
   }
 
+  /// files and folders, opened or dropped: one file opens, and more are added
+  /// to the library
+  func open(_ urls: [URL]) {
+    guard let first = urls.first else { return }
+    Task {
+      let isFile = await Task.detached(priority: .userInitiated) {
+        (try? first.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true
+      }.value
+      if urls.count == 1, isFile { open(first) } else { add(urls) }
+    }
+  }
+
+  /// what the window showed as photos began to be added
+  private struct Looking: Equatable {
+    let photo: Int?
+    let source: PhotoSource
+    let edit: UInt64?
+  }
+  private var looking: Looking { Looking(photo: photo, source: library.selection, edit: session?.generation) }
+  @ObservationIgnored private var lookingAtStart: Looking?
+  /// the sidebar's lists are being read, and photos came since
+  @ObservationIgnored private var listing: Task<Void, Never>?
+  @ObservationIgnored private var listAgain = false
+
+  private func add(_ urls: [URL]) {
+    start()
+    Task {
+      guard await engine?.value != nil else { return }
+      if !adding.isRunning { lookingAtStart = looking }
+      adding.add(urls)
+    }
+  }
+
+  /// photos came into the library: they show, a second apart, as each time the
+  /// lists are read whole
+  private func listSoon() {
+    listAgain = true
+    guard listing == nil else { return }
+    listing = Task {
+      while listAgain {
+        listAgain = false
+        await library.load()
+        try? await Task.sleep(for: .seconds(1))
+      }
+      listing = nil
+    }
+  }
+
+  private func added(_ report: AddReport) {
+    previews?.make(report.added)
+    if let source = report.lastImport {
+      library.imported(source)
+      let directory = Paths.support
+      Task.detached { LastImport(began: report.began, ended: report.ended).save(in: directory) }
+    }
+    let was = lookingAtStart
+    Task {
+      await library.load()
+      // whoever has gone on to something else stays there
+      guard let source = report.source, was == looking else { return }
+      show(source)
+    }
+  }
+
+  /// what was added, as its note's Show does too
+  func show(_ source: PhotoSource) {
+    if !chrome.filmstripShown { changeChrome { $0.setFilmstrip(true) } }
+    Task {
+      await library.choose(source)
+      // an empty window gets the first
+      if photo == nil, library.selection == source, let first = library.list.photos.first { open(first) }
+    }
+  }
+
   func open(_ url: URL) {
     if !launch.over { openRequested = true }
     start()
     // the last photo stays, with its panel, until this one is open
     if session == nil, photo == nil || problem != nil { hold.asked() }
     busy = "Opening \(url.lastPathComponent)…"
+    busyWith = nil
     opens.enqueue { [weak self] latest in await self?.openAsync(url, latest: latest) }
   }
 
@@ -1430,6 +1525,7 @@ final class EditorModel {
         self.readHistograms(at: histograms)
         if !self.before.takes(edited: uploaded) { self.view?.show(uploaded) }
         self.framesArrived += 1
+        if self.busy != nil, self.busyWith == self.photo { self.busy = nil }
         self.arrivedFrames?.append((uploaded.region, took))
         self.lastFrameGeneration = uploaded.generation
         self.mapRawClipping()
@@ -3435,7 +3531,15 @@ struct CanvasArea: View {
       .overlay(alignment: .bottom) { CropPrompt(model: model) }
       .overlay(alignment: .bottom) { MarkBadge(current: model.marks) }
       .overlay(alignment: .top) { BeforeLabel(before: model.before) }
-      .overlay(alignment: .bottomTrailing) { if !model.interfaceHidden { ExportProgress(export: model.export) } }
+      .overlay(alignment: .bottomTrailing) {
+        if !model.interfaceHidden {
+          VStack(alignment: .trailing, spacing: 8) {
+            AddingNote(model: model)
+            ExportProgress(export: model.export)
+          }
+          .padding(16)
+        }
+      }
       .overlay {
         if let busy = model.busy {
           ProgressView(busy)
@@ -3466,7 +3570,7 @@ struct CanvasArea: View {
               Image(systemName: "photo").foregroundStyle(.readableTertiary)
             }
           } description: {
-            Text("Open a raw file, or drag one here.")
+            Text("Open photos or a folder, or drag them here.")
               .foregroundStyle(.readableSecondary)
             // the window is up before darktable: an image opened now waits
             // for it
@@ -3475,7 +3579,7 @@ struct CanvasArea: View {
                 .foregroundStyle(.readableSecondary)
             }
           } actions: {
-            Button("Open…") { model.importing = true }
+            Button("Open…") { model.choose(.files) }
           }
           // on a panel: secondary text on the mid-gray canvas was faint
           .fixedSize()
@@ -3550,13 +3654,16 @@ struct ContentView: View {
       } message: {
         Text(model.export.failure?.message ?? "")
       }
-      .fileImporter(isPresented: $model.importing, allowedContentTypes: [.image, .rawImage]) { result in
-        if case .success(let url) = result { model.open(url) }
+      // one for both: of two on a view only the last works
+      .fileImporter(isPresented: $model.importing,
+                    allowedContentTypes: model.choosing == .folder ? [.folder] : [.image, .rawImage, .folder],
+                    allowsMultipleSelection: true) { result in
+        if case .success(let urls) = result { model.open(urls) }
       }
+      .fileDialogConfirmationLabel(model.choosing == .folder ? "Add" : "Open")
       .dropDestination(for: URL.self) { urls, _ in
-        guard let url = urls.first else { return false }
-        model.open(url)
-        return true
+        model.open(urls)
+        return !urls.isEmpty
       }
       .onChange(of: undoManager, initial: true) { model.undoManager = undoManager }
       .onAppear { model.launch.windowAppeared() }

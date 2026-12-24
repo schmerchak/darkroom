@@ -61,7 +61,7 @@ final class Automation {
   static let commands = """
     ping | state | modules | get <module> [field] | set <module> <field> <value> |
     enable <module> on|off [stall] | toggle <module> | expand <module> on|off [all] [stall] | instance new|duplicate|delete|up|down <module> |
-    open <path> [stall] | library [choose] | photos [folder] | photo <id> | photo by <n> | switches [count] [by] [every] | previews [make] [forget] | placements [start] | panel [start] | wait <what> [timeout] |
+    open <path> [stall] | add <paths> [stall] | add cancel | library [choose] | photos [folder] | photo <id> | photo by <n> | switches [count] [by] [every] | previews [make] [forget] | placements [start] | panel [start] | wait <what> [timeout] |
     search <text> | results | listed | select <id|index|title> | undo | redo | instance hide|show|favorite|unfavorite <module> |
     favorites [move <module> <index>] | pipeline open|close | section favorites|modules|adjust.<group> [open|close] |
     adjust [<control> [value]] | adjust reset <group> | info |
@@ -90,6 +90,7 @@ final class Automation {
     case "expand": return await expand(r)
     case "instance": return instance(r)
     case "open": return r.bool("stall") == true ? await openMeasuringStall(r) : open(r)
+    case "add": return await add(r)
     case "photos": return await photos(r)
     case "photo": return photo(r)
     case "library": return library(r)
@@ -502,6 +503,39 @@ final class Automation {
     return .success(["opening": .string(path)])
   }
 
+  /// File > Open, or a drop, of `paths`, files and folders; `cancel`: the
+  /// note's button. what is being added, or came of it. with `stall` it
+  /// answers the main thread's worst stall in `after` seconds from then on
+  private func add(_ r: AutomationRequest) async -> AutomationResponse {
+    if r.bool("cancel") == true { model.adding.cancel() }
+    var answer: [String: JSONValue] = [:]
+    if let paths = r.arguments["paths"]?.array {
+      let urls = paths.compactMap(\.string).map { URL(filePath: $0) }
+      guard !urls.isEmpty else { return .failure("add needs \"paths\"") }
+      if r.bool("stall") == true {
+        answer = await measuringStall(after: r.seconds("after", default: 2)) { model.open(urls) }
+      } else {
+        model.open(urls)
+      }
+    }
+    switch model.adding.phase {
+    case .idle: answer["phase"] = "idle"
+    case .running(let done, let found, let isLooking):
+      answer["phase"] = "running"
+      answer["done"] = .number(Double(done))
+      answer["found"] = .number(Double(found))
+      answer["looking"] = .bool(isLooking)
+    case .finished(let report):
+      answer["phase"] = "finished"
+      answer["summary"] = .string(report.summary)
+      answer["added"] = .number(Double(report.added.count))
+      answer["known"] = .number(Double(report.known.count))
+      answer["canceled"] = .bool(report.isCanceled)
+      answer["failed"] = .array(report.failures.map { .object(["name": .string($0.name), "reason": .string($0.reason)]) })
+    }
+    return .success(answer)
+  }
+
   /// File > Open with the main thread watched: a heartbeat every 4 ms,
   /// from the open until `after` seconds (default 1.5) past the opened
   /// image's first frame, so that the inspector filling in counts too.
@@ -567,14 +601,14 @@ final class Automation {
   }
 
   /// the sidebar: its rows and which is chosen, and the photos listed.
-  /// "choose": a click on a row: all, picked, rejected, recentlyAdded or the
+  /// "choose": a click on a row: all, picked, rejected, recentlyAdded, lastImport or the
   /// end of a folder's path. it answers at once
   private func library(_ r: AutomationRequest) -> AutomationResponse {
     let library = model.library
     let names: [(String, PhotoSource)] = [("all", .all), ("picked", .picked), ("rejected", .rejected), ("recentlyAdded", .recentlyAdded)]
-      + library.folders.map { ($0.path, .folder($0.id)) }
+      + (library.lastImport.map { [("lastImport", $0)] } ?? []) + library.folders.map { ($0.path, .folder($0.id)) }
     if let name = r.string("choose") {
-      guard let row = names.first(where: { $0.0 == name }) ?? names.dropFirst(4).first(where: { $0.0.hasSuffix(name) }) else {
+      guard let row = names.first(where: { $0.0 == name }) ?? names.first(where: { $0.0.hasPrefix("/") && $0.0.hasSuffix(name) }) else {
         return .failure("no row \(name)")
       }
       model.choose(row.1)
@@ -582,7 +616,7 @@ final class Automation {
     return .success([
       "loaded": .bool(library.isLoaded),
       "selection": .string(names.first { $0.1 == library.selection }?.0 ?? "-"),
-      "counts": .object(Dictionary(uniqueKeysWithValues: names.prefix(4).map { ($0.0, .number(Double(library.counts[$0.1] ?? -1))) })),
+      "counts": .object(Dictionary(uniqueKeysWithValues: names.filter { !$0.0.hasPrefix("/") }.map { ($0.0, .number(Double(library.counts[$0.1] ?? -1))) })),
       "folders": .array(library.folders.map {
         .object(["path": .string($0.path), "count": .number(Double($0.count)), "detail": .string(library.details[$0.path] ?? ""),
                  "state": .string(library.states[$0.id].map { String(describing: $0) } ?? "-")])
@@ -1556,7 +1590,8 @@ final class Automation {
       case "settled": done = model.busy == nil && model.settled
       case "drafted": done = model.busy == nil && model.drafted
       case "alert": done = alert() != nil
-      default: return .failure("wait for started, open, rendered, settled, drafted or alert")
+      case "added": done = !model.adding.isRunning && model.adding.phase != .idle
+      default: return .failure("wait for started, open, added, rendered, settled, drafted or alert")
       }
       if done {
         var answer = state()

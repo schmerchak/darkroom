@@ -706,6 +706,25 @@ void dte_photos_free(dte_photo *photos, int count);
 /* how many photos a source has; -1 for no such source */
 int dte_library_count(int source, int64_t value);
 
+/* adding a photo to the library where it is: what became of it */
+enum { DTE_ADD_FAILED = 0,   /* the library could not be written */
+       DTE_ADD_ADDED = 1,
+       DTE_ADD_KNOWN = 2,    /* it has it, and keeps it as it is */
+       DTE_ADD_NO_PHOTO = 3, /* not one darktable can read */
+       DTE_ADD_NO_ACCESS = 4,
+       DTE_ADD_MISSING = 5 };
+/* add a photo, with what a sidecar beside it says. nothing is written beside
+   it, and none of it is in the library if the app is killed on the way.
+   `image` and `folder`: its id and its dte_folder's, or 0. from a worker: some
+   ms, and 100 for a file whose kind only decoding tells */
+int dte_library_add(const char *path, int *image, int *folder);
+/* whether darktable reads files of such a name */
+int dte_is_photo_name(const char *name);
+/* when a photo was taken, as its camera wrote it: "2026:12:24 23:59:59". 0 if
+   it does not tell. from a worker */
+#define DTE_TIME_LENGTH 20
+int dte_capture_time(const char *path, char *time);
+
 /* for tests: change the library with SQL. 0 on success. only one in memory,
    never a user's, which has a file */
 int dte_library_exec(const char *sql);

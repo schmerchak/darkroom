@@ -541,7 +541,7 @@ struct ExportProgress: View {
       switch export.phase {
       case .idle: EmptyView()
       case .running(let done, let count):
-        note {
+        CornerNote {
           if count > 1 {
             ProgressView(value: Double(done), total: Double(count)) {
               Text("Exporting \(min(done + 1, count)) of \(count)…")
@@ -551,37 +551,21 @@ struct ExportProgress: View {
             ProgressView().controlSize(.small)
             Text("Exporting…")
           }
-          Button("Stop Export", systemImage: "xmark.circle.fill") { export.cancel() }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderless)
-            .help("Stop the export")
+          StopButton(title: "Stop Export", help: "Stop the export") { export.cancel() }
         }
       case .finished(let result):
         if result.failures.isEmpty {
-          note {
+          CornerNote {
             Text(summary(result))
             if !result.files.isEmpty {
               Button("Show in Finder") { export.reveal(result) }
             }
-            Button("Close", systemImage: "xmark") { export.dismissNote() }
-              .labelStyle(.iconOnly)
-              .buttonStyle(.borderless)
-              .help("Close")
+            CloseButton { export.dismissNote() }
           }
         }
       }
     }
     .animation(.default, value: export.phase)
-  }
-
-  private func note(@ViewBuilder _ content: () -> some View) -> some View {
-    HStack(spacing: 10) { content() }
-      .padding(.horizontal, 14)
-      .padding(.vertical, 10)
-      .background(OverlayBackground(), in: .rect(cornerRadius: 12))
-      .environment(\.colorScheme, .dark)
-      .padding(16)
-      .transition(.opacity)
   }
 
   private func summary(_ result: ExportResult) -> String {
@@ -591,5 +575,20 @@ struct ExportProgress: View {
     if written == 0 && skipped > 0 { return skipped == 1 ? "Skipped: the file exists." : "Skipped \(skipped) images: their files exist." }
     let folder = result.files.first.map { URL(filePath: $0).deletingLastPathComponent().lastPathComponent } ?? ""
     return written == 1 ? "Exported to \(folder)." : "Exported \(written) images to \(folder)."
+  }
+}
+
+/// a quiet note over the canvas's corner: what runs behind the window, and what
+/// it did
+struct CornerNote<Content: View>: View {
+  @ViewBuilder let content: Content
+
+  var body: some View {
+    HStack(spacing: 10) { content }
+      .padding(.horizontal, 14)
+      .padding(.vertical, 10)
+      .background(OverlayBackground(), in: .rect(cornerRadius: 12))
+      .environment(\.colorScheme, .dark)
+      .transition(.opacity)
   }
 }

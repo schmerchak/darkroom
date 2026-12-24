@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""add-check <image> [folders] [crash]: photos coming into the library, through
+the app's automation channel, in the background, with a library and photos of
+its own; each part takes about a minute.
+folders: a tree of 300 small files added while photos are stepped through and
+one is edited; what is shown afterwards; again; canceled in the middle; files,
+folders and what is no photo in one go.
+crash: killed in the middle, more than once, and started again; quit in the
+middle.
+After each step the library is checked, and that nothing was written beside
+the photos. The preferences it changes are put back.
+Prints only what is wrong, then one line.
+"""
+import json, os, random, shutil, signal, sqlite3, subprocess, sys, tempfile, time
+
+appstate = os.path.join(os.path.dirname(os.path.abspath(__file__)), "appstate")
+PARTS = ["folders", "crash"]
+parts = sys.argv[2:] or PARTS
+if len(sys.argv) < 2 or not os.path.isfile(sys.argv[1]) or not set(parts) <= set(PARTS):
+    sys.exit(f"usage: {sys.argv[0]} <image> [{'] ['.join(PARTS)}]")
+# by its real path, as the library names it
+work = os.path.realpath(tempfile.mkdtemp(prefix="add-check-"))
+home = os.environ["DARKROOM_HOME"] = os.path.join(work, "home")
+os.makedirs(home, exist_ok=True)
+kind = os.path.splitext(sys.argv[1])[1]
+copy = shutil.copy(sys.argv[1], os.path.join(work, "first" + kind))
+failures, checks = [], 0
+
+
+def run(*args):
+    r = subprocess.run([appstate, *args], capture_output=True, text=True)
+    if r.returncode:
+        sys.exit(f"STOPPED at {' '.join(args)}: {r.stdout}{r.stderr}")
+    return r.stdout
+
+
+def channel(cmd, **more):
+    return json.loads(run("json", json.dumps({"cmd": cmd, **more})))
+
+
+def expect(what, got, want):
+    global checks
+    checks += 1
+    if got != want:
+        failures.append(f"{what}: want {want}, got {got}")
+
+
+def until(what, ask, want, seconds=20):
+    end = time.time() + seconds
+    while (got := ask()) != want and time.time() < end:
+        time.sleep(0.05)
+    expect(what, got, want)
+
+
+small = os.path.join(work, "small.jpg")
+subprocess.run(["sips", "-s", "format", "jpeg", "-Z", "160", copy, "--out", small], check=True, capture_output=True)
+
+
+def tree(name, count, raws=1):
+    """count small photos in three folders, some raws, and what is no photo"""
+    root = os.path.join(work, name)
+    for i in range(count):
+        folder = os.path.join(root, ["a", "b", "b/deep"][i % 3])
+        os.makedirs(folder, exist_ok=True)
+        shutil.copy(small, os.path.join(folder, f"{name}-{i:03}.jpg"))
+    for i in range(raws):
+        shutil.copy(copy, os.path.join(root, "a", f"{name}-raw{i}{kind}"))
+    os.makedirs(os.path.join(root, "My.photoslibrary/originals"))
+    for other in ["My.photoslibrary/originals/x.jpg", "a/.hidden.jpg"]:
+        shutil.copy(small, os.path.join(root, other))
+    open(os.path.join(root, "a/notes.txt"), "w").write("not a photo")
+    return root, count + raws
+
+
+def library():
+    """what the library has, by path, once it is found whole"""
+    global checks
+    checks += 1
+    # not read-only: after a kill in a write its journal is to be rolled back
+    db = sqlite3.connect(f"{home}/Library/Application Support/DarktableApple/library.db", timeout=20)
+    for pragma, want in [("integrity_check", [("ok",)]), ("foreign_key_check", [])]:
+        got = db.execute(f"pragma {pragma}").fetchall()
+        if got != want:
+            failures.append(f"the library's {pragma}: {got}")
+    rows = db.execute("select f.folder || '/' || i.filename, i.id, i.datetime_taken, i.group_id,"
+                      " (select count(*) from tagged_images t where t.imgid = i.id)"
+                      " from images i join film_rolls f on f.id = i.film_id").fetchall()
+    db.close()
+    if len({r[0] for r in rows}) != len(rows):
+        failures.append("the library has a photo twice")
+    if half := [r for r in rows if not r[2] or not r[3] or not r[4]]:
+        failures.append(f"half added: {half[:3]}")
+    return {r[0]: r[1] for r in rows}
+
+
+def under(root):
+    return len([p for p in library() if p.startswith(root + "/")])
+
+
+def sidecars(root):
+    return sorted(f for _, _, files in os.walk(root) for f in files if ".xmp" in f)
+
+
+def add(*paths, wait=True):
+    channel("add", paths=list(paths))
+    if wait:
+        # it begins a moment later
+        time.sleep(0.2)
+        run("wait", "added", "--timeout", "90")
+        return channel("add")
+
+
+def title():
+    return channel("state")["title"]
+
+
+def selection():
+    return channel("library")["selection"].removeprefix(work + "/")
+
+
+def no_trouble(what):
+    s = channel("state")
+    if s.get("alert") or s.get("problem"):
+        failures.append(f"{what}: {s.get('alert')} {s.get('problem')}")
+
+
+DOMAIN = "local.darktable.darkroom"
+found = {k: subprocess.run(["defaults", "read", DOMAIN, k], capture_output=True, text=True)
+         for k in ("showSidebar", "showFilmstrip", "librarySelection", "inspectorPanel")}
+subprocess.run(["defaults", "write", DOMAIN, "showFilmstrip", "-bool", "true"], check=True)
+subprocess.run(["defaults", "write", DOMAIN, "librarySelection", "-string", "all"], check=True)
+try:
+    run("launch", copy)
+    if "folders" in parts:
+        three = os.path.join(work, "three")
+        os.makedirs(three)
+        for n in "abc":
+            shutil.copy(copy, os.path.join(three, n + kind))
+        # a file by its own opens, as it always did
+        channel("add", paths=[copy])
+        run("wait", "settled", "--timeout", "30")
+        expect("one file opens", (title(), channel("add")["phase"]), ("first" + kind, "idle"))
+        # one folder: it is chosen, and the photo in the window stays
+        got = add(three)
+        expect("one folder", (got["added"], got["known"], got["failed"]), (3, 0, []))
+        until("one folder is chosen", selection, "three")
+        expect("the photo stays", title(), "first" + kind)
+        channel("library", choose="all")
+        until("all are listed", lambda: len(channel("library")["photos"]), 4)
+
+        # stepping and editing while 300 come
+        root, count = tree("tree", 300, raws=2)
+        open(os.path.join(root, "a/noise.arw"), "w").write("not a photo " * 999)
+        channel("library", choose="three")
+        add(root, wait=False)
+        names = []
+        for i, by in enumerate([1, 1, 1, -1, -1, 1, 1, -1, -1, 1, 1, -1]):
+            channel("photo", by=by)
+            names.append(title())
+            if i % 3 == 0:
+                run("wait", "settled", "--timeout", "30")
+                run("set", "exposure", "exposure", str(i / 10 + 0.5))
+        running = channel("add")
+        expect("photos come while others are looked at", running["phase"] in ("running", "finished"), True)
+        run("wait", "added", "--timeout", "90")
+        got = channel("add")
+        expect("a tree", (got["added"], got["known"], [f["name"] for f in got["failed"]]), (count, 0, ["noise.arw"]))
+        no_trouble("a tree")
+        run("wait", "settled", "--timeout", "30")
+        time.sleep(1.5)
+        expect("whoever went on stays", (selection(), title() in [n + kind for n in "abc"]), ("three", True))
+        expect("a tree in the library", under(root), count)
+        expect("nothing is written beside them", sidecars(root), [])
+        until("the edits are saved", lambda: sidecars(three) != [], True)
+
+        # again: nothing is new. a mark stays
+        channel("library", choose="tree/b")
+        until("a folder of it", lambda: len(channel("library")["photos"]), 100)
+        before = library()
+        got = add(root)
+        expect("again", (got["added"], got["known"]), (0, count))
+        expect("again, in the library", library(), before)
+
+        # the strip stays where it is as photos come before those in sight
+        channel("library", choose="all")
+        until("all are listed", lambda: len(channel("library")["photos"]), len(before))
+        channel("strip", scroll=6000)
+        time.sleep(0.3)
+
+        def sight():
+            return {c["name"]: round(c["x"]) for c in channel("strip")["cells"]}
+        was = sight()
+        at = channel("strip")["scrolled"]
+        more, n = tree("more", 60)
+        # taken at the same time as the others, and before them by name. whoever
+        # edits meanwhile has gone on
+        channel("photo", id=next(p["id"] for p in channel("library")["photos"] if p["name"][0] in "abc"))
+        run("wait", "settled", "--timeout", "30")
+        channel("strip", scroll=6000)
+        add(more, wait=False)
+        run("set", "exposure", "exposure", "1.25")
+        run("wait", "added", "--timeout", "30")
+        until("more are listed", lambda: len(channel("library")["photos"]), len(before) + n)
+        now = sight()
+        expect("they came before those in sight", channel("strip")["scrolled"] > at, True)
+        common = set(was) & set(now)
+        expect("the strip holds still", (len(common) > 3, {k: (was[k], now[k]) for k in common if abs(was[k] - now[k]) > 1}), (True, {}))
+
+        # canceled in the middle
+        root, count = tree("half", 400)
+        add(root, wait=False)
+        for _ in range(400):
+            if channel("add").get("done", 0) > 5:
+                break
+        channel("add", cancel=True)
+        run("wait", "added", "--timeout", "30")
+        got = channel("add")
+        expect("canceled", (got["canceled"], 0 < got["added"] < count), (True, True))
+        expect("what was added stays", under(root), got["added"])
+        rest = add(root)
+        expect("the rest", (rest["added"], rest["known"]), (count - got["added"], got["added"]))
+
+        # a mix, by another way there too
+        mix, n = tree("mix", 9)
+        extra = shutil.copy(small, os.path.join(work, "extra.jpg"))
+        os.symlink(mix, os.path.join(work, "way"))
+        got = add(mix, extra, os.path.join(work, "way"), os.path.join(mix, "a"), os.path.join(mix, "a/notes.txt"), extra)
+        expect("a mix", (got["added"], got["known"], got["failed"]), (n + 1, 0, []))
+        until("what was added is shown", lambda: (selection(), len(channel("library")["photos"])), ("lastImport", n + 1))
+        got = add(os.path.join(mix, "a/notes.txt"), os.path.join(mix, "My.photoslibrary"))
+        expect("no photos", got["summary"], "No photos found.")
+        library()
+
+    if "crash" in parts:
+        root, count = tree("crash", 500)
+        for i in range(3):
+            add(root, wait=False)
+            for _ in range(400):
+                if channel("add").get("done", 0) > 100 * i + random.randrange(5, 60):
+                    break
+            os.kill(int(channel("state")["pid"]), signal.SIGKILL)
+            time.sleep(1)
+            some = under(root)
+            expect("some were added before the kill", 0 < some <= count, True)
+            expect("nothing is left beside them", sidecars(root), [])
+            run("launch", copy)
+        # quit in the middle
+        some = under(root)
+        got = add(root, wait=False)
+        time.sleep(0.4)
+        run("quit")
+        time.sleep(1)
+        expect("a quit keeps what was added", some <= under(root) <= count, True)
+        run("launch", copy)
+        got = add(root)
+        expect("the rest after all that", (got["added"] + got["known"], got["failed"]), (count, []))
+        expect("all of it", (under(root), sidecars(root)), (count, []))
+    beeps = channel("state")["beeps"]
+    if beeps:
+        failures.append(f"{beeps} alert sounds, swallowed")
+finally:
+    run("kill")
+    for k, was in found.items():
+        text = was.stdout.strip()
+        value = ["write", DOMAIN, k, "-bool", {"1": "true"}.get(text, "false")] if text in "01" else \
+                ["write", DOMAIN, k, "-string", text]
+        subprocess.run(["defaults", *(["delete", DOMAIN, k] if was.returncode else value)], capture_output=True)
+    shutil.rmtree(work, ignore_errors=True)
+print("\n".join(failures))
+print(f"{'FAILED' if failures else 'PASSED'}: {checks} states, {len(failures)} wrong")
+sys.exit(bool(failures))

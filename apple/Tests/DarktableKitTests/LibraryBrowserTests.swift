@@ -97,6 +97,7 @@ struct FolderNamesTests {
           case .picked: p.marks.flag == .pick
           case .rejected: p.marks.flag == .reject
           case .folder(let id): p.folder == id
+          case .added(let from, _): p.id > Int(from.timeIntervalSince1970)
           }
         }
       }
@@ -141,6 +142,27 @@ struct FolderNamesTests {
     await after.load()
     #expect(after.selection == source)
     #expect(ids(after) == library.list(source).map(\.id))
+  }
+
+  @Test func theLastImportIsKeptAndGivesWayToTheNext() async {
+    let one = PhotoSource.added(from: Date(timeIntervalSince1970: 3), to: .now), two = PhotoSource.added(from: Date(timeIntervalSince1970: 4), to: .now)
+    let before = browser()
+    before.imported(one)
+    await before.load()
+    #expect(before.selection == .all && before.counts[one] == 2)
+    await before.choose(one)
+    #expect(ids(before) == [4, 5])
+    let after = browser()
+    after.imported(one)
+    await after.load()
+    #expect(after.selection == one && ids(after) == [4, 5])
+    after.imported(two)
+    await after.load()
+    #expect(after.selection == two && ids(after) == [5])
+    // the library was put aside, and the import with it
+    let other = browser()
+    await other.load()
+    #expect(other.selection == .all)
   }
 
   // by its path: its id may be another folder's in another library

@@ -44,6 +44,8 @@ final class FilmstripView: NSView, NSCollectionViewDataSource {
   private let line = NSBox()
   private let empty = NSTextField(labelWithString: "No Photos")
   private var shown: Int?
+  /// what the cells show: the model's may be another by the time it tells
+  private var list = PhotoList()
   /// what was last wanted of the thumbnails
   private var wanted: (places: Range<Int>, pixels: Int)?
 
@@ -120,15 +122,32 @@ final class FilmstripView: NSView, NSCollectionViewDataSource {
   }
 
   private func reload(centered: Bool) {
-    empty.isHidden = !model.library.list.photos.isEmpty || !model.library.isLoaded
+    // photos come and go while a folder is added: what is in sight stays
+    let isNew = model.photo.map { list.place(of: $0) == nil && model.library.list.place(of: $0) != nil } ?? false
+    let held = centered || isNew ? nil : anchor
+    list = model.library.list
+    empty.isHidden = !list.photos.isEmpty || !model.library.isLoaded
     shown = model.photo
     wanted = nil
     strip.reloadData()
     fitStrip()
     strip.layoutSubtreeIfNeeded()
     if centered { scroll.scroll(to: 0) }
-    if let shown { reveal(shown) }
+    if let held, let place = list.place(of: held.photo) {
+      scrolledTo = layoutOfCells.strip.frame(of: place).minX - held.x
+    } else if let shown {
+      reveal(shown)
+    }
     want()
+  }
+
+  /// a photo in sight that is still listed, and how far into the strip it is:
+  /// the one in the window, or else the first
+  private var anchor: (photo: Int, x: Double)? {
+    let visible = scroll.contentView.bounds, places = layoutOfCells.strip.places(from: visible.minX, to: visible.maxX, of: list.photos.count)
+    let staying = list.photos[places].map(\.id).filter { model.library.list.place(of: $0) != nil }
+    guard let photo = staying.first(where: { $0 == model.photo }) ?? staying.first, let place = list.place(of: photo) else { return nil }
+    return (photo, layoutOfCells.strip.frame(of: place).minX - visible.minX)
   }
 
   /// as wide as its cells now, before anything scrolls (setFrameSize)

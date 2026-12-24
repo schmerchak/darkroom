@@ -12,7 +12,8 @@
    shares the one database connection, so writes overlapping on it share a
    transaction, and one that fails and rolls back takes the others with it.
    today: a session's save, its metadata and tags, an image's stars, flag
-   and labels, the import and first reading of an image, and Reset All. a thread holding it takes no session's render_lock */
+   and labels, the import, adding and first reading of an image, and Reset
+   All. a thread holding it takes no session's render_lock */
 extern GMutex dte_library_write_lock;
 
 /* the tag that stands for a pick (dte_marks) */
@@ -47,6 +48,10 @@ GList *dte_starting_order(const struct dt_image_t *img);
 /* give the develop's history another order; dt_dev_pop_history_items_ext()
    then gives it to the modules. it takes the list */
 void dte_order_modules(struct dt_develop_t *dev, GList *order);
+
+/* the library's id of the photo a file is, by whichever way its path goes
+   there: /tmp is /private/tmp. call it with the write lock held */
+dt_imgid_t dte_photo_at(const char *path);
 
 typedef gboolean (*dte_write)(dt_imgid_t imgid, gconstpointer data);
 

@@ -11,7 +11,7 @@ struct Sidebar: View {
     let library = model.library
     List(selection: Binding(get: { library.isLoaded ? library.selection : nil }, set: { if let source = $0 { model.choose(source) } })) {
       Section("Library") {
-        ForEach([PhotoSource.all, .picked, .rejected, .recentlyAdded], id: \.self) { source in
+        ForEach([PhotoSource.all, .picked, .rejected, .recentlyAdded] + (library.lastImport.map { [$0] } ?? []), id: \.self) { source in
           Label(source.title, systemImage: source.symbol).badge(library.counts[source] ?? 0)
         }
       }
@@ -80,6 +80,7 @@ private extension PhotoSource {
     case .rejected: "Rejected"
     case .recentlyAdded: "Recently Added"
     case .folder: ""
+    case .added: "Last Import"
     }
   }
   var symbol: String {
@@ -89,6 +90,7 @@ private extension PhotoSource {
     case .rejected: "flag.slash"
     case .recentlyAdded: "clock"
     case .folder: "folder"
+    case .added: "square.and.arrow.down"
     }
   }
 }

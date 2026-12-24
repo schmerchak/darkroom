@@ -30,6 +30,8 @@ public final class LibraryBrowser {
   /// of the sources that are no folder
   public private(set) var counts: [PhotoSource: Int] = [:]
   public private(set) var selection = PhotoSource.all
+  /// the photos added last, once some were
+  public private(set) var lastImport: PhotoSource?
   /// the library was read
   public private(set) var isLoaded = false
   public private(set) var list = PhotoList()
@@ -83,6 +85,7 @@ public final class LibraryBrowser {
     case .rejected: "rejected"
     case .recentlyAdded: "recentlyAdded"
     case .folder(let id): folders.first { $0.id == id }.map { "folder:\($0.path)" } ?? "all"
+    case .added: "lastImport"
     }
     defaults.set(name, forKey: Self.selectionKey)
   }
@@ -92,10 +95,18 @@ public final class LibraryBrowser {
     case "picked": .picked
     case "rejected": .rejected
     case "recentlyAdded": .recentlyAdded
+    case "lastImport": lastImport ?? .all
     case let name? where name.hasPrefix("folder:"):
       folders.first { $0.path == name.dropFirst(7) }.map { .folder($0.id) } ?? .all
     default: .all
     }
+  }
+
+  /// another import is the last one: its photos take the place of those of
+  /// the one before, where they are listed. load() follows
+  public func imported(_ source: PhotoSource) {
+    lastImport = source
+    if case .added = selection { selection = source }
   }
 
   /// reads the library, at a launch and when something was added to it
@@ -130,7 +141,7 @@ public final class LibraryBrowser {
 
   private func count() async {
     var counts: [PhotoSource: Int] = [:]
-    for source in [PhotoSource.all, .picked, .rejected, .recentlyAdded] { counts[source] = await reader.count(source) }
+    for source in [PhotoSource.all, .picked, .rejected, .recentlyAdded] + (lastImport.map { [$0] } ?? []) { counts[source] = await reader.count(source) }
     if self.counts != counts { self.counts = counts }
   }
 

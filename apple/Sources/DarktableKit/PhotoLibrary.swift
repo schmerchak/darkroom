@@ -34,6 +34,8 @@ public enum PhotoSource: Hashable, Codable, Sendable {
   case recentlyAdded
   /// a LibraryFolder's id
   case folder(Int)
+  /// added from one moment to another: the last import
+  case added(from: Date, to: Date)
 
   static let recentDays = 30.0
 }
@@ -87,6 +89,7 @@ public enum PhotoLibrary {
   /// how many photos a source has
   public static func count(of source: PhotoSource, now: Date = .now) async -> Int {
     await run(on: queue) {
+      if case .added = source { return read(source, PhotoOrder(), now).count }
       let (kind, value) = query(source, now)
       return max(Int(dte_library_count(kind, value)), 0)
     }
@@ -99,31 +102,51 @@ public enum PhotoLibrary {
     case .rejected: (Int32(DTE_PHOTOS_REJECTED), 0)
     case .recentlyAdded: (Int32(DTE_PHOTOS_ADDED_SINCE), Int64(now.timeIntervalSince1970 - PhotoSource.recentDays * 86400))
     case .folder(let id): (Int32(DTE_PHOTOS_FOLDER), Int64(id))
+    // whole seconds: read() has the rest
+    case .added(let from, _): (Int32(DTE_PHOTOS_ADDED_SINCE), Int64(from.timeIntervalSince1970.rounded(.down)))
     }
   }
 
   public static func photos(in source: PhotoSource, by order: PhotoOrder = PhotoOrder(),
                             now: Date = .now) async -> [LibraryPhoto] {
-    await run(on: queue) {
-      let (kind, value) = query(source, now)
-      let sort = switch order.key {
-      case .captured: DTE_SORT_CAPTURED
-      case .name: DTE_SORT_NAME
-      case .added: DTE_SORT_ADDED
-      case .stars: DTE_SORT_STARS
-      }
-      var count: Int32 = 0
-      guard let list = dte_library_photos(kind, value, Int32(sort), order.descending ? 1 : 0, &count)
-      else { return [] }
-      defer { dte_photos_free(list, count) }
-      func date(_ seconds: Double) -> Date? {
-        seconds == DTE_NO_TIME ? nil : Date(timeIntervalSince1970: seconds)
-      }
-      return UnsafeBufferPointer(start: list, count: Int(count)).map {
-        LibraryPhoto(id: Int($0.id), folder: Int($0.folder), name: String(cString: $0.name),
-                     version: Int($0.version), marks: PhotoMarks($0.marks), isEdited: $0.edited != 0,
-                     captured: date($0.captured), added: date($0.added))
-      }
+    await run(on: queue) { read(source, order, now) }
+  }
+
+  private static func read(_ source: PhotoSource, _ order: PhotoOrder, _ now: Date) -> [LibraryPhoto] {
+    let (kind, value) = query(source, now)
+    let sort = switch order.key {
+    case .captured: DTE_SORT_CAPTURED
+    case .name: DTE_SORT_NAME
+    case .added: DTE_SORT_ADDED
+    case .stars: DTE_SORT_STARS
+    }
+    var count: Int32 = 0
+    guard let list = dte_library_photos(kind, value, Int32(sort), order.descending ? 1 : 0, &count)
+    else { return [] }
+    defer { dte_photos_free(list, count) }
+    func date(_ seconds: Double) -> Date? {
+      seconds == DTE_NO_TIME ? nil : Date(timeIntervalSince1970: seconds)
+    }
+    let photos = UnsafeBufferPointer(start: list, count: Int(count)).map {
+      LibraryPhoto(id: Int($0.id), folder: Int($0.folder), name: String(cString: $0.name),
+                   version: Int($0.version), marks: PhotoMarks($0.marks), isEdited: $0.edited != 0,
+                   captured: date($0.captured), added: date($0.added))
+    }
+    guard case .added(let from, let to) = source else { return photos }
+    return photos.filter { $0.added.map { $0 >= from && $0 <= to } ?? false }
+  }
+
+  /// adds a photo where it is, with what a sidecar beside it says, and writes
+  /// nothing there. it can wait for the library and the disk: from a worker
+  public static func add(_ path: String) -> AddOutcome {
+    var photo: Int32 = 0, folder: Int32 = 0
+    switch Int(dte_library_add(path, &photo, &folder)) {
+    case DTE_ADD_ADDED: return .added(photo: Int(photo), folder: Int(folder))
+    case DTE_ADD_KNOWN: return .known(photo: Int(photo), folder: Int(folder))
+    case DTE_ADD_NO_PHOTO: return .failed("It can’t be read as a photo.")
+    case DTE_ADD_NO_ACCESS: return .failed("You don’t have permission to read it.")
+    case DTE_ADD_MISSING: return .failed("It is no longer there.")
+    default: return .failed("The library could not be written.")
     }
   }
 
