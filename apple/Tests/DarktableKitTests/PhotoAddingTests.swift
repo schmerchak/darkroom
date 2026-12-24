@@ -116,7 +116,9 @@ struct PhotoFilesTests {
 
   @Test func canceledItKeepsWhatWasAdded() async throws {
     for i in 0..<200 { makeFile(root.appending(path: "\(i).jpg")) }
-    let library = Library(took: .milliseconds(5))
+    // long enough for the main actor to hear of the first ones while the other
+    // tests keep it busy
+    let library = Library(took: .milliseconds(50))
     let a = adding(library)
     var told = 0
     a.onAdded = { told += $0.count; a.cancel() }
