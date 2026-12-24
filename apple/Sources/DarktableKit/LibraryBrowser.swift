@@ -49,7 +49,10 @@ public final class LibraryBrowser {
   /// returns once the marks given so far are written
   @ObservationIgnored public var marksWritten: () async -> Void = {}
 
-  @ObservationIgnored private var order = PhotoOrder()
+  /// one for all that the sidebar lists
+  public private(set) var order: PhotoOrder
+  /// what the list was sorted by; nil: it is to be sorted anew
+  @ObservationIgnored private var sorted: PhotoOrder?
   @ObservationIgnored private let reader: Reader
   @ObservationIgnored private let defaults: UserDefaults
   /// culling fast, the library is read again once it pauses
@@ -70,6 +73,16 @@ public final class LibraryBrowser {
 
   init(reader: Reader, defaults: UserDefaults = .standard, pause: Duration = .milliseconds(200)) {
     (self.reader, self.defaults, self.pause) = (reader, defaults, pause)
+    order = PhotoOrder(stored: defaults.string(forKey: PhotoOrder.storeKey)) ?? PhotoOrder()
+  }
+
+  /// the user sorts, by the same as before too: photos rated since then went
+  /// on in their places
+  public func sort(by order: PhotoOrder) async {
+    if self.order != order { self.order = order }
+    defaults.set(order.stored, forKey: PhotoOrder.storeKey)
+    sorted = nil
+    await readPhotos()
   }
 
   /// a row of the sidebar was chosen. returns once its photos are listed, or
@@ -169,8 +182,8 @@ public final class LibraryBrowser {
     let mine = asked, source = selection, order = order, since = serial
     let last = list
     let isSame = listed == source
-    let given = given.mapValues(\.marks)
-    let (made, change, unmeasured) = await Self.made(reader, source, order, after: isSame ? last : nil, given: given)
+    let given = given.mapValues(\.marks), keepsOrder = order.key == .stars && sorted == order
+    let (made, change, unmeasured) = await Self.made(reader, source, order, after: isSame ? last : nil, keepsOrder: keepsOrder, given: given)
     guard mine == asked else { return }
     self.unmeasured = unmeasured
     // what was given meanwhile is not in it
@@ -181,6 +194,7 @@ public final class LibraryBrowser {
     for (photo, shape) in shapes where shape.serial > since { list.set(aspect: shape.aspect, of: photo) }
     shapes = shapes.filter { $0.value.serial > since }
     listed = source
+    sorted = order
     guard change != nil || !late.isEmpty else { return }
     self.list = list
     switch change {
@@ -192,14 +206,14 @@ public final class LibraryBrowser {
 
   /// off the main thread: a list can hold tens of thousands. no change: nil
   private nonisolated static func made(_ reader: Reader, _ source: PhotoSource, _ order: PhotoOrder, after last: PhotoList?,
-                                       given: [Int: PhotoMarks]) async -> (PhotoList, Change?, unmeasured: [Int]) {
+                                       keepsOrder: Bool, given: [Int: PhotoMarks]) async -> (PhotoList, Change?, unmeasured: [Int]) {
     let photos = await reader.photos(source, order)
     guard let last else {
       var list = PhotoList(photos)
       for (photo, marks) in given { list.set(marks, of: photo) }
       return (list, .source, list.unmeasured)
     }
-    var list = PhotoList(photos, after: last)
+    var list = PhotoList(keepsOrder ? last.keepingOrder(photos) : photos, after: last)
     list.keepAspects(of: last)
     for (photo, marks) in given { list.set(marks, of: photo) }
     let unmeasured = list.unmeasured

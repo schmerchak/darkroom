@@ -123,7 +123,7 @@ final class GridView: NSView, NSCollectionViewDataSource {
     return max(content.bounds.width - convert(bounds, to: content).minX, bounds.width)
   }
   private var metrics: PhotoGridLayout.Metrics {
-    .init(style: .photo, width: width, rowHeight: PhotoGridLayout.standard, scale: scale)
+    .init(style: model.gridStyle, width: width, rowHeight: model.gridHeight, scale: scale)
   }
 
   override func layout() {
@@ -203,6 +203,9 @@ final class GridView: NSView, NSCollectionViewDataSource {
       held = nil
     } else if was <= 0, wasFirst == self.list.photos.first?.id {
       scroll(to: 0)
+      // the selected one stays in sight all the same
+      if let held, held.photo == model.gridSelection.current, let place = self.list.place(of: held.photo),
+         layout.frame(of: place).maxY > bounds.height { keepHeld() }
     } else {
       keepHeld()
     }
@@ -257,6 +260,7 @@ final class GridView: NSView, NSCollectionViewDataSource {
 
   // MARK: following the model
 
+  private lazy var order = model.library.order
   /// the list changed while the grid was hidden
   private var stale: Place?
 
@@ -269,8 +273,12 @@ final class GridView: NSView, NSCollectionViewDataSource {
     switch change {
     case .source: arrange(next, .toTop)
     case .photos:
+      // sorted another way, the top is the new first ones, unless a photo is
+      // selected there
+      let sorts = order != model.library.order, isTop = scroll.contentView.bounds.minY <= 0
+      order = model.library.order
       holdStaying(in: next)
-      arrange(next, .held)
+      arrange(next, sorts && isTop && held?.photo != model.gridSelection.current ? .toTop : .held)
     case .marks(let photos):
       if pending == nil { list = next } else { pending!.list = next }
       for photo in photos { refresh(photo) }

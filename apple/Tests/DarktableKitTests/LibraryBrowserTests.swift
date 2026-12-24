@@ -270,4 +270,54 @@ struct FolderNamesTests {
     await b.load()
     #expect(told == 0)
   }
+
+  // rated while they are sorted by it, photos stay where they are until they
+  // are sorted again
+  @Test func ratingDoesNotMoveAPhoto() async {
+    let b = browser()
+    func rate(_ stars: Int, _ photo: Int) {
+      let marks = PhotoMarks(stars: stars, flag: .none, labels: [])
+      b.gave(marks, to: photo)
+      library.content.withLock { c in
+        c.photos[c.photos.firstIndex { $0.id == photo }!].marks = marks
+        c.photos.sort { ($1.marks.stars, $0.id) < ($0.marks.stars, $1.id) }
+      }
+    }
+    await b.load()
+    let ids = b.list.photos.map(\.id)
+    let stars = PhotoOrder(key: .stars, descending: true)
+    await b.sort(by: stars)
+    rate(5, ids.last!)
+    await b.load()
+    #expect(b.list.photos.map(\.id) == ids)
+    // a photo that comes is sorted in
+    library.content.withLock { $0.photos.insert(made(99), at: 1) }
+    await b.load()
+    #expect(b.list.photos.map(\.id) == ids + [99])
+    await b.sort(by: stars)
+    #expect(b.list.photos.map(\.id) == [ids.last!, 99] + ids.dropLast())
+    // by anything else they follow at once
+    await b.sort(by: PhotoOrder())
+    library.content.withLock { $0.photos.reverse() }
+    await b.load()
+    #expect(b.list.photos.first?.id != ids.last)
+  }
+
+  @Test func theOrderIsKept() async {
+    let b = browser()
+    #expect(b.order == PhotoOrder())
+    await b.sort(by: PhotoOrder(key: .name, descending: true))
+    #expect(browser().order == PhotoOrder(key: .name, descending: true))
+    // a test's is not the user's
+    await b.choose(.all, by: PhotoOrder(key: .added))
+    #expect(browser().order == PhotoOrder(key: .name, descending: true))
+    for key in PhotoOrder.Key.allCases {
+      for descending in [false, true] {
+        let order = PhotoOrder(key: key, descending: descending)
+        #expect(PhotoOrder(stored: order.stored) == order)
+      }
+    }
+    #expect(PhotoOrder(stored: "x-name") == nil && PhotoOrder(stored: "") == nil && PhotoOrder(stored: nil) == nil)
+    #expect(PhotoOrder().by(.stars).descending && PhotoOrder(descending: true).by(.captured).descending)
+  }
 }

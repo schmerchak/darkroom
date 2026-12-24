@@ -65,6 +65,27 @@ public struct PhotoOrder: Hashable, Codable, Sendable {
   public init(key: Key = .captured, descending: Bool = false) {
     (self.key, self.descending) = (key, descending)
   }
+
+  /// in the user's defaults
+  public static let storeKey = "photoOrder"
+  public var stored: String { (descending ? "-" : "") + String(describing: key) }
+  public init?(stored: String?) {
+    guard let stored, let key = Key.allCases.first(where: { stored.hasSuffix(String(describing: $0)) }) else { return nil }
+    self.init(key: key, descending: stored.hasPrefix("-"))
+    guard self.stored == stored else { return nil }
+  }
+
+  /// by another key: the best rated come first, all else from its start
+  public func by(_ key: Key) -> PhotoOrder { key == self.key ? self : PhotoOrder(key: key, descending: key == .stars) }
+
+  /// what the direction is called
+  public func title(descending: Bool) -> String {
+    switch key {
+    case .captured, .added: descending ? "Newest First" : "Oldest First"
+    case .name: descending ? "Z to A" : "A to Z"
+    case .stars: descending ? "Most Stars First" : "Fewest Stars First"
+    }
+  }
 }
 
 /// what darktable's library holds, read off the main thread: a list can

@@ -26,6 +26,18 @@ public struct PhotoList: Equatable, Sendable {
     }
   }
 
+  /// photos sorted by what the user just changed, their stars, in the order
+  /// they have: one would jump away under the hand. those that are new come
+  /// after the photo they are sorted after
+  func keepingOrder(_ sorted: [LibraryPhoto]) -> [LibraryPhoto] {
+    let now = Dictionary(sorted.map { ($0.id, $0) }) { a, _ in a }
+    var after: [Int?: [LibraryPhoto]] = [:], last: Int?
+    for photo in sorted {
+      if places[photo.id] == nil { after[last, default: []].append(photo) } else { last = photo.id }
+    }
+    return (after[nil] ?? []) + photos.flatMap { photo in now[photo.id].map { [$0] + (after[photo.id] ?? []) } ?? [] }
+  }
+
   public func place(of photo: Int) -> Int? { places[photo] }
 
   /// the photo that many places on from another; nil past the list's ends.

@@ -124,11 +124,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   /// then R, disabled at launch with no image open, still was with one, and
   /// AppKit played the alert sound for it. only the menus with such an
   /// item: all of them took up to 25 ms. X moves from one item to another as
-  /// crop mode starts and ends (ImageCommands)
+  /// crop mode starts and ends (ImageCommands), and G with the grid's style
   static func updateMenus(for key: String) {
     let key = key.lowercased()
     guard !key.isEmpty else { return }
-    let moves = key == String(PhotoFlag.reject.key)
+    let moves = key == String(PhotoFlag.reject.key) || key == "g"
     for menu in NSApp.mainMenu?.items.compactMap(\.submenu) ?? []
     where withSubmenus(menu).contains(where: { $0.items.contains { (moves || !$0.isEnabled) && $0.keyEquivalent.lowercased() == key } }) {
       update(menu)
@@ -1143,7 +1143,34 @@ final class EditorModel {
     if gridShown { markSelection() }
   }
 
-  func showGrid() { changeChrome { $0.showGrid() } }
+  static let gridStyleKey = "gridStyle", gridHeightKey = "gridRowHeight"
+  private(set) var gridStyle = PhotoGridLayout.Style(rawValue: UserDefaults.standard.string(forKey: gridStyleKey) ?? "") ?? .photo
+  /// the slider's: kept as it is let go
+  private(set) var gridHeight = clamped(height: UserDefaults.standard.object(forKey: gridHeightKey) as? Double)
+
+  private static func clamped(height: Double?) -> Double {
+    guard let height, height.isFinite else { return PhotoGridLayout.standard }
+    return min(max(height, PhotoGridLayout.heights.lowerBound), PhotoGridLayout.heights.upperBound)
+  }
+  func setGrid(height: Double) {
+    let height = Self.clamped(height: height.rounded())
+    guard gridHeight != height else { return }
+    gridHeight = height
+    grid?.needsLayout = true
+  }
+  func keepGridHeight() { UserDefaults.standard.set(gridHeight, forKey: Self.gridHeightKey) }
+
+  /// no `style`: the one it had last
+  func showGrid(_ style: PhotoGridLayout.Style? = nil) {
+    if let style, style != gridStyle {
+      gridStyle = style
+      UserDefaults.standard.set(style.rawValue, forKey: Self.gridStyleKey)
+      grid?.needsLayout = true
+    }
+    changeChrome { $0.showGrid() }
+  }
+
+  func sort(by order: PhotoOrder) { Task { await library.sort(by: order) } }
 
   /// a photo of the grid is opened, as the window was before the grid; none
   /// given: the current one, or if none is selected the one opened last
@@ -4053,11 +4080,15 @@ struct ChromeCommands: Commands {
     CommandGroup(replacing: .sidebar) {
       let hasPhoto = !model.gridShown || model.gridHasSelection
       // Lightroom's keys for both
-      Toggle(PhotoGridLayout.Style.photo.title, isOn: Binding(get: { model.gridShown }, set: { _ in model.showGrid() }))
-        .keyboardShortcut("g", modifiers: [])
+      ForEach(PhotoGridLayout.Style.allCases, id: \.self) { style in
+        // the key shows the grid as it was last
+        Toggle(style.title, isOn: Binding(get: { model.gridShown && model.gridStyle == style }, set: { _ in model.showGrid(style) }))
+          .keyboardShortcut(model.gridStyle == style ? KeyboardShortcut("g", modifiers: []) : nil)
+      }
       Toggle("Detail", isOn: Binding(get: { !model.gridShown }, set: { _ in model.openInGrid(nil) }))
         .keyboardShortcut("d", modifiers: [])
         .disabled(!hasPhoto)
+      Menu("Sort By") { SortItems(model: model) }
       Divider()
       ForEach(InspectorMode.allCases, id: \.self) { mode in
         Toggle(mode.title, isOn: Binding(get: { model.chrome.shownMode == mode }, set: { _ in model.press(mode) }))

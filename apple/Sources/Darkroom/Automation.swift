@@ -2339,12 +2339,26 @@ final class Automation {
   }
 
   /// the grid: what it shows, the selection, and with "cells" those in sight as
-  /// drawn, their frames in the whole grid. "show" as G, "open" as Return,
+  /// drawn, their frames in the whole grid. "style" photo or square, "size"
+  /// the slider, "sort" by a key, "show" as G, "open" as Return,
   /// "click" a photo in sight, "box" a rectangle from one point in sight to
   /// another, "scroll" to a height, "fling" by so many points in each of
   /// "events" steps at 120 Hz, with the main thread's worst stall
   private func grid(_ r: AutomationRequest) async -> AutomationResponse {
     var answer: [String: JSONValue] = [:]
+    if let name = r.string("style") {
+      guard let style = PhotoGridLayout.Style(rawValue: name) else { return .failure("style: photo or square") }
+      answer = await measuringStall(r) { self.model.showGrid(style) }
+    }
+    // as the slider, moved and let go
+    if let height = r.number("size") {
+      answer = await measuringStall(r) { self.model.setGrid(height: height) }
+      model.keepGridHeight()
+    }
+    if let name = r.string("sort") {
+      guard let order = PhotoOrder(stored: name) else { return .failure("sort: captured, name, added or stars, with - before it for the other way") }
+      await model.library.sort(by: order)
+    }
     if r.bool("show") == true { answer = await measuringStall(r) { self.model.showGrid() } }
     if r.bool("open") == true { answer = await measuringStall(r) { self.model.openInGrid(nil) } }
     guard let view = model.grid, let window = view.window else {
@@ -2398,6 +2412,9 @@ final class Automation {
       await fling?.value
     }
     answer["shown"] = .bool(model.gridShown)
+    answer["style"] = .string(model.gridStyle.rawValue)
+    answer["rowHeight"] = .number(model.gridHeight)
+    answer["sort"] = .string(model.library.order.stored)
     answer["laidOut"] = .bool(view.isLaidOut)
     answer["photos"] = .number(Double(model.library.list.photos.count))
     answer["title"] = .string(window.title)

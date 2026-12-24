@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""grid-check <raw> [select] [open] [import] [large]: the photo grid, through the
+"""grid-check <raw> [select] [view] [open] [import] [large]: the photo grid, through the
 app's automation channel, in the background, with a library and photos of its
 own; about a minute in all.
 select: clicks, a rectangle, the keys, marks on one and on many with undo.
+view: the square grid, the size slider, the sorts, a rating while sorted by
+stars; what is kept over a launch.
 open: a photo opened and left again, in each mode; a crop; nothing renders out
 of sight; the window resized.
 import: photos coming in while the grid scrolls.
@@ -14,7 +16,7 @@ Prints only what is wrong, then one line.
 import json, os, random, re, shutil, sqlite3, subprocess, sys, tempfile, time
 
 appstate = os.path.join(os.path.dirname(os.path.abspath(__file__)), "appstate")
-PARTS = ["select", "open", "import", "large"]
+PARTS = ["select", "view", "open", "import", "large"]
 parts = sys.argv[2:] or PARTS
 if len(sys.argv) < 2 or not os.path.isfile(sys.argv[1]) or not set(parts) <= set(PARTS):
     sys.exit(f"usage: {sys.argv[0]} <raw> [{'] ['.join(PARTS)}]")
@@ -161,11 +163,13 @@ def shapes(count, name, to, side=640):
 
 
 DOMAIN = "local.darktable.darkroom"
-KEYS = ("showSidebar", "showFilmstrip", "librarySelection", "inspectorPanel", "autoAdvance")
+KEYS = ("gridStyle", "gridRowHeight", "photoOrder", "showSidebar", "showFilmstrip", "librarySelection", "inspectorPanel", "autoAdvance")
 found = {k: subprocess.run(["defaults", "read", DOMAIN, k], capture_output=True, text=True) for k in KEYS}
 for k in ("showFilmstrip", "showSidebar", "autoAdvance"):
     subprocess.run(["defaults", "write", DOMAIN, k, "-bool", "true"], check=True)
 subprocess.run(["defaults", "write", DOMAIN, "librarySelection", "-string", "all"], check=True)
+for k in ("gridStyle", "gridRowHeight", "photoOrder"):
+    subprocess.run(["defaults", "delete", DOMAIN, k], capture_output=True)
 
 
 def add(path, wait=True):
@@ -277,6 +281,78 @@ try:
         channel("library", choose="all")
         until("all are listed", lambda: len(listed()), 60)
         trouble("selecting")
+
+    if "view" in parts:
+        def in_sight(name):
+            g = grid(cells=True)
+            return any(c["name"] == name for c in g["cells"])
+        listed()
+        grid(scroll=0)
+        # a photo of the middle, selected, is in sight at every size
+        grid(scroll=1200)
+        drawn()
+        some = next(c["name"] for c in grid(cells=True)["cells"] if c["frame"][1] > 1200)
+        click(some)
+        for size in (100, 400, 263, 100, 200):
+            grid(size=size)
+            g = rows(f"rows of {size}")
+            heights = {c["frame"][3] for c in g["cells"]}
+            expect(f"rows of {size}: about as high", all(size / 2.2 < h < size * 1.6 for h in heights) or heights, True)
+            expect(f"rows of {size}: the photo is in sight", in_sight(some), True)
+        grid(style="square")
+        until("Square Grid", lambda: grid()["style"], "square")
+        drawn()
+        cells = grid(cells=True)["cells"]
+        expect("its cells are square, and one size", (len({tuple(c["frame"][2:]) for c in cells}), cells[0]["frame"][2] == cells[0]["frame"][3]), (1, True))
+        expect("the photo is in sight in it", (in_sight(some), selected()), (True, ([some], some)))
+        across = sum(c["frame"][1] == cells[0]["frame"][1] for c in cells)
+        i = everything.index(some)
+        key("down")
+        expect("down is one row on", selected()[1], everything[min(i + across, 59)])
+        key("up")
+        expect("up is back", selected()[1], some)
+        key("d")
+        run("wait", "open", some)
+        key("g")
+        until("G is the last grid", lambda: (grid()["shown"], grid()["style"]), (True, "square"))
+        run("json", '{"cmd":"menu","path":["View","Photo Grid"]}')
+        until("by the menu", lambda: grid()["style"], "photo")
+        rows("Photo Grid again")
+        # sorted: the selected photo stays selected and in sight
+        for order, sort in (("-captured", None), ("name", sorted), ("-name", lambda n: sorted(n, reverse=True)), ("added", None), ("captured", None)):
+            grid(sort=order)
+            until(f"by {order}", lambda: (grid()["sort"], grid()["laidOut"]), (order, True))
+            if sort:
+                expect(f"by {order}: the order", listed(), sort(everything))
+            expect(f"by {order}: the photo is in sight", (in_sight(some), selected()[1]), (True, some))
+            rows(f"by {order}")
+        # rated while sorted by it: it stays, until they are sorted again
+        grid(sort="-stars")
+        grid(scroll=0)
+        names_now = listed()
+        third = names_now[-3]
+        grid(scroll=10 ** 6)
+        drawn()
+        click(third)
+        key("5")
+        until("it is written", lambda: sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=20)
+              .execute("select flags & 7 from images where id = ?", (ident(third),)).fetchone()[0], 5)
+        time.sleep(1)  # the library is read again: nothing may come of it
+        expect("a rated photo stays", (listed(), in_sight(third)), (names_now, True))
+        grid(sort="-stars")
+        until("sorted again it is first", lambda: listed()[0], third)
+        expect("and in sight", in_sight(third), True)
+        key("0")
+        # kept
+        grid(style="square", size=150, sort="-name")
+        run("quit")
+        until("it has quit", lambda: subprocess.run([appstate, "ping"], capture_output=True).returncode != 0, True)
+        run("launch")
+        until("it is all kept", lambda: (g := grid(), g.get("style"), g.get("rowHeight"), g.get("sort"))[1:], ("square", 150, "-name"))
+        until("the photos are", listed, sorted(everything, reverse=True))
+        grid(style="photo", size=200, sort="captured")
+        until("as at first", listed, everything)
+        trouble("views")
 
     if "open" in parts:
         raw = "z-raw" + kind
@@ -467,6 +543,13 @@ try:
         expect("no stall of 100 ms on the way back", back["worstStallMs"] if back["worstStallMs"] >= 100 else True, True)
         key("a", command=True)
         expect("all 20,000", grid()["count"], 20000)
+        for more in ({"style": "square"}, {"size": 100}, {"style": "photo"}):
+            g = grid(stall=True, **more)
+            until(f"20,000 {more}", lambda: grid()["laidOut"], True)
+            expect(f"no stall of 100 ms for {more}", g["worstStallMs"] if g["worstStallMs"] >= 100 else True, True)
+        click(grid(cells=True)["cells"][3]["name"])
+        grid(sort="-name")
+        until("20,000 by name", lambda: (grid()["laidOut"], grid(scroll=0, cells=True)["cells"][0]["name"]), (True, "m-19999.jpg"))
         trouble("20,000") if channel("state").get("alert") else None
 
 except RuntimeError as e:
@@ -477,8 +560,10 @@ finally:
         value = was.stdout.strip()
         if was.returncode:
             subprocess.run(["defaults", "delete", DOMAIN, k], capture_output=True)
-        elif k in ("librarySelection", "inspectorPanel"):
+        elif k in ("librarySelection", "inspectorPanel", "gridStyle", "photoOrder"):
             subprocess.run(["defaults", "write", DOMAIN, k, "-string", value])
+        elif k == "gridRowHeight":
+            subprocess.run(["defaults", "write", DOMAIN, k, "-float", value])
         else:
             subprocess.run(["defaults", "write", DOMAIN, k, "-bool", "true" if value == "1" else "false"])
     if failures:

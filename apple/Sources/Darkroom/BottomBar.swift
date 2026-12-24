@@ -2,10 +2,11 @@ import AppKit
 import DarktableKit
 import SwiftUI
 
-/// the bar under the canvas: the photo's stars, color label and flags, as
-/// Lightroom's, and at the right the zoom and the photo before the edit. a
-/// view of its own, not a toolbar: a change in the window's
-/// toolbar stalled the main thread 15-25 ms (F85). all gray but the label:
+/// the bar under the photo or the grid: at the left which of them is shown and
+/// the photos' order, in the middle the photo's stars, color label and flags, as
+/// Lightroom's, and at the right the zoom and the photo before the edit, or
+/// the size of the grid's photos. a view of its own, not a toolbar: a change in
+/// the window's toolbar stalled the main thread 15-25 ms (F85). all gray but the label:
 /// color beside the photo misleads the eye
 struct BottomBar: View {
   let model: EditorModel
@@ -14,8 +15,13 @@ struct BottomBar: View {
     VStack(spacing: 0) {
       Divider()
       HStack(spacing: 16) {
-        // as wide as the right side, so that the marks stay in the middle
-        Color.clear.frame(maxWidth: .infinity, maxHeight: 0)
+        // each side as wide as the other, so that the marks stay in the middle
+        // it all fits a photo area of 460 points, the least there is
+        HStack(spacing: 4) {
+          ViewButtons(model: model)
+          SortMenu(model: model)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
         HStack(spacing: 16) {
           StarsControl(current: model.marks)
           LabelControl(current: model.marks)
@@ -23,8 +29,9 @@ struct BottomBar: View {
         }
         .fixedSize()
         ZStack {
-          // for the photo, not the grid
-          if !model.gridShown {
+          if model.gridShown {
+            SizeSlider(model: model)
+          } else {
             ViewThatFits(in: .horizontal) {
               HStack(spacing: 8) {
                 ZoomControl(model: model)
@@ -47,6 +54,78 @@ struct BottomBar: View {
       .frame(maxWidth: .infinity)
     }
     .background(Color(nsColor: .windowBackgroundColor))
+  }
+}
+
+/// the grids, and one photo: the one shown is filled
+private struct ViewButtons: View {
+  let model: EditorModel
+
+  var body: some View {
+    HStack(spacing: 0) {
+      ForEach(PhotoGridLayout.Style.allCases, id: \.self) { style in
+        let on = model.gridShown && model.gridStyle == style
+        Button { model.showGrid(style) } label: { TwoSymbols(on: on, style.symbol + ".fill", style.symbol) }
+          .help(style.title + (model.gridStyle == style ? " (G)" : ""))
+          .accessibilityLabel(style.title)
+          .accessibilityAddTraits(on ? .isSelected : [])
+      }
+      Button { model.openInGrid(nil) } label: { TwoSymbols(on: !model.gridShown, "photo.fill", "photo") }
+        .disabled(model.gridShown && !model.gridHasSelection)
+        .help("Detail (D)")
+        .accessibilityLabel("Detail")
+        .accessibilityAddTraits(model.gridShown ? [] : .isSelected)
+    }
+    .buttonStyle(SlotButtonStyle())
+  }
+}
+
+private struct SortMenu: View {
+  let model: EditorModel
+
+  var body: some View {
+    Menu { SortItems(model: model) } label: { Image(systemName: "arrow.up.arrow.down") }
+      .menuStyle(.button)
+      .buttonStyle(SlotButtonStyle())
+      .menuIndicator(.hidden)
+      .fixedSize()
+      .help("Sort By")
+      .accessibilityLabel("Sort By")
+      .accessibilityValue(model.library.order.key.title)
+  }
+}
+
+/// what the photos are sorted by, and which way
+struct SortItems: View {
+  let model: EditorModel
+
+  var body: some View {
+    let order = model.library.order
+    ForEach(PhotoOrder.Key.allCases, id: \.self) { key in
+      Toggle(key.title, isOn: Binding(get: { order.key == key }, set: { _ in model.sort(by: order.by(key)) }))
+    }
+    Divider()
+    ForEach([false, true], id: \.self) { descending in
+      Toggle(order.title(descending: descending),
+             isOn: Binding(get: { order.descending == descending }, set: { _ in model.sort(by: PhotoOrder(key: order.key, descending: descending)) }))
+    }
+  }
+}
+
+/// how high the grid's rows are
+private struct SizeSlider: View {
+  let model: EditorModel
+
+  var body: some View {
+    Slider(value: Binding(get: { model.gridHeight }, set: { model.setGrid(height: $0) }), in: PhotoGridLayout.heights) { editing in
+      if !editing { model.keepGridHeight() }
+    }
+    .controlSize(.small)
+    // neutral, beside the photos
+    .tint(.neutralControl)
+    .frame(minWidth: 48, idealWidth: 128, maxWidth: 128)
+    .help("Thumbnail Size")
+    .accessibilityLabel("Thumbnail Size")
   }
 }
 
