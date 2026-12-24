@@ -321,11 +321,8 @@ extension EditorModel {
   func straightenByMouse(from a: CGPoint, to b: CGPoint, steps: Int, command: Bool) -> Bool {
     guard cropping, let view, let window = view.window, angleGeometry() != nil else { return false }
     let scale = window.backingScaleFactor
-    func location(_ p: CGPoint) -> NSPoint { view.convert(NSPoint(x: p.x / scale, y: p.y / scale), to: nil) }
     func event(_ type: NSEvent.EventType, _ p: CGPoint) -> NSEvent? {
-      NSEvent.mouseEvent(with: type, location: location(p), modifierFlags: command ? .command : [],
-                         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                         context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)
+      window.mouse(type, view.convert(NSPoint(x: p.x / scale, y: p.y / scale), to: nil), flags: command ? .command : [])
     }
     guard let down = event(.leftMouseDown, a) else { return false }
     window.sendEvent(down)

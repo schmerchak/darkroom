@@ -316,6 +316,18 @@ final class Automation {
       : .failure("no image is open")
   }
 
+  private func field(_ r: AutomationRequest, of m: ModuleState) -> FieldState? {
+    r.string("field").flatMap { m.field(named: $0) }
+  }
+
+  private func noField(_ r: AutomationRequest, of m: ModuleState) -> AutomationResponse {
+    .failure("\(m.id) has no field \"\(r.string("field") ?? "")\"")
+  }
+
+  private func wasSet(_ m: ModuleState, _ field: FieldState) -> [String: JSONValue] {
+    ["module": .string(m.id), "field": .string(field.info.name), "value": .number(field.value)]
+  }
+
   /// what a module header's disclosure does: open or close the module,
   /// or with "all" every module listed, as an Option-click. "stall" as chrome
   private func expand(_ r: AutomationRequest) async -> AutomationResponse {
@@ -373,38 +385,32 @@ final class Automation {
   /// units it shows, kept exactly, held to the parameter's limits
   private func typeIn(_ r: AutomationRequest) -> AutomationResponse {
     guard let m = module(r.string("module")) else { return noModule(r) }
-    guard let name = r.string("field"), let field = m.field(named: name) else {
-      return .failure("\(m.id) has no field \"\(r.string("field") ?? "")\"")
-    }
+    guard let field = field(r, of: m) else { return noField(r, of: m) }
     let values = m.values
     let display = ParamRules.display(of: field.info, op: m.info.op, values: values)
     guard let range = ParamRules.sliderRange(of: field.info, op: m.info.op, values: values) else {
-      return .failure("\(m.id) \(name) has no number field with a slider")
+      return .failure("\(m.id) \(field.info.name) has no number field with a slider")
     }
     guard let text = r.string("text"),
           let value = range.typed(text, display: display, format: ValueFormat.of(field.info, display: display)) else {
       return .failure("type needs \"text\" that is a number")
     }
     model.set(m, field, value: value)
-    var answer: [String: JSONValue] = ["module": .string(m.id), "field": .string(name), "value": .number(field.value)]
-    answer.merge(presentation(m, field)) { $1 }
-    return .success(answer)
+    return .success(wasSet(m, field).merging(presentation(m, field)) { $1 })
   }
 
   /// a setting's Reset to Default (its context menu), or with no field
   /// the module's reset button
   private func reset(_ r: AutomationRequest) -> AutomationResponse {
     guard let m = module(r.string("module")) else { return noModule(r) }
-    guard let name = r.string("field") else {
+    guard r.string("field") != nil else {
       model.reset(m)
       return .success(["module": .string(m.id)])
     }
-    guard let field = m.field(named: name) else { return .failure("\(m.id) has no field \"\(name)\"") }
+    guard let field = field(r, of: m) else { return noField(r, of: m) }
     let display = ParamRules.display(of: field.info, op: m.info.op, values: m.values)
     model.set(m, field, value: display?.defaultValue ?? field.info.defaultValue)
-    var answer: [String: JSONValue] = ["module": .string(m.id), "field": .string(name), "value": .number(field.value)]
-    answer.merge(presentation(m, field)) { $1 }
-    return .success(answer)
+    return .success(wasSet(m, field).merging(presentation(m, field)) { $1 })
   }
 
   /// crop's aspect menu, by name ("3:2, 4x6, 35mm"), the start of one
@@ -447,13 +453,10 @@ final class Automation {
   /// inspector's controls call it, so one step of undo
   private func set(_ r: AutomationRequest) -> AutomationResponse {
     guard let m = module(r.string("module")) else { return noModule(r) }
-    guard let name = r.string("field"), let field = m.field(named: name) else {
-      return .failure("\(m.id) has no field \"\(r.string("field") ?? "")\"")
-    }
+    guard let field = field(r, of: m) else { return noField(r, of: m) }
     guard let value = r.number("value") else { return .failure("set needs a number \"value\"") }
     model.set(m, field, value: value)
-    return .success(["module": .string(m.id), "field": .string(name), "value": .number(field.value),
-                     "enabled": .bool(m.enabled)])
+    return .success(wasSet(m, field).merging(["enabled": .bool(m.enabled)]) { $1 })
   }
 
   /// a module's switch in its header. "stall" as chrome
@@ -540,52 +543,35 @@ final class Automation {
     return .success(answer)
   }
 
-  /// File > Open with the main thread watched: a heartbeat every 4 ms,
-  /// from the open until `after` seconds (default 1.5) past the opened
-  /// image's first frame, so that the inspector filling in counts too.
-  /// answers the longest gap between beats and when it ended
+  /// File > Open with the main thread watched until `after` seconds (default
+  /// 1.5) past the opened image's first frame, so that the inspector filling
+  /// in counts too
   private func openMeasuringStall(_ r: AutomationRequest) async -> AutomationResponse {
     guard let path = r.string("path") else { return .failure("open needs a \"path\"") }
     guard FileManager.default.fileExists(atPath: path) else { return .failure("no file at \(path)") }
     let name = URL(filePath: path).lastPathComponent
     guard name != model.title else { return .failure("\(name) is open already: open another file to tell the two apart") }
-    let clock = ContinuousClock()
-    let start = clock.now
-    var worst = Duration.zero
-    var worstAt = Duration.zero
-    var beating = true
-    let heartbeat = Task { @MainActor in
-      var last = clock.now
-      while beating {
-        try? await Task.sleep(for: .milliseconds(4))
-        let now = clock.now
-        if now - last > worst { worst = now - last; worstAt = now - start }
-        last = now
+    let clock = ContinuousClock(), timeout = Duration.seconds(r.seconds("timeout", default: 30))
+    var start = clock.now, framed: Duration?, alerted: JSONValue?
+    var answer = await measuringStall(after: r.seconds("after", default: 1.5)) {
+      start = clock.now
+      model.open(URL(filePath: path))
+    } until: {
+      while clock.now - start < timeout {
+        alerted = alert()
+        if alerted != nil { return false }
+        if model.imageOpen, model.title == name, model.busy == nil, model.framesArrived > 0 {
+          framed = clock.now - start
+          return true
+        }
+        try? await Task.sleep(for: .milliseconds(10))
       }
+      return false
     }
-    model.open(URL(filePath: path))
-    let timeout = Duration.seconds(r.seconds("timeout", default: 30))
-    var framed: Duration?
-    while clock.now - start < timeout {
-      if let alert = alert() {
-        beating = false
-        return .failure("an alert is open", ["alert": alert, "state": .object(state())])
-      }
-      if model.imageOpen, model.title == name, model.busy == nil, model.framesArrived > 0 {
-        framed = clock.now - start
-        break
-      }
-      try? await Task.sleep(for: .milliseconds(10))
-    }
-    guard let framed else {
-      beating = false
-      return .failure("timed out waiting for \(name) to open", ["state": .object(state())])
-    }
-    try? await Task.sleep(for: .seconds(r.seconds("after", default: 1.5)))
-    beating = false
-    await heartbeat.value
-    return .success(["frameMs": .number(milliseconds(framed)), "worstStallMs": .number(milliseconds(worst)),
-                     "worstStallEndedMs": .number(milliseconds(worstAt))])
+    if let alerted { return .failure("an alert is open", ["alert": alerted, "state": .object(state())]) }
+    guard let framed else { return .failure("timed out waiting for \(name) to open", ["state": .object(state())]) }
+    answer["frameMs"] = .number(milliseconds(framed))
+    return .success(answer)
   }
 
   /// the library's photos by name, or those of the folder that ends in
@@ -857,8 +843,7 @@ final class Automation {
   /// it lies in the inspector's list (a table) or is its search field
   private func keyLoop() -> AutomationResponse {
     guard let window = model.window else { return .failure("no window yet") }
-    var view = (window.firstResponder as? NSView) ?? window.contentView
-    if let editor = view as? NSTextView, editor.isFieldEditor, let owner = editor.delegate as? NSView { view = owner }
+    var view = focus(in: window) ?? window.contentView
     var seen = Set<ObjectIdentifier>()
     var loop: [JSONValue] = []
     while let v = view?.nextValidKeyView, seen.insert(ObjectIdentifier(v)).inserted, loop.count < 500 {
@@ -872,29 +857,36 @@ final class Automation {
     }
     // what could take the focus out of sight: SwiftUI moves it among its
     // own views without AppKit's loop, so the loop alone misses these
-    var away: [JSONValue] = []
-    if let content = window.contentView {
-      var stack = [content]
-      while let v = stack.popLast() {
-        if v.canBecomeKeyView, !v.convert(v.bounds, to: nil).intersects(content.bounds) {
-          away.append(.object(describe(v, in: window)))
-        }
-        stack.append(contentsOf: v.subviews)
-      }
-    }
-    return .success(["loop": .array(loop), "away": .array(away),
+    let away = views(under: window.contentView).filter { $0.canBecomeKeyView && !isInSight($0) }
+    return .success(["loop": .array(loop), "away": .array(away.map { .object(describe($0, in: window)) }),
                      "views": .array(focusable(in: window).map { .object(describe($0, in: window)) })])
   }
 
   /// what the keyboard focus can be on, of what is in sight
   private func focusable(in window: NSWindow) -> [NSView] {
-    guard let content = window.contentView else { return [] }
-    var stack = [content], found: [NSView] = []
-    while let v = stack.popLast() {
-      if v.canBecomeKeyView, v.convert(v.bounds, to: nil).intersects(content.bounds) { found.append(v) }
-      stack.append(contentsOf: v.subviews.reversed())
+    views(under: window.contentView).filter { $0.canBecomeKeyView && isInSight($0) }
+  }
+
+  /// `root` and what is in it, each view before its own and in their order,
+  /// without what is in those `into` refuses
+  private func views(under root: NSView?, into: (NSView) -> Bool = { _ in true }) -> [NSView] {
+    var stack = root.map { [$0] } ?? [], found: [NSView] = []
+    while let view = stack.popLast() {
+      found.append(view)
+      if into(view) { stack.append(contentsOf: view.subviews.reversed()) }
     }
     return found
+  }
+
+  private func isInSight(_ view: NSView) -> Bool {
+    view.window?.contentView.map { view.convert(view.bounds, to: nil).intersects($0.bounds) } == true
+  }
+
+  /// the view the keys go to, the control for one that a field editor edits
+  private func focus(in window: NSWindow) -> NSView? {
+    let view = window.firstResponder as? NSView
+    if let editor = view as? NSTextView, editor.isFieldEditor, let owner = editor.delegate as? NSView { return owner }
+    return view
   }
 
   private func describe(_ view: NSView, in window: NSWindow) -> [String: JSONValue] {
@@ -913,9 +905,7 @@ final class Automation {
   /// for it, and whether it is enabled. tells a crop pane control from one
   /// of the panel under it
   private func focusedView(in window: NSWindow) -> JSONValue {
-    guard var view = window.firstResponder as? NSView else { return .null }
-    if let editor = view as? NSTextView, editor.isFieldEditor, let owner = editor.delegate as? NSView { view = owner }
-    return .object(describe(view, in: window))
+    focus(in: window).map { .object(describe($0, in: window)) } ?? .null
   }
 
   /// the favorite ops in order; "move" puts one at an index, as a drag
@@ -1090,20 +1080,12 @@ final class Automation {
       guard takes(53, "\u{1b}", in: window) else { return .failure("nothing takes Esc now") }
       act = {
         // to the window's first responder, as a key press would go
-        guard let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-                                       timestamp: ProcessInfo.processInfo.systemUptime,
-                                       windowNumber: window.windowNumber, context: nil, characters: "\u{1b}",
-                                       charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53) else { return }
-        window.sendEvent(e)
+        if let e = window.key(.keyDown, 53, "\u{1b}") { window.sendEvent(e) }
       }
     case "": return .success(["chrome": before])
     default: return .failure("chrome needs \"action\": inspector, sidebar, filmstrip, interface or esc")
     }
-    guard r.bool("stall") == true else {
-      act()
-      return .success(["before": before, "chrome": chromeState()])
-    }
-    var answer = await measuringStall(after: r.seconds("after", default: 1), act)
+    var answer = await measuringStall(r, act)
     answer["before"] = before
     answer["chrome"] = chromeState()
     return .success(answer)
@@ -1133,11 +1115,7 @@ final class Automation {
     case "": return .success(["crop": cropState()])
     default: return .failure("crop needs \"action\": enter, done, cancel, toggle or reset")
     }
-    guard r.bool("stall") == true else {
-      act()
-      return .success(["crop": cropState()])
-    }
-    var answer = await measuringStall(after: r.seconds("after", default: 1), act)
+    var answer = await measuringStall(r, act)
     answer["crop"] = cropState()
     return .success(answer)
   }
@@ -1263,11 +1241,13 @@ final class Automation {
     return await measuringStall(after: r.seconds("after", default: 1), act)
   }
 
-  /// the main thread's worst stall while `act` runs and until `after`
-  /// seconds past it, from a 4 ms heartbeat on the main actor. the beats come
-  /// late by themselves, up to about 11 ms: "busyMs" is the longest the main
-  /// run loop went without waiting for something to do
-  private func measuringStall(after: Double, _ act: () -> Void) async -> [String: JSONValue] {
+  /// the main thread's worst stall while `act` runs and until `after` seconds
+  /// past it, or past the end of `until` if that says true, from a 4 ms
+  /// heartbeat on the main actor. the beats come late by themselves, up to
+  /// about 11 ms: "busyMs" is the longest the main run loop went without
+  /// waiting for something to do
+  private func measuringStall(after: Double, _ act: () -> Void,
+                              until arrived: () async -> Bool = { true }) async -> [String: JSONValue] {
     let busy = BusyTime()
     defer { busy.stop() }
     let clock = ContinuousClock()
@@ -1296,7 +1276,7 @@ final class Automation {
     acts = CACurrentMediaTime()
     act()
     let acted = clock.now - start
-    try? await Task.sleep(for: .seconds(after))
+    if await arrived() { try? await Task.sleep(for: .seconds(after)) }
     beating = false
     await heartbeat.value
     return ["worstStallMs": .number(milliseconds(worst)), "worstStallEndedMs": .number(milliseconds(worstAt)),
@@ -1399,12 +1379,8 @@ final class Automation {
       guard n == path.count - 2 else { return .failure("\(shown) has no submenu") }
       // with "stall", the main thread's worst stall from the item until
       // "after" seconds past it
-      guard r.bool("stall") == true else {
-        menu.performActionForItem(at: index)
-        return .success(["performed": .string(shown)])
-      }
       let performing = menu
-      var answer = await measuringStall(after: r.seconds("after", default: 1)) { performing.performActionForItem(at: index) }
+      var answer = await measuringStall(r) { performing.performActionForItem(at: index) }
       answer["performed"] = .string(shown)
       return .success(answer)
     }
@@ -1865,14 +1841,8 @@ final class Automation {
       guard model.pane == .info, model.inspectorPresented, let window = model.window, let content = window.contentView
       else { return .failure("Info is not on") }
       // SwiftUI's fields do not tell their names to AppKit: by their order
-      var stack = [content]
-      var found: [NSTextField] = []
-      while let view = stack.popLast() {
-        if view is NSTableView { continue }
-        if let field = view as? NSTextField, field.isEditable, !(field is PanelSearchField),
-           field.convert(field.bounds, to: nil).minX < content.bounds.maxX { found.append(field) }
-        stack.append(contentsOf: view.subviews)
-      }
+      var found = views(under: content) { !($0 is NSTableView) }.compactMap { $0 as? NSTextField }
+        .filter { $0.isEditable && !($0 is PanelSearchField) && $0.convert($0.bounds, to: nil).minX < content.bounds.maxX }
       found.sort { $0.convert($0.bounds, to: nil).midY > $1.convert($1.bounds, to: nil).midY }
       let names = PhotoInfo.Field.allCases.map { $0.name.lowercased() } + ["tags"]
       guard let i = names.firstIndex(of: name), i < found.count, window.makeFirstResponder(found[i])
@@ -2124,16 +2094,11 @@ final class Automation {
     let at = NSPoint(x: x, y: content.bounds.height - y)
     let count = r.count("count", default: 1, limit: 3)
     let flags: NSEvent.ModifierFlags = r.bool("option") == true ? .option : []
-    func event(_ type: NSEvent.EventType, _ n: Int) -> NSEvent? {
-      NSEvent.mouseEvent(with: type, location: at, modifierFlags: flags,
-                         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                         context: nil, eventNumber: 0, clickCount: n, pressure: type == .leftMouseDown ? 1 : 0)
-    }
     // on a curve: an inactive window keeps a first click from a view that
     // wants none (acceptsFirstMouse)
     if r.bool("curve") == true {
-      guard let view = content.superview?.hitTest(at) as? CurveGraphView, let down = event(.leftMouseDown, 1),
-            let up = event(.leftMouseUp, 1) else { return .failure("no curve there") }
+      guard let view = content.superview?.hitTest(at) as? CurveGraphView, let down = window.mouse(.leftMouseDown, at, flags: flags),
+            let up = window.mouse(.leftMouseUp, at, flags: flags) else { return .failure("no curve there") }
       view.mouseDown(with: down)
       view.mouseUp(with: up)
       return .success([:])
@@ -2142,7 +2107,8 @@ final class Automation {
     // to activating it, which a test must not do. the release is queued
     // first, for a control that tracks the press until it comes
     for n in 1...count {
-      guard let down = event(.leftMouseDown, n), let up = event(.leftMouseUp, n) else {
+      guard let down = window.mouse(.leftMouseDown, at, clicks: n, flags: flags),
+            let up = window.mouse(.leftMouseUp, at, clicks: n, flags: flags) else {
         return .failure("could not make the event")
       }
       NSApp.postEvent(up, atStart: false)
@@ -2158,21 +2124,11 @@ final class Automation {
   /// stays beside the window, where nothing is hit
   private func hold(_ r: AutomationRequest) -> AutomationResponse {
     guard let window = model.window, let content = window.contentView else { return .failure("no window yet") }
-    func views() -> [NSView] {
-      var stack = [content], found: [NSView] = []
-      while let v = stack.popLast() {
-        found.append(v)
-        stack.append(contentsOf: v.subviews.reversed())
-      }
-      return found
-    }
     if let phase = r.string("at") {
       let types: [String: NSEvent.EventType] = ["down": .leftMouseDown, "drag": .leftMouseDragged, "up": .leftMouseUp]
       guard let type = types[phase], let x = r.number("x"), let y = r.number("y"),
             phase != "down" || content.bounds.contains(CGPoint(x: x, y: y)),
-            let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: content.bounds.height - y), modifierFlags: [],
-                                           timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                                           context: nil, eventNumber: 0, clickCount: 1, pressure: phase == "up" ? 0 : 1)
+            let event = window.mouse(type, NSPoint(x: x, y: content.bounds.height - y))
       else { return .failure("hold needs \"at\": down, drag or up, and \"x\" and \"y\" in the window") }
       // an inactive window keeps a press from a curve (click)
       if phase == "down" { heldCurve = content.superview?.hitTest(event.locationInWindow) as? CurveGraphView }
@@ -2183,8 +2139,8 @@ final class Automation {
       default: window.sendEvent(event)
       }
     }
-    return .success(["controls": .array(views().compactMap { v in
-      guard v.convert(v.bounds, to: nil).intersects(content.bounds), !v.isHiddenOrHasHiddenAncestor else { return nil }
+    return .success(["controls": .array(views(under: content).compactMap { v in
+      guard isInSight(v), !v.isHiddenOrHasHiddenAncestor else { return nil }
       var o = describe(v, in: window)
       if let field = v as? NSTextField, field.isEditable {
         o["text"] = .string(field.stringValue)
@@ -2249,21 +2205,14 @@ final class Automation {
         }
       }
       if text == nil || !flags.isEmpty, window === model.window,
-         let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
-                                  timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                                  context: nil, characters: chars, charactersIgnoringModifiers: chars,
-                                  isARepeat: false, keyCode: code),
+         let e = window.key(.keyDown, code, chars, flags),
          NSApp.mainMenu?.performKeyEquivalent(with: e) == true { continue }
       guard text != nil || takes(code, chars, in: window) else {
         return .failure("nothing takes the key \"\(name)\" now: the focus is on \(window.firstResponder.map { String(describing: type(of: $0)) } ?? "nothing")")
       }
       let alerts = AlertMute.swallowed
       for type in [NSEvent.EventType.keyDown, .keyUp] {
-        guard let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags,
-                                       timestamp: ProcessInfo.processInfo.systemUptime,
-                                       windowNumber: window.windowNumber, context: nil, characters: chars,
-                                       charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)
-        else { return .failure("could not make the event") }
+        guard let e = window.key(type, code, chars, flags) else { return .failure("could not make the event") }
         // to the window itself: NSApp sends keys to the key window, which
         // a background app has none of
         window.sendEvent(e)
@@ -2293,10 +2242,7 @@ final class Automation {
     defer { if let watch { NSEvent.removeMonitor(watch) } }
     for (code, chars) in keys {
       for type in [NSEvent.EventType.keyDown, .keyUp] {
-        guard let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                       windowNumber: window.windowNumber, context: nil, characters: chars,
-                                       charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)
-        else { return .failure("could not make the event") }
+        guard let e = window.key(type, code, chars) else { return .failure("could not make the event") }
         NSApp.postEvent(e, atStart: false)
       }
     }
@@ -2320,11 +2266,7 @@ final class Automation {
     case "photo": break
     case "sidebar":
       let left = canvas.convert(canvas.bounds, to: nil).minX
-      var stack = window.contentView.map { [$0] } ?? []
-      while to == nil, let view = stack.popLast() {
-        if view is NSTableView, view.convert(view.bounds, to: nil).minX < left { to = view }
-        stack.append(contentsOf: view.subviews)
-      }
+      to = views(under: window.contentView).first { $0 is NSTableView && $0.convert($0.bounds, to: nil).minX < left }
       if to == nil || !model.sidebarPresented { return .failure("no sidebar") }
     case "filmstrip":
       guard model.filmstripShown, let strip = model.filmstrip?.strip else { return .failure("no filmstrip") }
@@ -2346,9 +2288,7 @@ final class Automation {
       let at = cell.convert(NSPoint(x: cell.bounds.midX, y: cell.bounds.midY), to: nil)
       // where the click lands, as the window finds it
       let hit = strip.window?.contentView?.superview.flatMap { $0.hitTest($0.convert(at, from: nil)) }
-      guard let hit, hit.isDescendant(of: strip), let event = NSEvent.mouseEvent(
-        with: .leftMouseDown, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-        windowNumber: strip.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+      guard let hit, hit.isDescendant(of: strip), let event = strip.window?.mouse(.leftMouseDown, at)
       else { return .failure("the click goes to \(String(describing: hit))") }
       hit.mouseDown(with: event)
     }
@@ -2373,15 +2313,20 @@ final class Automation {
     answer["length"] = .number(strip.strip.frame.width)
     answer["cells"] = .array(strip.cells.map { photo, cell in
       let d = cell.drawn
-      return .object(["id": .number(Double(photo.id)), "name": .string(photo.name), "stars": .number(Double(d?.marks.stars ?? -1)),
-                      "flag": .string(d.map { String(describing: $0.marks.flag) } ?? "-"), "label": .string(d?.marks.label?.title ?? ""),
-                      "current": .bool(d?.isCurrent ?? false), "dimmed": .bool(d?.isDimmed ?? false),
-                      "image": .array([.number(Double(d?.image?.width ?? 0)), .number(Double(d?.image?.height ?? 0))]),
+      return .object(describe(photo, d?.marks, dimmed: d?.isDimmed, image: d?.image).merging([
+                      "current": .bool(d?.isCurrent ?? false),
                       // another one, once it was made again
                       "made": .string(d?.image.map { String(UInt(bitPattern: Unmanaged.passUnretained($0).toOpaque()), radix: 16) } ?? ""),
-                      "x": .number(cell.view.convert(cell.view.bounds, to: strip).minX), "width": .number(cell.view.bounds.width)])
+                      "x": .number(cell.view.convert(cell.view.bounds, to: strip).minX), "width": .number(cell.view.bounds.width)]) { $1 })
     })
     return .success(answer)
+  }
+
+  /// a photo's cell, as drawn, in the filmstrip or the grid
+  private func describe(_ photo: LibraryPhoto, _ marks: PhotoMarks?, dimmed: Bool?, image: CGImage?) -> [String: JSONValue] {
+    ["id": .number(Double(photo.id)), "name": .string(photo.name), "stars": .number(Double(marks?.stars ?? -1)),
+     "flag": .string(marks.map { String(describing: $0.flag) } ?? "-"), "label": .string(marks?.label?.title ?? ""),
+     "dimmed": .bool(dimmed ?? false), "image": .array([.number(Double(image?.width ?? 0)), .number(Double(image?.height ?? 0))])]
   }
 
   /// the grid: what it shows, the selection, and with "cells" those in sight as
@@ -2412,10 +2357,6 @@ final class Automation {
       return .success(answer)
     }
     let flags: NSEvent.ModifierFlags = r.bool("shift") == true ? .shift : r.bool("command") == true ? .command : []
-    func event(_ type: NSEvent.EventType, _ at: NSPoint, _ n: Int = 1) -> NSEvent? {
-      NSEvent.mouseEvent(with: type, location: at, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
-                         windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: n, pressure: type == .leftMouseUp ? 0 : 1)
-    }
     /// where a press there lands, as the window finds it
     func hit(_ at: NSPoint) -> NSView? {
       window.contentView?.superview.flatMap { $0.hitTest($0.convert(at, from: nil)) }.flatMap { $0.isDescendant(of: view) ? $0 : nil }
@@ -2424,7 +2365,8 @@ final class Automation {
       guard let cell = view.cells.first(where: { $0.photo.id == Int(id) })?.cell.view else { return .failure("not in sight") }
       let shown = cell.visibleRect.intersection(cell.bounds), at = cell.convert(NSPoint(x: shown.midX, y: shown.midY), to: nil)
       for n in 1...r.count("count", default: 1, limit: 2) {
-        guard let to = hit(at), let down = event(.leftMouseDown, at, n), let up = event(.leftMouseUp, at, n) else { return .failure("the click does not reach the grid") }
+        guard let to = hit(at), let down = window.mouse(.leftMouseDown, at, clicks: n, flags: flags),
+              let up = window.mouse(.leftMouseUp, at, clicks: n, flags: flags) else { return .failure("the click does not reach the grid") }
         to.mouseDown(with: down)
         to.mouseUp(with: up)
       }
@@ -2432,15 +2374,15 @@ final class Automation {
     if r.number("x0") != nil {
       guard let x0 = r.number("x0"), let y0 = r.number("y0"), let x1 = r.number("x1"), let y1 = r.number("y1") else { return .failure("box needs x0 y0 x1 y1") }
       let from = view.convert(NSPoint(x: x0, y: y0), to: nil), to = view.convert(NSPoint(x: x1, y: y1), to: nil)
-      guard let target = hit(from), let down = event(.leftMouseDown, from) else { return .failure("the press does not reach the grid") }
+      guard let target = hit(from), let down = window.mouse(.leftMouseDown, from, flags: flags) else { return .failure("the press does not reach the grid") }
       target.mouseDown(with: down)
       for i in 1...10 {
         let f = Double(i) / 10
-        if let e = event(.leftMouseDragged, NSPoint(x: from.x + (to.x - from.x) * f, y: from.y + (to.y - from.y) * f)) { target.mouseDragged(with: e) }
+        if let e = window.mouse(.leftMouseDragged, NSPoint(x: from.x + (to.x - from.x) * f, y: from.y + (to.y - from.y) * f), flags: flags) { target.mouseDragged(with: e) }
         try? await Task.sleep(for: .milliseconds(8))
       }
       if let held = r.number("held") { try? await Task.sleep(for: .seconds(held)) }
-      if let e = event(.leftMouseUp, to) { target.mouseUp(with: e) }
+      if let e = window.mouse(.leftMouseUp, to, flags: flags) { target.mouseUp(with: e) }
     }
     if let y = r.number("scroll") { view.scrolledTo = y }
     if let by = r.number("fling") {
@@ -2480,12 +2422,9 @@ final class Automation {
       view.layOutCells()
       answer["cells"] = .array(view.cells.map { photo, cell in
         let d = cell.drawn, f = cell.view.frame
-        return .object(["id": .number(Double(photo.id)), "name": .string(photo.name), "stars": .number(Double(d?.marks.stars ?? -1)),
-                        "flag": .string(d.map { String(describing: $0.marks.flag) } ?? "-"), "label": .string(d?.marks.label?.title ?? ""),
-                        "selected": .string(d.map { String(describing: $0.selected) } ?? "-"), "dimmed": .bool(d?.isDimmed ?? false),
-                        "problem": .bool(d?.hasProblem ?? false),
-                        "image": .array([.number(Double(d?.image?.width ?? 0)), .number(Double(d?.image?.height ?? 0))]),
-                        "frame": .array([f.minX, f.minY, f.width, f.height].map { .number($0) })])
+        return .object(describe(photo, d?.marks, dimmed: d?.isDimmed, image: d?.image).merging([
+          "selected": .string(d.map { String(describing: $0.selected) } ?? "-"), "problem": .bool(d?.hasProblem ?? false),
+          "frame": .array([f.minX, f.minY, f.width, f.height].map { .number($0) })]) { $1 })
       })
     }
     return .success(answer)
@@ -2501,14 +2440,11 @@ final class Automation {
     if code == 49, let control = window.firstResponder as? NSControl { return control.isEnabled }
     // Return and Esc: Done and Cancel, or a sheet's buttons
     if model.gridShown, [36, 53].contains(code) { return true }
-    guard code == 36 || code == 53, let content = window.contentView else { return false }
-    var stack = [content]
-    while let view = stack.popLast() {
-      if let button = view as? NSButton, button.isEnabled, !button.isHiddenOrHasHiddenAncestor,
-         button.keyEquivalent == chars { return true }
-      stack.append(contentsOf: view.subviews)
+    guard code == 36 || code == 53 else { return false }
+    return views(under: window.contentView).contains {
+      guard let button = $0 as? NSButton else { return false }
+      return button.isEnabled && !button.isHiddenOrHasHiddenAncestor && button.keyEquivalent == chars
     }
-    return false
   }
 
   /// the app's appearance, light or dark, for checking contrast in each
@@ -2547,6 +2483,21 @@ final class Automation {
     }
     defer { load?.cancel() }
     return .success(["report": .string(await model.runBenchmark(options))])
+  }
+}
+
+/// input as AppKit delivers it, for this window only
+extension NSWindow {
+  func mouse(_ type: NSEvent.EventType, _ at: NSPoint, clicks: Int = 1, flags: NSEvent.ModifierFlags = []) -> NSEvent? {
+    NSEvent.mouseEvent(with: type, location: at, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                       windowNumber: windowNumber, context: nil, eventNumber: 0, clickCount: clicks,
+                       pressure: type == .leftMouseUp ? 0 : 1)
+  }
+
+  func key(_ type: NSEvent.EventType, _ code: UInt16, _ chars: String, _ flags: NSEvent.ModifierFlags = []) -> NSEvent? {
+    NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                     windowNumber: windowNumber, context: nil, characters: chars, charactersIgnoringModifiers: chars,
+                     isARepeat: false, keyCode: code)
   }
 }
 
