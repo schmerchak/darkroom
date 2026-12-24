@@ -276,8 +276,9 @@ final class StripCollectionView: NSCollectionView {
   }
 
   // the arrow keys step through the photos wherever the window has no other
-  // use for them (LeftoverKeys)
-  override func keyDown(with event: NSEvent) { nextResponder?.keyDown(with: event) }
+  // use for them (LeftoverKeys). straight there: in the active window a
+  // SwiftUI view on the way took them, and did nothing
+  override func keyDown(with event: NSEvent) { window?.nextResponder?.keyDown(with: event) }
 }
 
 /// a mouse's wheel, which only scrolls up and down, scrolls it along
