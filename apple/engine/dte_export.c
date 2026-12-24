@@ -526,6 +526,100 @@ static int _levels(dt_imageio_module_data_t *data)
   return _reading.levels(data);
 }
 
+// what each image of an export is written with
+typedef struct _writer_t
+{
+  dt_imageio_module_format_t *format;
+  dt_imageio_module_data_t *fdata;
+  dt_imageio_module_storage_t *storage;
+  dt_imageio_module_data_t *sdata;
+  dt_variables_params_t *vp;
+  int max_width, max_height;
+  gboolean upscale;
+  dt_export_metadata_t metadata;
+} _writer_t;
+
+// FALSE if it failed; its status, files and error are set
+static gboolean _export_image(dte_export *e, const int i, _writer_t *w)
+{
+  const _settings_t *s = &e->settings;
+  const dt_imgid_t imgid = _image(e->paths[i]);
+  // decoded before its edit is read, which holds up the library
+  dt_mipmap_buffer_t raw;
+  const gboolean valid = dt_is_valid_imgid(imgid), loaded = valid && dte_hold_decoded(imgid, &raw);
+  if(!loaded)
+  {
+    if(valid) dte_release_failed(imgid, &raw);
+    e->status[i] = "failed";
+    gchar *source = _source(e->paths[i]);
+    e->errors[i] = g_strdup_printf(_("`%s' could not be opened"), source);
+    g_free(source);
+    return FALSE;
+  }
+  gchar *error = NULL;
+  // disk.c: names are decided under the lock, exported after it
+  dt_pthread_mutex_lock(&darktable.plugin_threadsafe);
+  GList *names = _names(s, w->vp, imgid, w->format->extension(w->fdata), w->max_width, w->max_height,
+                        i + 1, e->count, &error);
+  for(GList *l = names; l && !error; l = g_list_next(l)) error = _folder_error(l->data);
+  dt_pthread_mutex_unlock(&darktable.plugin_threadsafe);
+
+  e->status[i] = names || error ? "exported" : "skipped";
+  char input[PATH_MAX] = { 0 };
+  dt_image_full_path(imgid, input, sizeof(input), NULL);
+  const gboolean is_scaling = s->scale > 0.0;
+  // all of them are rendered before any takes its place: one that fails or
+  // is canceled leaves what was there
+  int written = 0;
+  for(GList *l = names; l && !error && !g_atomic_int_get(&e->canceled); l = g_list_next(l))
+  {
+    gchar *part = _part_of(l->data);
+    // left by a crash
+    g_unlink(part);
+    written++;
+    dte_begin_loading(&_reading.loading, imgid);
+    _reading.is_loading = TRUE;
+    if(dt_imageio_export(imgid, part, w->format, w->fdata, s->high_quality, w->upscale,
+                         is_scaling, is_scaling ? s->scale : 1.0, TRUE, FALSE,
+                         s->profile_type, s->profile_filename, (dt_iop_color_intent_t)-1,
+                         w->storage, w->sdata, i + 1, e->count, &w->metadata))
+      error = g_strdup_printf(_("`%s' could not be written"), (const char *)l->data);
+    else if(!strcmp(s->format->name, "tiff"))
+      _name_tiff(part, l->data);
+    // it failed before it made a pipe
+    _end_reading();
+    g_free(part);
+  }
+  const gboolean canceled = names && g_atomic_int_get(&e->canceled);
+  for(GList *l = names; l && written > 0; l = g_list_next(l), written--)
+  {
+    const char *filename = l->data;
+    gchar *part = _part_of(filename);
+    if(error || canceled)
+      g_unlink(part);
+    else if(!_take_place(part, filename, input, s->on_conflict == _CONFLICT_OVERWRITE))
+    {
+      error = g_strdup_printf(_("`%s' could not be written"), filename);
+      g_unlink(part);
+    }
+    else
+      e->files[i] = g_list_append(e->files[i], g_strdup(filename));
+    g_free(part);
+  }
+  g_list_free_full(names, g_free);
+
+  if(error)
+    e->status[i] = "failed";
+  else if(canceled)
+    e->status[i] = "canceled";
+  e->errors[i] = error;
+  dte_release_decoded(&raw);
+  // darktable-cli: a batch never comes back to an image, so its decoded
+  // raw would only keep memory from the next ones
+  if(e->count > 1) dt_mipmap_cache_evict_at_size(imgid, DT_MIPMAP_FULL);
+  return !error;
+}
+
 int dte_export_run(dte_export *e)
 {
   if(!e || e->ran) return 1;
@@ -551,28 +645,23 @@ int dte_export_run(dte_export *e)
   // the storage's params name the pattern for Lua scripts that read them
   g_strlcpy((char *)sdata, s->pattern, DT_MAX_PATH_FOR_PARAMS);
 
-  int max_width = 0, max_height = 0;
-  _dimensions(s, format, fdata, &max_width, &max_height);
-  fdata->max_width = max_width;
-  fdata->max_height = max_height;
-  fdata->style[0] = '\0';
-  fdata->style_append = TRUE;
-  // dt_control_export: no limit to enlarge to
-  const gboolean upscale = (max_width == 0 && max_height == 0 && s->scale <= 0.0) ? FALSE : s->upscale;
-  const gboolean is_scaling = s->scale > 0.0;
-
-  // darktable's defaults, less what is left out (metadata_export.c)
-  dt_export_metadata_t metadata = { .flags = 0, .list = NULL };
-  if(s->metadata)
-    metadata.flags |= dt_lib_export_metadata_default_flags() & ~DT_META_GEOTAG;
-  if(s->location) metadata.flags |= DT_META_GEOTAG;
-
-  dt_variables_params_t *vp = NULL;
-  dt_variables_params_init(&vp);
-  const char *extension = format->extension(fdata);
   dt_imageio_module_format_t reading_format = *format;
   _reading.levels = format->levels;
   reading_format.levels = _levels;
+  _writer_t w = { .format = &reading_format, .fdata = fdata, .storage = storage, .sdata = sdata };
+  _dimensions(s, format, fdata, &w.max_width, &w.max_height);
+  fdata->max_width = w.max_width;
+  fdata->max_height = w.max_height;
+  fdata->style[0] = '\0';
+  fdata->style_append = TRUE;
+  // dt_control_export: no limit to enlarge to
+  w.upscale = (w.max_width == 0 && w.max_height == 0 && s->scale <= 0.0) ? FALSE : s->upscale;
+  // darktable's defaults, less what is left out (metadata_export.c)
+  if(s->metadata)
+    w.metadata.flags |= dt_lib_export_metadata_default_flags() & ~DT_META_GEOTAG;
+  if(s->location) w.metadata.flags |= DT_META_GEOTAG;
+  dt_variables_params_init(&w.vp);
+
   int failed = 0;
   for(int i = 0; i < e->count; i++)
   {
@@ -581,87 +670,11 @@ int dte_export_run(dte_export *e)
       e->status[i] = "canceled";
       continue;
     }
-    const dt_imgid_t imgid = _image(e->paths[i]);
-    // decoded before its edit is read, which holds up the library
-    dt_mipmap_buffer_t raw;
-    const gboolean valid = dt_is_valid_imgid(imgid), loaded = valid && dte_hold_decoded(imgid, &raw);
-    if(!loaded)
-    {
-      if(valid) dte_release_failed(imgid, &raw);
-      e->status[i] = "failed";
-      gchar *source = _source(e->paths[i]);
-      e->errors[i] = g_strdup_printf(_("`%s' could not be opened"), source);
-      g_free(source);
-      failed++;
-      g_atomic_int_inc(&e->done);
-      continue;
-    }
-    gchar *error = NULL;
-    // disk.c: names are decided under the lock, exported after it
-    dt_pthread_mutex_lock(&darktable.plugin_threadsafe);
-    GList *names = _names(s, vp, imgid, extension, max_width, max_height, i + 1, e->count, &error);
-    for(GList *l = names; l && !error; l = g_list_next(l)) error = _folder_error(l->data);
-    dt_pthread_mutex_unlock(&darktable.plugin_threadsafe);
-
-    e->status[i] = names || error ? "exported" : "skipped";
-    char input[PATH_MAX] = { 0 };
-    dt_image_full_path(imgid, input, sizeof(input), NULL);
-    // all of them are rendered before any takes its place: one that fails or
-    // is canceled leaves what was there
-    int written = 0;
-    for(GList *l = names; l && !error && !g_atomic_int_get(&e->canceled); l = g_list_next(l))
-    {
-      gchar *part = _part_of(l->data);
-      // left by a crash
-      g_unlink(part);
-      written++;
-      dte_begin_loading(&_reading.loading, imgid);
-      _reading.is_loading = TRUE;
-      if(dt_imageio_export(imgid, part, &reading_format, fdata, s->high_quality, upscale,
-                           is_scaling, is_scaling ? s->scale : 1.0, TRUE, FALSE,
-                           s->profile_type, s->profile_filename, (dt_iop_color_intent_t)-1,
-                           storage, sdata, i + 1, e->count, &metadata))
-        error = g_strdup_printf(_("`%s' could not be written"), (const char *)l->data);
-      else if(!strcmp(s->format->name, "tiff"))
-        _name_tiff(part, l->data);
-      // it failed before it made a pipe
-      _end_reading();
-      g_free(part);
-    }
-    const gboolean canceled = names && g_atomic_int_get(&e->canceled);
-    for(GList *l = names; l && written > 0; l = g_list_next(l), written--)
-    {
-      const char *filename = l->data;
-      gchar *part = _part_of(filename);
-      if(error || canceled)
-        g_unlink(part);
-      else if(!_take_place(part, filename, input, s->on_conflict == _CONFLICT_OVERWRITE))
-      {
-        error = g_strdup_printf(_("`%s' could not be written"), filename);
-        g_unlink(part);
-      }
-      else
-        e->files[i] = g_list_append(e->files[i], g_strdup(filename));
-      g_free(part);
-    }
-    g_list_free_full(names, g_free);
-
-    if(error)
-    {
-      e->status[i] = "failed";
-      e->errors[i] = error;
-      failed++;
-    }
-    else if(canceled)
-      e->status[i] = "canceled";
-    dte_release_decoded(&raw);
-    // darktable-cli: a batch never comes back to an image, so its decoded
-    // raw would only keep memory from the next ones
-    if(e->count > 1) dt_mipmap_cache_evict_at_size(imgid, DT_MIPMAP_FULL);
+    if(!_export_image(e, i, &w)) failed++;
     g_atomic_int_inc(&e->done);
   }
 
-  dt_variables_params_destroy(vp);
+  dt_variables_params_destroy(w.vp);
   storage->free_params(storage, sdata);
   format->free_params(format, fdata);
   return failed ? 1 : 0;
