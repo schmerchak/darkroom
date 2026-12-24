@@ -942,6 +942,16 @@ static gboolean _write_sidecar(const dt_imgid_t imgid)
   return failed;
 }
 
+gboolean dte_end_failed_commit(void)
+{
+  // not dt_database_rollback_transaction(), which counts transactions: the
+  // failed commit counted this one as ended
+  sqlite3 *db = dt_database_get(darktable.db);
+  if(sqlite3_get_autocommit(db)) return FALSE;
+  sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
+  return TRUE;
+}
+
 // write the edit, or a checkpoint's if one is named, to the library and
 // the sidecar, as darktable's darkroom saves (develop.c, _dev_auto_save()),
 // if they do not hold it yet. only a copy of the history is made with the
@@ -993,10 +1003,7 @@ static int _save(dte_session *s, const uint64_t checkpoint)
     if(!_library_holds(s->imgid, copy))
     {
       dt_print(DT_DEBUG_ALWAYS, "[dtengine] could not write the edit to the library");
-      // a failed commit leaves its transaction open, and the next would
-      // join it
-      if(!sqlite3_get_autocommit(dt_database_get(darktable.db)))
-        sqlite3_exec(dt_database_get(darktable.db), "ROLLBACK", NULL, NULL, NULL);
+      dte_end_failed_commit();
       failed = 1;
     }
     else if(_write_sidecar(s->imgid))
@@ -1033,12 +1040,7 @@ int dte_image_write(const dt_imgid_t imgid, const dte_write write, gconstpointer
     dt_database_rollback_transaction(darktable.db);
     failed = 1;
   }
-  if(!sqlite3_get_autocommit(dt_database_get(darktable.db)))
-  {
-    // the commit failed, and left its transaction open
-    sqlite3_exec(dt_database_get(darktable.db), "ROLLBACK", NULL, NULL, NULL);
-    failed = 1;
-  }
+  if(dte_end_failed_commit()) failed = 1;
   if(failed)
     dt_print(DT_DEBUG_ALWAYS, "[dtengine] could not write to the library");
   else if(_write_sidecar(imgid))

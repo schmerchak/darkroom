@@ -85,6 +85,11 @@ void dte_spektrafilm_take_stamp(dt_iop_module_t *m, dte_film_stamp stamp);
 /* the tag that stands for a pick (dte_marks) */
 #define DTE_PICKED "darktable|picked"
 
+/* a commit that failed, on a full disk, leaves its transaction open, and the
+   next write would join it: end it. whether there was one. call it with the
+   write lock held */
+gboolean dte_end_failed_commit(void);
+
 #define DTE_RATING_BITS (DT_IMAGE_REJECTED | DT_VIEW_RATINGS_MASK)
 /* an image's stars and reject, as its flags have them; -1 without one */
 int dte_rating_bits(dt_imgid_t imgid);

@@ -239,7 +239,6 @@ int dte_library_add(const char *path, int *image, int *folder_id)
   const gboolean has_preview = dte_preview_size(real, &width, &height);
 
   int result = DTE_ADD_FAILED;
-  sqlite3 *db = dt_database_get(darktable.db);
   gchar *directory = g_path_get_dirname(real), *name = g_path_get_basename(real);
   g_mutex_lock(&dte_library_write_lock);
   // it may have been opened meanwhile
@@ -286,12 +285,7 @@ int dte_library_add(const char *path, int *image, int *folder_id)
       dt_database_rollback_transaction(darktable.db);
       if(dt_is_valid_imgid(imgid)) result = DTE_ADD_NO_PHOTO;
     }
-    // a commit that failed leaves its transaction open: a full disk
-    if(!sqlite3_get_autocommit(db))
-    {
-      sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
-      result = DTE_ADD_FAILED;
-    }
+    if(dte_end_failed_commit()) result = DTE_ADD_FAILED;
     if(result == DTE_ADD_ADDED && dt_image_get_id(filmid, name) != imgid) result = DTE_ADD_FAILED;
     if(result == DTE_ADD_ADDED)
       *image = imgid;
