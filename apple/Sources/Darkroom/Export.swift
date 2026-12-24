@@ -7,13 +7,6 @@ import SwiftUI
 /// the open one
 @MainActor @Observable
 final class ExportModel {
-  enum Phase: Equatable {
-    case idle
-    case running(done: Int, count: Int)
-    /// what it did, and the folder it went to
-    case finished(ExportResult)
-  }
-
   /// what this build can write, read once darktable is up
   private(set) var formats: [ExportFormat] = []
   /// the sheet is up
@@ -26,19 +19,24 @@ final class ExportModel {
   private(set) var presetID: String?
   /// the files the sheet's settings would write now, per image
   private(set) var names: [[String]]?
-  private(set) var phase = Phase.idle
+  private let exporting = Exporting()
+  var phase: Exporting.Phase { exporting.phase }
   /// an export that failed, for its alert
   private(set) var failure: (title: String, message: String)?
   var showingFailure = false
 
-  /// the engine and the images to export, the open image's edit saved
-  /// first when asked: the editor's
-  @ObservationIgnored var source: ((_ save: Bool) async -> (engine: Engine, paths: [String])?)?
-  @ObservationIgnored private var job: ExportJob?
+  /// the editor's: darktable, once it has started, and what is exported
+  @ObservationIgnored var engine: (() async -> Engine?)?
+  @ObservationIgnored var paths: () -> [String] = { [] }
+  /// what the window shows of `paths` now is in the library, which an export
+  /// reads: false if it could not be written
+  @ObservationIgnored var save: (() async -> Bool)?
   @ObservationIgnored private var naming: Task<Void, Never>?
   @ObservationIgnored private var dismissing: Task<Void, Never>?
 
-  var running: Bool { if case .running = phase { true } else { false } }
+  var running: Bool { exporting.isRunning }
+  /// one that quitting would end. it was not asked to stop
+  var isInterruptible: Bool { running && !exporting.isStopping }
 
   /// File > Export…: the sheet, with the settings used last
   func present() {
@@ -57,7 +55,7 @@ final class ExportModel {
   }
 
   private func loadFormats() async {
-    guard formats.isEmpty, let (engine, _) = await source?(false) else { return }
+    guard formats.isEmpty, let engine = await engine?() else { return }
     formats = await Task.detached(priority: .userInitiated) { engine.exportFormats() }.value
   }
 
@@ -143,10 +141,10 @@ final class ExportModel {
   /// main thread since they look at the library and the disk
   func settingsChanged() {
     naming?.cancel()
-    let settings = settings
+    let settings = settings, paths = paths()
     naming = Task {
       try? await Task.sleep(for: .milliseconds(80))
-      guard !Task.isCancelled, let (engine, paths) = await source?(false) else { return }
+      guard !Task.isCancelled, !paths.isEmpty, let engine = await engine?() else { return }
       let names = await Task.detached(priority: .userInitiated) {
         engine.exportNames(settings, paths: paths)
       }.value
@@ -166,37 +164,21 @@ final class ExportModel {
     presets.save()
     showingSheet = false
     dismissing?.cancel()
-    phase = .running(done: 0, count: 1)
-    Task {
-      guard let (engine, paths) = await source?(true), !paths.isEmpty,
-            let job = engine.export(settings, paths: paths)
-      else {
-        phase = .idle
-        return fail("The export could not start.", "Check the settings and try again.")
-      }
-      self.job = job
-      phase = .running(done: 0, count: job.count)
-      let watch = Task {
-        while !Task.isCancelled, case .running = phase {
-          phase = .running(done: job.done, count: job.count)
-          try? await Task.sleep(for: .milliseconds(100))
-        }
-      }
-      // a pipe of its own, on a worker: the window's renders go on
-      let result = await Task.detached(priority: .utility) { job.run() }.value
-      watch.cancel()
-      self.job = nil
-      finish(result)
-    }
+    exporting.start { [self] in
+      let paths = paths()
+      guard await save?() == true else { throw ExportProblem.notSaved }
+      guard !paths.isEmpty, let job = await engine?()?.export(settings, paths: paths) else { throw ExportProblem.refused }
+      return job
+    } finished: { [self] in finish($0) } failed: { [self] in fail($0.title, $0.message) }
   }
 
   /// stop before the next image; the one being rendered is not kept
-  func cancel() { job?.cancel() }
+  func cancel() { exporting.cancel() }
+  func finished() async { await exporting.finished() }
 
   /// the result is in. failures get an alert; the rest a quiet note that
   /// goes away by itself
   private func finish(_ result: ExportResult) {
-    phase = .finished(result)
     if let failed = result.failures.first {
       let name = URL(filePath: failed.source).lastPathComponent
       fail(result.images.count == 1 ? "“\(name)” could not be exported."
@@ -205,13 +187,13 @@ final class ExportModel {
     }
     dismissing = Task {
       try? await Task.sleep(for: .seconds(8))
-      if !Task.isCancelled { phase = .idle }
+      if !Task.isCancelled { exporting.dismiss() }
     }
   }
 
   func dismissNote() {
     dismissing?.cancel()
-    if !running { phase = .idle }
+    exporting.dismiss()
   }
 
   /// the engine's reason as a sentence: darktable's own messages start
@@ -290,8 +272,7 @@ struct ExportSheet: View {
           case .longEdge:
             LabeledContent("Long Edge") {
               HStack(spacing: 4) {
-                TextField("Long Edge", value: $export.settings.longEdge, format: .number.grouping(.never))
-                  .labelsHidden()
+                SizeField(title: "Long Edge", value: $export.settings.longEdge, range: ExportSettings.longEdges)
                   .frame(width: 72)
                 Text("pixels").foregroundStyle(.secondary)
               }
@@ -300,8 +281,7 @@ struct ExportSheet: View {
           case .percent:
             LabeledContent("Scale") {
               HStack(spacing: 4) {
-                TextField("Scale", value: $export.settings.percent, format: .number)
-                  .labelsHidden()
+                SizeField(title: "Scale", value: $export.settings.percent, range: ExportSettings.percents)
                   .frame(width: 52)
                 Text("%").foregroundStyle(.secondary)
               }
@@ -474,6 +454,29 @@ struct ExportSheet: View {
       export.settings.profileType = type
       export.settings.profileFilename = offeredProfiles.first { $0.type == type }?.filename ?? ""
     }
+  }
+}
+
+/// a size counts as it is typed: a field of a number tells it only once it is
+/// left, and a click on Export leaves none
+private struct SizeField: View {
+  let title: String
+  @Binding var value: Int
+  let range: ClosedRange<Int>
+  @State private var text = ""
+  @FocusState private var isFocused: Bool
+
+  var body: some View {
+    TextField(title, text: $text)
+      .labelsHidden()
+      .focused($isFocused)
+      .onChange(of: value, initial: true) { if ExportSettings.typed(text, in: range)?.value != value { text = String(value) } }
+      .onChange(of: text) {
+        guard let typed = ExportSettings.typed(text, in: range) else { return }
+        if value != typed.value { value = typed.value }
+        if text != typed.text { text = typed.text }
+      }
+      .onChange(of: isFocused) { if !isFocused { text = String(value) } }
   }
 }
 

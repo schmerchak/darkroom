@@ -271,6 +271,15 @@ extension EditSession {
     }
   }
 
+  /// the library has the change: off the main thread
+  func holds(_ change: MetadataChange) -> Bool {
+    let info = photoInfo(path: "")
+    return switch change {
+    case .text(let field, let value): info[field] == field.cleaned(value)
+    case .tag(let tag, let attached): info.tags.contains(tag) == attached
+    }
+  }
+
   /// the tags in use in the library, the most used first: off the main
   /// thread
   public static func libraryTags() -> [String] {
@@ -285,5 +294,5 @@ public typealias MetadataWriter = LibraryWriter<MetadataChange>
 
 extension LibraryWriter<MetadataChange> {
   /// it keeps the session until it is gone itself
-  public convenience init(session: EditSession) { self.init { session.write($0) } }
+  public convenience init(session: EditSession) { self.init { session.write($0) } isInLibrary: { session.holds($0) } }
 }

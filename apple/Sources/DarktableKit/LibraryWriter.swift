@@ -11,11 +11,15 @@ public protocol LibraryChange: Sendable {
 /// tried again with the next change and at flush()
 public final class LibraryWriter<Change: LibraryChange>: @unchecked Sendable {
   private let write: @Sendable (Change) -> Bool
+  private let isInLibrary: @Sendable (Change) -> Bool
   private let queue = DispatchQueue(label: "darkroom.library", qos: .userInitiated)
   // the queue's
   private var pending: [Change] = []
 
-  init(_ write: @escaping @Sendable (Change) -> Bool) { self.write = write }
+  /// `isInLibrary`: asked of a change that `write` could not write whole
+  init(_ write: @escaping @Sendable (Change) -> Bool, isInLibrary: @escaping @Sendable (Change) -> Bool = { _ in false }) {
+    (self.write, self.isInLibrary) = (write, isInLibrary)
+  }
 
   /// `done`: on the queue, once it was tried
   public func set(_ change: Change, done: (@Sendable () -> Void)? = nil) {
@@ -32,6 +36,14 @@ public final class LibraryWriter<Change: LibraryChange>: @unchecked Sendable {
 
   /// returns once everything set was tried
   public func flush() { queue.sync { tryPending() } }
+
+  /// flush(), and whether the library has everything now. a sidecar may not
+  public func flushToLibrary() -> Bool {
+    queue.sync {
+      tryPending()
+      return pending.allSatisfy(isInLibrary)
+    }
+  }
 
   private func tryPending() { pending = pending.filter { !write($0) } }
 }

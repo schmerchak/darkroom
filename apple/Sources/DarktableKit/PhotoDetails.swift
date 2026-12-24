@@ -112,6 +112,14 @@ public final class PhotoDetails {
     writer?.flush()
   }
 
+  /// the same off the main thread, for what reads the library: false if it
+  /// could not be written
+  public func finished() async -> Bool {
+    commit()
+    guard let writer else { return true }
+    return await Task.detached { writer.flushToLibrary() }.value
+  }
+
   private func change(_ change: MetadataChange, _ name: String) {
     guard let writer else { return }
     let back: MetadataChange

@@ -519,7 +519,9 @@ final class EditorModel {
     guard engine == nil else { return }
     _ = adjustLayout
     _ = moduleCandidates
-    export.source = { [weak self] save in await self?.exportSource(save: save) }
+    export.engine = { [weak self] in await self?.engine?.value }
+    export.paths = { [weak self] in self?.photo.map { [String($0)] } ?? [] }
+    export.save = { [weak self] in await self?.saveForExport() ?? false }
     engine = Task {
       // the environment and locale are set here, on the main thread;
       // dt_init then runs on a worker. OpenCL, the slow part on a first
@@ -2821,13 +2823,31 @@ final class EditorModel {
     }
   }
 
-  /// what an export takes: the engine and the images, today the open one,
-  /// its edit saved first when asked (on a worker: a save waits for a
-  /// render pass), since an export renders the history the library holds
-  private func exportSource(save: Bool) async -> (engine: Engine, paths: [String])? {
-    guard let engine = await engine?.value, let session, let photo else { return nil }
-    if save { _ = await Task.detached(priority: .userInitiated) { session.save() }.value }
-    return (engine, [String(photo)])
+  /// all that the window shows of the photo is in the library: false if it
+  /// could not be written. what is being typed is done, and the crop, as with
+  /// Done. on a worker: a save waits for a render pass
+  private func saveForExport() async -> Bool {
+    guard let photo else { return false }
+    let session = session
+    endTyping()
+    let areDetailsIn = await details.finished()
+    if cropping, session === self.session {
+      finishCrop()
+      endCrop(done: true)
+      // it ends once its box is there (leaveCrop)
+      while cropping, chrome.mode != .crop {
+        await cropCommit?.value
+        await Task.yield()
+      }
+    }
+    let areMarksIn = await marks.flushed()
+    guard areDetailsIn, areMarksIn else { return false }
+    // not open yet: its edit may still be on its way there from last time
+    guard let session else {
+      await closings.closed(photo)
+      return true
+    }
+    return await Task.detached(priority: .userInitiated) { session.saveToLibrary() }.value
   }
 
   /// write the edit to the library and the image's sidecar. it waits for

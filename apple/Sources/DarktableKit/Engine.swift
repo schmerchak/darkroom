@@ -90,6 +90,10 @@ public final class EditSession: @unchecked Sendable {
   @discardableResult
   public func save() -> Bool { dte_session_save(handle) == 0 }
 
+  /// save(), for what reads the library: true also if only the sidecar could
+  /// not be written
+  public func saveToLibrary() -> Bool { dte_session_save(handle) != 1 }
+
   /// save the edit as it was at a checkpoint, not what changed since
   @discardableResult
   public func save(at checkpoint: Checkpoint) -> Bool {

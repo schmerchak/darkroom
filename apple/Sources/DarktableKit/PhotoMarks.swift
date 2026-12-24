@@ -200,7 +200,12 @@ public final class CurrentMarks {
     public let serial: Int
   }
 
-  public convenience init() { self.init(writer: LibraryWriter { $0.marks.write(image: $0.image) }) }
+  public convenience init() {
+    // a photo that is gone has none to lose
+    self.init(writer: LibraryWriter { $0.marks.write(image: $0.image) } isInLibrary: { c in
+      PhotoMarks.read(image: c.image).map { $0 == c.marks } ?? true
+    })
+  }
 
   init(writer: LibraryWriter<MarksChange>, read: @escaping @Sendable (Int) -> PhotoMarks? = { PhotoMarks.read(image: $0) }) {
     (self.writer, self.read) = (writer, read)
@@ -299,9 +304,12 @@ public final class CurrentMarks {
 
   /// the same off the main thread: before a photo is opened, whose sidecar
   /// is read again
-  public func flushed() async {
+  /// `true` if the library has them all
+  @discardableResult public func flushed() async -> Bool {
     let writer = writer
-    repeat { await Task.detached { writer.flush() }.value } while !reading.isEmpty
+    var isInLibrary = false
+    repeat { isInLibrary = await Task.detached { writer.flushToLibrary() }.value } while !reading.isEmpty
+    return isInLibrary
   }
 
   private func change(_ name: String, _ told: Badge.Content, _ change: @escaping (inout PhotoMarks) -> Void) {
