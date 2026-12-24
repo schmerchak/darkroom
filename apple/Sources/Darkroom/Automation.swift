@@ -58,23 +58,6 @@ final class Automation {
     }
   }
 
-  static let commands = """
-    ping | state | modules | get <module> [field] | set <module> <field> <value> |
-    enable <module> on|off [stall] | toggle <module> | expand <module> on|off [all] [stall] | instance new|duplicate|delete|up|down <module> |
-    open <path> [stall] | add <paths> [stall] | add cancel | library [choose] | photos [folder] | photo <id> | photo by <n> | switches [count] [by] [every] | previews [make] [forget] | placements [start] | panel [start] | wait <what> [timeout] |
-    search <text> | results | listed | select <id|index|title> | undo | redo | instance hide|show|favorite|unfavorite <module> |
-    favorites [move <module> <index>] | pipeline open|close | section favorites|modules|adjust.<group> [open|close] |
-    adjust [<control> [value]] | adjust reset <group> | info |
-    rotate left|right|flipH|flipV | zoom in|out|fit|actual|<percent>% | before [on|off] | menu <path...> [stall] [after] |
-    mode [adjust|crop|modules|info|preview] [stall] [after] | focus photo|sidebar|filmstrip | strip [click <photo>] [scroll <x>] [drag <up> [events] [stall]] | grid [show] [open] [click <photo> [count] [shift] [command]] [box <x0 y0 x1 y1>] [scroll <y>] [fling <dy> [events]] [cells] [stall] | chrome [inspector|sidebar|filmstrip|interface|esc] [stall] [after] | crop [enter|done|cancel|toggle|reset] [stall] [after] |
-    cropangle set|drag|line|tool [angle] [events] [x0 y0 x1 y1] [on] |
-    pinch to <scale> | by <factor> [events] | pan <dx> <dy> [events] | scroll <speed> [events] [pointer] |
-    snapshot <path> | draft hold|release | window minimized|onscreen|behind | appearance light|dark|system |
-    pick filmBase|autoAdjust [area x y w h | whole | cancel] | film missing|read |
-    profile input|work|export [name] | tint [text <signed> | reset] | choices <module> <field> | instance rename <module> <name> | click <x> <y> [count] | key <esc|return|tab|delete|text> [cmd] |
-    bench [mode(zoom|curve|settle) film actual thumbnails drag(<op>.<field>)] | dismiss | quit
-    """
-
   func handle(_ r: AutomationRequest) async -> AutomationResponse {
     defer { endEvent() }
     switch r.command {
@@ -152,7 +135,7 @@ final class Automation {
         RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } }
       }
       return .success([:])
-    default: return .failure("unknown command \"\(r.command)\"; commands: \(Self.commands)")
+    default: return .failure("unknown command \"\(r.command)\"; apple/scripts/appstate has them")
     }
   }
 

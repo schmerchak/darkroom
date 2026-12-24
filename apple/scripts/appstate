@@ -23,6 +23,20 @@
 #                                "id"; '{"cmd":"switches","count":20}' times
 #                                the steps (Automation.swift, switches)
 #   appstate json '{"cmd":"grid"}'   the photo grid (Automation.swift, grid)
+#   appstate json '{"cmd":"add","paths":["/p"]}'   File > Open, or a drop, of
+#                                files and folders; "cancel": the note's
+#                                button; "stall" as chrome
+#   appstate json '{"cmd":"card","folder":"/p"}'   copying a card's photos
+#                                (Automation.swift, card)
+#   appstate json '{"cmd":"previews"}'   the large previews: "make" one of
+#                                every photo, "forget" those in memory
+#   appstate json '{"cmd":"placements","start":true}'   where the canvas puts
+#                                the photo in each drawing from now on, told
+#                                by the next one
+#   appstate json '{"cmd":"export","wait":true}'   the open image exported as
+#                                last time, with "settings" changed; "cancel";
+#                                the sheet and its presets (Automation.swift,
+#                                export)
 #   appstate wait started|open [name]|added|copied|rendered|settled|drafted|grid|alert [--timeout s]
 #                                (default 10 s; any wait but `alert` stops at
 #                                an alert and prints it)
@@ -219,6 +233,7 @@
 #                                puts them back
 #   appstate watch-front         log the frontmost app at each change until
 #                                killed; "<- OUR APP" marks a focus theft
+#   appstate ping                whether the app answers
 #   appstate time                how long one state read takes
 # Modules are named by id (exposure#0), op (exposure) or title.
 #

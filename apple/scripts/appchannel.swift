@@ -138,6 +138,9 @@ func report(_ answer: [String: Any], what: String) -> Never {
 
 let cmd = args.isEmpty ? "state" : args.removeFirst()
 let timeout = Double(option("--timeout") ?? "") ?? 10
+// for each command that can measure the main thread's worst stall
+let measured: [String: Any] = (["stall": flag("--stall") ? true : nil, "after": option("--after").flatMap(Double.init)] as [String: Any?])
+  .compactMapValues { $0 }
 
 switch cmd {
 case "state":
@@ -173,13 +176,12 @@ case "wait":
   report(request(c), what: "wait \(args.joined(separator: " "))")
 
 case "open":
-  let stall = flag("--stall")
   guard let path = args.first else { die(2, "usage: appstate open <path> [--stall]") }
   let full = URL(filePath: path).standardizedFileURL.path
-  if stall {
+  if measured["stall"] != nil {
     // the main thread's worst stall from the open until its image's first
     // frame has been on screen 1.5 s
-    report(request(["cmd": "open", "path": full, "stall": true, "timeout": max(timeout, 30)]), what: "open \(full)")
+    report(request(["cmd": "open", "path": full, "timeout": max(timeout, 30)].merging(measured) { $1 }), what: "open \(full)")
   }
   let opening = request(["cmd": "open", "path": full])
   guard (opening["ok"] as? Bool) == true else { report(opening, what: "open \(full)") }
@@ -298,18 +300,16 @@ case "aspect":
 
 case "expand":
   // expand <module> on|off [all] [--stall]
-  let stall = flag("--stall")
   guard let module = args.first else { die(2, "usage: appstate expand <module> on|off [all] [--stall]") }
   var c: [String: Any] = ["cmd": "expand", "module": module, "on": args.count < 2 || args[1] == "on"]
+  c.merge(measured) { $1 }
   if args.dropFirst(2).contains("all") { c["all"] = true }
-  if stall { c["stall"] = true }
   report(request(c), what: "expand \(args.joined(separator: " "))")
 case "enable", "toggle":
-  let stall = flag("--stall")
   guard let module = args.first else { die(2, "usage: appstate enable <module> on|off | toggle <module>") }
   var c: [String: Any] = ["cmd": cmd, "module": module]
+  c.merge(measured) { $1 }
   if cmd == "enable" { c["on"] = args.count < 2 || args[1] == "on" }
-  if stall { c["stall"] = true }
   report(request(c), what: "\(cmd) \(args.joined(separator: " "))")
 
 case "instance":
@@ -370,45 +370,35 @@ case "before":
 
 case "mode":
   // mode [adjust|crop|modules|preview] [--press] [--stall] [--after s]
-  let stall = flag("--stall"), press = flag("--press")
-  let after = option("--after").flatMap(Double.init)
+  let press = flag("--press")
   var c: [String: Any] = ["cmd": "mode", "mode": args.first ?? ""]
+  c.merge(measured) { $1 }
   if press { c["press"] = true }
-  if stall { c["stall"] = true }
-  if let after { c["after"] = after }
   report(request(c), what: "mode \(args.first ?? "")")
 
 case "chrome":
   // chrome [inspector|sidebar|filmstrip|interface|esc] [--stall] [--after s]
-  let stall = flag("--stall")
-  let after = option("--after").flatMap(Double.init)
   var c: [String: Any] = ["cmd": "chrome", "action": args.first ?? ""]
-  if stall { c["stall"] = true }
-  if let after { c["after"] = after }
+  c.merge(measured) { $1 }
   report(request(c), what: "chrome \(args.first ?? "")")
 
 case "crop":
   // crop [enter|done|cancel|toggle|reset] [--stall] [--after s]
-  let stall = flag("--stall")
-  let after = option("--after").flatMap(Double.init)
   var c: [String: Any] = ["cmd": "crop", "action": args.first ?? ""]
-  if stall { c["stall"] = true }
-  if let after { c["after"] = after }
+  c.merge(measured) { $1 }
   report(request(c), what: "crop \(args.first ?? "")")
 
 case "cropdrag":
   // cropdrag <grab> <dx> <dy> [events] [--shift] [--option] [--stall] [--after s]
-  let after = option("--after").flatMap(Double.init)
-  let shift = flag("--shift"), option = flag("--option"), stall = flag("--stall")
+  let shift = flag("--shift"), option = flag("--option")
   guard args.count >= 3, let dx = Double(args[1]), let dy = Double(args[2]) else {
     die(2, "usage: appstate cropdrag <move|left|top|right|bottom|topleft|...> <dx> <dy> [events] [--shift] [--option]")
   }
   var c: [String: Any] = ["cmd": "cropdrag", "grab": args[0], "dx": dx, "dy": dy]
+  c.merge(measured) { $1 }
   if args.count >= 4, let events = Int(args[3]) { c["events"] = events }
   if shift { c["shift"] = true }
   if option { c["option"] = true }
-  if stall { c["stall"] = true }
-  if let after { c["after"] = after }
   report(request(c), what: "cropdrag \(args[0])")
 
 case "cropangle":
@@ -458,11 +448,8 @@ case "scroll":
 
 case "menu":
   // menu <Menu> [Item] [--stall] [--after s]
-  let stall = flag("--stall")
-  let after = option("--after").flatMap(Double.init)
   var c: [String: Any] = ["cmd": "menu", "path": args]
-  if stall { c["stall"] = true }
-  if let after { c["after"] = after }
+  c.merge(measured) { $1 }
   let answer = request(c)
   if args.count == 1, (answer["ok"] as? Bool) == true {
     for i in answer["items"] as? [[String: Any]] ?? [] {
