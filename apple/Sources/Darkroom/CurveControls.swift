@@ -293,6 +293,12 @@ final class CurveGraphView: NSView {
   }
 
   override func keyDown(with event: NSEvent) {
+    if [123, 124].contains(event.keyCode) {
+      // with a point picked they are not for the photos. else past the list
+      // the curve is in, which would swallow them (AppDelegate.takes)
+      if selected == nil { window?.nextResponder?.keyDown(with: event) }
+      return
+    }
     let deleteKeys: Set<UInt16> = [51, 117]  // delete, forward delete
     guard deleteKeys.contains(event.keyCode), let i = selected, drag == nil else {
       super.keyDown(with: event)

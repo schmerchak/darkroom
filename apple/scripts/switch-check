@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""switch-check <image> [modules] [modes] [marks] [before] [steady] [library]: all of it, or the parts
+"""switch-check <image> [modules] [modes] [marks] [before] [steady] [library] [culling] [arrows]: all of it, or the parts
 named, each under a minute, through the app's automation channel, in the
 background.
 modules: what a module header's switch does to the inspector. On opens the
@@ -24,11 +24,17 @@ which photo the arrow keys go to from where, that nothing sounds the alert,
 that a photo leaving the list stays in the window, one render after the
 sidebar or the filmstrip has slid with the photo centered at each step, and a
 relaunch. the filmstrip: marks and edits on its cells, clicks, its edge.
+culling: a pick or a reject goes on to the next photo, however fast the keys
+come and slow the photos open, with the focus in the sidebar too, whose folders
+begin with the same letters; the last photo stays; undo and redo go back to the
+photo, past edits; random keys, a killed app, and what the library has then.
+arrows: left and right step through the photos wherever the focus is, except
+in what uses them itself.
 """
-import json, os, re, shutil, subprocess, sys, tempfile, time
+import json, os, random, re, shutil, signal, subprocess, sys, tempfile, time
 
 appstate = os.path.join(os.path.dirname(os.path.abspath(__file__)), "appstate")
-PARTS = ["modules", "modes", "marks", "before", "steady", "library"]
+PARTS = ["modules", "modes", "marks", "before", "steady", "library", "culling", "arrows"]
 parts = sys.argv[2:] or PARTS
 if len(sys.argv) < 2 or not os.path.isfile(sys.argv[1]) or not set(parts) <= set(PARTS):
     sys.exit(f"usage: {sys.argv[0]} <image> [{'] ['.join(PARTS)}]")
@@ -75,8 +81,8 @@ def check(what, on, opened, focus, undo=None):
 DOMAIN = "local.darktable.darkroom"
 found = {k: subprocess.run(["defaults", "read", DOMAIN, k], capture_output=True, text=True)
          for k in ("favoritesOpen", "modulesOpen", "showSidebar", "showFilmstrip", "filmstripHeight", "inspectorPanel",
-                   "librarySelection")}
-for k in ("favoritesOpen", "modulesOpen"):
+                   "librarySelection", "autoAdvance")}
+for k in ("favoritesOpen", "modulesOpen", "autoAdvance"):
     subprocess.run(["defaults", "write", DOMAIN, k, "-bool", "true"], check=True)
 for k in ("showSidebar", "showFilmstrip"):
     subprocess.run(["defaults", "write", DOMAIN, k, "-bool", "false"], check=True)
@@ -455,9 +461,9 @@ try:
             shown(f"the {key} arrow", name)
         sidebar(True)
         channel("focus", on="sidebar")
-        for key in ["right", "left"]:
+        for key, name in [("right", "c"), ("left", "b")]:
             run("key", key)
-            shown(f"the {key} arrow in the sidebar", "b")
+            shown(f"the {key} arrow in the sidebar", name)
         run("key", "up")
         listed("the up arrow in the sidebar", "gone", "f")
         run("key", "down")
@@ -472,6 +478,8 @@ try:
         shown("the interface hidden", "c")
         run("key", "esc")
         time.sleep(1)
+        # a flag's photo stays in the window: culling has the rest
+        run("menu", "Image", "Auto-Advance")
         # b and c are picked; b leaves the list, and is still in the window
         run("key", "z")
         run("key", "left")
@@ -515,6 +523,7 @@ try:
         channel("strip", click=before["a"]["id"])
         cells("a click", "abc", "a")
         shown("a click", "a")
+        run("menu", "Image", "Auto-Advance")
         # an edit shows once it is saved and rendered
         channel("set", module="exposure#0", field="exposure", value=2)
         run("wait", "settled", "--timeout", "30")
@@ -609,6 +618,297 @@ try:
         subprocess.run(["defaults", "write", DOMAIN, "librarySelection", "-string", "folder:/not/there"], check=True)
         run("launch", copy)
         listed("a folder the library has no more", "all", "".join(p["name"][0] for p in channel("library")["photos"]))
+    if "culling" in parts or "arrows" in parts:
+        kind = os.path.splitext(copy)[1]
+
+        def shoot(folder, names):
+            os.makedirs(os.path.join(work, folder))
+            for n in names:
+                run("open", shutil.copy(copy, os.path.join(work, folder, n + kind)))
+
+        def real(keys):
+            """as events, one right after the other"""
+            return channel("key", key=keys, real=True)
+
+        def photos(what, flags, name=None, stars=None):
+            """each photo's flag as the list has it, and the one in the window"""
+            global checks
+            checks += 1
+            for _ in range(40):
+                listed = channel("library")["photos"]
+                got = ("".join({"pick": "z", "reject": "x", "none": "-"}[p["flag"]] for p in listed), channel("state")["title"][0],
+                       "".join(str(int(p["stars"])) for p in listed))
+                if got == (flags, name or got[1], stars or got[2]):
+                    return
+                time.sleep(0.05)
+            failures.append(f"{what}: want {(flags, name, stars)}, got {got}")
+
+        def row(folder, count):
+            channel("library", choose=folder)
+            for _ in range(100):
+                if len(channel("library")["photos"]) == count:
+                    return
+                time.sleep(0.05)
+            failures.append(f"{folder} does not list {count} photos")
+
+    if "culling" in parts:
+        shoot("x2", "gh")
+        shoot("z1", "abcdef")
+        run("chrome", "sidebar")
+        time.sleep(1)
+        row("x2", 2)
+        channel("photo", by=1)
+        row("z1", 6)
+        # as after a click on the folder. the photo in the window is of the other
+        channel("focus", on="sidebar")
+        real("right")
+        photos("the first", "------", "a")
+        for key, flags, name in [("z", "z-----", "b"), ("x", "zx----", "c"), ("3", "zx----", "c"), ("u", "zx----", "c"),
+                                 ("x", "zxx---", "d")]:
+            real(key)
+            photos(f"{key} in the sidebar", flags, name)
+        if channel("library")["selection"][-2:] != "z1":
+            failures.append("a flag's key chose another folder")
+        channel("marks", flag="pick")
+        photos("the bar's Pick", "zxxz--", "e")
+        run("menu", "Image", "Reject")
+        photos("Image > Reject", "zxxzx-", "f", "003000")
+        for flags in ["zxxzxz", "zxxzxx", "zxxzxx"]:
+            real(flags[-1])
+            photos("the last photo", flags, "f")
+        for what, flags, name in [("undo", "zxxzxz", "f"), ("undo", "zxxzx-", "f"), ("undo", "zxxz--", "e"), ("undo", "zxx---", "d"),
+                                  ("undo", "zx----", "c"), ("undo", "zx----", "c"), ("undo", "z-----", "b"), ("redo", "zx----", "b"),
+                                  ("undo", "z-----", "b"), ("undo", "------", "a"), ("redo", "z-----", "a"), ("redo", "zx----", "b")]:
+            run(what)
+            photos(what, flags, name)
+        # off, and on again
+        for on in (False, True):
+            run("menu", "Image", "Auto-Advance")
+            item = next(i for i in channel("menu", path=["Image"])["items"] if i["title"] == "Auto-Advance")
+            if (item["checked"], item["enabled"]) != (on, True):
+                failures.append(f"Image > Auto-Advance: {item}")
+            real("z")
+            photos(f"Auto-Advance {on}", "zz----", "c" if on else "b")
+        # an edit of the next photo is a step of its own, gone with it
+        run("wait", "settled", "--timeout", "30")
+        start = channel("get", module="exposure", field="exposure")["fields"]["exposure"]
+        channel("set", module="exposure#0", field="exposure", value=2)
+        for want in ["Exposure", "Pick"]:
+            if (got := channel("state")["undo"]["undoName"]) != want:
+                failures.append(f"undo is {got}, not {want}")
+            run("undo")
+        photos("undone past an edit", "zx----", "b")
+        if (undo := channel("state")["undo"])["redoName"] != "Pick":
+            failures.append(f"after it: {undo}")
+        run("redo")
+        photos("redone", "zz----", "b")
+        if channel("state")["undo"]["canRedo"]:
+            failures.append("the edit of the photo left can be redone")
+        real("right")
+        run("wait", "settled", "--timeout", "30")
+        if channel("get", module="exposure", field="exposure")["fields"]["exposure"] != start:
+            failures.append("the undone edit is there")
+        # a photo that leaves the list: the next is not skipped, and undo
+        # goes back to one that is not in it
+        row("picked", 2)
+        real("left")
+        real("left")
+        real("x")
+        photos("rejected in Picked", "z", "b")
+        real("x")
+        photos("the last one there", "", "b")
+        run("undo")
+        run("undo")
+        photos("both back", "zz", "a")
+        # faster than they open, and in two goes
+        row("z1", 6)
+        channel("photo", delay=1.5)
+        real("zxzzx")
+        photos("five at once", "zxzzx-", "f")
+        run("undo")
+        run("undo")
+        real("xz")
+        photos("two back and on", "zxzxz-", "f")
+        channel("photo", delay=0)
+        run("wait", "settled", "--timeout", "30")
+        photos("once they are open", "zxzxz-", "f")
+        # the interface hidden, the photo in place all along
+        for _ in range(4):
+            real("left")
+        run("chrome", "interface")
+        time.sleep(1)
+        run("wait", "settled", "--timeout", "30")
+        channel("placements", start=True)
+        for key, flag, told in [("z", "pick", "flag(pick)"), ("x", "reject", "flag(reject)")]:
+            real(key)
+            marks(f"{key} told over the next photo", 0, flag, bar=False, badge=told)
+            run("wait", "settled", "--timeout", "30")
+        for flag in ("pick", "reject"):
+            run("undo")
+            marks("the undo told", 0, flag, bar=False, badge=f"flag({flag})")
+        run("wait", "settled", "--timeout", "30")
+        drawn = [d for d in channel("placements", start=True)["drawn"] if not d["waits"]]
+        for d in drawn:
+            for f in d["frames"]:
+                if max(abs(a - b) for a, b in zip(f["edges"], drawn[-1]["frames"][-1]["edges"])) > 1:
+                    failures.append(f"the photo moved: {f}, then {drawn[-1]['frames'][-1]}")
+        run("key", "esc")
+        time.sleep(1)
+        photos("culled full screen", "zxzxz-", "b")
+        # crop mode and a text field keep their keys
+        run("mode", "crop")
+        time.sleep(1)
+        real("zu03")
+        photos("in crop mode", "zxzxz-", "b", "000000")
+        run("crop", "cancel")
+        time.sleep(1)
+        run("mode", "info")
+        time.sleep(1)
+        channel("info", focus="title")
+        real("zx3")
+        photos("typed", "zxzxz-", "b", "000000")
+        run("key", "esc")
+        run("mode", "preview")
+        # any keys, then the app is killed: what the list said is what the
+        # library has. x2's are never marked
+        for again in range(2):
+            row("z1", 6)
+            now = [p["flag"] for p in channel("library")["photos"]]
+            at = "abcdef".index(channel("state")["title"][0])
+            undone, steps = [], []
+            for _ in range(60):
+                act = random.choice(["z", "x", "z", "x", "u", "left", "right", "undo", "redo"])
+                if act in ("undo", "redo"):
+                    back, on = (steps, undone) if act == "undo" else (undone, steps)
+                    if not back:
+                        continue
+                    run(act)
+                    at, was, to = back.pop()
+                    on.append((at, was, to))
+                    now[at] = was if act == "undo" else to
+                    continue
+                real(act)
+                if act in ("left", "right"):
+                    at = min(max(at + (1 if act == "right" else -1), 0), 5)
+                    continue
+                to = {"z": "pick", "x": "reject", "u": "none"}[act]
+                if now[at] != to:
+                    steps.append((at, now[at], to))
+                    undone.clear()
+                now[at] = to
+                if act != "u":
+                    at = min(at + 1, 5)
+            want = "".join({"pick": "z", "reject": "x", "none": "-"}[f] for f in now)
+            photos("random keys", want, "abcdef"[at])
+            time.sleep(0.5)
+            if beeps := channel("state")["beeps"]:
+                failures.append(f"{beeps} alert sounds, swallowed")
+            os.kill(int(channel("state")["pid"]), signal.SIGKILL)
+            # opened at once, the system may still take it for running (-600)
+            time.sleep(1)
+            run("launch", copy)
+            row("z1", 6)
+            photos("after a kill", want)
+            channel("photo", by=1)
+
+    if "arrows" in parts:
+        shoot("one", "abc")
+        row("one", 3)
+        run("chrome", "sidebar")
+        time.sleep(1)
+
+        def steps(what, right, left, **both):
+            """how often each asks for another photo"""
+            global checks
+            checks += 1
+            got = [int(real(k)["steps"]) for k in ("right", "left")]
+            if got != [right, left]:
+                failures.append(f"{what}: right and left step {got}, not {[right, left]}")
+
+        for key, name in [("left", "a"), ("right", "b"), ("right", "c"), ("right", "c"), ("left", "b")]:
+            if key == "left" and name == "a":
+                for _ in range(3):
+                    real(key)
+            else:
+                real(key)
+            time.sleep(0.1)
+            if (got := channel("state")["title"][0]) != name:
+                failures.append(f"the {key} arrow: {got}, not {name}")
+        for on in ("photo", "sidebar", "filmstrip"):
+            channel("focus", on=on)
+            steps(f"the focus on the {on}", 1, 1)
+        channel("strip", click=channel("strip")["cells"][1]["id"])
+        steps("a thumbnail clicked", 1, 1)
+        channel("marks", star=2)
+        steps("a star clicked", 1, 1)
+        for m in ["adjust", "modules", "info", "preview"]:
+            run("mode", m)
+            steps(f"to {m}", 1, 1)
+        run("chrome", "filmstrip")
+        time.sleep(1)
+        steps("no filmstrip", 1, 1)
+        run("chrome", "interface")
+        time.sleep(1)
+        steps("nothing but the photo", 1, 1)
+        run("key", "esc")
+        run("chrome", "filmstrip")
+        time.sleep(1)
+        run("mode", "crop")
+        time.sleep(1)
+        steps("crop mode", 0, 0)
+        run("crop", "cancel")
+        time.sleep(1)
+
+        # what uses them. by what is under the focus in Adjust: a slider is
+        # as wide as the panel and low, a chevron 22 square
+        channel("window", frame=[100, 100, 1120, 748])
+        run("mode", "adjust")
+        time.sleep(1.5)
+        channel("focus", on="photo")
+        seen = {}
+        for _ in range(60):
+            if len(seen) == 3:
+                break
+            subprocess.run([appstate, "key", "tab"], capture_output=True)
+            time.sleep(0.15)
+            f = channel("state")["window"]["focusedView"]
+            if not f or f["frame"][0] < 800:
+                continue
+            x, y, w, h = f["frame"]
+            it = "field" if f["class"] == "AppKitTextField" else ("slider" if w > 200 and h < 20 else "chevron" if x > 1088 and y > 180 and w == 22 else "")
+            if it and it not in seen:
+                before = channel("adjust")
+                left = real("left")["steps"]
+                changed = channel("adjust") != before
+                right = real("right")["steps"]
+                seen[it] = (int(left), int(right), changed)
+        for it, want in [("field", (0, 0, False)), ("slider", (0, 0, True)), ("chevron", (0, 0, True))]:
+            checks += 1
+            if seen.get(it) != want:
+                failures.append(f"a {it} in Adjust: want {want}, got {seen.get(it)}")
+
+        # a curve: with a point picked they are not the photos'. at the last
+        # photo, or the inspector's list would be another one's
+        channel("focus", on="photo")
+        real("right")
+        real("right")
+        run("mode", "modules")
+        time.sleep(1)
+        run("search", "rgb curve")
+        run("select", "0")
+        run("wait", "settled", "--timeout", "30")
+        time.sleep(1.5)
+        views = channel("keyloop")["views"]
+        i, graph = next((i, v["frame"]) for i, v in enumerate(views) if v["class"] == "CurveGraphView")
+        channel("focus", view=i)
+        checks += 1
+        got = [int(real("right")["steps"])]
+        run("wait", "settled", "--timeout", "30")
+        time.sleep(1)
+        channel("click", x=graph[0] + graph[2] * 0.5, y=graph[1] + graph[3] * 0.4, curve=True)
+        got.append(int(real("left")["steps"]))
+        if got != [1, 0]:
+            failures.append(f"a curve without and with a point picked steps {got}")
     beeps = channel("state")["beeps"]
     if beeps:
         failures.append(f"{beeps} alert sounds, swallowed")

@@ -774,29 +774,27 @@ final class MetalImageView: NSView {
     }
   }
 
-  /// the arrow keys that nothing in the window took: true for a left or right
-  /// one when the photo has the focus. it steps, or is at the list's end
+  /// a left (-1) or right arrow key that nothing took. it steps to another
+  /// photo wherever the focus is: a slider, a text field, a segmented control
+  /// or a header that folds is asked first and keeps the ones it uses
   var onArrow: ((Int) -> Void)?
+  /// for test scripts: how often it was called
+  private(set) var arrowsLeft = 0
+  func arrow(_ step: Int) {
+    guard !picking, !cropping else { return }
+    arrowsLeft += 1
+    onArrow?(step)
+  }
   private lazy var leftoverKeys = LeftoverKeys { [weak self] event in
     guard let self, [123, 124, 125, 126].contains(event.keyCode),
           event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]) else { return false }
-    if photoHasFocus, !picking, !cropping, event.keyCode <= 124 { onArrow?(event.keyCode == 123 ? -1 : 1) }
+    if event.keyCode <= 124 { arrow(event.keyCode == 123 ? -1 : 1) }
     // taken all the same: AppKit plays the alert sound for one that is not
     return true
   }
 
-  /// nothing has the keyboard focus but the photo: or a button of the toolbar
-  /// or the bar under the photo, which has no use for the arrow keys. with
-  /// keyboard navigation on, a launch gives it to one
-  private var photoHasFocus: Bool {
-    guard let window, let view = window.firstResponder as? NSView, view !== self else { return true }
-    if view is NSTableView { return false }
-    let frame = view.convert(view.bounds, to: nil), canvas = convert(bounds, to: nil)
-    return frame.midY > window.contentLayoutRect.maxY || (canvas.minX...canvas.maxX).contains(frame.midX)
-  }
-
-  /// the sidebar goes: the arrow keys step through the photos again, rather
-  /// than its rows out of sight
+  /// the sidebar goes: the up and down arrow keys would step through its rows
+  /// out of sight
   func takeFocusFromSidebar() {
     guard let window, let view = window.firstResponder as? NSView, view is NSTableView,
           view.convert(view.bounds, to: nil).midX < convert(bounds, to: nil).minX else { return }

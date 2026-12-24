@@ -70,16 +70,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     model.start()
     automation = Automation.start(model: model)
     // a key is looked up in the menus before they are up to date
-    NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-      MainActor.assumeIsolated {
-        if event.modifierFlags.contains(.command) || !(event.window?.firstResponder is NSText) {
-          Self.updateMenus(for: event.charactersIgnoringModifiers ?? "")
-        }
-      }
-      return event
+    NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [model] event in
+      MainActor.assumeIsolated { AppDelegate.takes(event, model) } ? nil : event
     }
     NotificationCenter.default.addObserver(self, selector: #selector(windowWillClose), name: NSWindow.willCloseNotification,
                                            object: nil)
+  }
+
+  /// a key press, before anything else gets it: true if that is all it does
+  static func takes(_ event: NSEvent, _ model: EditorModel) -> Bool {
+    let focus = event.window?.firstResponder
+    if let list = focus as? NSTableView {
+      // Z, X and 3 are the menus': with a folder just clicked they chose the
+      // one whose name they begin
+      if list.allowsTypeSelect { list.allowsTypeSelect = false }
+      // an outline swallows left and right, which fold its rows, though none
+      // of the sidebar's or the inspector's do: they step through the photos.
+      // not in the list's onKeyPress, which got them before a field in it
+      if let step = [123: -1, 124: 1][event.keyCode],
+         event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]) {
+        model.view?.arrow(step)
+        return true
+      }
+    }
+    if event.modifierFlags.contains(.command) || !(focus is NSText) {
+      updateMenus(for: event.charactersIgnoringModifiers ?? "")
+    }
+    return false
   }
 
   /// SwiftUI brings its menu items up to date as their menu opens. until

@@ -131,7 +131,7 @@ final class Automation {
     case "before": return before(r)
     case "choices": return choices(r)
     case "click": return click(r)
-    case "key": return key(r)
+    case "key": return await key(r)
     case "keyloop": return keyLoop()
     case "focus": return focus(r)
     case "strip": return await strip(r)
@@ -756,7 +756,19 @@ final class Automation {
         stack.append(contentsOf: v.subviews)
       }
     }
-    return .success(["loop": .array(loop), "away": .array(away)])
+    return .success(["loop": .array(loop), "away": .array(away),
+                     "views": .array(focusable(in: window).map { .object(describe($0, in: window)) })])
+  }
+
+  /// what the keyboard focus can be on, of what is in sight
+  private func focusable(in window: NSWindow) -> [NSView] {
+    guard let content = window.contentView else { return [] }
+    var stack = [content], found: [NSView] = []
+    while let v = stack.popLast() {
+      if v.canBecomeKeyView, v.convert(v.bounds, to: nil).intersects(content.bounds) { found.append(v) }
+      stack.append(contentsOf: v.subviews.reversed())
+    }
+    return found
   }
 
   private func describe(_ view: NSView, in window: NSWindow) -> [String: JSONValue] {
@@ -1929,6 +1941,15 @@ final class Automation {
                          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                          context: nil, eventNumber: 0, clickCount: n, pressure: type == .leftMouseDown ? 1 : 0)
     }
+    // on a curve: an inactive window keeps a first click from a view that
+    // wants none (acceptsFirstMouse)
+    if r.bool("curve") == true {
+      guard let view = content.superview?.hitTest(at) as? CurveGraphView, let down = event(.leftMouseDown, 1),
+            let up = event(.leftMouseUp, 1) else { return .failure("no curve there") }
+      view.mouseDown(with: down)
+      view.mouseUp(with: up)
+      return .success([:])
+    }
     // straight to the window: NSApp routes a press in an inactive window
     // to activating it, which a test must not do. the release is queued
     // first, for a control that tracks the press until it comes
@@ -1947,7 +1968,7 @@ final class Automation {
   /// the menu bar's item with that key, or the window's first responder.
   /// one that nothing would take is refused, not sent: AppKit plays the
   /// alert sound for it
-  private func key(_ r: AutomationRequest) -> AutomationResponse {
+  private func key(_ r: AutomationRequest) async -> AutomationResponse {
     // to the sheet when one is up, as the user's keys go: Esc sent to the
     // window behind it closed nothing, and beeped
     guard let window = model.window?.attachedSheet ?? model.window else { return .failure("no window yet") }
@@ -1959,6 +1980,7 @@ final class Automation {
     ]
     let keys: [(UInt16, String)] = named[name].map { [$0] } ?? name.map { (0, String($0)) }
     let flags: NSEvent.ModifierFlags = r.bool("command") == true ? .command : r.bool("option") == true ? .option : []
+    if r.bool("real") == true || flags.isEmpty && [123, 124].contains(keys[0].0) { return await press(keys, in: window) }
     for (code, chars) in keys {
       let text = window.firstResponder as? NSText
       if code == 48, text == nil {
@@ -2011,11 +2033,49 @@ final class Automation {
     return .success(["typed": .string(name)])
   }
 
+  /// "real": plain keys as events alone, in the app's queue at once, so that
+  /// each finds what the one before it left, and is a step of undo of its own:
+  /// the focused view comes before the menus. it answers how many alert sounds
+  /// that made, and how often the arrow keys were left for the photo
+  private func press(_ keys: [(UInt16, String)], in window: NSWindow) async -> AutomationResponse {
+    let alerts = AlertMute.swallowed ?? 0, arrows = model.view?.arrowsLeft ?? 0
+    var left = keys.count * 2
+    // NSApp gives keys to the key window, which a background app has none of:
+    // after the app's own look at them, which this one comes before, they go
+    // to the window
+    let watch = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [model] event in
+      MainActor.assumeIsolated {
+        left -= 1
+        if event.type != .keyDown || !AppDelegate.takes(event, model) { window.sendEvent(event) }
+      }
+      return nil
+    }
+    defer { if let watch { NSEvent.removeMonitor(watch) } }
+    for (code, chars) in keys {
+      for type in [NSEvent.EventType.keyDown, .keyUp] {
+        guard let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                       windowNumber: window.windowNumber, context: nil, characters: chars,
+                                       charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)
+        else { return .failure("could not make the event") }
+        NSApp.postEvent(e, atStart: false)
+      }
+    }
+    for _ in 0..<500 where left > 0 { try? await Task.sleep(for: .milliseconds(2)) }
+    return .success(["beeps": .number(Double((AlertMute.swallowed ?? 0) - alerts)), "steps": .number(Double((model.view?.arrowsLeft ?? 0) - arrows)),
+                     "left": .number(Double(left)), "focused": focusedView(in: window)])
+  }
+
   /// the keyboard focus "on" the photo, as a click on it gives it, or the
   /// sidebar's list
   private func focus(_ r: AutomationRequest) -> AutomationResponse {
     guard let window = model.window, let canvas = model.view else { return .failure("no window yet") }
     var to: NSView?
+    // one of those `keyloop` answers as "views"
+    if let index = r.index("view") {
+      let views = focusable(in: window)
+      guard views.indices.contains(index), window.makeFirstResponder(views[index]) else { return .failure("it takes no focus") }
+      return .success(["focused": focusedView(in: window)])
+    }
     switch r.string("on") {
     case "photo": break
     case "sidebar":
