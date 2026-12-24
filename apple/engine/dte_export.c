@@ -296,7 +296,7 @@ static GList *_names(const _settings_t *s, dt_variables_params_t *vp, const dt_i
   g_free(fixed);
   if(!expanded)
   {
-    *error = g_strdup_printf("the file name template expands to too many files");
+    *error = g_strdup_printf(_("the file name template expands to too many files"));
     return NULL;
   }
 
@@ -308,7 +308,7 @@ static GList *_names(const _settings_t *s, dt_variables_params_t *vp, const dt_i
     const size_t length = strlen(filename);
     if(!length || filename[length - 1] == G_DIR_SEPARATOR)
     {
-      *error = g_strdup_printf("the file name template gives no name for `%s'", input);
+      *error = g_strdup_printf(_("the file name template gives no name for `%s'"), input);
       g_list_free_full(names, g_free);
       names = NULL;
       break;
@@ -460,9 +460,9 @@ static gchar *_folder_error(const char *filename)
   gchar *folder = g_path_get_dirname(filename);
   gchar *error = NULL;
   if(g_mkdir_with_parents(folder, 0755))
-    error = g_strdup_printf("the folder `%s' could not be created", folder);
+    error = g_strdup_printf(_("the folder `%s' could not be created"), folder);
   else if(g_access(folder, W_OK | X_OK))
-    error = g_strdup_printf("the folder `%s' is not writable", folder);
+    error = g_strdup_printf(_("the folder `%s' is not writable"), folder);
   g_free(folder);
   return error;
 }
@@ -558,8 +558,8 @@ int dte_export_run(dte_export *e)
     for(int i = 0; i < e->count; i++)
     {
       e->status[i] = "failed";
-      e->errors[i] = g_strdup(fdata ? "darktable's disk storage is missing"
-                                    : "this format is not available");
+      e->errors[i] = g_strdup(fdata ? _("darktable's disk storage is missing")
+                                    : _("this format is not available"));
     }
     if(fdata) format->free_params(format, fdata);
     if(sdata) storage->free_params(storage, sdata);
@@ -612,7 +612,7 @@ int dte_export_run(dte_export *e)
       }
       e->status[i] = "failed";
       gchar *source = _source(e->paths[i]);
-      e->errors[i] = g_strdup_printf("`%s' could not be opened", source);
+      e->errors[i] = g_strdup_printf(_("`%s' could not be opened"), source);
       g_free(source);
       failed++;
       g_atomic_int_inc(&e->done);
@@ -643,7 +643,7 @@ int dte_export_run(dte_export *e)
                            is_scaling, is_scaling ? s->scale : 1.0, TRUE, FALSE,
                            s->profile_type, s->profile_filename, (dt_iop_color_intent_t)-1,
                            storage, sdata, i + 1, e->count, &metadata))
-        error = g_strdup_printf("`%s' could not be written", (const char *)l->data);
+        error = g_strdup_printf(_("`%s' could not be written"), (const char *)l->data);
       else if(!strcmp(s->format->name, "tiff"))
         _name_tiff(part, l->data);
       // it failed before it made a pipe
@@ -659,7 +659,7 @@ int dte_export_run(dte_export *e)
         g_unlink(part);
       else if(!_take_place(part, filename, input, s->on_conflict == _CONFLICT_OVERWRITE))
       {
-        error = g_strdup_printf("`%s' could not be written", filename);
+        error = g_strdup_printf(_("`%s' could not be written"), filename);
         g_unlink(part);
       }
       else
