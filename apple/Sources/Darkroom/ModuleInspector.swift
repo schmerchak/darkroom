@@ -736,6 +736,7 @@ struct ModuleList: View {
                   expand: { open, all in
                     model.disclose(module, open: open, all: all, listed: visible.map(\.id))
                   })
+      .equatable()
   }
 
   /// what the list shows while it fills
@@ -1113,6 +1114,17 @@ struct ModuleSection: View {
     case .hidden(let why): showHidden || revealed == field.name ? why : nil
     case .never: nil
     }
+  }
+}
+
+/// all but `expand`, which is made anew each time the list is evaluated: every
+/// row on screen was then evaluated with it
+extension ModuleSection: @MainActor Equatable {
+  static func == (a: Self, b: Self) -> Bool {
+    a.model === b.model && a.module === b.module && a.showHidden == b.showHidden && a.hiddenModule == b.hiddenModule
+      && a.grayed == b.grayed && a.favorite == b.favorite && a.switchless == b.switchless && a.afterOpen == b.afterOpen
+      && a.settingsLimit == b.settingsLimit && a.revealed == b.revealed && a.highlighted == b.highlighted
+      && a.isExpanded == b.isExpanded
   }
 }
 
