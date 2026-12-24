@@ -106,7 +106,7 @@ struct PhotoFilesTests {
       (r.began, r.ended) = (Date(timeIntervalSince1970: 1), Date(timeIntervalSince1970: 2))
       return r.source
     }
-    let imported = PhotoSource.added(from: Date(timeIntervalSince1970: 1), to: Date(timeIntervalSince1970: 2))
+    let imported = PhotoSource.added(from: Date(timeIntervalSince1970: 1), to: Date(timeIntervalSince1970: 2), photos: [1...1])
     #expect(source([1], [2], [7], one: true) == .folder(7))
     #expect(source([1], [2], [7, 8], one: true) == imported)
     #expect(source([1], [], [7], one: false) == imported)
@@ -128,6 +128,38 @@ struct PhotoFilesTests {
     let r = try #require(report(a))
     #expect(r.isCanceled && r.added.count > 0 && r.added.count < 200)
     #expect(r.added.count == library.asked.withLock(\.count) && told == r.added.count)
+  }
+
+  // the search is cut short before a photo is found
+  @Test func canceledWhileItLooksItDoesNotSayThereIsNothing() async throws {
+    makeFile(root.appending(path: "1.jpg"))
+    let looks = DispatchSemaphore(value: 0), goOn = DispatchSemaphore(value: 0)
+    let a = PhotoAdding(noteStays: .seconds(60), look: { urls, isCanceled in
+      looks.signal()
+      goOn.wait()
+      return PhotoFiles(in: urls, isCanceled: isCanceled)
+    }, add: Library().add)
+    a.add([root])
+    await withCheckedContinuation { began in DispatchQueue.global().async { looks.wait(); began.resume() } }
+    a.cancel()
+    goOn.signal()
+    await a.finished()
+    let canceled = try #require(report(a))
+    #expect(canceled.isCanceled && canceled.added.isEmpty)
+    // and one with nothing to find was not
+    goOn.signal()
+    a.add([emptyFolder()])
+    await a.finished()
+    #expect(report(a)?.isCanceled == false)
+  }
+
+  @Test func whatCannotBeReachedIsTold() async throws {
+    let gone = root.appending(path: "gone")
+    try FileManager.default.createSymbolicLink(at: root.appending(path: "link.jpg"), withDestinationURL: root.appending(path: "none.jpg"))
+    let a = adding(Library())
+    a.add([gone, root.appending(path: "link.jpg")])
+    await a.finished()
+    #expect(report(a)?.failures.map(\.name) == ["gone", "link.jpg"])
   }
 
   @Test func moreCanBeAskedForOnTheWay() async throws {
@@ -164,9 +196,14 @@ struct PhotoFilesTests {
 
   @Test func theLastImportIsKeptWithItsLibrary() {
     #expect(LastImport(in: root) == nil)
-    let last = LastImport(began: Date(timeIntervalSince1970: 5.25), ended: Date(timeIntervalSince1970: 7))
-    last.save(in: root)
-    #expect(LastImport(in: root) == last)
+    var r = AddReport()
+    (r.added, r.began, r.ended) = ([7, 3, 4, 9, 5], Date(timeIntervalSince1970: 5.25), Date(timeIntervalSince1970: 7))
+    #expect(r.last?.photos == [3...5, 7...7, 9...9])
+    r.last?.save(in: root)
+    #expect(LastImport(in: root) == r.last)
+    // as it was kept before
+    makeFile(root.appending(path: "last-import.json"), #"{"began":1,"ended":2}"#)
+    #expect(LastImport(in: root)?.source == .added(from: Date(timeIntervalSinceReferenceDate: 1), to: Date(timeIntervalSinceReferenceDate: 2)))
   }
 }
 
@@ -201,6 +238,23 @@ struct PhotoFilesTests {
     #expect(try names() == ["a", "a/1.cr2"])
     // and it opens
     #expect(Fixture.engine.open(photo: photo) != nil)
+  }
+
+  // a card is copied, and a folder added meanwhile
+  @Test func twoImportsAtOnceAreToldApart() async throws {
+    var card = AddReport(), folder = AddReport()
+    (card.began, folder.began) = (.now, .now)
+    for i in 0..<4 {
+      let path = try raw("both/\(i).cr2")
+      if i % 2 == 0 { card.note(PhotoLibrary.add(path), of: path) } else { folder.note(PhotoLibrary.add(path), of: path) }
+    }
+    (card.ended, folder.ended) = (.now, .now)
+    for report in [card, folder] {
+      let source = try #require(report.lastImport)
+      #expect(report.added.count == 2)
+      #expect(await Set(PhotoLibrary.photos(in: source).map(\.id)) == Set(report.added))
+      #expect(await PhotoLibrary.count(of: source) == 2)
+    }
   }
 
   @Test func theEditsAndStarsOfASidecarComeAlong() async throws {

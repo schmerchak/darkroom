@@ -97,7 +97,7 @@ struct FolderNamesTests {
           case .picked: p.marks.flag == .pick
           case .rejected: p.marks.flag == .reject
           case .folder(let id): p.folder == id
-          case .added(let from, _): p.id > Int(from.timeIntervalSince1970)
+          case .added(let from, _, _): p.id > Int(from.timeIntervalSince1970)
           }
         }
       }

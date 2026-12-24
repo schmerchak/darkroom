@@ -9,14 +9,15 @@ public struct PhotoFiles: Equatable, Sendable {
   /// their real paths, folder by folder and by name: a file reached two ways
   /// is there once
   public private(set) var paths: [String] = []
-  /// folders that could not be looked into
+  /// what was asked for and could not be reached, and folders that could not
+  /// be looked into
   public private(set) var closed: [String] = []
 
   /// from a worker: a disk can be slow
   public init(in urls: [URL], isCanceled: () -> Bool = { false }) {
     var found: Set<String> = []
     // the enumerator keeps its handler
-    final class Closed { var folders: [String] = [] }
+    final class Closed { var paths: [String] = [] }
     let closed = Closed()
     let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey, .isPackageKey]
     func take(_ url: URL) {
@@ -26,7 +27,10 @@ public struct PhotoFiles: Equatable, Sendable {
     for url in urls {
       guard !isCanceled() else { break }
       // the enumerator does not follow a link it is given
-      guard let path = Self.realPath(url.path) else { continue }
+      guard let path = Self.realPath(url.path) else {
+        closed.paths.append(url.path)
+        continue
+      }
       let url = URL(filePath: path)
       let values = try? url.resourceValues(forKeys: keys)
       guard values?.isDirectory == true else {
@@ -36,7 +40,7 @@ public struct PhotoFiles: Equatable, Sendable {
       guard values?.isPackage != true else { continue }
       let files = FileManager.default.enumerator(at: url, includingPropertiesForKeys: Array(keys),
                                                  options: [.skipsHiddenFiles, .skipsPackageDescendants]) { url, _ in
-        closed.folders.append(url.path)
+        closed.paths.append(url.path)
         return true
       }
       while let file = files?.nextObject() as? URL, !isCanceled() {
@@ -50,7 +54,7 @@ public struct PhotoFiles: Equatable, Sendable {
       }
     }
     paths = Self.sorted(found)
-    self.closed = closed.folders
+    self.closed = closed.paths
   }
 
   /// as the Finder sorts, a folder's together

@@ -55,7 +55,14 @@ public struct AddReport: Equatable, Sendable {
   }
 
   /// the photos added, as a source
-  public var lastImport: PhotoSource? { added.isEmpty ? nil : .added(from: began, to: ended) }
+  public var lastImport: PhotoSource? { last?.source }
+
+  /// another import may run at the same time: theirs are told apart by id
+  public var last: LastImport? {
+    added.isEmpty ? nil : LastImport(began: began, ended: ended, photos: added.sorted().reduce(into: []) { runs, photo in
+      if let run = runs.last, run.upperBound + 1 == photo { runs[runs.count - 1] = run.lowerBound...photo } else { runs.append(photo...photo) }
+    })
+  }
 
   /// what to show of it: the folder that was asked for, or else what was
   /// added. with nothing new, the folder that has what is there
@@ -96,14 +103,16 @@ public final class PhotoAdding {
   @ObservationIgnored private var worker: Task<Void, Never>?
   @ObservationIgnored private var dismissing: Task<Void, Never>?
   @ObservationIgnored private let add: @Sendable (String) -> AddOutcome
+  @ObservationIgnored private let look: @Sendable ([URL], () -> Bool) -> PhotoFiles
   @ObservationIgnored private let noteStays: Duration
   /// the canvas's work goes first
   private static let queue = DispatchQueue(label: "photo-adding", qos: .utility)
 
   public convenience init() { self.init(add: PhotoLibrary.add) }
 
-  init(noteStays: Duration = .seconds(8), add: @escaping @Sendable (String) -> AddOutcome) {
-    (self.noteStays, self.add) = (noteStays, add)
+  init(noteStays: Duration = .seconds(8), look: @escaping @Sendable ([URL], () -> Bool) -> PhotoFiles = { PhotoFiles(in: $0, isCanceled: $1) },
+       add: @escaping @Sendable (String) -> AddOutcome) {
+    (self.noteStays, self.look, self.add) = (noteStays, look, add)
   }
 
   public func add(_ urls: [URL]) {
@@ -125,8 +134,8 @@ public final class PhotoAdding {
       // it takes what is asked for until here, on the main thread
       repeat {
         await withCheckedContinuation { done in
-          Self.queue.async { [add] in
-            Self.work(run, add) { [weak self] in self?.tell(run) }
+          Self.queue.async { [look, add] in
+            Self.work(run, look, add) { [weak self] in self?.tell(run) }
             done.resume()
           }
         }
@@ -148,19 +157,21 @@ public final class PhotoAdding {
     if !isRunning { phase = .idle }
   }
 
-  private nonisolated static func work(_ run: Run, _ add: (String) -> AddOutcome, tell: @escaping @MainActor @Sendable () -> Void) {
+  private nonisolated static func work(_ run: Run, _ look: ([URL], () -> Bool) -> PhotoFiles, _ add: (String) -> AddOutcome,
+                                      tell: @escaping @MainActor @Sendable () -> Void) {
     var last = ContinuousClock.now
     func isCanceled() -> Bool { run.state.withLock { $0.isCanceled } }
     while let urls = run.state.withLock({ $0.isCanceled || $0.waiting.isEmpty ? nil : $0.waiting.removeFirst() }) {
       run.state.withLock { $0.isLooking = true }
-      let files = PhotoFiles(in: urls, isCanceled: isCanceled)
+      let files = look(urls, isCanceled)
       let isOneFolder = urls.count == 1 && (try? urls[0].resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
       run.state.withLock {
         // the first that is asked for, and nothing more
         $0.report.isOneFolder = isOneFolder && $0.found == 0 && $0.waiting.isEmpty
-        $0.isLooking = false
+        // cut short, it has not looked at everything
+        $0.isLooking = $0.isCanceled
         $0.found += files.paths.count
-        $0.report.failures += files.closed.map { FileFailure(path: $0, reason: "This folder can’t be opened.") }
+        $0.report.failures += files.closed.map { FileFailure(path: $0, reason: "It can’t be opened.") }
       }
       for path in files.paths {
         guard !isCanceled() else { break }
@@ -212,12 +223,17 @@ public final class PhotoAdding {
   }
 }
 
-/// when the last import began and ended, kept beside the library it is of
+/// when the last import began and ended, and what it added, kept beside the
+/// library it is of
 public struct LastImport: Codable, Equatable, Sendable {
   public let began, ended: Date
-  public var source: PhotoSource { .added(from: began, to: ended) }
+  /// runs of ids. nil in a file of an earlier version: all of that time
+  public let photos: [ClosedRange<Int>]?
+  public var source: PhotoSource { .added(from: began, to: ended, photos: photos) }
 
-  public init(began: Date, ended: Date) { (self.began, self.ended) = (began, ended) }
+  public init(began: Date, ended: Date, photos: [ClosedRange<Int>]? = nil) {
+    (self.began, self.ended, self.photos) = (began, ended, photos)
+  }
 
   private static func file(_ directory: URL) -> URL { directory.appending(path: "last-import.json") }
 

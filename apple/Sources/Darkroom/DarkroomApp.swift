@@ -1604,10 +1604,10 @@ final class EditorModel {
     previews?.make(report.added)
     // files the library missed may be there again
     if !report.known.isEmpty { thumbnails.retryFailed() }
-    if let source = report.lastImport {
-      library.imported(source)
+    if let last = report.last {
+      library.imported(last.source)
       let directory = Paths.support
-      Task.detached { LastImport(began: report.began, ended: report.ended).save(in: directory) }
+      Task.detached { last.save(in: directory) }
     }
     Task {
       await library.load()

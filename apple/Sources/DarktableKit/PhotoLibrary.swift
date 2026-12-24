@@ -40,8 +40,9 @@ public enum PhotoSource: Hashable, Codable, Sendable {
   case recentlyAdded
   /// a LibraryFolder's id
   case folder(Int)
-  /// added from one moment to another: the last import
-  case added(from: Date, to: Date)
+  /// added from one moment to another, those of `photos` (runs of ids, in
+  /// order; nil for all): the last import
+  case added(from: Date, to: Date, photos: [ClosedRange<Int>]? = nil)
 
   static let recentDays = 30.0
 }
@@ -130,7 +131,7 @@ public enum PhotoLibrary {
     case .recentlyAdded: (Int32(DTE_PHOTOS_ADDED_SINCE), Int64(now.timeIntervalSince1970 - PhotoSource.recentDays * 86400))
     case .folder(let id): (Int32(DTE_PHOTOS_FOLDER), Int64(id))
     // whole seconds: read() has the rest
-    case .added(let from, _): (Int32(DTE_PHOTOS_ADDED_SINCE), Int64(from.timeIntervalSince1970.rounded(.down)))
+    case .added(let from, _, _): (Int32(DTE_PHOTOS_ADDED_SINCE), Int64(from.timeIntervalSince1970.rounded(.down)))
     }
   }
 
@@ -160,8 +161,9 @@ public enum PhotoLibrary {
                    captured: date($0.captured), added: date($0.added),
                    aspect: $0.aspect > 0 ? $0.aspect : nil, isMeasured: $0.measured != 0)
     }
-    guard case .added(let from, let to) = source else { return photos }
-    return photos.filter { $0.added.map { $0 >= from && $0 <= to } ?? false }
+    guard case .added(let from, let to, let runs) = source else { return photos }
+    let ids = runs.map { $0.reduce(into: IndexSet()) { $0.insert(integersIn: $1) } }
+    return photos.filter { photo in photo.added.map { $0 >= from && $0 <= to } ?? false && ids?.contains(photo.id) ?? true }
   }
 
   /// adds a photo where it is, with what a sidecar beside it says, and writes
