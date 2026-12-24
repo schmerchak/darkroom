@@ -81,13 +81,13 @@ private struct ViewButtons: View {
       ForEach(PhotoGridLayout.Style.allCases, id: \.self) { style in
         let on = model.gridShown && model.gridStyle == style
         Button { model.showGrid(style) } label: { TwoSymbols(on: on, style.symbol + ".fill", style.symbol) }
-          .help(style.title + (model.gridStyle == style ? " (G)" : ""))
+          .help(style.title, model.shortcut(for: style))
           .accessibilityLabel(style.title)
           .accessibilityAddTraits(on ? .isSelected : [])
       }
       Button { model.openInGrid(nil) } label: { TwoSymbols(on: !model.gridShown, "photo.fill", "photo") }
         .disabled(model.gridShown && !model.gridHasSelection)
-        .help("Detail (D)")
+        .help("Detail", .detail)
         .accessibilityLabel("Detail")
         .accessibilityAddTraits(model.gridShown ? [] : .isSelected)
     }
@@ -175,7 +175,7 @@ private struct StarsControl: View {
         .buttonStyle(SlotButtonStyle())
       }
     }
-    .help("Rate the photo (0 to 5)")
+    .help(Shortcut.tooltip("Rate the photo", PhotoMarks.shortcut(stars: PhotoMarks.ratings.lowerBound), to: PhotoMarks.shortcut(stars: PhotoMarks.ratings.upperBound)))
     .accessibilityElement()
     .accessibilityLabel("Rating")
     .accessibilityValue(PhotoMarks.title(stars: stars))
@@ -205,7 +205,7 @@ private struct FlagsControl: View {
       TwoSymbols(on: on, flag.symbol(on: true), flag.symbol(on: false))
     }
       .buttonStyle(SlotButtonStyle())
-      .help("\(flag.title) (\(flag.key.uppercased()))")
+      .help(flag.title, model.shortcut(for: flag))
       .accessibilityLabel(flag.title)
       .accessibilityAddTraits(on ? .isSelected : [])
   }
@@ -256,9 +256,9 @@ private struct ZoomControl: View {
     let zoom = model.zoomState
     HStack(spacing: 0) {
       Toggle("Fit", isOn: Binding(get: { zoom.isFit }, set: { _ in model.zoomToFit() }))
-        .help("Zoom to Fit (\u{2318}0)")
+        .help("Zoom to Fit", .zoomToFit)
       Toggle("100%", isOn: Binding(get: { zoom.isActualSize }, set: { _ in model.actualSize() }))
-        .help("Actual Size (\u{2318}1)")
+        .help("Actual Size", .actualSize)
       ZoomMenu(model: model, symbol: "chevron.up.chevron.down", title: "Zoom")
     }
     .toggleStyle(.button)
@@ -304,7 +304,7 @@ private struct BeforeButton: View {
     }
     .buttonStyle(SlotButtonStyle())
     .disabled(!model.canShowBefore)
-    .help("Before/After (\\)")
+    .help("Before/After", .beforeAfter)
     .accessibilityLabel("Before/After")
     .accessibilityAddTraits(on ? .isSelected : [])
   }
@@ -319,7 +319,7 @@ private struct FilmstripButton: View {
       TwoSymbols(on: on, "inset.filled.bottomthird.rectangle", "rectangle")
     }
     .buttonStyle(SlotButtonStyle())
-    .help("\(on ? "Hide" : "Show") Filmstrip (/)")
+    .help("\(on ? "Hide" : "Show") Filmstrip", .filmstrip)
     .accessibilityLabel("Filmstrip")
     .accessibilityAddTraits(on ? .isSelected : [])
   }
@@ -338,11 +338,11 @@ struct MarkCommandItems: View {
       item(.pick)
       item(.reject)
       Button(PhotoFlag.none.title) { model.flag(PhotoFlag.none) }
-        .keyboardShortcut(KeyEquivalent(PhotoFlag.none.key), modifiers: [])
+        .keyboardShortcut(model.shortcut(for: .none))
       Menu("Rating") {
         ForEach(PhotoMarks.ratings, id: \.self) { n in
           Toggle(PhotoMarks.title(stars: n), isOn: Binding(get: { stars == n }, set: { _ in model.mark { $0.rate(n) } }))
-            .keyboardShortcut(KeyEquivalent(Character("\(n)")), modifiers: [])
+            .keyboardShortcut(PhotoMarks.shortcut(stars: n))
         }
       }
       Menu("Color Label") { LabelItems(current: model.marks) }
@@ -353,10 +353,8 @@ struct MarkCommandItems: View {
   }
 
   private func item(_ flag: PhotoFlag) -> some View {
-    // in crop mode X is Swap Crop Orientation's
-    let key = flag == .reject && model.cropping ? nil : KeyboardShortcut(KeyEquivalent(flag.key), modifiers: [])
-    return Toggle(flag.title, isOn: Binding(get: { model.marks.marks.flag == flag }, set: { _ in model.flag(flag) }))
-      .keyboardShortcut(key)
+    Toggle(flag.title, isOn: Binding(get: { model.marks.marks.flag == flag }, set: { _ in model.flag(flag) }))
+      .keyboardShortcut(model.shortcut(for: flag))
   }
 }
 

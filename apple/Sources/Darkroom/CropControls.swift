@@ -39,7 +39,7 @@ struct CropAspectControls: View {
         Text("Portrait").tag(true)
       }
       .pickerStyle(.segmented)
-      .help("Turn the crop between landscape and portrait")
+      .help("Turn the crop between landscape and portrait", model.swapCropShortcut)
       .readableLabel()
     }
   }

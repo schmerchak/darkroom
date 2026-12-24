@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3 -B
-"""switch-check <image> [modules] [modes] [marks] [before] [steady] [library] [culling] [arrows] [panel] [opening]: all of it, or the parts
+"""switch-check <image> [modules] [modes] [marks] [before] [steady] [library] [culling] [arrows] [panel] [opening] [tooltips]: all of it, or the parts
 named, each under a minute and from a start of its own, through the app's
 automation channel, in the background.
 modules: what a module header's switch does to the inspector. On opens the
@@ -35,12 +35,14 @@ and again, goes from the skeleton to all its rows, and from the last photo's to
 the next one's, with nothing in between; photos flipped through leave it alone.
 opening: while a slow photo opens a skeleton comes, nothing edits either photo,
 and Find works; a photo that is gone leaves neither.
+tooltips: a button's ends with the key its menu item has now, and its name does
+not. read from outside by accessibility, which needs the permission for it.
 """
 import json, os, random, re, shutil, subprocess, tempfile, time
 import checks
 from checks import appstate, attempt, channel, counted, failures, prefer, run, until
 
-photo, parts = checks.begin(["modules", "modes", "marks", "before", "steady", "library", "culling", "arrows", "panel", "opening"], apart=True)
+photo, parts = checks.begin(["modules", "modes", "marks", "before", "steady", "library", "culling", "arrows", "panel", "opening", "tooltips"], apart=True)
 work = tempfile.mkdtemp(prefix="switch-check-")
 # a library of its own
 home = os.environ["DARKROOM_HOME"] = os.path.join(work, "home")
@@ -185,6 +187,38 @@ with checks.checked(work):
         if moved["shown"] == before["shown"] or after["params"] != before["params"]:
             failures.append(f"⌘Z after the arrow keys: {before['shown']} {moved['shown']}, {before['params']} {after['params']}")
         run("crop", "cancel")
+
+    def tooltips(what, wanted):
+        """`wanted`: a button's name and tooltip, and its menu item. the key is what the item has"""
+        time.sleep(1)
+        tree = run("--interactive", "tree")
+        for name, words, *path, title in wanted:
+            counted()
+            items = {i["title"]: i["key"] for i in channel("menu", path=path)["items"]}
+            key = items.get(title)
+            want = f"{words} ({key})" if key else words
+            if key is None or not re.search(rf'{re.escape(name)}.* help: {re.escape(want)}$', tree, re.M):
+                failures.append(f"{what}: no button {name} with the tooltip {want}; {path + [title]} has {key!r}")
+            if name and f'{name} (' in re.sub(r" help: .*", "", tree):
+                failures.append(f"{what}: the name of {name} goes on with its key")
+
+    if "tooltips" in parts:
+        modes = [(m, m, "View", m) for m in ["Adjust", "Crop", "Modules", "Info"]]
+        flags = [(f, f, "Image", f) for f in ["Pick", "Reject"]]
+        grids = [(g, g, "View", g) for g in ["Photo Grid", "Square Grid", "Detail"]]
+        # beside the inspector Fit and 100% may be in a menu
+        run("mode", "preview")
+        tooltips("a photo", modes + flags + grids + [
+            ("Show Sidebar", "Show Sidebar", "View", "Show Sidebar"), ("Filmstrip", "Show Filmstrip", "View", "Show Filmstrip"),
+            ("Before/After", "Before/After", "View", "Before/After"), ("Fit", "Zoom to Fit", "View", "Zoom to Fit"),
+            ("100%", "Actual Size", "View", "Actual Size")])
+        run("mode", "crop")
+        run("aspect", "3:2")
+        tooltips("crop mode", modes + [(t, t, "Image", t) for t in ["Rotate Left", "Rotate Right", "Flip Horizontal", "Flip Vertical"]] + [
+            ("", "Turn the crop between landscape and portrait", "Image", "Swap Crop Orientation")])
+        run("crop", "cancel")
+        run("key", "g")
+        tooltips("the grid", modes + flags + grids)
 
     def marks(what, stars, flag, label=None, bar=True, badge=None):
         """the photo's marks, whether the bar shows them, and what a badge tells"""

@@ -587,7 +587,8 @@ case "tree":
   let filter = rest.first ?? ""
   let root = targetRoot(allowModal: allowAlert)
   walk(root) { e, d in
-    let line = "\(String(repeating: " ", count: d))\(describe(e)) \(fmt(frame(e)))"
+    let help = str(e, kAXHelpAttribute) ?? ""
+    let line = "\(String(repeating: " ", count: d))\(describe(e)) \(fmt(frame(e)))\(help.isEmpty ? "" : " help: \(help)")"
     if filter.isEmpty || line.localizedCaseInsensitiveContains(filter) { print(line) }
     return true
   }

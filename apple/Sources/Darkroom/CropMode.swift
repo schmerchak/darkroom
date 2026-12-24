@@ -42,7 +42,7 @@ final class ModeControl: NSSegmentedControl {
     for (i, mode) in Self.modes.enumerated() {
       // the description is what VoiceOver reads
       setImage(NSImage(systemSymbolName: mode.symbol, accessibilityDescription: mode.title), forSegment: i)
-      setToolTip(mode.title, forSegment: i)
+      setToolTip(Shortcut.tooltip(mode.title, mode.shortcut), forSegment: i)
     }
     setAccessibilityLabel("Inspector")
     target = self
@@ -88,11 +88,11 @@ struct CropPrompt: View {
     let shown = model.cropping && model.picking == nil
     HStack(spacing: 12) {
       Button("Cancel") { model.endCrop(done: false) }
-        .keyboardShortcut(.cancelAction)
-        .help("Leave crop mode, taking back its changes")
+        .keyboardShortcut(.cancel)
+        .help("Leave crop mode, taking back its changes", .cancel)
       Button("Done") { model.endCrop(done: true) }
-        .keyboardShortcut(.defaultAction)
-        .help("Leave crop mode, keeping its changes")
+        .keyboardShortcut(.confirm)
+        .help("Leave crop mode, keeping its changes", .confirm)
     }
     .padding(.horizontal, 14)
     .padding(.vertical, 10)

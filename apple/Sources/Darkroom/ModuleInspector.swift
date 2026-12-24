@@ -2054,7 +2054,7 @@ struct OrientationControls: View {
       model.turn(turn)
     }
       .labelStyle(.iconOnly)
-      .help(turn.title)
+      .help(turn.title, turn.shortcut)
   }
 }
 
@@ -2079,8 +2079,8 @@ struct ImageCommands: Commands {
 
   var body: some Commands {
     CommandMenu("Image") {
-      item(.rotateLeft).keyboardShortcut("l")
-      item(.rotateRight).keyboardShortcut("r")
+      item(.rotateLeft)
+      item(.rotateRight)
       item(.flipHorizontal)
       item(.flipVertical)
       Divider()
@@ -2089,7 +2089,7 @@ struct ImageCommands: Commands {
       // field is being typed in. ⌘R turns the image, which the crop
       // pane does too: the two are related
       Toggle("Crop", isOn: Binding(get: { model.cropping }, set: { _ in model.press(.crop) }))
-        .keyboardShortcut("r", modifiers: [])
+        .keyboardShortcut(InspectorMode.crop.shortcut)
         .disabled(!model.canCrop)
       // Lightroom's crop keys, O and X, plain as R is. the choice of
       // overlay is a preference, open outside crop mode; stepping through
@@ -2102,13 +2102,11 @@ struct ImageCommands: Commands {
         .labelsHidden()
         Divider()
         Button("Next Overlay") { model.cycleCropGuide() }
-          .keyboardShortcut("o", modifiers: [])
+          .keyboardShortcut(.nextCropOverlay)
           .disabled(!model.cropping)
       }
       Button("Swap Crop Orientation") { model.swapCropOrientation() }
-        // in crop mode only: X is Reject's elsewhere, and of two items with
-        // one key AppKit takes the first, even disabled, and sounds the alert
-        .keyboardShortcut(model.cropping ? KeyboardShortcut("x", modifiers: []) : nil)
+        .keyboardShortcut(model.swapCropShortcut)
         .disabled(!model.canSwapCropOrientation)
       Divider()
       MarkCommandItems(model: model)
@@ -2116,13 +2114,14 @@ struct ImageCommands: Commands {
       // Lightroom Classic's name and key; ⌘R alone turns the image. grayed
       // while cropping: crop mode's Cancel takes back its own changes
       Button("Reset All Settings") { model.resetAll() }
-        .keyboardShortcut("r", modifiers: [.command, .shift])
+        .keyboardShortcut(.resetAll)
         .disabled(!model.canResetAll)
     }
   }
 
   private func item(_ turn: Orientation.Turn) -> some View {
     Button(turn.title) { model.turn(turn) }
+      .keyboardShortcut(turn.shortcut)
       .disabled(!model.canTurn)
   }
 }
@@ -2136,11 +2135,11 @@ struct HiddenSettingsCommands: Commands {
       // a checkmark shows it is on: "Hide Hidden Settings" read badly.
       // Finder's shortcut for its hidden files
       Toggle("Show Hidden Settings", isOn: $showHidden)
-        .keyboardShortcut(".", modifiers: [.command, .shift])
+        .keyboardShortcut(.hiddenSettings)
       // the modules hidden from their context menus, grayed out. ⇧⌘, sits next
       // to Hidden Settings' ⇧⌘. and clashes with nothing (⌘, is Settings)
       Toggle("Show Hidden Modules", isOn: $showHiddenModules)
-        .keyboardShortcut(",", modifiers: [.command, .shift])
+        .keyboardShortcut(.hiddenModules)
     }
   }
 }

@@ -31,25 +31,25 @@ struct DarkroomApp: App {
     .commands {
       CommandGroup(replacing: .newItem) {
         Button("Open…") { model.choose(.files) }
-          .keyboardShortcut("o")
+          .keyboardShortcut(.open)
         Button("Add Folder to Library…") { model.choose(.folder) }
       }
       // ⇧⌘E, as Photos exports
       CommandGroup(replacing: .importExport) {
         Button("Export…") { model.export.present() }
-          .keyboardShortcut("e", modifiers: [.command, .shift])
+          .keyboardShortcut(.export)
           .disabled(!model.canExport)
         // the last used preset as it is, without the sheet
         Button(model.export.quickPreset.map { "Export with “\($0.name)”" } ?? "Export with Preset") {
           model.export.exportWithLastPreset()
         }
-        .keyboardShortcut("e", modifiers: [.command, .shift, .option])
+        .keyboardShortcut(.exportWithPreset)
         .disabled(!model.canExport || model.export.quickPreset == nil)
       }
       ChromeCommands(model: model)
       CommandGroup(after: .textEditing) {
         Button("Find…") { model.find() }
-          .keyboardShortcut("f")
+          .keyboardShortcut(.find)
       }
       HiddenSettingsCommands()
       ZoomCommands(model: model)
@@ -74,6 +74,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     NotificationCenter.default.addObserver(self, selector: #selector(windowWillClose), name: NSWindow.willCloseNotification,
                                            object: nil)
+    NotificationCenter.default.addObserver(self, selector: #selector(toolbarWillAdd), name: NSToolbar.willAddItemNotification,
+                                           object: nil)
+  }
+
+  private var sidebarTooltip: NSKeyValueObservation?
+
+  /// the sidebar's button is the system's, and says nothing of its key. its
+  /// tooltip changes as the sidebar opens and closes
+  @objc private func toolbarWillAdd(_ notification: Notification) {
+    guard let item = notification.userInfo?["item"] as? NSToolbarItem, item.itemIdentifier.rawValue.hasSuffix("toggleSidebar") else { return }
+    sidebarTooltip = item.observe(\.toolTip, options: .initial) { item, _ in
+      MainActor.assumeIsolated {
+        guard let words = item.toolTip, !words.isEmpty, !words.hasSuffix(")") else { return }
+        item.toolTip = Shortcut.tooltip(words, .sidebar)
+      }
+    }
   }
 
   /// a key press, before anything else gets it: true if that is all it does
@@ -131,7 +147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   static func updateMenus(for key: String) {
     let key = key.lowercased()
     guard !key.isEmpty else { return }
-    let moves = key == String(PhotoFlag.reject.key) || key == "g"
+    let moves = [PhotoFlag.reject.key, Shortcut.grid.key].map(String.init).contains(key)
     for menu in NSApp.mainMenu?.items.compactMap(\.submenu) ?? []
     where withSubmenus(menu).contains(where: { $0.items.contains { (moves || !$0.isEnabled) && $0.keyEquivalent.lowercased() == key } }) {
       update(menu)
@@ -3618,9 +3634,11 @@ struct PickPrompt: View {
            ? "Drag over clear film, such as the rebate between frames."
            : "Drag over the picture, leaving out the rebate and sprocket holes.")
       Button("Whole Image") { model.pickWholeImage() }
-        .keyboardShortcut(.defaultAction)
+        .keyboardShortcut(.confirm)
+        .help("Whole Image", .confirm)
       Button("Cancel") { model.cancelPick() }
-        .keyboardShortcut(.cancelAction)
+        .keyboardShortcut(.cancel)
+        .help("Cancel", .cancel)
     }
     .padding(.horizontal, 14)
     .padding(.vertical, 10)
@@ -3654,28 +3672,28 @@ struct ZoomCommands: Commands {
     // after the empty toolbar group drew one above and two below
     CommandGroup(before: .sidebar) {
       Button("Zoom In") { model.zoomIn() }
-        .keyboardShortcut("+")
+        .keyboardShortcut(.zoomIn)
         .disabled(!model.canZoomIn)
       Button("Zoom Out") { model.zoomOut() }
-        .keyboardShortcut("-")
+        .keyboardShortcut(.zoomOut)
         .disabled(!model.canZoomOut)
       Button("Zoom to Fit") { model.zoomToFit() }
-        .keyboardShortcut("0")
+        .keyboardShortcut(.zoomToFit)
         .disabled(!model.canZoomOut)
       Button("Actual Size") { model.actualSize() }
-        .keyboardShortcut("1")
+        .keyboardShortcut(.actualSize)
         .disabled(!model.canZoomToActual)
       Divider()
       Toggle("Before/After", isOn: Binding(get: { model.before.shown }, set: { _ in model.toggleBefore() }))
-        .keyboardShortcut("\\", modifiers: [])
+        .keyboardShortcut(.beforeAfter)
         .disabled(!model.canShowBefore)
       Divider()
       // both ends; a dash while Adjust's triangles have one of them on
       Toggle("Show Clipping", sources: [$showHighlights, $showShadows], isOn: \.self)
-        .keyboardShortcut("j", modifiers: [])
+        .keyboardShortcut(.clipping)
       // a JPEG or a camera-demosaiced raw has no photosites to read
       Toggle("Show Raw Clipping", isOn: $showRawClipping)
-        .keyboardShortcut("j", modifiers: .shift)
+        .keyboardShortcut(.rawClipping)
         .disabled(!model.canShowRawClipping)
       // a pair of titles, as Show Toolbar / Hide Toolbar, not a checkmark:
       // it shows or hides a thing on screen rather than turning on a mode
@@ -3712,33 +3730,32 @@ struct ChromeCommands: Commands {
       let hasPhoto = !model.gridShown || model.gridHasSelection
       // Lightroom's keys for both
       ForEach(PhotoGridLayout.Style.allCases, id: \.self) { style in
-        // the key shows the grid as it was last
         Toggle(style.title, isOn: Binding(get: { model.gridShown && model.gridStyle == style }, set: { _ in model.showGrid(style) }))
-          .keyboardShortcut(model.gridStyle == style ? KeyboardShortcut("g", modifiers: []) : nil)
+          .keyboardShortcut(model.shortcut(for: style))
       }
       Toggle("Detail", isOn: Binding(get: { !model.gridShown }, set: { _ in model.openInGrid(nil) }))
-        .keyboardShortcut("d", modifiers: [])
+        .keyboardShortcut(.detail)
         .disabled(!hasPhoto)
       Menu("Sort By") { SortItems(model: model) }
       Divider()
       ForEach(InspectorMode.allCases, id: \.self) { mode in
         Toggle(mode.title, isOn: Binding(get: { model.chrome.shownMode == mode }, set: { _ in model.press(mode) }))
-          .keyboardShortcut(KeyEquivalent(mode.key), modifiers: [])
+          .keyboardShortcut(mode.shortcut)
           .disabled(!hasPhoto || mode == .crop && !model.canCrop)
       }
       Divider()
       // the system's own key. its own item stays disabled while the window is
       // in the background, as the inspector's does
       Button(model.chrome.sidebarTitle) { model.toggleSidebar() }
-        .keyboardShortcut("s", modifiers: [.command, .control])
+        .keyboardShortcut(.sidebar)
       Button(model.chrome.filmstripTitle) { model.toggleFilmstrip() }
-        .keyboardShortcut("/", modifiers: [])
+        .keyboardShortcut(.filmstrip)
         .disabled(model.gridShown)
       Button(model.chrome.inspectorTitle) { model.toggleInspector() }
-        .keyboardShortcut("i", modifiers: [.command, .option])
+        .keyboardShortcut(.inspector)
         .disabled(model.gridShown)
       Button(model.chrome.allTitle) { model.toggleInterface() }
-        .keyboardShortcut("f", modifiers: [])
+        .keyboardShortcut(.interface)
         .disabled(model.gridShown ? !hasPhoto : !model.imageOpen && !model.chrome.allHidden)
     }
   }

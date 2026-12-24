@@ -1375,13 +1375,11 @@ final class Automation {
     })])
   }
 
-  /// an item's shortcut as the menu shows it, such as ⌥⌘I or ⇥
+  /// an item's shortcut, such as ⌥⌘I
   private static func keyEquivalent(_ item: NSMenuItem) -> String {
-    guard !item.keyEquivalent.isEmpty else { return "" }
-    let m = item.keyEquivalentModifierMask
-    let names: [String: String] = ["\t": "⇥", "\u{1b}": "⎋", "\r": "↩", " ": "Space"]
-    return (m.contains(.control) ? "⌃" : "") + (m.contains(.option) ? "⌥" : "") + (m.contains(.shift) ? "⇧" : "")
-      + (m.contains(.command) ? "⌘" : "") + (names[item.keyEquivalent] ?? item.keyEquivalent.uppercased())
+    guard let key = item.keyEquivalent.first else { return "" }
+    let m = item.keyEquivalentModifierMask, held: [(NSEvent.ModifierFlags, Shortcut.Modifiers)] = [(.control, .control), (.option, .option), (.shift, .shift), (.command, .command)]
+    return Shortcut(key, Shortcut.Modifiers(held.filter { m.contains($0.0) }.map(\.1))).title
   }
 
   /// the alert, answered after the script has read it: its only button is OK

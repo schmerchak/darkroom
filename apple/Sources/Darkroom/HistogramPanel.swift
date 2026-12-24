@@ -145,7 +145,7 @@ private struct ClippingButton: View {
                                : AnyShapeStyle(.readableTertiary))
     }
     .toggleStyle(CornerToggleStyle())
-    .help(on ? "Hide \(name)" : "Show \(name)")
+    .help(on ? "Hide \(name)" : "Show \(name)", .clipping)
     .accessibilityLabel("Show \(name)")
     .accessibilityHint(clips ? "The photo clips here." : "Little or nothing clips here.")
   }

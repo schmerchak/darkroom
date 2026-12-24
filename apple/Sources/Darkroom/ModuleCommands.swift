@@ -52,8 +52,7 @@ struct ModuleCommandItems: View {
         Button(command.title(subject, in: menu)) {
           if let module { model.perform(command, on: module) }
         }
-        // Finder's, Keynote's and Photos' key for Duplicate
-        .keyboardShortcut(command == .duplicate && menu == .menuBar ? KeyboardShortcut("d") : nil)
+        .keyboardShortcut(command == .duplicate && menu == .menuBar ? .duplicateModule : nil)
         .disabled(!command.isEnabled(subject))
       }
     }
