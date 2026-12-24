@@ -63,6 +63,11 @@ public struct PhotoInfo: Equatable, Sendable {
 
   public init() {}
 
+  /// `json`: the engine's. without it, what the path tells
+  init(json: Data?, path: String) {
+    self.init(json.flatMap { try? JSONDecoder().decode(Read.self, from: $0) } ?? Read(), path: path)
+  }
+
   init(_ read: Read, path: String) {
     self.read = read
     self.path = path
@@ -252,10 +257,9 @@ extension EditSession {
   /// what the library and the file say of the photo. it waits for a write
   /// to the library: off the main thread
   public func photoInfo(path: String) -> PhotoInfo {
-    guard let json = dte_session_metadata_json(handle) else { return PhotoInfo() }
+    let json = dte_session_metadata_json(handle)
     defer { dte_free(json) }
-    let data = Data(bytes: json, count: strlen(json))
-    return (try? JSONDecoder().decode(PhotoInfo.Read.self, from: data)).map { PhotoInfo($0, path: path) } ?? PhotoInfo()
+    return PhotoInfo(json: json.map { Data(bytes: $0, count: strlen($0)) }, path: path)
   }
 
   /// write a change to the library and the sidecar: off the main thread.

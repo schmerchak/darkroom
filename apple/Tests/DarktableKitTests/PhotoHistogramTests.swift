@@ -202,6 +202,26 @@ struct ExposureInfoTests {
     #expect(live.counted == 1 && shown.readings.count == 1)
   }
 
+  // hidden before the count was shown, and shown again zoomed in: only a
+  // region of the same edit comes
+  @Test func hiddenAndShownAgainItIsOfTheLatestEdit() async throws {
+    live.setActive(true)
+    live.frame(try flat(0.5), edit: 1, whole: true)
+    // the main actor is not let go, so nothing is shown yet
+    while live.counted == 0 { usleep(1000) }
+    live.setActive(false)
+    live.setActive(true)
+    live.frame(try flat(0.1), edit: 1, whole: false)
+    try await idle()
+    #expect(shown.readings.count == 1 && asked.count == 0)
+    // before it was even counted
+    live.frame(try flat(0.7), edit: 2, whole: true)
+    live.setActive(false)
+    live.setActive(true)
+    live.frame(try flat(0.1), edit: 2, whole: false)
+    #expect(asked.count == 1 || live.counted == 2)
+  }
+
   @Test func theLastOfManyFramesLands() async throws {
     live.setActive(true)
     for i in 1...50 { live.frame(try flat(Float(i) / 100), edit: UInt64(i), whole: true) }

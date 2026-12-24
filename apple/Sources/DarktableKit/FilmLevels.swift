@@ -146,7 +146,7 @@ public enum FilmLevels {
   /// if none is left between them, as after the module's reset. `values`
   /// are the module's now
   public static func setting(_ p: Positions, values: [String: Double], tones: StockTones) -> [String: Double] {
-    let last = Int(values[count] ?? 0) - 1
+    let last = (values[count]?.integer() ?? 0) - 1
     guard last >= 2 else { return curve(p, tones: tones) }
     var (black, white) = ends(p, tones)
     black.x = min(black.x, (values[node(1).x] ?? 1) - Curve.minimumGap)
@@ -156,7 +156,7 @@ public enum FilmLevels {
 
   /// the positions a curve is at, from its first and last node
   public static func positions(_ values: [String: Double], tones: StockTones) -> Positions {
-    let last = Int(values[count] ?? 0) - 1
+    let last = (values[count]?.integer() ?? 0) - 1
     guard last >= 1, let bx = values[node(0).x], let by = values[node(0).y],
           let wx = values[node(last).x], let wy = values[node(last).y] else { return Positions() }
     return Positions(

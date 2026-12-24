@@ -131,8 +131,8 @@ public struct SpektrafilmPack: Decodable, Sendable, Hashable {
   }
 
   private func stock(_ hash: Double?, printing: Bool) -> Stock? {
-    guard let hash, hash > 0 else { return nil }
-    return stocks.first { $0.hash == UInt32(hash) && $0.printing == printing }
+    guard let hash = hash?.integer(as: UInt32.self), hash > 0 else { return nil }
+    return stocks.first { $0.hash == hash && $0.printing == printing }
   }
 
   /// the film an edit renders with: the one it names, or for none or one
@@ -176,8 +176,8 @@ public struct SpektrafilmPack: Decodable, Sendable, Hashable {
 
   public func paperChoice(_ values: [String: Double]) -> PaperChoice {
     if (values["scan_film"] ?? 0) != 0 { return .scan }
-    let hash = values["paper_hash"] ?? 0
-    return hash > 0 ? .stock(UInt32(hash)) : .automatic
+    let hash = values["paper_hash"]?.integer(as: UInt32.self) ?? 0
+    return hash > 0 ? .stock(hash) : .automatic
   }
 
   /// the settings choosing a film changes (spektrafilm.c _film_changed()).

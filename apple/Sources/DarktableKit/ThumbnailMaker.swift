@@ -96,7 +96,8 @@ struct LibraryThumbnails: ThumbnailMaker {
     let file = look.file
     var width: Int32 = 0, height: Int32 = 0
     guard let pixels = dte_photo_render(Int32(photo), Int32(size), &width, &height) else {
-      return Thumbnail(image: nil, state: file == nil ? .missing : .damaged)
+      // its disk may have gone meanwhile
+      return Thumbnail(image: nil, state: Self.state(FileState(path: look.path)))
     }
     let count = Int(width) * Int(height) * 4
     guard let data = CGDataProvider(dataInfo: nil, data: pixels, size: count,
@@ -111,6 +112,15 @@ struct LibraryThumbnails: ThumbnailMaker {
       store.save(image, photo: photo, size: size, look: look.name, file: file)
     }
     return Thumbnail(image: image)
+  }
+
+  /// of a photo that gave no picture
+  static func state(_ file: FileState) -> Thumbnail.State {
+    switch file {
+    case .present: .damaged
+    case .missing: .missing
+    case .offline: .offline
+    }
   }
 
   private static func preview(_ look: PhotoLook, size: Int) -> CGImage? {

@@ -72,7 +72,8 @@ public final class PhotoDetails {
   /// the typed tags are the photo's, but for those it has
   public func addTypedTags() {
     let typed = typedTag
-    guard !typed.isEmpty else { return }
+    // between two photos nothing takes it
+    guard !typed.isEmpty, writer != nil else { return }
     typedTag = ""
     for tag in Tag.parse(typed, known: photo.tags + libraryTags) where !photo.tags.contains(tag) {
       change(.tag(tag, attached: true), "Add Tag")

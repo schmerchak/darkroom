@@ -68,6 +68,14 @@ struct SpektrafilmTests {
     #expect(noBW.autoPaper(for: Self.trix) == Self.endura)
   }
 
+  // as no other edit writes it, but nothing stops one
+  @Test(arguments: [Double.infinity, 1e10, .nan]) func aHashThatIsNoneNamesNoStock(hash: Double) {
+    #expect(Self.pack.film(["film_hash": hash]) == Self.pack.film([:]))
+    #expect(Self.pack.paper(["paper_hash": hash]) == Self.pack.paper([:]))
+    #expect(Self.pack.paperChoice(["paper_hash": hash]) == .automatic)
+    #expect(FilmLevels.positions(["tonecurve_nodes[0]": hash], tones: StockTones(light: 0.7, dark: 0.003)) == .init())
+  }
+
   @Test func thePaperIsNoneWhileScanning() {
     let trix = Double(Self.trix.hash)
     #expect(Self.pack.paper(["film_hash": trix, "scan_film": 1]) == nil)

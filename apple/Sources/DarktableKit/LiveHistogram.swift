@@ -70,9 +70,13 @@ public final class LiveHistogram: @unchecked Sendable {
     lock.withLock {
       guard waiting.active != active else { return }
       waiting.active = active
+      // it was not counted: a region of that edit asks for the whole image
+      if waiting.whole != nil { waiting.wholeEdit = nil }
       waiting.whole = nil
       waiting.requested = nil
-      if !active { waiting.reading = nil }
+      waiting.reading = nil
+      // what was counted may not have been shown
+      if active { schedule() }
     }
   }
 

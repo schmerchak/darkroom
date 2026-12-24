@@ -20,6 +20,13 @@ struct PhotoInfoTests {
     #expect(i.more(locale: Locale(identifier: "en_US")).first == .init(label: "Exposure bias", value: "+0.7 EV"))
   }
 
+  @Test func whatCannotBeReadStillHasItsFile() {
+    for data in [nil, Data("{}".utf8), Data("[".utf8)] {
+      let i = PhotoInfo(json: data, path: "/tmp/a folder/photo.ARW")
+      #expect(i.fileName == "photo.ARW" && i.fileType == "ARW" && i.camera == nil)
+    }
+  }
+
   @Test func theMakerIsNamedOnce() throws {
     #expect(try info(#"{"maker":"Canon","camera":"Canon EOS 5D","texts":[],"tags":[]}"#).camera == "Canon EOS 5D")
     #expect(try info(#"{"maker":"Canon","texts":[],"tags":[]}"#).camera == "Canon")
@@ -341,5 +348,12 @@ private func dte_set(_ s: EditSession, _ key: String) -> Int32 { dte_session_set
     #expect(changes.isEmpty)
     _ = details.open(PhotoInfo(), writer: MetadataWriter { _ in true })
     #expect(changes == [.tag("half", attached: true)] && details.typedTag.isEmpty && details.photo.tags.isEmpty)
+  }
+
+  @Test func aTagTypedOnceThePhotoWasLeftIsNotLost() {
+    _ = details.close()
+    details.typedTag = "late"
+    details.addTypedTags()
+    #expect(details.typedTag == "late" && !details.libraryTags.contains("late") && changes.isEmpty)
   }
 }

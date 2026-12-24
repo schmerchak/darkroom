@@ -142,28 +142,39 @@ public struct ExportResult: Decodable, Sendable, Equatable {
 
   public var files: [String] { images.flatMap(\.files) }
   public var failures: [Image] { images.filter { $0.status == .failed } }
+
+  /// `json`: the engine's. if it cannot be read, nothing of `paths` counts as
+  /// exported
+  init(json: Data?, of paths: [String]) {
+    self = json.flatMap { try? JSONDecoder().decode(Self.self, from: $0) }
+      ?? Self(canceled: false, images: paths.map {
+        Image(source: $0, status: .failed, files: [], error: "darktable did not say what became of the export. Look for the files in the folder.")
+      })
+  }
+
+  init(canceled: Bool, images: [Image]) { (self.canceled, self.images) = (canceled, images) }
 }
 
 /// an export of a list of images, run on a worker
 public final class ExportJob: @unchecked Sendable {
   private let handle: OpaquePointer
-  public let count: Int
+  private let paths: [String]
+  public var count: Int { paths.count }
 
   init?(settings: ExportSettings, paths: [String]) {
     guard let handle = withCStrings(paths, { dte_export_new(settings.engineJSON, $0, Int32(paths.count)) })
     else { return nil }
     self.handle = handle
-    count = paths.count
+    self.paths = paths
   }
   deinit { dte_export_free(handle) }
 
   /// export, blocking: on a worker. once only
   public func run() -> ExportResult {
     dte_export_run(handle)
-    guard let json = dte_export_result_json(handle) else { return ExportResult(canceled: false, images: []) }
+    let json = dte_export_result_json(handle)
     defer { dte_free(json) }
-    return (try? JSONDecoder().decode(ExportResult.self, from: Data(bytes: json, count: strlen(json))))
-      ?? ExportResult(canceled: false, images: [])
+    return ExportResult(json: json.map { Data(bytes: $0, count: strlen($0)) }, of: paths)
   }
 
   /// stop before the next image; an image being rendered is finished, but

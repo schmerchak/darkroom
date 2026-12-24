@@ -24,6 +24,13 @@ struct ExportSettingsTests {
     #expect(ExportSettings.load(from: defaults) == s)
   }
 
+  @Test func aResultThatCannotBeReadIsNoCleanFinish() {
+    for data in [nil, Data(#"{"canceled":false,"images":[{"status":"new"}]}"#.utf8)] {
+      let result = ExportResult(json: data, of: ["1", "2"])
+      #expect(result.failures.map(\.source) == ["1", "2"] && result.files.isEmpty)
+    }
+  }
+
   // a value saved by an older build, or a preset, lacks later settings:
   // they take their defaults and the rest is kept
   @Test func olderValuesKeepWhatTheyHave() throws {

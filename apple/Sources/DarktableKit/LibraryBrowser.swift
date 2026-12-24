@@ -193,6 +193,7 @@ public final class LibraryBrowser {
     }
     for (photo, shape) in shapes where shape.serial > since { list.set(aspect: shape.aspect, of: photo) }
     shapes = shapes.filter { $0.value.serial > since }
+    if !shapes.isEmpty { self.unmeasured.removeAll { shapes[$0] != nil } }
     listed = source
     sorted = order
     guard change != nil || !late.isEmpty else { return }

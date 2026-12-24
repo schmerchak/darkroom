@@ -83,6 +83,8 @@ struct FolderNamesTests {
       var photos = (1...5).map { made($0, folder: $0 < 4 ? 1 : 2) }
       /// a list is read, and then waits this long
       var delay: [PhotoSource: Duration] = [:]
+      /// once the photos are read, before the list has them
+      var onRead: (@Sendable () async -> Void)?
     }
     let content = Mutex(Content())
 
@@ -108,6 +110,7 @@ struct FolderNamesTests {
             photos: { source, _ in
               let list = self.list(source)
               if let delay = self.content.withLock({ $0.delay[source] }) { try? await Task.sleep(for: delay) }
+              await self.content.withLock(\.onRead)?()
               return list
             },
             count: { self.list($0).count })
@@ -260,6 +263,15 @@ struct FolderNamesTests {
     b.measured([3: 0.5])
     await read
     #expect(b.list.photos[2].aspect == 0.5)
+  }
+
+  // it would be decoded for it once more
+  @Test func whatWasMeasuredDuringAReadIsNotMeasuredAgain() async {
+    library.content.withLock { for i in $0.photos.indices { $0.photos[i].isMeasured = false } }
+    let b = browser()
+    library.content.withLock { $0.onRead = { await b.measured([2: 0.5]) } }
+    await b.load()
+    #expect(b.unmeasured == library.content.withLock { $0.photos.map(\.id).filter { $0 != 2 } })
   }
 
   @Test func readAgainWithNothingNewItTellsNothing() async {
