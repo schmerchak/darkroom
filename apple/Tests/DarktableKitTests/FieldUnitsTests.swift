@@ -41,6 +41,31 @@ struct FieldUnitsTests {
     #expect(margin.shown(1) == 0 && margin.shown(0.9) == 10 && margin.scale < 0)
   }
 
+  // AgX's pivot is stored as a fraction of the module's own range from black
+  // to white, and shown in EV (agx.c, _update_pivot_slider_settings)
+  @Test func agxsPivotIsInTheRangeItLiesIn() throws {
+    let (m, pivot) = try field("agx", "curve_pivot_x")
+    var values = Dictionary(uniqueKeysWithValues: m.fields.map { ($0.name, $0.defaultValue) })
+    values["range_black_relative_ev"] = -10
+    values["range_white_relative_ev"] = 6.5
+    let d = try #require(ParamRules.display(of: pivot, op: "agx", values: values))
+    let format = ValueFormat.of(pivot, display: d)
+    let range = try #require(ParamRules.sliderRange(of: pivot, op: "agx", values: values))
+    #expect(format.format(d.shown(pivot.defaultValue)) == format.format(0))
+    #expect(d.shown(0) == -10 && d.shown(1) == 6.5 && d.unit == " EV" && d.fractionLength == 2)
+    let typed = try #require(range.typed("0", display: d, format: format))
+    #expect(abs(typed - 10 / 16.5) < 1e-9)
+    #expect(range.typed("-20", display: d, format: format) == 0 && range.limits == 0...1)
+    // another range: the same EV is elsewhere, the default with it
+    values["range_black_relative_ev"] = -5
+    values["range_white_relative_ev"] = 5
+    let other = try #require(ParamRules.display(of: pivot, op: "agx", values: values))
+    #expect(other.stored(1) == 0.6 && other.defaultValue == 0.5)
+    // no range, no EV
+    values["range_white_relative_ev"] = .nan
+    #expect(ParamRules.display(of: pivot, op: "agx", values: values) == nil)
+  }
+
   @Test func bauhausRulesForPercentages() {
     // a range up to 10 is a fraction; above, already in percent
     let fraction = FieldUnits.emulate([.format("%")], min: 0, max: 1, integer: false)

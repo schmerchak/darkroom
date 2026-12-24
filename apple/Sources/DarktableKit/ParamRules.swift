@@ -60,7 +60,7 @@ public enum ParamRules {
   public static func display(of field: ParamField, op: String, values: [String: Double]) -> FieldDisplay? {
     switch op {
     case LocalContrast.op: LocalContrast.display(of: field.name, mode: values["mode"] ?? LocalContrast.laplacian)
-    default: control(of: field, op: op) == nil ? FieldUnits.display(of: field, op: op, label: label(of: field, op: op)) : nil
+    default: control(of: field, op: op) == nil ? FieldUnits.display(of: field, op: op, label: label(of: field, op: op), values: values) : nil
     }
   }
 

@@ -15,12 +15,21 @@ public enum FieldUnits {
     case digits(Int)
   }
 
-  /// how darktable shows `field` of `op`, or nil where it shows the
-  /// stored number as it is
-  public static func display(of field: ParamField, op: String, label: String) -> FieldDisplay? {
+  /// how darktable shows `field` of `op`, given the module's values, or nil
+  /// where it shows the stored number as it is
+  public static func display(of field: ParamField, op: String, label: String,
+                             values: [String: Double]) -> FieldDisplay? {
     guard let calls = table["\(op).\(field.name)"], let lo = field.min, let hi = field.max,
           lo < hi, hi - lo <= 1e6 else { return nil }
     let shown = emulate(calls, min: lo, max: hi, integer: field.kind == .int)
+    if op == "agx", field.name == "curve_pivot_x" {
+      // stored as a fraction of the way from black to white (agx.c:1098-1113,
+      // _update_pivot_slider_settings). its default is middle gray, 0 EV
+      guard let black = values["range_black_relative_ev"], let white = values["range_white_relative_ev"],
+            white - black > 0, (white - black).isFinite else { return nil }
+      return FieldDisplay(label: label, range: lo...hi, defaultValue: -black / (white - black), scale: white - black,
+                          offset: black, unit: shown.unit, fractionLength: shown.digits)
+    }
     return FieldDisplay(label: label, range: lo...hi, scale: shown.factor, offset: shown.offset,
                         unit: shown.unit, fractionLength: shown.digits)
   }
