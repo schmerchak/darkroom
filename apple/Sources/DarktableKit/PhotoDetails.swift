@@ -134,14 +134,6 @@ public final class PhotoDetails {
       photo.setTag(tag, attached: attached)
     }
     writer.set(change)
-    guard let undoManager else { return }
-    // as EditUndo's steps
-    let group = !undoManager.groupsByEvent && !undoManager.isUndoing && !undoManager.isRedoing
-    if group { undoManager.beginUndoGrouping() }
-    undoManager.registerUndo(withTarget: self) { target in
-      MainActor.assumeIsolated { target.change(back, name) }
-    }
-    undoManager.setActionName(name)
-    if group { undoManager.endUndoGrouping() }
+    undoManager?.registerStep(name, with: self) { $0.change(back, name) }
   }
 }

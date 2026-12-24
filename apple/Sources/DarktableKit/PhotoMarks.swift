@@ -339,7 +339,7 @@ public final class CurrentMarks {
     }
     guard !made.isEmpty else { return }
     if !changed.isEmpty { onChange?(changed) }
-    register(made[0].name) { target in
+    undoManager?.registerStep(made[0].name, with: self) { target in
       target.goToAll?(made.map(\.image))
       target.make(made.map(\.back))
     }
@@ -367,22 +367,10 @@ public final class CurrentMarks {
     } else if undoManager?.isUndoing != true, undoManager?.isRedoing != true {
       return
     }
-    register(step.name) { target in
+    undoManager?.registerStep(step.name, with: self) { target in
       if target.image != step.image { target.goTo?(step.image) }
       // it may be gone from the library
       if target.image == step.image { target.make(step.back) }
     }
-  }
-
-  private func register(_ name: String, _ back: @escaping @MainActor (CurrentMarks) -> Void) {
-    guard let undoManager else { return }
-    // as EditUndo's steps
-    let group = !undoManager.groupsByEvent && !undoManager.isUndoing && !undoManager.isRedoing
-    if group { undoManager.beginUndoGrouping() }
-    undoManager.registerUndo(withTarget: self) { target in
-      MainActor.assumeIsolated { back(target) }
-    }
-    undoManager.setActionName(name)
-    if group { undoManager.endUndoGrouping() }
   }
 }

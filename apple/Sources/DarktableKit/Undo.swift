@@ -167,15 +167,7 @@ public final class EditUndo<State> {
       // registers its redo: the count is of those left to undo
       if undoManager?.isUndoing != true { self.task?.depth += 1 }
     }
-    guard let undoManager else { return }
-    // a window's manager groups by event, which needs the main run loop;
-    // one that does not gets a group per step, except while undoing or
-    // redoing, which group what they register themselves
-    let group = !undoManager.groupsByEvent && !undoManager.isUndoing && !undoManager.isRedoing
-    if group { undoManager.beginUndoGrouping() }
-    undoManager.registerUndo(withTarget: target) { [weak self] _ in self?.restore(step, name, target) }
-    undoManager.setActionName(name)
-    if group { undoManager.endUndoGrouping() }
+    undoManager?.registerStep(name, with: target) { [weak self] _ in self?.restore(step, name, target) }
   }
 
   /// undo, or redo: go back to `step`, and register going back to where
@@ -201,6 +193,20 @@ public final class EditUndo<State> {
 }
 
 extension UndoManager {
+  /// registers a step of undo, which `back` takes back
+  @MainActor func registerStep<T: AnyObject>(_ name: String, with target: T, _ back: @escaping @MainActor (T) -> Void) {
+    // a window's manager groups by event, which needs the main run loop;
+    // one that does not gets a group per step, except while undoing or
+    // redoing, which group what they register themselves
+    let group = !groupsByEvent && !isUndoing && !isRedoing
+    if group { beginUndoGrouping() }
+    registerUndo(withTarget: target) { target in
+      MainActor.assumeIsolated { back(target) }
+    }
+    setActionName(name)
+    if group { endUndoGrouping() }
+  }
+
   /// removeAllActions(withTarget:), also during an undo or a redo, and in the
   /// event that made a step: called then, it left empty steps behind, which
   /// Undo went through and did nothing. it waits until that is over
