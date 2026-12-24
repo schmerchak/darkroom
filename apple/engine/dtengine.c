@@ -3456,9 +3456,14 @@ int dte_session_move_instance(dte_session *s, const char *op, const int instance
   return 0;
 }
 
+static gboolean _names_film_data(const char *field)
+{
+  return !strcmp(field, "lut_hash") || !strcmp(field, "pack_hash");
+}
+
 // write queued changes into the modules' params and the history, and free
 // them. _apply_pending() says when
-static void _write_pending(dte_session *s, GList *pending)
+static void _write_pending(dte_session *s, GList *pending, const dte_film_stamp film)
 {
   dt_develop_t *dev = &s->dev;
   dt_pthread_mutex_lock(&dev->history_mutex);
@@ -3524,6 +3529,7 @@ static void _write_pending(dte_session *s, GList *pending)
       if(!same) synch |= _colorin_synchs(m, p->field, before);
       g_free(before);
       if(same) continue;
+      if(film.module == m && !_names_film_data(p->field)) dte_spektrafilm_take_stamp(m, film);
       s->change = ++s->last_change;
       s->edited = m;
       // as in darktable, changing a module's setting switches it on
@@ -3565,20 +3571,24 @@ static void _write_pending(dte_session *s, GList *pending)
 static void _apply_pending(dte_session *s, GList *pending)
 {
   gboolean structural = FALSE;
-  for(GList *l = pending; l && !structural; l = g_list_next(l))
+  dt_iop_module_t *film = NULL;
+  for(GList *l = pending; l; l = g_list_next(l))
   {
     const _pending_t *p = l->data;
-    structural = p->action != _ACTION_NONE || (!p->op && (p->restore || p->discard));
+    structural |= p->action != _ACTION_NONE || (!p->op && (p->restore || p->discard));
+    if(!film && p->op && p->field && !strcmp(p->op, "spektrafilm")) film = _module(s, p->op, p->instance);
   }
+  // before the history mutex: it reads files
+  const dte_film_stamp stamp = film ? dte_spektrafilm_stamp(film) : (dte_film_stamp){ 0 };
   if(structural)
   {
     dt_dev_pixelpipe_t *preview = s->dev.preview_pipe;
     dt_pthread_mutex_lock(&preview->mutex);
-    _write_pending(s, pending);
+    _write_pending(s, pending, stamp);
     dt_pthread_mutex_unlock(&preview->mutex);
   }
   else
-    _write_pending(s, pending);
+    _write_pending(s, pending, stamp);
 }
 
 // the module whose input a pass keeps in its pipe's cache. on the GPU a

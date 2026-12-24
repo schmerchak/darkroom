@@ -224,7 +224,7 @@ enum Paths {
 /// what negadoctor measures on an area drawn on the canvas
 /// the controls' values, as undo keeps them: per module, in the order of
 /// the film data and table an edit names; zeros before the module is used
-struct FilmHashes: Equatable, Sendable {
+struct FilmHashes: Hashable, Sendable {
   let pack, table, upsampling: UInt32
 
   init(_ values: [String: Double]) {
@@ -235,6 +235,13 @@ struct FilmHashes: Equatable, Sendable {
   init(_ modules: [ModuleInfo]) {
     let fields = modules.first { $0.id == "spektrafilm#0" }?.fields ?? []
     self.init(Dictionary(fields.map { ($0.name, $0.value) }) { a, _ in a })
+  }
+
+  /// as the engine has them: it records the data an edit is made with
+  init(_ session: EditSession) {
+    self.init(Dictionary(uniqueKeysWithValues: ["pack_hash", "lut_hash", "upsampling_hash"].map {
+      ($0, session.get(op: "spektrafilm", field: $0) ?? 0)
+    }))
   }
 }
 
@@ -1399,10 +1406,10 @@ final class EditorModel {
       await closings.closed(photo)
       if openingDelay > .zero { try? await Task.sleep(for: openingDelay) }
       guard latest() else { return }
-      let filmRead = filmRead
+      let filmRead = filmRead, filmPacks = filmPacks
       let (made, state) = await Task.detached(priority: .userInitiated) { () -> (Opened?, FileState) in
         guard let session = engine.open(photo: photo) else { return (nil, PhotoLibrary.state(of: photo)) }
-        return (Opened(session, path: PhotoLibrary.path(of: photo) ?? "", engine: engine, film: filmRead), .present)
+        return (Opened(session, path: PhotoLibrary.path(of: photo) ?? "", engine: engine, film: filmRead, packs: filmPacks), .present)
       }.value
       guard latest() else {
         if let made { close(Retired(loop: nil, session: made.session), of: photo) }
@@ -1641,8 +1648,9 @@ final class EditorModel {
     /// the inspector then has it at once. nil: the same
     let film: FilmData?
 
-    /// `film`: what the last photo's edit names; nil if nothing was read yet
-    init(_ session: EditSession, path: String, engine: Engine, film: FilmHashes?) {
+    /// `film`: what the last photo's edit names; nil if nothing was read yet.
+    /// `packs`: what was read already
+    init(_ session: EditSession, path: String, engine: Engine, film: FilmHashes?, packs: [FilmHashes: FilmData]) {
       self.session = session
       self.path = path
       modules = session.modules()
@@ -1652,7 +1660,7 @@ final class EditorModel {
       tags = EditSession.libraryTags()
       marks = PhotoMarks.read(image: session.libraryID) ?? PhotoMarks()
       let hashes = FilmHashes(modules)
-      self.film = film == nil || film == hashes ? nil : FilmData(pack: engine.spektrafilmPack(hashes))
+      self.film = film == nil || film == hashes ? nil : packs[hashes] ?? FilmData(pack: engine.spektrafilmPack(hashes))
       atDefaults = session.atDefaults
       replaced = ViewTransforms.replaced(in: session.history)
     }
@@ -1671,9 +1679,9 @@ final class EditorModel {
     await marks.flushed()
     // asked for since: this one is not wanted any more
     guard latest() else { return }
-    let filmRead = filmRead
+    let filmRead = filmRead, filmPacks = filmPacks
     let made = await Task.detached(priority: .userInitiated) {
-      engine.open(path: url.path).map { Opened($0, path: url.path, engine: engine, film: filmRead) }
+      engine.open(path: url.path).map { Opened($0, path: url.path, engine: engine, film: filmRead, packs: filmPacks) }
     }.value
     guard latest() else {
       // closing saves its sidecar: on a worker, as a shown one's is
@@ -1815,10 +1823,12 @@ final class EditorModel {
       // a counter read without a lock: drafts leave it where it was
       let histograms = session.histogramSerial
       let atDefaults = session.atDefaults
+      let film = FilmHashes(session)
       Task { @MainActor in
         // the photo may have been left during the pass
         guard let self, session === self.session else { return }
         if self.atDefaults != atDefaults { self.atDefaults = atDefaults }
+        if uploaded.generation == session.generation { self.recorded(film) }
         self.readHistograms(at: histograms)
         if !self.before.takes(edited: uploaded) { self.view?.show(uploaded) }
         self.framesArrived += 1
@@ -2656,6 +2666,9 @@ final class EditorModel {
   }
   /// what `film` was read for; nil before the first
   @ObservationIgnored private var filmRead: FilmHashes?
+  /// what was read last for each: photos with film and without are stepped
+  /// through without reading it again
+  @ObservationIgnored private var filmPacks: [FilmHashes: FilmData] = [:]
   /// the first photo's film data is being read: the inspector's rows depend
   /// on it
   private(set) var readsFilm = false
@@ -2685,6 +2698,19 @@ final class EditorModel {
     if let directory = pack?.directory, let tones = filmTones[directory] { pack?.tones = tones }
     if film != pack { film = pack }
     filmRead = hashes
+    filmPacks[hashes] = read
+  }
+
+  /// the engine recorded the film data in the edit, with its first change:
+  /// the same data as shown
+  private func recorded(_ hashes: FilmHashes) {
+    guard hashes != filmHashes, let module = modules.first(where: { $0.info.id == "spektrafilm#0" }) else { return }
+    if filmRead == filmHashes {
+      filmPacks[hashes] = filmPacks[filmHashes]
+      filmRead = hashes
+    }
+    module.field(named: "pack_hash")?.value = Double(hashes.pack)
+    module.field(named: "lut_hash")?.value = Double(hashes.table)
   }
 
   /// the pack's tones, once for each: they take longer than the pack, and

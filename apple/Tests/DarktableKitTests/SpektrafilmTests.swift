@@ -173,23 +173,33 @@ struct SpektrafilmTests {
 @Suite(.serialized) @MainActor
 struct SpektrafilmPackTests {
   /// the pack the app downloaded, if it has; tests do not download
-  static let installed = URL.applicationSupportDirectory
+  nonisolated static let installed = URL.applicationSupportDirectory
     .appending(path: "DarktableApple/darktable/spektrafilm/packs/565f4ec4")
 
-  @Test func readsThePackFromItsOwnDataDirectory() throws {
-    let config = Fixture.scratch.appending(path: "config").path
-    let none = try #require(Fixture.engine.spektrafilmPack())
+  nonisolated static let isInstalled = FileManager.default.fileExists(atPath: installed.path)
+
+  /// what the engine finds before the installed pack is linked into the
+  /// tests' data directory, and with it. whichever test asks first links it
+  static let found: (before: SpektrafilmPack?, linked: SpektrafilmPack?) = {
+    let before = Fixture.engine.spektrafilmPack()
+    let packs = Fixture.scratch.appending(path: "config/darktable/spektrafilm/packs")
+    try! FileManager.default.createDirectory(at: packs, withIntermediateDirectories: true)
+    if isInstalled {
+      try! FileManager.default.createSymbolicLink(at: packs.appending(path: "565f4ec4"), withDestinationURL: installed)
+    }
+    return (before, Fixture.engine.spektrafilmPack())
+  }()
+
+  @Test func looksForThePackInItsOwnDataDirectory() throws {
+    let none = try #require(Self.found.before)
     // not darktable's ~/.local/share, which another darktable shares
     #expect(none.state == .none)
-    #expect(none.directory == config + "/darktable/spektrafilm")
+    #expect(none.directory == Fixture.scratch.appending(path: "config").path + "/darktable/spektrafilm")
     #expect(none.stocks.isEmpty)
+  }
 
-    guard FileManager.default.fileExists(atPath: Self.installed.path) else { return }
-    let packs = Fixture.scratch.appending(path: "config/darktable/spektrafilm/packs")
-    try FileManager.default.createDirectory(at: packs, withIntermediateDirectories: true)
-    try FileManager.default.createSymbolicLink(at: packs.appending(path: "565f4ec4"),
-                                               withDestinationURL: Self.installed)
-    let pack = try #require(Fixture.engine.spektrafilmPack())
+  @Test(.enabled(if: isInstalled, "the film data pack is not installed")) func readsTheInstalledPack() throws {
+    let pack = try #require(Self.found.linked)
     #expect(pack.state == .ok)
     #expect(pack.version == "0.3.3")
     let doublex = try #require(pack.stocks.first { $0.stock == "kodak_doublex" })
@@ -219,9 +229,9 @@ struct SpektrafilmPackTests {
     #expect(Fixture.engine.spektrafilmPack(pack: 0x1234_5678)?.state == .substitute)
   }
 
-  // after the first, which links the pack
-  @Test func aThumbnailWithFilmIsAsOnTheCanvas() async throws {
-    guard FileManager.default.fileExists(atPath: Self.installed.path) else { return }
+  @Test(.enabled(if: isInstalled, "the film data pack is not installed"))
+  func aThumbnailWithFilmIsAsOnTheCanvas() async throws {
+    #expect(Self.found.linked?.state == .ok)
     let tests = ThumbnailTests()
     let s = try tests.open(), plain = try tests.open()
     #expect(s.set(op: "exposure", field: "exposure", value: 1) && plain.set(op: "exposure", field: "exposure", value: 1))
@@ -229,5 +239,81 @@ struct SpektrafilmPackTests {
     let (canvas, thumbnail) = try await tests.compare(s)
     #expect(tests.difference(canvas, thumbnail) < 0.005)
     #expect(tests.difference(canvas, tests.values(try #require(plain.render()))) > 0.02)
+  }
+
+  /// the data an edit names: its pack's hash and its table's
+  private func recorded(_ s: EditSession) -> [Double?] {
+    s.sync()
+    return ["pack_hash", "lut_hash"].map { s.get(op: "spektrafilm", field: $0) }
+  }
+
+  // spektrafilm.c, _stamp_lut_hash(): an edit names the data it was made with
+  // from the user's first change on, with whatever control it is
+  @Test(.enabled(if: isInstalled, "the film data pack is not installed"), arguments: ["film_hash", "paper_hash", "grain_amount"])
+  func anEditNamesTheDataItWasMadeWith(field: String) throws {
+    let pack = try #require(Self.found.linked)
+    let s = try #require(Fixture.engine.open(path: Fixture.raw))
+    // on is no change of a setting, as in darktable
+    #expect(s.setEnabled(op: "spektrafilm", true))
+    #expect(recorded(s) == [0, 0])
+    let before = s.history.count
+    let value = field == "grain_amount" ? 0.4 : Double(try #require(pack.stocks.first { $0.stock == "kodak_2302" }).hash)
+    #expect(s.set(op: "spektrafilm", field: field, value: value))
+    let named = recorded(s)
+    // this pack has no hash of its own: its table's stands for it
+    #expect(named == [0, 0x565f4ec4])
+    // in the change itself, which is one step
+    #expect(s.history.count <= before + 1)
+  }
+
+  // an edit that names data, there or not, keeps its record: it is what the
+  // right pack is found by
+  @Test(.enabled(if: isInstalled, "the film data pack is not installed"))
+  func theRecordIsNeverOverwritten() throws {
+    #expect(Self.found.linked?.state == .ok)
+    for (pack, table) in [(0x1234_5678, 0), (0, 0x1234_5678), (0x1234_5678, 0x9abc)] as [(Double, Double)] {
+      let s = try #require(Fixture.engine.open(path: Fixture.raw))
+      #expect(s.set(op: "spektrafilm", field: "pack_hash", value: pack))
+      #expect(s.set(op: "spektrafilm", field: "lut_hash", value: table))
+      let was = recorded(s)
+      #expect(was == [pack, table])
+      #expect(s.set(op: "spektrafilm", field: "grain_amount", value: 0.4))
+      #expect(recorded(s) == was)
+    }
+  }
+
+  // in a process of its own, with a pack that has a hash of its own. another
+  // one installed by hand is the default from then on
+  @Test(.enabled(if: isInstalled, "the film data pack is not installed"))
+  func anotherDefaultPackLeavesTheEditAlone() async throws {
+    await #expect(processExitsWith: .success) {
+      let config = URL(filePath: StartupTests.configDirectory()), files = FileManager.default
+      let data = config.appending(path: "darktable/spektrafilm"), own = data.appending(path: "packs/aabbccdd")
+      let installed = SpektrafilmPackTests.installed
+      try files.createDirectory(at: own, withIntermediateDirectories: true)
+      let text = try String(contentsOf: installed.appending(path: "pack.json"), encoding: .utf8)
+      try ("{\"pack_hash\": \"aabbccdd\", " + text.dropFirst()).write(to: own.appending(path: "pack.json"), atomically: true, encoding: .utf8)
+      for part in ["profiles", "spectra_lut.f32"] {
+        try files.createSymbolicLink(at: own.appending(path: part), withDestinationURL: installed.appending(path: part))
+      }
+      let raw = config.appending(path: "a.cr2")
+      try files.copyItem(at: Fixture.repo.appending(path: "src/tests/integration/images/mire1.cr2"), to: raw)
+      let engine = try await Engine.start(root: Fixture.repo.appending(path: "build").path, configDirectory: config.path,
+                                          library: ":memory:")
+      do {
+        let s = try #require(engine.open(path: raw.path))
+        #expect(s.set(op: "spektrafilm", field: "grain_amount", value: 0.4) && s.save())
+      }
+      for part in ["pack.json", "profiles", "spectra_lut.f32"] {
+        try files.createSymbolicLink(at: data.appending(path: part), withDestinationURL: installed.appending(path: part))
+      }
+      #expect(engine.spektrafilmPack()?.directory == data.path)
+      let s = try #require(engine.open(path: raw.path))
+      let pack = UInt32(s.get(op: "spektrafilm", field: "pack_hash") ?? 0)
+      let table = UInt32(s.get(op: "spektrafilm", field: "lut_hash") ?? 0)
+      #expect(pack == 0xaabbccdd && table == 0x565f4ec4)
+      let found = engine.spektrafilmPack(pack: pack, table: table)
+      #expect(found?.state == .ok && found?.directory == own.path)
+    }
   }
 }

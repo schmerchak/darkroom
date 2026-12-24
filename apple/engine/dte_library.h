@@ -4,6 +4,7 @@
 
 #include "common/darktable.h"
 #include "common/mipmap_cache.h"
+#include "develop/imageop.h"
 
 #include <glib.h>
 
@@ -39,6 +40,19 @@ extern GMutex dte_library_write_lock;
      the last kind. so with 5 held, nothing drops a decoded photo that another
      thread may have: dt_mipmap_cache_evict_at_size() waits until it is let go
    - history_mutex and 6 and 7 are not taken by a thread that decodes */
+
+/* the film data a spektrafilm edit is made with, to record in it with the
+   user's first change: zeros for nothing to record */
+typedef struct dte_film_stamp
+{
+  const dt_iop_module_t *module;
+  uint32_t table, pack;
+} dte_film_stamp;
+/* read it for a module as it stands: from files, so without a lock held that
+   the main thread takes */
+dte_film_stamp dte_spektrafilm_stamp(const dt_iop_module_t *m);
+/* write it into the module's params, unless they name a table by now */
+void dte_spektrafilm_take_stamp(dt_iop_module_t *m, dte_film_stamp stamp);
 
 /* the tag that stands for a pick (dte_marks) */
 #define DTE_PICKED "darktable|picked"

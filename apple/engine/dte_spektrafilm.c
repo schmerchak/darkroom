@@ -5,6 +5,7 @@
     from the shared pack API (common/spektra_fetch.h, common/spektra_sim.h)
 */
 
+#include "dte_library.h"
 #include "dtengine.h"
 
 #include "common/darktable.h"
@@ -88,6 +89,39 @@ static int _edit_pack(const uint32_t pack_hash, const uint32_t lut_hash,
   if(pack_hash) return DTE_SPEKTRAFILM_PACK_SUBSTITUTE;
   if(unidentified && sf_fetch_peek_pack_hash(dir)) return DTE_SPEKTRAFILM_PACK_SUBSTITUTE;
   return (exact || !want_table) ? DTE_SPEKTRAFILM_PACK_OK : DTE_SPEKTRAFILM_PACK_SUBSTITUTE;
+}
+
+// spektrafilm.c _stamp_lut_hash(): an edit that names neither a table nor a
+// pack gets those it resolves to with the user's first change, so that it
+// renders the same once another pack is the default. a pack that is a
+// substitute, and an edit that names either, are left alone, for the reasons
+// given there. it reads the pack's headers: not with a lock held that the
+// main thread takes
+dte_film_stamp dte_spektrafilm_stamp(const dt_iop_module_t *m)
+{
+  dte_film_stamp stamp = { .module = m };
+  const uint32_t *lut = m->so->get_p(m->params, "lut_hash");
+  const uint32_t *pack = m->so->get_p(m->params, "pack_hash");
+  const uint32_t *upsampling = m->so->get_p(m->params, "upsampling_hash");
+  char dir[PATH_MAX];
+  if(!lut || !pack || !upsampling || *lut
+     || _edit_pack(*pack, *lut, *upsampling, dir, sizeof dir) != DTE_SPEKTRAFILM_PACK_OK)
+    return stamp;
+  sf_table_info_t info[SF_MAX_TABLES];
+  // the default table comes first
+  if(sf_pack_peek_tables(dir, info, SF_MAX_TABLES) <= 0) return stamp;
+  stamp.table = info[0].lut_hash;
+  if(stamp.table && !*pack) stamp.pack = sf_fetch_peek_pack_hash(dir);
+  return stamp;
+}
+
+void dte_spektrafilm_take_stamp(dt_iop_module_t *m, const dte_film_stamp stamp)
+{
+  uint32_t *lut = m->so->get_p(m->params, "lut_hash");
+  uint32_t *pack = m->so->get_p(m->params, "pack_hash");
+  if(!stamp.table || !lut || !pack || *lut) return;
+  *lut = stamp.table;
+  if(stamp.pack && !*pack) *pack = stamp.pack;
 }
 
 // spektrafilm.c _shorten_name(): words the menus' sections already say
