@@ -2034,20 +2034,27 @@ final class EditorModel {
     if let moved = ToneRange.moving(field.info.name, of: module.info.op, to: value, values: module.values) {
       return set(module, moved, action: action, focus: focus)
     }
-    guard let session, field.value != value || !module.enabled else { return }
+    guard session != nil, field.value != value || !module.enabled else { return }
     if focus { focusEdited(module) }
     let fresh = module.untouched
     let changed = step(action ?? module.title) {
-      // the value the engine keeps, held to the field's range: the model
-      // holds what the image does
-      guard let stored = session.store(op: module.info.op, instance: module.info.instance, field: field.info.name,
-                                       value: value) else { return false }
-      field.value = stored
+      guard store(value, in: field, of: module) else { return false }
       // as in the engine: changing a setting switches the module on
       switchOn(module, fresh: fresh, keeping: [field.info.name])
       return true
     }
     if changed { edited() }
+  }
+
+  /// queue a setting's value, in the caller's batch, and show the one the
+  /// engine keeps, held to the field's range: the model holds what the image
+  /// does. false if refused. the engine switches the module on with it, which
+  /// the caller follows (switchOn) or takes back
+  @discardableResult private func store(_ value: Double, in field: FieldState, of module: ModuleState) -> Bool {
+    guard let stored = session?.store(op: module.info.op, instance: module.info.instance, field: field.info.name,
+                                      value: value) else { return false }
+    field.value = stored
+    return true
   }
 
   /// every setting with a control back to the image's default. as in
@@ -2062,11 +2069,7 @@ final class EditorModel {
     guard let session else { return false }
     var changed = false
     for field in module.editable where field.value != module.startingValue(of: field) {
-      let value = module.startingValue(of: field)
-      guard let stored = session.store(op: module.info.op, instance: module.info.instance, field: field.info.name,
-                                       value: value) else { continue }
-      field.value = stored
-      changed = true
+      if store(module.startingValue(of: field), in: field, of: module) { changed = true }
     }
     for text in module.info.textFields where module.texts[text.name] != text.defaultValue {
       guard session.setText(op: module.info.op, instance: module.info.instance, field: text.name, value: text.defaultValue)
@@ -2113,11 +2116,7 @@ final class EditorModel {
         }
         var touched = false
         for (name, value) in change {
-          guard let field = module.field(named: name),
-                let stored = session.store(op: module.info.op, instance: module.info.instance, field: name, value: value)
-          else { continue }
-          field.value = stored
-          touched = true
+          if let field = module.field(named: name), store(value, in: field, of: module) { touched = true }
         }
         if whole {
           for text in module.info.textFields where module.texts[text.name] != text.defaultValue {
@@ -2159,7 +2158,7 @@ final class EditorModel {
   /// hand-made controls changes. `action` names the undo step, the
   /// module's name if nil, `focus` as above
   func set(_ module: ModuleState, _ values: [String: Double], action: String? = nil, focus: Bool = true) {
-    guard let session,
+    guard session != nil,
           !module.enabled || values.contains(where: { module.field(named: $0.key)?.value != $0.value })
     else { return }
     if focus { focusEdited(module) }
@@ -2167,11 +2166,7 @@ final class EditorModel {
     let changed = step(action ?? module.title) {
       var changed = false
       for (name, value) in values {
-        guard let field = module.field(named: name),
-              let stored = session.store(op: module.info.op, instance: module.info.instance, field: name, value: value)
-        else { continue }
-        field.value = stored
-        changed = true
+        if let field = module.field(named: name), store(value, in: field, of: module) { changed = true }
       }
       if changed { switchOn(module, fresh: fresh, keeping: Set(values.keys)) }
       return changed
@@ -2564,18 +2559,15 @@ final class EditorModel {
   /// settings of several modules, in one batch and one step named
   /// `action`. each module changed switches on, as in the engine
   private func set(_ edits: [(ModuleState, [String: Double])], action: String) -> Bool {
-    guard let session else { return false }
+    guard session != nil else { return false }
     let fresh = edits.map { $0.0.untouched }
     let changed = step(action) {
       var changed = false
       for ((module, values), fresh) in zip(edits, fresh) {
         var touched = false
         for (name, value) in values {
-          guard let field = module.field(named: name), field.value != value || !module.enabled,
-                let stored = session.store(op: module.info.op, instance: module.info.instance, field: name, value: value)
-          else { continue }
-          field.value = stored
-          touched = true
+          if let field = module.field(named: name), field.value != value || !module.enabled,
+             store(value, in: field, of: module) { touched = true }
         }
         if touched { switchOn(module, fresh: fresh, keeping: Set(values.keys)) }
         changed = changed || touched
@@ -3043,10 +3035,7 @@ final class EditorModel {
     let on = enabled && !levels.isZero
     if let module = filmLevelsModule {
       for (name, value) in FilmLevels.setting(levels, values: curveValues(module), tones: tones) {
-        guard let field = module.field(named: name),
-              let stored = session.store(op: FilmLevels.op, instance: module.info.instance, field: name, value: value)
-        else { continue }
-        field.value = stored
+        if let field = module.field(named: name) { store(value, in: field, of: module) }
       }
       // the engine switched it on with the change
       _ = session.setEnabled(op: FilmLevels.op, instance: module.info.instance, on)
@@ -3232,9 +3221,7 @@ final class EditorModel {
     if on, op == ViewTransforms.film, fresh, !filmInUseAtOpen {
       for (name, value) in SpektrafilmPack.defaultFilm(hash: Engine.spektrafilmStockHash)
       where !keeping.contains(name) {
-        guard let field = module.field(named: name), let stored = session.store(op: op, field: name, value: value)
-        else { continue }
-        field.value = stored
+        if let field = module.field(named: name) { store(value, in: field, of: module) }
       }
     }
     let involved = viewTransformModules
@@ -3306,7 +3293,7 @@ final class EditorModel {
     guard v != [0, 0, 1, 1] else { return }
     let e = Orientation.cropEdges((v[0], v[1], v[2], v[3]), after: turn)
     for (field, value) in zip(fields, [e.left, e.top, e.right, e.bottom]) {
-      if let stored = session.store(op: crop.info.op, field: field.info.name, value: value) { field.value = stored }
+      store(value, in: field, of: crop)
     }
     // the engine switches a module on when a setting changes
     if !crop.enabled { _ = session.setEnabled(op: crop.info.op, false) }
