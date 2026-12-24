@@ -41,6 +41,27 @@ struct FieldUnitsTests {
     #expect(margin.shown(1) == 0 && margin.shown(0.9) == 10 && margin.scale < 0)
   }
 
+  // scans of negatives, as negadoctor.c gui_init sets its sliders up. the
+  // film base is an array of one element per channel
+  @Test func negadoctorsSettingsAreInItsUnits() throws {
+    let m = try #require(Self.modules.first { $0.op == "negadoctor" })
+    func shown(_ name: String, _ value: Double) throws -> String {
+      let field = try #require((m.fields + m.arrayFields).first { $0.name == name })
+      let d = try #require(ParamRules.display(of: field, op: "negadoctor", values: [:]))
+      let format = ValueFormat(fractionLength: d.fractionLength, unit: d.unit, locale: Locale(identifier: "en_US"))
+      // typed as it is shown, it is the same setting
+      let range = try #require(ParamRules.sliderRange(of: field, op: "negadoctor", values: [:]))
+      let text = format.format(d.shown(value)) + d.unit
+      #expect(try abs(#require(range.typed(text, display: d, format: format)) - value) < 1e-9)
+      return text
+    }
+    #expect(try shown("black", 0.0755) == "7.55%")
+    #expect(try shown("soft_clip", 0.75) == "75.00%")
+    #expect(try shown("D_max", 2.05) == "2.05 dB")
+    #expect(try shown("offset", -0.05) == "-0.05 dB")
+    #expect(try ["Dmin[0]", "Dmin[1]", "Dmin[2]"].map { try shown($0, 0.45) } == ["45.00%", "45.00%", "45.00%"])
+  }
+
   // AgX's pivot is stored as a fraction of the module's own range from black
   // to white, and shown in EV (agx.c, _update_pivot_slider_settings)
   @Test func agxsPivotIsInTheRangeItLiesIn() throws {
@@ -100,7 +121,7 @@ struct FieldUnitsTests {
       // modules this build leaves out are not listed
       guard ops.contains(parts[0]) else { continue }
       let m = Self.modules.first { $0.op == parts[0] }!
-      #expect(m.fields.contains { $0.name == parts[1] }, "\(key) is not a setting")
+      #expect((m.fields + m.arrayFields).contains { $0.name == parts[1] }, "\(key) is not a setting")
     }
   }
 
@@ -109,7 +130,7 @@ struct FieldUnitsTests {
   @Test func typedValuesComeBackAsTyped() throws {
     var checked = 0
     for m in Self.modules {
-      for f in m.fields {
+      for f in m.fields + m.arrayFields {
         guard let display = ParamRules.display(of: f, op: m.op, values: [:]), m.op != LocalContrast.op else { continue }
         let format = ValueFormat(fractionLength: display.fractionLength, locale: Locale(identifier: "en_US"))
         let lo = display.shown(display.range.lowerBound), hi = display.shown(display.range.upperBound)

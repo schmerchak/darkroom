@@ -88,12 +88,12 @@ struct NegadoctorControls: View {
     ForEach(0..<3, id: \.self) { c in
       if let base = field("Dmin[\(c)]") {
         if shown.contains(c) {
-          FieldControl(field: base, choices: [], label: names[c]) { model.set(module, base, value: $0) }
+          number(base, names[c]) { model.set(module, base, value: $0) }
             .help("The film base's transmission: the clear film's brightness in the scan.")
         } else if showHidden {
           // grayed out, saying why, as ModuleSection shows a hidden setting
           VStack(alignment: .leading, spacing: 2) {
-            FieldControl(field: base, choices: [], label: ["Film base red", "Film base green", "Film base blue"][c]) { _ in }
+            number(base, ["Film base red", "Film base green", "Film base blue"][c]) { _ in }
               .disabled(true)
             Text("Black-and-white film reads one film base.")
               .font(.caption)
@@ -114,10 +114,18 @@ struct NegadoctorControls: View {
       .help(help)
   }
 
+  /// a setting in darktable's units. none depends on another's value
+  private func number(_ field: FieldState, _ label: String, set: @escaping (Double) -> Void) -> FieldControl {
+    let op = module.info.op
+    return FieldControl(field: field, choices: [], label: label,
+                        display: ParamRules.display(of: field.info, op: op, values: [:]),
+                        range: ParamRules.sliderRange(of: field.info, op: op, values: [:]), set: set)
+  }
+
   @ViewBuilder
   private func control(_ name: String, _ label: String, help: String) -> some View {
     if let f = field(name) {
-      FieldControl(field: f, choices: [], label: label) { model.set(module, f, value: $0) }
+      number(f, label) { model.set(module, f, value: $0) }
         .help(help)
     }
   }
@@ -126,7 +134,7 @@ struct NegadoctorControls: View {
   private func channels(_ name: String, _ labels: [String], help: String) -> some View {
     ForEach(0..<3, id: \.self) { c in
       if let f = field("\(name)[\(c)]") {
-        FieldControl(field: f, choices: [], label: labels[c]) { model.set(module, f, value: $0) }
+        number(f, labels[c]) { model.set(module, f, value: $0) }
           .help(help)
       }
     }
@@ -146,8 +154,11 @@ private struct PrintExposure: View {
       let set = { (ev: Double) in model.set(module, field, value: pow(2, min(max(ev, -1), 1))) }
       VStack(alignment: .leading, spacing: 2) {
         LabeledContent("Print exposure") {
-          ValueField(label: "Print exposure", value: ev, format: ValueFormat(fractionLength: 2, unit: " EV"), commit: set)
-            .frame(width: 64)
+          HStack(spacing: 2) {
+            ValueField(label: "Print exposure", value: ev, format: ValueFormat(fractionLength: 2, unit: " EV"), commit: set)
+              .frame(width: 64)
+            Text(" EV").foregroundStyle(.readableSecondary).accessibilityHidden(true)
+          }
         }
         .readableLabel()
         HeldSlider(label: "Print exposure", value: Binding(get: { ev }, set: set), range: -1...1, span: -1...1, hold: hold)

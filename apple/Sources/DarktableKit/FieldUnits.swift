@@ -246,6 +246,9 @@ public enum FieldUnits {
     "levels.gray": [.format("%")], // levels.c:680
     "levels.white": [.format("%")], // levels.c:684
     "lowlight.blueness": [.format("%")], // lowlight.c:814
+    "negadoctor.Dmin[0]": [.digits(4), .format("%"), .factor(100)], // negadoctor.c:858-860
+    "negadoctor.Dmin[1]": [.digits(4), .format("%"), .factor(100)], // negadoctor.c:868-870
+    "negadoctor.Dmin[2]": [.digits(4), .format("%"), .factor(100)], // negadoctor.c:878-880
     "negadoctor.D_max": [.format(" dB")], // negadoctor.c:891
     "negadoctor.black": [.digits(4), .factor(100), .format("%")], // negadoctor.c:981
     "negadoctor.exposure": [.format(" EV")], // negadoctor.c:1004
