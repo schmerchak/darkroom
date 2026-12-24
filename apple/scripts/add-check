@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""add-check <image> [folders] [crash]: photos coming into the library, through
+"""add-check <image> [folders] [crash] [card]: photos coming into the library, through
 the app's automation channel, in the background, with a library and photos of
 its own; each part takes about a minute.
 folders: a tree of 300 small files added while photos are stepped through and
@@ -7,14 +7,16 @@ one is edited; what is shown afterwards; again; canceled in the middle; files,
 folders and what is no photo in one go.
 crash: killed in the middle, more than once, and started again; quit in the
 middle.
+card: a memory card and a backup drive, as disk images: copied, again, with the
+backup pulled out, the card pulled out, the app killed, and the backup full.
 After each step the library is checked, and that nothing was written beside
 the photos. The preferences it changes are put back.
 Prints only what is wrong, then one line.
 """
-import json, os, random, shutil, signal, sqlite3, subprocess, sys, tempfile, time
+import hashlib, json, os, random, re, shutil, signal, sqlite3, subprocess, sys, tempfile, time
 
 appstate = os.path.join(os.path.dirname(os.path.abspath(__file__)), "appstate")
-PARTS = ["folders", "crash"]
+PARTS = ["folders", "crash", "card"]
 parts = sys.argv[2:] or PARTS
 if len(sys.argv) < 2 or not os.path.isfile(sys.argv[1]) or not set(parts) <= set(PARTS):
     sys.exit(f"usage: {sys.argv[0]} <image> [{'] ['.join(PARTS)}]")
@@ -88,7 +90,8 @@ def library():
     db.close()
     if len({r[0] for r in rows}) != len(rows):
         failures.append("the library has a photo twice")
-    if half := [r for r in rows if not r[2] or not r[3] or not r[4]]:
+    # the card part has one without a date
+    if half := [r for r in rows if not (r[2] or r[0].endswith("/none.JPG")) or not r[3] or not r[4]]:
         failures.append(f"half added: {half[:3]}")
     return {r[0]: r[1] for r in rows}
 
@@ -124,11 +127,89 @@ def no_trouble(what):
         failures.append(f"{what}: {s.get('alert')} {s.get('problem')}")
 
 
+# disk images, by where they are mounted: only these are ever detached
+mounted = {}
+
+
+def image(name, size, fs):
+    path = os.path.join(work, name + ".dmg")
+    subprocess.run(["hdiutil", "create", "-size", size, "-fs", fs, "-volname", name.upper(), path], check=True, capture_output=True)
+    return path
+
+
+def attach(name):
+    at = os.path.join(work, "disks", name)
+    os.makedirs(at, exist_ok=True)
+    subprocess.run(["hdiutil", "attach", "-nobrowse", "-mountpoint", at, os.path.join(work, name + ".dmg")], check=True, capture_output=True)
+    mounted[at] = True
+    return at
+
+
+def pull(at):
+    subprocess.run(["hdiutil", "detach", "-force", at], check=True, capture_output=True)
+    del mounted[at]
+
+
+def contents(root):
+    """each file by its path below, hidden ones of macOS left out"""
+    found = {}
+    for folder, folders, files in os.walk(root):
+        folders[:] = [f for f in folders if f not in (".fseventsd", ".Spotlight-V100", ".Trashes", ".TemporaryItems")]
+        for f in files:
+            if not f.startswith("._") and f != ".DS_Store":
+                path = os.path.join(folder, f)
+                found[os.path.relpath(path, root)] = (hashlib.sha256(open(path, "rb").read()).hexdigest(), int(os.stat(path).st_mtime))
+    return found
+
+
+def data(files):
+    return sorted(digest for digest, _ in files.values())
+
+
+def card(**more):
+    return channel("card", **more)
+
+
+def sheet(*paths, **settings):
+    """the sheet, once it has read the card"""
+    channel("add", paths=list(paths))
+    until("the sheet opens", lambda: "sheet" in card(), True)
+    card(**settings)
+    until("the card is read", lambda: card()["sheet"]["isReading"], False, 60)
+    return card()["sheet"]
+
+
+def copied(at=None, then=None):
+    """presses Copy, does something once so many files are there, and waits"""
+    card(do="copy")
+    if at:
+        while (now := card())["phase"] == "running" and now["done"] < at:
+            pass
+        expect("it is in the middle", now["phase"], "running")
+        then()
+        if then is kill:
+            return None
+    run("wait", "copied", "--timeout", "90")
+    no_trouble("copying")
+    return card()
+
+
+def kill():
+    os.kill(int(channel("state")["pid"]), signal.SIGKILL)
+    time.sleep(1)
+
+
 DOMAIN = "local.darktable.darkroom"
 found = {k: subprocess.run(["defaults", "read", DOMAIN, k], capture_output=True, text=True)
          for k in ("showSidebar", "showFilmstrip", "librarySelection", "inspectorPanel")}
 subprocess.run(["defaults", "write", DOMAIN, "showFilmstrip", "-bool", "true"], check=True)
 subprocess.run(["defaults", "write", DOMAIN, "librarySelection", "-string", "all"], check=True)
+if "card" in parts:
+    # never the user's own Pictures, not even for a moment
+    support = os.path.join(home, "Library/Application Support/DarktableApple")
+    os.makedirs(support)
+    os.makedirs(os.path.join(work, "mac"))
+    json.dump({"folder": os.path.join(work, "mac"), "organize": "byDate", "backsUp": False}, open(os.path.join(support, "card-copy.json"), "w"))
 try:
     run("launch", copy)
     if "folders" in parts:
@@ -255,11 +336,149 @@ try:
         got = add(root)
         expect("the rest after all that", (got["added"] + got["known"], got["failed"]), (count, []))
         expect("all of it", (under(root), sidecars(root)), (count, []))
+    if "card" in parts:
+        image("card", "160m", "ExFAT")
+        image("backup", "160m", "APFS")
+        image("tiny", "20m", "ExFAT")
+        at = attach("card")
+        undated = os.path.join(work, "undated.jpg")
+        subprocess.run(["sips", "-s", "format", "bmp", small, "--out", undated + ".bmp"], check=True, capture_output=True)
+        subprocess.run(["sips", "-s", "format", "jpeg", undated + ".bmp", "--out", undated], check=True, capture_output=True)
+
+        def shot(path, source, n, time=None):
+            """a photo of its own: bytes after the end are no part of it"""
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            data = open(source, "rb").read()
+            if time:
+                data = re.sub(rb"\d{4}:\d\d:\d\d \d\d:\d\d:\d\d", time, data)
+            open(path, "wb").write(data + b"%06d" % n)
+        for i in range(110):
+            shot(f"{at}/DCIM/100MSDCF/P{i:03}.JPG", small, i, [b"2026:12:24 23:59:59", b"2026:12:25 00:00:00", b"2027:01:01 00:00:01"][i % 3])
+        # the same names in the next folder, a raw with what belongs to it, and
+        # one with no date
+        for i in range(10):
+            shot(f"{at}/DCIM/101MSDCF/P{i:03}.JPG", small, 200 + i, b"2026:12:24 09:00:00")
+        shot(f"{at}/DCIM/101MSDCF/R{kind.upper()}", copy, 1)
+        shot(f"{at}/DCIM/101MSDCF/R.JPG", small, 300)
+        shot(f"{at}/DCIM/101MSDCF/none.JPG", undated, 1)
+        os.utime(f"{at}/DCIM/101MSDCF/none.JPG", (1.7e9, 1.7e9))
+        open(f"{at}/DCIM/101MSDCF/R{kind.upper()}.xmp", "w").write(
+            '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+            '<rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4"/></rdf:RDF></x:xmpmeta>')
+        os.makedirs(f"{at}/PRIVATE")
+        open(f"{at}/PRIVATE/C0001.MP4", "w").write("a video")
+        was = contents(at)
+        wanted = {k: v for k, v in was.items() if not k.endswith(".MP4")}
+        count, photos = len(wanted), len(wanted) - 1
+        mac = os.path.join(work, "mac")
+
+        # the sheet asks, and nothing is done until it is answered
+        s = sheet(at)
+        expect("the sheet", (s["name"], s["photos"], s["others"], sum(s["folders"].values()), s["canCopy"], s["problem"]),
+               ("CARD", photos, 1, photos, True, None))
+        expect("days as the camera had them", [s["folders"].get(d) for d in ("2026/2026-12-24", "2026/2026-12-25", "2027/2027-01-01")], [47, 37, 36])
+        expect("a folder for the file's date", s["folders"].get("2023/2023-11-14"), 1)
+        channel("key", key="esc", real=True)
+        time.sleep(0.5)
+        expect("canceled in the sheet", ("sheet" in card(), contents(mac), under(at)), (False, {}, 0))
+
+        # to the Mac and a backup
+        backup = attach("backup")
+        sheet(at, backup=backup)
+        channel("key", key="return", real=True)
+        until("Return copies", lambda: "sheet" in card(), False)
+        run("wait", "copied", "--timeout", "90")
+        got = card()
+        expect("copied", (got["safe"], got["copied"], got["backedUp"], got["added"], got["problems"]), (True, count, count, photos, []))
+        expect("what the end says", got["headline"], "All photos are copied and checked. Safe to eject “CARD”.")
+        expect("what else it says", got["details"], [
+            f"{count} files copied, {count} backed up.", "1 photo has no capture date: the file’s date was used.",
+            "1 other file, such as a video, was not copied."])
+        expect("the Mac's copy", data(contents(mac)), data(wanted))
+        expect("the backup's", contents(backup), contents(mac))
+        expect("same names", sorted(os.path.basename(p) for p in contents(mac) if "P003" in p), ["P003-2.JPG", "P003.JPG"])
+        expect("in the library", (under(mac), under(at), under(backup)), (photos, 0, 0))
+        until("they are shown", lambda: len(channel("library")["photos"]), photos)
+        expect("the raw's stars came along", [p["stars"] for p in channel("library")["photos"] if p["name"] == "R" + kind.upper()], [4])
+        got = sheet(at) and copied()
+        expect("again", (got["safe"], got["copied"], got["skipped"], got["known"], under(mac)), (True, 0, count, photos, photos))
+
+        # the backup is pulled out in the middle, and then there again
+        def fresh(name):
+            os.makedirs(os.path.join(work, name))
+            return os.path.join(work, name)
+        two = fresh("two")
+        os.makedirs(backup + "/two")
+        sheet(at, folder=two, backup=backup + "/two")
+        got = copied(20, lambda: pull(backup))
+        expect("the backup is pulled out", (got["safe"], got["copied"], 0 < got["notBackedUp"] < count), (True, count, True))
+        expect("it says so", got["headline"], f"All photos are copied and checked. Safe to eject “CARD”, but {got['notBackedUp']} files are NOT backed up.")
+        expect("the Mac's copy without it", data(contents(two)), data(wanted))
+        expect("nothing goes where it was", os.listdir(backup) if os.path.isdir(backup) else [], [])
+        s = sheet(at)
+        expect("a missing backup is told, and is no reason to stop", ("can’t be found" in (s["backupProblem"] or ""), s["canCopy"]), (True, True))
+        card(do="cancel")
+        attach("backup")
+        half = contents(backup + "/two")
+        expect("what the backup has is whole", (len(half) > 0, set(data(half)) <= set(data(wanted)) or half), (True, True))
+        got = sheet(at) and copied()
+        expect("the rest of the backup", (got["safe"], got["copied"], got["notBackedUp"], contents(backup + "/two")), (True, 0, 0, contents(two)))
+
+        # the card is
+        three = fresh("three-card")
+        sheet(at, folder=three, backup=None)
+        got = copied(20, lambda: pull(at))
+        expect("the card is pulled out", (got["safe"], got["left"] > 0, "safe" in got["headline"].lower()), (False, True, False))
+        expect("what is there is whole", (len(contents(three)) == got["copied"], set(data(contents(three))) <= set(data(wanted))), (True, True))
+        attach("card")
+
+        # the app is killed, with a file half written
+        sheet(at, folder=three)
+        copied(40, kill)
+        names = [p for p in contents(three) if not os.path.basename(p).startswith(".")]
+        expect("whole files after a kill", {contents(three)[p][0] for p in names} <= set(data(wanted)), True)
+        library()
+        run("launch", copy)
+        # one that surely is: the kill may have come between two files
+        day = os.path.dirname(os.path.join(three, sorted(names)[0]))
+        open(f"{day}/.darkroom-copy-99999999-01234567-89AB-CDEF-0123-456789ABCDEF.partial", "wb").write(b"half")
+        got = sheet(at) and copied()
+        expect("the rest after a kill", (got["safe"], got["copied"] + got["skipped"], data(contents(three)), under(three)),
+               (True, count, data(wanted), photos))
+
+        # a backup that is too small, and a card in one folder
+        four, tiny = fresh("four"), attach("tiny")
+        open(tiny + "/other", "wb").write(b"x" * (17 << 20))
+        s = sheet(at, folder=four, backup=tiny, organize="oneFolder")
+        expect("too little room is told", ("enough room" in (s["backupProblem"] or ""), s["folders"]), (True, {"": photos}))
+        got = copied()
+        expect("a full backup", (got["safe"], got["copied"], got["notBackedUp"] > 0, "NOT backed up" in got["headline"]), (True, count, True, True))
+        expect("one folder", (data(contents(four)), all("/" not in p for p in contents(four))), (data(wanted), True))
+        expect("the full disk's files are whole", {d for p, (d, _) in contents(tiny).items() if p != "other"} <= set(data(wanted)), True)
+
+        # one file, and what is on no card with it. the folder is gone
+        loose = shutil.copy(small, os.path.join(work, "loose.jpg"))
+        s = sheet(f"{at}/DCIM/101MSDCF/P001.JPG", loose, folder=os.path.join(work, "gone"), backup=None)
+        expect("a missing folder is told", (s["photos"], s["canCopy"], "can’t be found" in (s["problem"] or "")), (1, False, True))
+        until("what is on no card is opened", title, "loose.jpg")
+        card(do="add")
+        until("added without copying", title, "P001.JPG")
+        expect("in place", under(at), 1)
+        s = sheet(at, folder=at)
+        expect("not onto the card", (s["canCopy"], "on the card" in (s["problem"] or "")), (False, True))
+        card(do="cancel")
+        run("kill")
+        time.sleep(1)
+        expect("the card is as it was", contents(at), was)
+        expect("nothing is left over", [f for r in (mac, two, three, four, backup, tiny) for _, _, fs in os.walk(r) for f in fs if "partial" in f], [])
+        run("launch", copy)
     beeps = channel("state")["beeps"]
     if beeps:
         failures.append(f"{beeps} alert sounds, swallowed")
 finally:
-    run("kill")
+    subprocess.run([appstate, "kill"], capture_output=True)
+    for at in list(mounted):
+        subprocess.run(["hdiutil", "detach", "-force", at], capture_output=True)
     for k, was in found.items():
         text = was.stdout.strip()
         value = ["write", DOMAIN, k, "-bool", {"1": "true"}.get(text, "false")] if text in "01" else \

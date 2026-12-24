@@ -150,6 +150,15 @@ public enum PhotoLibrary {
     }
   }
 
+  /// when a photo was taken, "2026:12:24 23:59:59", as its camera wrote it.
+  /// it need not be in the library; the engine has to be started. it reads
+  /// the disk: from a worker
+  public static func captureTime(of path: String) -> String? {
+    var time = [CChar](repeating: 0, count: Int(DTE_TIME_LENGTH))
+    guard dte_capture_time(path, &time) != 0 else { return nil }
+    return String(decoding: time.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
+  }
+
   /// a photo's file; nil for no such photo. it waits for a write to the
   /// library: off the main thread
   public static func path(of photo: Int) -> String? {

@@ -47,6 +47,13 @@ public struct AddReport: Equatable, Sendable {
     }
   }
 
+  mutating func merge(_ other: AddReport) {
+    added += other.added
+    known += other.known
+    failures += other.failures
+    folders.formUnion(other.folders)
+  }
+
   /// the photos added, as a source
   public var lastImport: PhotoSource? { added.isEmpty ? nil : .added(from: began, to: ended) }
 

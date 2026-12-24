@@ -91,6 +91,7 @@ final class Automation {
     case "instance": return instance(r)
     case "open": return r.bool("stall") == true ? await openMeasuringStall(r) : open(r)
     case "add": return await add(r)
+    case "card": return card(r)
     case "photos": return await photos(r)
     case "photo": return photo(r)
     case "library": return library(r)
@@ -1571,6 +1572,70 @@ final class Automation {
   /// - settled: every edit has rendered, at full resolution
   /// - drafted: every edit has rendered, as a draft (`draft hold`)
   /// every wait but `alert` stops at an alert and returns its text
+  /// photos on a card: what the sheet shows, then the copy. "folder",
+  /// "backup" (null for none) and "organize" set it, "do" presses "copy",
+  /// "add" or "cancel" in it, "stop" stops the copy, and "close" its note
+  private func card(_ r: AutomationRequest) -> AutomationResponse {
+    if let offer = model.card {
+      var settings = offer.settings
+      if let folder = r.string("folder") { settings.folder = folder }
+      if let backup = r.arguments["backup"] {
+        settings.backsUp = backup != .null
+        if let folder = backup.string { settings.backupFolder = folder }
+      }
+      if let organize = r.string("organize") {
+        guard let organize = CardOrganize(rawValue: organize) else { return .failure("organize: byDate or oneFolder") }
+        settings.organize = organize
+      }
+      offer.settings = settings
+    }
+    if let press = r.string("do") {
+      guard press == "stop" || press == "close" || model.card != nil else { return .failure("no sheet") }
+      switch press {
+      case "copy":
+        guard let offer = model.card, offer.canCopy, !model.copying.isRunning else { return .failure("Copy is disabled") }
+        model.copyCard(offer)
+      case "add": model.card.map(model.addWithoutCopying)
+      case "cancel": model.closeCard()
+      case "stop": model.copying.cancel()
+      case "close": model.copying.dismissNote()
+      default: return .failure("card \"do\": copy, add, cancel, stop or close")
+      }
+    }
+    var answer: [String: JSONValue] = [:]
+    if let offer = model.card {
+      var sheet: [String: JSONValue] = [
+        "name": .string(offer.name), "folder": .string(offer.settings.folder), "organize": .string(offer.settings.organize.rawValue),
+        "backup": offer.backup.map { .string($0) } ?? .null, "canCopy": .bool(offer.canCopy && !model.copying.isRunning),
+        "isReading": .bool(offer.files == nil || offer.isChecking), "problem": offer.problem.map { .string($0) } ?? .null,
+        "backupProblem": offer.backupProblem.map { .string($0) } ?? .null]
+      if let files = offer.files {
+        sheet["photos"] = .number(Double(files.photos))
+        sheet["others"] = .number(Double(files.others))
+        sheet["folders"] = .object(Dictionary(uniqueKeysWithValues: files.folders(offer.settings.organize).map { ($0.path, .number(Double($0.photos))) }))
+      }
+      answer["sheet"] = .object(sheet)
+    }
+    switch model.copying.phase {
+    case .idle: answer["phase"] = "idle"
+    case .running(let done, let count, let fraction):
+      answer["phase"] = "running"
+      answer["done"] = .number(Double(done))
+      answer["count"] = .number(Double(count))
+      answer["fraction"] = .number(fraction)
+    case .finished(let report, let card):
+      answer["phase"] = "finished"
+      answer["headline"] = .string(report.headline(card: card))
+      answer["details"] = .array(report.details.map { .string($0) })
+      answer["safe"] = .bool(report.isSafeToEject)
+      for (name, count) in [("files", report.files), ("copied", report.copied), ("skipped", report.skipped), ("left", report.left),
+                            ("backedUp", report.backedUp), ("notBackedUp", report.notBackedUp), ("added", report.library.added.count),
+                            ("known", report.library.known.count)] { answer[name] = .number(Double(count)) }
+      answer["problems"] = .array(report.problems.map { .object(["name": .string($0.name), "reason": .string($0.reason)]) })
+    }
+    return .success(answer)
+  }
+
   private func wait(_ r: AutomationRequest) async -> AutomationResponse {
     let what = r.string("for") ?? "settled"
     let timeout = r.seconds("timeout", default: 10)
@@ -1590,8 +1655,9 @@ final class Automation {
       case "settled": done = model.busy == nil && model.settled
       case "drafted": done = model.busy == nil && model.drafted
       case "alert": done = alert() != nil
+      case "copied": done = !model.copying.isRunning && model.copying.phase != .idle
       case "added": done = !model.adding.isRunning && model.adding.phase != .idle
-      default: return .failure("wait for started, open, added, rendered, settled, drafted or alert")
+      default: return .failure("wait for started, open, added, copied, rendered, settled, drafted or alert")
       }
       if done {
         var answer = state()

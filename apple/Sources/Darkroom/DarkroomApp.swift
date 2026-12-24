@@ -341,6 +341,10 @@ final class EditorModel {
   }
   /// files and folders on their way into the library
   let adding = PhotoAdding()
+  /// photos on a card, that the sheet asks about
+  var card: CardOffer?
+  /// a card on its way to the Mac
+  let copying = CardCopying()
   /// Edit > Find asked for the inspector's search field; it takes the
   /// keyboard focus and clears this
   var findRequested = false
@@ -852,19 +856,21 @@ final class EditorModel {
   }
 
   /// something of a photo is still to be saved, or to be opened
-  var isBusyToQuit: Bool { !closings.isEmpty || adding.isRunning || opening || (cropping && cropCommit != nil) }
+  var isBusyToQuit: Bool { !closings.isEmpty || adding.isRunning || copying.isRunning || opening || (cropping && cropCommit != nil) }
 
   /// what quitting waits for. a crop goes on as it stands, as with Done
   func finishToQuit() async {
     opens.cancel()
-    // what was added stays
+    // what was added or copied stays
     adding.cancel()
+    copying.cancel()
     // ends the one being made
     previews?.isCanvasBusy = true
     await cropCommit?.value
     await opens.finished()
     await closings.closed()
     await adding.finished()
+    await copying.finished()
   }
 
   /// the arrow keys move the crop's box ahead of the engine
@@ -980,7 +986,9 @@ final class EditorModel {
       }
     }
     adding.onAdded = { [weak self] _ in self?.listSoon() }
-    adding.onFinished = { [weak self] in self?.added($0) }
+    adding.onFinished = { [weak self] in self?.added($0, since: self?.lookingAtStart) }
+    copying.onAdded = { [weak self] in self?.listSoon() }
+    copying.onFinished = { [weak self] in self?.added($0.library, since: self?.lookingAtCopy) }
     if let last = LastImport(in: Paths.support) { library.imported(last.source) }
     Task { await library.load() }
   }
@@ -1254,8 +1262,44 @@ final class EditorModel {
   }
 
   /// files and folders, opened or dropped: one file opens, and more are added
-  /// to the library
+  /// to the library. of what is on a memory card, the sheet asks first
   func open(_ urls: [URL]) {
+    Task {
+      let cards = await Task.detached(priority: .userInitiated) { urls.map(Card.init(of:)) }.value
+      let onCards = zip(urls, cards).filter { $1 != nil }
+      openInPlace(zip(urls, cards).filter { $1 == nil }.map(\.0))
+      guard !onCards.isEmpty else { return }
+      // the sheet that is open asks about both
+      let urls = (card?.urls ?? []) + onCards.map(\.0)
+      var all = card?.cards ?? []
+      for (_, card) in onCards { if let card, !all.contains(card) { all.append(card) } }
+      card?.close()
+      let offer = CardOffer(urls, on: all, settingsIn: Paths.support)
+      card = offer
+      start()
+      // the dates are read with darktable
+      guard await engine?.value != nil else { return }
+      await offer.read()
+    }
+  }
+
+  func closeCard() {
+    card?.close()
+    card = nil
+  }
+
+  func copyCard(_ offer: CardOffer) {
+    guard offer.canCopy, let files = offer.files else { return }
+    lookingAtCopy = looking
+    if copying.copy(files, by: offer.settings, card: offer.name) { closeCard() }
+  }
+
+  func addWithoutCopying(_ offer: CardOffer) {
+    closeCard()
+    openInPlace(offer.urls)
+  }
+
+  private func openInPlace(_ urls: [URL]) {
     guard let first = urls.first else { return }
     Task {
       let isFile = await Task.detached(priority: .userInitiated) {
@@ -1273,6 +1317,7 @@ final class EditorModel {
   }
   private var looking: Looking { Looking(photo: photo, source: library.selection, edit: session?.generation) }
   @ObservationIgnored private var lookingAtStart: Looking?
+  @ObservationIgnored private var lookingAtCopy: Looking?
   /// the sidebar's lists are being read, and photos came since
   @ObservationIgnored private var listing: Task<Void, Never>?
   @ObservationIgnored private var listAgain = false
@@ -1301,14 +1346,15 @@ final class EditorModel {
     }
   }
 
-  private func added(_ report: AddReport) {
+  private func added(_ report: AddReport, since was: Looking?) {
     previews?.make(report.added)
+    // files the library missed may be there again
+    if !report.known.isEmpty { thumbnails.retryFailed() }
     if let source = report.lastImport {
       library.imported(source)
       let directory = Paths.support
       Task.detached { LastImport(began: report.began, ended: report.ended).save(in: directory) }
     }
-    let was = lookingAtStart
     Task {
       await library.load()
       // whoever has gone on to something else stays there
@@ -3535,6 +3581,7 @@ struct CanvasArea: View {
         if !model.interfaceHidden {
           VStack(alignment: .trailing, spacing: 8) {
             AddingNote(model: model)
+            CardNote(model: model)
             ExportProgress(export: model.export)
           }
           .padding(16)
@@ -3648,6 +3695,7 @@ struct ContentView: View {
       .sheet(isPresented: Bindable(model.export).showingSheet) {
         ExportSheet(export: model.export, profiles: model.outputProfiles, imageCount: 1)
       }
+      .sheet(item: $model.card) { CardSheet(model: model, offer: $0) }
       .modifier(RenameSheetHost(model: model))
       .alert(model.export.failure?.title ?? "", isPresented: Bindable(model.export).showingFailure) {
         Button("OK") {}

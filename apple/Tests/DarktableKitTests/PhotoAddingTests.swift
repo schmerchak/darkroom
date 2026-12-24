@@ -307,13 +307,9 @@ struct PhotoFilesTests {
   }
 
   @Test func whenAPhotoWasTaken() throws {
-    func time(_ path: String) -> String? {
-      var buffer = [CChar](repeating: 0, count: Int(DTE_TIME_LENGTH))
-      return dte_capture_time(path, &buffer) != 0 ? String(cString: buffer) : nil
-    }
     let path = Fixture.raw
-    #expect(time(path)?.wholeMatch(of: /\d{4}:\d\d:\d\d \d\d:\d\d:\d\d/) != nil)
-    #expect(time(makeFile(root.appending(path: "no.jpg")).path) == nil)
-    #expect(time(root.path + "/none.jpg") == nil)
+    #expect(PhotoLibrary.captureTime(of: path)?.wholeMatch(of: /\d{4}:\d\d:\d\d \d\d:\d\d:\d\d/) != nil)
+    #expect(PhotoLibrary.captureTime(of: makeFile(root.appending(path: "no.jpg")).path) == nil)
+    #expect(PhotoLibrary.captureTime(of: root.path + "/none.jpg") == nil)
   }
 }
