@@ -2172,6 +2172,8 @@ final class Automation {
     let flags: NSEvent.ModifierFlags = r.bool("command") == true ? .command : r.bool("option") == true ? .option : r.bool("shift") == true ? .shift : []
     if r.bool("real") == true || flags.isEmpty && [123, 124].contains(keys[0].0) { return await press(keys, in: window) }
     for (code, chars) in keys {
+      guard let press = window.key(.keyDown, code, chars, flags) else { return .failure("could not make the event") }
+      if AppDelegate.takes(press, model) { continue }
       let text = window.firstResponder as? NSText
       if code == 48, text == nil {
         // what Tab does outside a field, whose editor takes it itself
@@ -2180,22 +2182,19 @@ final class Automation {
         guard window.firstResponder !== focus else { return .failure("Tab has nowhere to go") }
         continue
       }
-      // Edit > Undo goes to the field, whose editor keeps the typing's undo
-      // to itself. in the background the menu item is off
-      if let text, flags == .command, chars == "z" {
-        guard text.undoManager?.canUndo == true else { return .failure("no typing to undo") }
-        guard text.tryToPerform(Selector(("undo:")), with: nil) else { return .failure("the field takes no undo") }
+      // Edit > Undo is off in the background. it goes to the field, whose
+      // editor keeps the typing's undo to itself, or to the edits'
+      if flags == .command, chars == "z" {
+        if let text {
+          guard text.undoManager?.canUndo == true else { return .failure("no typing to undo") }
+          guard text.tryToPerform(Selector(("undo:")), with: nil) else { return .failure("the field takes no undo") }
+        } else {
+          guard let undo = model.undoManager, undo.canUndo else { return .failure("nothing to undo") }
+          undo.undo()
+        }
         continue
       }
-      // a field takes plain keys before the menus do. the app updates them
-      // for a key that comes as an event does
-      if chars == "d" { AppDelegate.setDictationKey(text != nil) }
-      AppDelegate.updateMenus(for: chars)
-      // ⌘A in the grid is taken before the menus
-      if text == nil, flags == .command, chars == "a", model.gridShown, let grid = model.grid {
-        grid.selectAllPhotos()
-        continue
-      }
+      // a field takes plain keys before the menus do
       if text == nil || !flags.isEmpty, window === model.window {
         let items = AppDelegate.menus.flatMap(\.items)
           .filter { $0.keyEquivalent == chars.lowercased() && $0.keyEquivalentModifierMask == flags }
@@ -2203,10 +2202,8 @@ final class Automation {
         if !items.isEmpty, !items.contains(where: \.isEnabled) {
           return .failure("\(items[0].title), with the key \"\(name)\", is disabled")
         }
+        if NSApp.mainMenu?.performKeyEquivalent(with: press) == true { continue }
       }
-      if text == nil || !flags.isEmpty, window === model.window,
-         let e = window.key(.keyDown, code, chars, flags),
-         NSApp.mainMenu?.performKeyEquivalent(with: e) == true { continue }
       guard text != nil || takes(code, chars, in: window) else {
         return .failure("nothing takes the key \"\(name)\" now: the focus is on \(window.firstResponder.map { String(describing: type(of: $0)) } ?? "nothing")")
       }

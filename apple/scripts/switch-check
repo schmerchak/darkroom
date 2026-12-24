@@ -169,6 +169,22 @@ with checks.checked(work):
                           ("r", "preview"), ("i", "info"), ("i", "preview"), ("i", "info"), ("e", "adjust")]:
             run("key", key)
             mode(f"the key {key}", want)
+        # a box moved with the arrow keys becomes a step of undo 0.3 s after
+        # the last one, or as ⌘Z comes, which takes back that step alone
+        run("mode", "crop")
+        for field, value in [("cx", 0.2), ("cy", 0.2), ("cw", 0.8), ("ch", 0.7)]:
+            channel("set", module="crop#0", field=field, value=value)
+        run("wait", "settled", "--timeout", "30")
+        before = channel("state")["crop"]
+        for _ in range(5):
+            run("key", "right")
+        moved = channel("state")["crop"]
+        run("key", "z", "cmd")
+        after = channel("state")["crop"]
+        counted()
+        if moved["shown"] == before["shown"] or after["params"] != before["params"]:
+            failures.append(f"⌘Z after the arrow keys: {before['shown']} {moved['shown']}, {before['params']} {after['params']}")
+        run("crop", "cancel")
 
     def marks(what, stars, flag, label=None, bar=True, badge=None):
         """the photo's marks, whether the bar shows them, and what a badge tells"""
