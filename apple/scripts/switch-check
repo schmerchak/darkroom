@@ -19,7 +19,7 @@ Prints only what is wrong, then one line.
 steady: from a photo's first drawing on, whether it is a preview or a render,
 no edge of it moves by more than a pixel: at launch, from photo to photo, both
 ways, cropped and turned, with the inspector and without.
-library: the sidebar and what it lists: folders of one name, one that is gone,
+library: the sidebar, whose rows show the grid, and what it lists: folders of one name, one that is gone,
 which photo the arrow keys go to from where, that nothing sounds the alert,
 that a photo leaving the list stays in the window, one render after the
 sidebar or the filmstrip has slid with the photo centered at each step, and a
@@ -478,7 +478,7 @@ with checks.checked(work):
                 failures.append(f"{what}: {title}, not {name}{kind}")
 
         run("launch", copy)
-        channel("library", choose="shoot 1/img")
+        channel("library", show="shoot 1/img")
         rows = {f["path"].removeprefix(work + "/"): f for f in listed("a folder", "shoot 1/img", "abc")["folders"]}
         for path, detail, state, count in [("shoot 1/img", "shoot 1", "present", 3), ("shoot 2/img", "shoot 2", "present", 2),
                                            ("gone", "", "missing", 1)]:
@@ -503,7 +503,41 @@ with checks.checked(work):
         run("key", "up")
         listed("the up arrow in the sidebar", "gone", "f")
         run("key", "down")
-        listed("the down arrow in the sidebar", "shoot 1/img", "abc")
+        s = listed("the down arrow in the sidebar", "shoot 1/img", "abc")
+
+        def grid(what, selected, focus=None):
+            """a row of the sidebar shows the grid, in its style, with that photo selected"""
+            until(what, lambda: (g := channel("grid"))["shown"] and (g["style"], "".join(names.get(i, "?") for i in g["selected"])), (style, selected), 5)
+            if focus:
+                checks.expect(f"{what}: the focus", channel("state")["window"]["focused"], focus)
+        style = channel("grid")["style"]
+        names = {p["id"]: p["name"][0] for p in s["photos"]}
+        grid("the arrows in the sidebar", "", "SwiftUIOutlineListView")
+
+        def opened(name):
+            channel("photo", id=next(i for i, n in names.items() if n == name))
+            shown("opened again", name)
+            until("in the window", lambda: channel("grid")["shown"], False, 5)
+        opened("b")
+        channel("library", choose="shoot 1/img")
+        grid("the chosen row clicked again", "b", "SwiftUIOutlineListView")
+        opened("b")
+        channel("library", choose="all")
+        listed("another row clicked", "all", "".join(p["name"][0] for p in channel("library")["photos"]))
+        grid("another row clicked", "b")
+        opened("b")
+        run("mode", "crop")
+        channel("library", choose="shoot 1/img")
+        grid("a row clicked in crop mode", "b")
+        checks.expect("crop mode is over", channel("chrome")["chrome"]["mode"] == "crop", False)
+        opened("b")
+        # of another folder, there is nothing to select
+        channel("library", choose="shoot 2/img")
+        listed("a folder without it", "shoot 2/img", "de")
+        grid("a folder without it", "")
+        channel("library", show="shoot 1/img")
+        listed("back", "shoot 1/img", "abc")
+        opened("b")
         sidebar(False)
         run("key", "right")
         shown("the sidebar closed with the focus in it", "c")
@@ -521,7 +555,7 @@ with checks.checked(work):
         run("key", "left")
         shown("back", "b")
         run("key", "z")
-        channel("library", choose="picked")
+        channel("library", show="picked")
         listed("two picked", "picked", "bc")
         run("key", "u")
         listed("one unflagged", "picked", "c")
@@ -543,7 +577,7 @@ with checks.checked(work):
                 failures.append(f"{what}: want {(names, current, of_current)}, got {got}, {mine}")
             return {x["name"][0]: x for x in c}
 
-        channel("library", choose="shoot 1/img")
+        channel("library", show="shoot 1/img")
         listed("chosen again", "shoot 1/img", "abc")
         channel("focus", on="filmstrip")
         run("key", "left")
@@ -611,7 +645,7 @@ with checks.checked(work):
         # as long as its cells, and the photo in sight in a window made
         # narrow while the inspector slides
         frame = [100, 100, 1120, 748]
-        channel("library", choose="all")
+        channel("library", show="all")
         time.sleep(1)
         run("mode", "adjust")
         channel("window", frame=frame[:2] + [300, 500])
@@ -636,7 +670,7 @@ with checks.checked(work):
         slides("dragged to a height", "strip", {"drag": 60, "events": 60})
         # over a relaunch: the row and the sidebar, and a folder that went
         run("chrome", "sidebar")
-        channel("library", choose="shoot 2/img")
+        channel("library", show="shoot 2/img")
         listed("chosen", "shoot 2/img", "de")
         time.sleep(1.2)
         checks.quit_app()
@@ -674,7 +708,7 @@ with checks.checked(work):
             failures.append(f"{what}: want {(flags, name, stars)}, got {got}")
 
         def row(folder, count):
-            channel("library", choose=folder)
+            channel("library", show=folder)
             for _ in range(100):
                 if len(channel("library")["photos"]) == count:
                     return
@@ -1112,7 +1146,7 @@ with checks.checked(work):
             checks.kill_app()
             run("launch", copy)
             there = "".join(n[0] for n in files(folder) if n.endswith(kind))
-            channel("library", choose="t1")
+            channel("library", show="t1")
             until("after a kill the library has what is on the disk", lambda: set(there) - {p["name"][0] for p in channel("library")["photos"]}, set(), 5)
             listed = "".join(p["name"][0] for p in channel("library")["photos"])
             # one was just moved: its entry goes after its file, never before
@@ -1355,7 +1389,7 @@ with checks.checked(work):
         run("crop", "cancel")
 
         # what leaves the list
-        channel("library", choose="rejected")
+        channel("library", show="rejected")
         until("Rejected", lambda: len(channel("library")["photos"]), 4)
         until("one alone in another list", lambda: channel("strip")["count"], 1)
         channel("key", key="a", command=True)

@@ -76,6 +76,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [model] event in
       MainActor.assumeIsolated { AppDelegate.takes(event, model) } ? nil : event
     }
+    NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [model] event in
+      MainActor.assumeIsolated { if event.window?.isKeyWindow == true { AppDelegate.pressed(event, model) } }
+      return event
+    }
     NotificationCenter.default.addObserver(self, selector: #selector(windowWillClose), name: NSWindow.willCloseNotification,
                                            object: nil)
     NotificationCenter.default.addObserver(self, selector: #selector(menusWillOpen), name: NSMenu.didBeginTrackingNotification,
@@ -98,6 +102,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.toolTip = Shortcut.tooltip(words, .sidebar)
       }
     }
+  }
+
+  /// the sidebar's row that is chosen, clicked again: its list tells only of
+  /// another row, and a photo may be in the window
+  static func pressed(_ event: NSEvent, _ model: EditorModel) {
+    guard !model.gridShown, let window = event.window, window === model.window, let canvas = model.view else { return }
+    var hit = window.contentView?.superview.flatMap { $0.hitTest($0.convert(event.locationInWindow, from: nil)) }
+    while let view = hit, !(view is NSTableView) { hit = view.superview }
+    guard let list = hit as? NSTableView, list.convert(list.bounds, to: nil).minX < canvas.convert(canvas.bounds, to: nil).minX else { return }
+    let row = list.row(at: list.convert(event.locationInWindow, from: nil))
+    if row >= 0, row == list.selectedRow { model.choose(model.library.selection) }
   }
 
   /// a key press, before anything else gets it: true if that is all it does
@@ -1199,11 +1214,14 @@ final class EditorModel {
     }
   }
 
-  /// a row of the sidebar: its photos are in the grid, or listed in the
-  /// filmstrip, and the photo in the window stays
+  /// a row of the sidebar, by the user: its photos are in the grid, also if a
+  /// photo was in the window. once they are listed, as the grid would show the
+  /// last ones first, and select among them
   func choose(_ source: PhotoSource) {
-    if !gridShown, !chrome.filmstripShown { changeChrome { $0.setFilmstrip(true) } }
-    Task { await library.choose(source) }
+    Task {
+      await library.choose(source)
+      if library.selection == source { showGrid(keepsFocus: true) }
+    }
   }
 
   /// the photo that many places on in the list; nil past its ends
@@ -1323,6 +1341,9 @@ final class EditorModel {
   // MARK: the grid
 
   @ObservationIgnored weak var grid: GridView?
+  /// the grid leaves the focus to the sidebar, whose rows up and down go on
+  /// through
+  @ObservationIgnored private(set) var gridKeepsFocus = false
   /// the photos that undo of a mark went back to, and may bring into the list
   /// again
   @ObservationIgnored private var selectsOnceListed: [Int] = []
@@ -1410,7 +1431,8 @@ final class EditorModel {
   func keepGridHeight() { UserDefaults.standard.set(gridHeight, forKey: Self.gridHeightKey) }
 
   /// no `style`: the one it had last
-  func showGrid(_ style: PhotoGridLayout.Style? = nil) {
+  func showGrid(_ style: PhotoGridLayout.Style? = nil, keepsFocus: Bool = false) {
+    gridKeepsFocus = keepsFocus
     if let style, style != gridStyle {
       gridStyle = style
       UserDefaults.standard.set(style.rawValue, forKey: Self.gridStyleKey)
@@ -2008,7 +2030,10 @@ final class EditorModel {
   }
 
   /// what was added, as its note's Show does too
-  func show(_ source: PhotoSource) { choose(source) }
+  func show(_ source: PhotoSource) {
+    if !gridShown, !chrome.filmstripShown { changeChrome { $0.setFilmstrip(true) } }
+    Task { await library.choose(source) }
+  }
 
   func open(_ url: URL) {
     if !launch.over { openRequested = true }

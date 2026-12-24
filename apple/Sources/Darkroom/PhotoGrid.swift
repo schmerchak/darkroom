@@ -353,6 +353,7 @@ final class GridView: NSView, NSCollectionViewDataSource {
   }
 
   private func takeFocus() {
+    if model.gridKeepsFocus, model.window?.firstResponder is NSTableView { return }
     focusWaits = window == nil
     if let window, window.firstResponder !== grid { window.makeFirstResponder(grid) }
   }

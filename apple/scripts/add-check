@@ -172,7 +172,7 @@ def sight():
 def strip_is_true(what):
     """each photo in the strip has its thumbnail, or the ? of a missing file,
     as the disk has it. those in sight first, before anything scrolls"""
-    channel("library", choose="all")
+    channel("library", show="all")
     ids = {i: p for p, i in library().items()}
     until(f"{what}: all are listed", lambda: len(channel("library")["photos"]), len(ids))
     gone = {i for i, p in ids.items() if not os.path.exists(p)}
@@ -203,7 +203,11 @@ if {"card", "photos"} & set(parts):
     support = os.path.join(home, "Library/Application Support/DarktableApple")
     os.makedirs(support)
     os.makedirs(os.path.join(work, "mac"))
-    json.dump({"folder": os.path.join(work, "mac"), "organize": "byDate", "backsUp": False}, open(os.path.join(support, "card-copy.json"), "w"))
+
+    def card_folder():
+        """the import from Photos and a card's copy have one folder"""
+        json.dump({"folder": os.path.join(work, "mac"), "organize": "byDate", "backsUp": False}, open(os.path.join(support, "card-copy.json"), "w"))
+    card_folder()
 
 
 def detach():
@@ -227,13 +231,13 @@ with checks.checked(work, detach):
         expect("one folder", (got["added"], got["known"], got["failed"]), (3, 0, []))
         until("one folder is chosen", selection, "three")
         expect("the photo stays", title(), "first" + kind)
-        channel("library", choose="all")
+        channel("library", show="all")
         until("all are listed", lambda: len(channel("library")["photos"]), 4)
 
         # stepping and editing while 300 come
         root, count = tree("tree", 300, raws=2)
         open(os.path.join(root, "a/noise.arw"), "w").write("not a photo " * 999)
-        channel("library", choose="three")
+        channel("library", show="three")
         add(root, wait=False)
         names = []
         for i, by in enumerate([1, 1, 1, -1, -1, 1, 1, -1, -1, 1, 1, -1]):
@@ -256,7 +260,7 @@ with checks.checked(work, detach):
         until("the edits are saved", lambda: sidecars(three) != [], True)
 
         # again: nothing is new. a mark stays
-        channel("library", choose="tree/b")
+        channel("library", show="tree/b")
         until("a folder of it", lambda: len(channel("library")["photos"]), 100)
         before = library()
         got = add(root)
@@ -264,7 +268,7 @@ with checks.checked(work, detach):
         expect("again, in the library", library(), before)
 
         # the strip stays where it is as photos come before those in sight
-        channel("library", choose="all")
+        channel("library", show="all")
         until("all are listed", lambda: len(channel("library")["photos"]), len(before))
         channel("strip", scroll=6000)
         time.sleep(0.3)
@@ -376,6 +380,7 @@ with checks.checked(work, detach):
         trouble("photos")
         # in a home it was first launched in, the app does not end by a signal
         checks.quit_app()
+        card_folder()
         run("launch", copy)
 
     if "card" in parts:

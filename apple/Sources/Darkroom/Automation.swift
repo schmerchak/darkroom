@@ -589,18 +589,45 @@ final class Automation {
     })])
   }
 
+  /// a click on a row of the sidebar: what the app does with the press, and
+  /// then the list's own part, which a window in the background leaves out.
+  /// what went wrong, or nil
+  private func click(_ source: PhotoSource) -> String? {
+    guard let list = sidebar() else { return "no sidebar" }
+    let library = model.library
+    // a section's header is a row too
+    let lists = [PhotoSource.all, .picked, .rejected, .recentlyAdded] + (library.lastImport.map { [$0] } ?? [])
+    let row = lists.firstIndex(of: source).map { $0 + 1 }
+      ?? library.folders.firstIndex { .folder($0.id) == source }.map { $0 + lists.count + 2 }
+    guard let row, row < list.numberOfRows else { return "no such row" }
+    list.scrollRowToVisible(row)
+    let r = list.rect(ofRow: row), at = list.convert(NSPoint(x: r.midX, y: r.midY), to: nil)
+    guard let down = list.window?.mouse(.leftMouseDown, at) else { return "no event" }
+    AppDelegate.pressed(down, model)
+    list.window?.makeFirstResponder(list)
+    if list.selectedRow != row { list.selectRowIndexes([row], byExtendingSelection: false) }
+    return nil
+  }
+
+  private func sidebar() -> NSTableView? {
+    guard model.sidebarPresented, let window = model.window, let canvas = model.view else { return nil }
+    let left = canvas.convert(canvas.bounds, to: nil).minX
+    return views(under: window.contentView).lazy.compactMap { $0 as? NSTableView }.first { $0.convert($0.bounds, to: nil).minX < left }
+  }
+
   /// the sidebar: its rows and which is chosen, and the photos listed.
-  /// "choose": a click on a row: all, picked, rejected, recentlyAdded, lastImport or the
-  /// end of a folder's path. it answers at once
+  /// "choose": a click on a row (`click`): all, picked, rejected,
+  /// recentlyAdded, lastImport or the end of a folder's path. "show": the same by a note's Show, with which the
+  /// photo in the window stays. it answers at once
   private func library(_ r: AutomationRequest) -> AutomationResponse {
     let library = model.library
     let names: [(String, PhotoSource)] = [("all", .all), ("picked", .picked), ("rejected", .rejected), ("recentlyAdded", .recentlyAdded)]
       + (library.lastImport.map { [("lastImport", $0)] } ?? []) + library.folders.map { ($0.path, .folder($0.id)) }
-    if let name = r.string("choose") {
+    if let name = r.string("choose") ?? r.string("show") {
       guard let row = names.first(where: { $0.0 == name }) ?? names.first(where: { $0.0.hasPrefix("/") && $0.0.hasSuffix(name) }) else {
         return .failure("no row \(name)")
       }
-      model.choose(row.1)
+      if r.string("show") != nil { model.show(row.1) } else if !model.sidebarPresented { model.choose(row.1) } else if let failure = click(row.1) { return .failure(failure) }
     }
     return .success([
       "loaded": .bool(library.isLoaded),
@@ -2299,9 +2326,8 @@ final class Automation {
     switch r.string("on") {
     case "photo": break
     case "sidebar":
-      let left = canvas.convert(canvas.bounds, to: nil).minX
-      to = views(under: window.contentView).first { $0 is NSTableView && $0.convert($0.bounds, to: nil).minX < left }
-      if to == nil || !model.sidebarPresented { return .failure("no sidebar") }
+      to = sidebar()
+      if to == nil { return .failure("no sidebar") }
     case "filmstrip":
       guard model.filmstripShown, let strip = model.filmstrip?.strip else { return .failure("no filmstrip") }
       to = strip
