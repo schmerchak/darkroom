@@ -743,8 +743,12 @@ final class MetalImageView: NSView {
 
   override func mouseMoved(with event: NSEvent) {
     guard cropping, cropDrag == nil, straightenLine == nil else { return super.mouseMoved(with: event) }
+    setCropCursor(at: canvasPoint(event), event)
+  }
+
+  private func setCropCursor(at canvasPoint: CGPoint, _ event: NSEvent) {
     if straightenArmed || event.modifierFlags.contains(.command) { return NSCursor.crosshair.set() }
-    (cropCursor(at: canvasPoint(event)) ?? (zoom?.fitting == false ? .openHand : .arrow)).set()
+    (cropCursor(at: canvasPoint) ?? (zoom?.fitting == false ? .openHand : .arrow)).set()
   }
 
   // Command shows the straighten tool's cursor as it is pressed
@@ -753,9 +757,7 @@ final class MetalImageView: NSView {
     guard cropping, cropDrag == nil, straightenLine == nil, let window else { return }
     let p = convert(window.mouseLocationOutsideOfEventStream, from: nil)
     guard bounds.contains(p) else { return }
-    if straightenArmed || event.modifierFlags.contains(.command) { return NSCursor.crosshair.set() }
-    let c = CGPoint(x: p.x * metalLayer.contentsScale, y: p.y * metalLayer.contentsScale)
-    (cropCursor(at: c) ?? (zoom?.fitting == false ? .openHand : .arrow)).set()
+    setCropCursor(at: CGPoint(x: p.x * metalLayer.contentsScale, y: p.y * metalLayer.contentsScale), event)
   }
 
   override func cursorUpdate(with event: NSEvent) {

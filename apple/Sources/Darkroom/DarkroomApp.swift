@@ -2052,18 +2052,23 @@ final class EditorModel {
 
   /// reset(_:)'s changes, in the caller's batch
   private func resetting(_ module: ModuleState) -> Bool {
-    guard let session else { return false }
     var changed = false
     for field in module.editable where field.value != module.startingValue(of: field) {
       if store(module.startingValue(of: field), in: field, of: module) { changed = true }
     }
+    if resetTexts(of: module) { changed = true }
+    if changed { switchOn(module) }
+    return changed
+  }
+
+  private func resetTexts(of module: ModuleState) -> Bool {
+    var changed = false
     for text in module.info.textFields where module.texts[text.name] != text.defaultValue {
-      guard session.setText(op: module.info.op, instance: module.info.instance, field: text.name, value: text.defaultValue)
+      guard session?.setText(op: module.info.op, instance: module.info.instance, field: text.name, value: text.defaultValue) == true
       else { continue }
       module.texts[text.name] = text.defaultValue
       changed = true
     }
-    if changed { switchOn(module) }
     return changed
   }
 
@@ -2104,14 +2109,7 @@ final class EditorModel {
         for (name, value) in change {
           if let field = module.field(named: name), store(value, in: field, of: module) { touched = true }
         }
-        if whole {
-          for text in module.info.textFields where module.texts[text.name] != text.defaultValue {
-            guard session.setText(op: module.info.op, instance: module.info.instance, field: text.name,
-                                  value: text.defaultValue) else { continue }
-            module.texts[text.name] = text.defaultValue
-            touched = true
-          }
-        }
+        if whole, resetTexts(of: module) { touched = true }
         // the engine switched it on with the change (EditorModel.set)
         if touched, !module.enabled {
           _ = session.setEnabled(op: module.info.op, instance: module.info.instance, false)
@@ -3036,14 +3034,20 @@ final class EditorModel {
     return true
   }
 
+  /// the modules once the engine has applied what was changed: on a worker,
+  /// as it waits for a pass in progress
+  private static func applied(_ session: EditSession) async -> [ModuleInfo] {
+    await Task.detached(priority: .userInitiated) {
+      session.sync()
+      return session.modules()
+    }.value
+  }
+
   /// the modules with FilmLevels' new curve, once the engine has made it
   private func readFilmLevels() {
     guard let session else { return }
     Task {
-      let infos = await Task.detached(priority: .userInitiated) { () -> [ModuleInfo] in
-        session.sync()
-        return session.modules()
-      }.value
+      let infos = await Self.applied(session)
       guard session === self.session else { return }
       changingInstances = false
       let levels = filmLevelsMade
@@ -3068,8 +3072,7 @@ final class EditorModel {
   }
 
   /// queue a change to the instances, as one step of undo named `name`,
-  /// then read the modules back once the engine has applied it: on a
-  /// worker, as it waits for a pass in progress. `open` names the op whose
+  /// then read the modules back (applied()). `open` names the op whose
   /// new instance the inspector opens, `next` picks one there was to open.
   /// `values`: the change set values too, which are read back with the
   /// modules
@@ -3089,10 +3092,7 @@ final class EditorModel {
     changingInstances = true
     let before = Set(modules.map(\.id))
     Task {
-      let infos = await Task.detached(priority: .userInitiated) { () -> [ModuleInfo] in
-        session.sync()
-        return session.modules()
-      }.value
+      let infos = await Self.applied(session)
       guard session === self.session else { return }
       changingInstances = false
       showInstances(infos, renumbered: !values)
