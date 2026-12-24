@@ -595,13 +595,15 @@ final class GridCell: NSCollectionViewItem {
 
 private final class GridCellView: ThumbnailCellView {
   private let ring = CALayer()
+  private let marksView = MarksView()
   private var selected = GridCell.Selected.no
   var drawn: (marks: PhotoMarks, image: CGImage?, selected: GridCell.Selected, isDimmed: Bool, hasProblem: Bool) {
-    (marksView.marks, image, selected, isDimmed, problem.image != nil)
+    (marks, image, selected, isDimmed, problem.image != nil)
   }
 
   init() {
-    super.init(.onPhoto, problem: .title1)
+    super.init(problem: .title1)
+    addSubview(marksView)
     // the ring is around the photo
     layer?.masksToBounds = false
     picture.masksToBounds = true
@@ -615,10 +617,13 @@ private final class GridCellView: ThumbnailCellView {
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
   func show(_ photo: LibraryPhoto, _ thumbnail: Thumbnail?, _ selected: GridCell.Selected, open: @escaping () -> Void) {
-    let before = (image: image, marks: marksView.marks)
+    let before = (image: image, marks: marks)
     show(photo, thumbnail, isSelected: selected != .no, open: open)
     if image !== before.image { fit() }
-    if marksView.marks != before.marks { needsLayout = true }
+    if marks != before.marks {
+      marksView.marks = marks
+      needsLayout = true
+    }
     if self.selected != selected || picture.backgroundColor == nil {
       self.selected = selected
       needsDisplay = true

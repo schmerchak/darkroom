@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 
 /// where the filmstrip's photos lie in a panel of some height: square cells
-/// side by side, each the photo, fitted into a square, over its marks
+/// side by side, each the photo, fitted into a square, with its marks on it
 public struct FilmstripLayout: Equatable, Sendable {
   public static let heights = 60.0...200.0
   public static let standard = 96.0
@@ -12,18 +12,25 @@ public struct FilmstripLayout: Equatable, Sendable {
   public let height: Double
   /// around a cell, and inside it around the photo
   public static let margin = 4.0
-  public static let marks = 12.0
 
   public init(height: Double) { self.height = height.held(to: Self.heights) }
 
   /// the photo's square
-  public var side: Double { height - 4 * Self.margin - Self.marks }
+  public var side: Double { height - 4 * Self.margin }
   public var cell: CGSize { CGSize(width: side + 2 * Self.margin, height: height - 2 * Self.margin) }
   private var pitch: Double { cell.width + Self.margin }
 
   public func width(of count: Int) -> Double { Double(count) * pitch + Self.margin }
   public func frame(of place: Int) -> CGRect {
     CGRect(origin: CGPoint(x: Self.margin + Double(place) * pitch, y: Self.margin), size: cell)
+  }
+
+  /// the photo as it is drawn in its square. nil, there is no picture yet:
+  /// all of it
+  public static func photo(_ size: CGSize?, in square: CGRect) -> CGRect {
+    guard let size, size.width > 0, size.height > 0 else { return square }
+    let scale = min(square.width / size.width, square.height / size.height)
+    return square.insetBy(dx: (square.width - size.width * scale) / 2, dy: (square.height - size.height * scale) / 2)
   }
 
   /// the places that show anything between two points along the strip
@@ -56,5 +63,54 @@ public struct FilmstripLayout: Equatable, Sendable {
   public static func dragged(from height: Double, up: Double) -> (height: Double, isShown: Bool) {
     let to = height + up
     return (FilmstripLayout(height: to).height, to >= heights.lowerBound / 2)
+  }
+}
+
+/// where a photo's marks lie on it: its label top left, its flag top right,
+/// its stars in the middle at the bottom
+public struct FilmstripMarks: Equatable, Sendable {
+  /// a symbol's height, and its width
+  public static let size = 8.0
+  /// from the photo's edge
+  static let inset = 4.0
+  /// between two marks, at the least
+  static let gap = 2.0
+  /// from one star to the next
+  public static let pitch = size + 1
+  /// one star and how many there are
+  public static let compact = CGSize(width: pitch + 6, height: size)
+
+  public private(set) var label: CGRect?
+  public private(set) var flag: CGRect?
+  public private(set) var stars: CGRect?
+  /// the stars are one and a count
+  public private(set) var isCompact = false
+
+  public init(_ marks: PhotoMarks, on photo: CGRect) {
+    let size = Self.size, inset = Self.inset, gap = Self.gap
+    let hasLabel = marks.label != nil, hasFlag = marks.flag != .none
+    // too flat for the stars to lie below the corners: in line, between them
+    let isInLine = photo.height < 2 * (size + inset) + gap && marks.stars > 0 && (hasLabel || hasFlag)
+    /// how wide a photo has to be for its marks, the stars taking up so much
+    func needed(_ stars: Double) -> Double {
+      let corners = (hasLabel ? size : 0) + (hasFlag ? size : 0) + (hasLabel && hasFlag ? gap : 0)
+      return max(corners, isInLine ? stars + 2 * (size + gap) : stars) + 2 * inset
+    }
+    var width = marks.stars == 0 ? 0 : Double(marks.stars) * Self.pitch - 1
+    if marks.stars > 1, needed(width) > photo.width {
+      isCompact = true
+      width = Self.compact.width
+    }
+    // on a photo too narrow or too flat even so they reach past its edges,
+    // as far on one side as on the other, and not over each other
+    let area = photo.insetBy(dx: min(photo.width - needed(width), 0) / 2, dy: min(photo.height - size - 2 * inset, 0) / 2)
+    let top = isInLine ? area.midY - size / 2 : area.minY + inset
+    let bottom = isInLine ? top : area.maxY - inset - size
+    func mark(_ x: Double, _ y: Double, _ width: Double) -> CGRect {
+      CGRect(x: x.rounded(), y: y.rounded(), width: width, height: size)
+    }
+    if hasLabel { label = mark(area.minX + inset, top, size) }
+    if hasFlag { flag = mark(area.maxX - inset - size, top, size) }
+    if marks.stars > 0 { stars = mark(area.midX - width / 2, bottom, width) }
   }
 }
