@@ -67,6 +67,8 @@ private struct StockPickers: View {
     }
     .readableLabel()
     .modifier(SettingHighlight(on: highlighted == .filmStock))
+    // the last photo's choice
+    .onChange(of: model.opened) { customFormat = false }
     development("development_min", .filmDevelopment, stock: film, values: values)
       .modifier(SettingHighlight(on: highlighted == .filmDevelopment))
 

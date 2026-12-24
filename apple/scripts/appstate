@@ -85,6 +85,10 @@
 #                                (in the state too); "star":1-5, "flag":
 #                                "pick"|"reject", "label":<color>|"none": a
 #                                click in the bar
+#   appstate json '{"cmd":"panel"}'   what the inspector shows: a skeleton,
+#                                or its views and their height; "start":true:
+#                                from now on each look it has, told by the
+#                                next one ("looks")
 #   appstate profile input|work|export [name]  a profile menu's choices
 #                                (✓ selected), or pick one by its name
 #   appstate search <text> | results | select <index|id|title>   the search

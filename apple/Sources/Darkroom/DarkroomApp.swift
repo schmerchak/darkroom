@@ -202,6 +202,30 @@ enum Paths {
 
 /// what negadoctor measures on an area drawn on the canvas
 /// the controls' values, as undo keeps them: per module, in the order of
+/// the film data and table an edit names; zeros before the module is used
+struct FilmHashes: Equatable, Sendable {
+  let pack, table, upsampling: UInt32
+
+  init(_ values: [String: Double]) {
+    func hash(_ name: String) -> UInt32 { (values[name] ?? 0).integer(as: UInt32.self) ?? 0 }
+    (pack, table, upsampling) = (hash("pack_hash"), hash("lut_hash"), hash("upsampling_hash"))
+  }
+
+  init(_ modules: [ModuleInfo]) {
+    let fields = modules.first { $0.id == "spektrafilm#0" }?.fields ?? []
+    self.init(Dictionary(fields.map { ($0.name, $0.value) }) { a, _ in a })
+  }
+}
+
+/// spektrafilm's data as it was read: nil for none
+struct FilmData: Sendable { let pack: SpektrafilmPack? }
+
+extension Engine {
+  func spektrafilmPack(_ hashes: FilmHashes) -> SpektrafilmPack? {
+    spektrafilmPack(pack: hashes.pack, table: hashes.table, upsampling: hashes.upsampling)
+  }
+}
+
 /// EditorModel.modules, and what goes with them
 struct EditorSnapshot {
   struct Module {
@@ -250,8 +274,15 @@ final class EditorModel {
   /// the edit leaves the image as it starts (EditSession.atDefaults), as
   /// of the last frame: Reset All Settings has nothing to do
   private(set) var atDefaults = false
-  /// counts the images opened: the inspector fills its list anew for each
+  /// counts the images opened
   private(set) var opened = 0
+  /// what the inspector shows while a photo opens. half a second: a step
+  /// takes a quarter, the rest after a run of them included, and the canvas
+  /// lets go of the last photo then too (open(_:name:marks:))
+  let hold = PanelHold(delay: openingPause)
+  /// for test scripts: the skeleton stands in the shown pane's place
+  @ObservationIgnored var skeletonShown = false
+  private static let openingPause = Duration.milliseconds(500)
   /// what an export can be converted to, from darktable's list
   private(set) var outputProfiles: [ColorProfile] = []
   /// colorin's working profiles, from darktable's list
@@ -414,6 +445,19 @@ final class EditorModel {
     self?.adjustEntries() ?? [:]
   }
 
+  /// the modules the list is made of: it is worked out again only when one
+  /// comes, goes or moves, not for every photo and edit
+  @ObservationIgnored private(set) lazy var moduleCandidates = Derived { [weak self] in
+    self.map(InspectorState.candidates) ?? []
+  }
+  /// both, as a photo or its film's data came. the pane shown has it at once
+  /// and whole; what the other needs made waits for a frame of its own
+  private func refreshPanes() {
+    if pane == .modules { moduleCandidates.refresh() } else { moduleCandidates.refresh(after: Self.unseen) }
+    if pane == .modules { adjustLayout.refresh(after: Self.unseen) } else { adjustLayout.refresh() }
+  }
+  private static let unseen = Duration.milliseconds(50)
+
   // no side effects in init: SwiftUI evaluates a @State initial value each
   // time it re-creates the view and keeps only the first, so work started
   // here ran twice (two OpenCL starts at once corrupted Apple's compiler)
@@ -424,6 +468,7 @@ final class EditorModel {
   func start() {
     guard engine == nil else { return }
     _ = adjustLayout
+    _ = moduleCandidates
     export.source = { [weak self] save in await self?.exportSource(save: save) }
     engine = Task {
       // the environment and locale are set here, on the main thread;
@@ -967,6 +1012,7 @@ final class EditorModel {
     let isStepping = lastSwitch.map { .now - $0 < Self.steppingPause } ?? false
     lastSwitch = .now
     leave()
+    hold.asked()
     photo = next
     names[next] = name
     // a frame later: the title bar's layout takes 7 ms of the main thread
@@ -988,7 +1034,7 @@ final class EditorModel {
     note(\.leaving)
     Task {
       // nothing of it yet: not the last photo under this one's name
-      try? await Task.sleep(for: .milliseconds(500))
+      try? await Task.sleep(for: Self.openingPause)
       guard photo == next, problem == nil, view?.isWaiting == true else { return }
       view?.clear()
       busy = "Opening \(name)…"
@@ -1073,15 +1119,17 @@ final class EditorModel {
 
   private func openSession(after rest: Duration) {
     opens.enqueue(after: rest) { [weak self] latest in
-      guard let self, let photo, let engine = await engine?.value else { return }
+      guard let self, let photo else { return }
+      guard let engine = await engine?.value else { return hold.failed() }
       opening = true
       defer { opening = false }
       await closings.closed(photo)
       if openingDelay > .zero { try? await Task.sleep(for: openingDelay) }
       guard latest() else { return }
+      let filmRead = filmRead
       let (made, state) = await Task.detached(priority: .userInitiated) { () -> (Opened?, FileState) in
         guard let session = engine.open(photo: photo) else { return (nil, PhotoLibrary.state(of: photo)) }
-        return (Opened(session, path: PhotoLibrary.path(of: photo) ?? ""), .present)
+        return (Opened(session, path: PhotoLibrary.path(of: photo) ?? "", engine: engine, film: filmRead), .present)
       }.value
       guard latest() else {
         if let made { close(Retired(loop: nil, session: made.session), of: photo) }
@@ -1100,6 +1148,7 @@ final class EditorModel {
     renderTime = nil
     latency = nil
     imageOpen = false
+    hold.failed()
     modules = []
     image = []
     if view?.isWaiting == true { view?.clear() }
@@ -1187,6 +1236,8 @@ final class EditorModel {
   func open(_ url: URL) {
     if !launch.over { openRequested = true }
     start()
+    // the last photo stays, with its panel, until this one is open
+    if session == nil, photo == nil || problem != nil { hold.asked() }
     busy = "Opening \(url.lastPathComponent)…"
     opens.enqueue { [weak self] latest in await self?.openAsync(url, latest: latest) }
   }
@@ -1203,8 +1254,12 @@ final class EditorModel {
     let tags: [String]
     let marks: PhotoMarks
     let atDefaults: Bool
+    /// the edit's film data, if it names other data than the last photo's:
+    /// the inspector then has it at once. nil: the same
+    let film: FilmData?
 
-    init(_ session: EditSession, path: String) {
+    /// `film`: what the last photo's edit names; nil if nothing was read yet
+    init(_ session: EditSession, path: String, engine: Engine, film: FilmHashes?) {
       self.session = session
       self.path = path
       modules = session.modules()
@@ -1213,6 +1268,8 @@ final class EditorModel {
       info = session.photoInfo(path: path)
       tags = EditSession.libraryTags()
       marks = PhotoMarks.read(image: session.libraryID) ?? PhotoMarks()
+      let hashes = FilmHashes(modules)
+      self.film = film == nil || film == hashes ? nil : FilmData(pack: engine.spektrafilmPack(hashes))
       atDefaults = session.atDefaults
     }
   }
@@ -1221,6 +1278,7 @@ final class EditorModel {
   private func openAsync(_ url: URL, latest: () -> Bool) async {
     guard let engine = await engine?.value else {
       if latest() { busy = nil }
+      if session == nil { hold.failed() }
       return
     }
     opening = true
@@ -1229,8 +1287,9 @@ final class EditorModel {
     await marks.flushed()
     // asked for since: this one is not wanted any more
     guard latest() else { return }
+    let filmRead = filmRead
     let made = await Task.detached(priority: .userInitiated) {
-      engine.open(path: url.path).map { Opened($0, path: url.path) }
+      engine.open(path: url.path).map { Opened($0, path: url.path, engine: engine, film: filmRead) }
     }.value
     guard latest() else {
       // closing saves its sidecar: on a worker, as a shown one's is
@@ -1243,7 +1302,9 @@ final class EditorModel {
       fail("The file “\(url.lastPathComponent)” could not be opened.",
            "darktable could not read this file as an image.")
       // it was asked for before the photo in the window had opened
-      if session == nil, photo != nil, problem == nil { openSession(after: .zero) }
+      if session == nil {
+        if photo != nil, problem == nil { openSession(after: .zero) } else { hold.failed() }
+      }
       return
     }
     error = nil
@@ -1283,7 +1344,10 @@ final class EditorModel {
     atDefaults = opened.atDefaults
     curveHistograms = [:]
     histogramSerial = 0
-    modules = infos.map(ModuleState.init)
+    let last = Dictionary(modules.map { ($0.id, $0) }) { a, _ in a }
+    let changed = Set(infos.filter { last[$0.id]?.isAs($0) != true }.map(\.op))
+    let states = infos.map { info in last[info.id].flatMap { $0.adopt(info) ? $0 : nil } ?? ModuleState(info) }
+    if !states.elementsEqual(modules, by: ===) { modules = states }
     renaming = nil
     inspector.imageOpened()
     focus.imageOpened(infos.map { .init(id: $0.id, op: $0.op, instance: $0.instance, enabled: $0.enabled) },
@@ -1303,9 +1367,12 @@ final class EditorModel {
     filmInUseAtOpen = spektrafilm?.enabled ?? false
     filmSwitchWaiting = false
     spektrafilm?.startingValues = SpektrafilmPack.defaultFilm(hash: Engine.spektrafilmStockHash)
-    pipe = PipeOrder(infos)
-    image = session.image
-    exposure = session.exposure
+    let pipe = PipeOrder(infos), exposure = session.exposure
+    var sections = changed
+    if self.pipe != pipe || image != session.image { sections = Set(infos.map(\.op)) }
+    if self.pipe != pipe { self.pipe = pipe }
+    if image != session.image { image = session.image }
+    if self.exposure != exposure { self.exposure = exposure }
     _ = details.open(opened.info, writer: MetadataWriter(session: session))
     details.libraryTags = opened.tags
     cameraOrientation = session.imageOrientation
@@ -1314,8 +1381,18 @@ final class EditorModel {
                         apply: { [weak self] in self?.show($0) })
     undo.undoManager = undoManager
     self.undo = undo
-    film = nil
+    if let film = opened.film {
+      show(film, of: FilmHashes(infos))
+      sections.insert("spektrafilm")
+    }
+    if filmRead == nil { readsFilm = true }
     cropInput = nil
+    // the inspector changes to this photo in one update
+    for module in modules where sections.contains(module.info.op)
+      || !sections.isDisjoint(with: ParamRules.consulted(by: module.info.op)) { module.refreshLayout() }
+    refreshPanes()
+    hold.arrived()
+    // a pack may have been installed since
     Task { await readFilmPack() }
     guard let view else { return }
     let size = view.bounds.size, scale = view.window?.backingScaleFactor ?? 2
@@ -2166,6 +2243,8 @@ final class EditorModel {
         return (result, base.source)
       }.value
       measuringNegative = false
+      // it was measured on another photo
+      guard session === self.session else { return }
       guard let measured else {
         fail("The film base could not be measured.",
              baseArea != nil || printArea != nil
@@ -2178,25 +2257,40 @@ final class EditorModel {
     }
   }
 
-  /// the pack and table the edit names; zeros before the module is used
-  private var filmHashes: (pack: UInt32, table: UInt32, upsampling: UInt32) {
-    let fields = modules.first { $0.info.id == "spektrafilm#0" }?.fields ?? []
-    func hash(_ name: String) -> UInt32 { (fields.first { $0.info.name == name }?.value ?? 0).integer(as: UInt32.self) ?? 0 }
-    return (hash("pack_hash"), hash("lut_hash"), hash("upsampling_hash"))
+  private var filmHashes: FilmHashes {
+    FilmHashes(modules.first { $0.info.id == "spektrafilm#0" }?.values ?? [:])
   }
+  /// what `film` was read for; nil before the first
+  @ObservationIgnored private var filmRead: FilmHashes?
+  /// the first photo's film data is being read: the inspector's rows depend
+  /// on it
+  private(set) var readsFilm = false
 
   /// read spektrafilm's data pack, on a worker: it parses every profile
   func readFilmPack() async {
     guard let engine = await engine?.value,
-          modules.contains(where: { $0.info.op == "spektrafilm" }) else { return }
-    let hashes = filmHashes
-    var pack = await Task.detached(priority: .utility) {
-      engine.spektrafilmPack(pack: hashes.pack, table: hashes.table, upsampling: hashes.upsampling)
-    }.value
-    if let directory = pack?.directory, let tones = filmTones[directory] { pack?.tones = tones }
-    film = pack
+          modules.contains(where: { $0.info.op == "spektrafilm" }) else { return readsFilm = false }
+    let hashes = filmHashes, photo = opened
+    let pack = await Task.detached(priority: .utility) { engine.spektrafilmPack(hashes) }.value
+    guard hashes == filmHashes else {
+      // an edit named other data meanwhile. another photo has its own read
+      if photo == opened { await readFilmPack() }
+      return
+    }
+    show(FilmData(pack: pack), of: hashes)
+    if readsFilm {
+      refreshPanes()
+      readsFilm = false
+    }
     if film?.usable == true, filmSwitchWaiting { filmArrived() }
     await readFilmTones(engine)
+  }
+
+  private func show(_ read: FilmData, of hashes: FilmHashes) {
+    var pack = read.pack
+    if let directory = pack?.directory, let tones = filmTones[directory] { pack?.tones = tones }
+    if film != pack { film = pack }
+    filmRead = hashes
   }
 
   /// the pack's tones, once for each: they take longer than the pack, and

@@ -126,6 +126,8 @@ struct AdjustEntry: Equatable {
   let visibility: ParamRules.Visibility
   /// off its default: its sub-group can be reset
   var modified = false
+  /// film's: its module is on
+  var filmOn = false
 }
 
 extension EditorModel {
@@ -141,6 +143,7 @@ extension EditorModel {
       var entry = AdjustEntry(module: instance?.id, visibility: adjustVisibility(control, in: infos))
       if let instance, let state = modules.first(where: { $0.id == instance.id }) {
         entry.modified = adjustModified(control, toneMapper: mapper, in: state)
+        if control == .film { entry.filmOn = state.enabled }
       }
       entry.filmLevel = Adjust.backing(of: control, toneMapper: mapper)?.binding == .filmLevel
       if let instance, let name = Adjust.backing(of: control, toneMapper: mapper)?.rowField,
@@ -217,11 +220,12 @@ struct AdjustRows: View {
       // the last sub-group while the list fills: its controls in so far
       let filling = partial != nil && group.group == listed.last?.group ? group.controls.count : nil
       if group.group == .film, let module = module(entries[.film]?.module) {
-        FilmGroup(model: model, module: module, group: group, isExpanded: open,
+        let on = entries[.film]?.filmOn == true
+        FilmGroup(model: model, module: module, on: on, group: group, isExpanded: open,
                   showHidden: showHidden || revealed?.group == .film, reset: reset, modified: modified,
                   highlighted: mark) {
           rows(group, entries, showing: showing, highlighted: mark?.control,
-               filmPickers: module.enabled && model.film?.usable == true)
+               filmPickers: on && model.film?.usable == true)
         }
       } else {
         TitledPanel(isExpanded: group.open) {
@@ -412,6 +416,7 @@ private struct FilmLevelControl: View {
 private struct FilmGroup<Rows: View>: View {
   let model: EditorModel
   let module: ModuleState
+  let on: Bool
   let group: Adjust.Listed
   @Binding var isExpanded: Bool
   let showHidden: Bool
@@ -422,7 +427,6 @@ private struct FilmGroup<Rows: View>: View {
   @ViewBuilder let rows: Rows
 
   var body: some View {
-    let on = module.enabled
     // grayed rows under Show Hidden Settings still disclose
     let expandable = on || group.controls.contains { $0 != .film }
     TitledPanel(isExpanded: expandable && isExpanded) {

@@ -76,6 +76,44 @@ struct DerivedTests {
     #expect(d.value == 10)
   }
 
+  // a photo's settings and their layout change in one update
+  @Test func refreshedAtOnceItIsComputedOnce() async {
+    let s = Source()
+    var computed = 0
+    let d = Derived { computed += 1; return s.a }
+    for v in 2...4 {
+      s.a = v
+      d.refresh()
+      #expect(d.value == v)
+    }
+    let before = computed
+    await settle()
+    #expect(computed == before)
+    // one watch is left, not one per refresh
+    s.a = 9
+    await settle { d.value == 9 }
+    await settle()
+    #expect(d.value == 9)
+    #expect(computed == before + 1)
+  }
+
+  // a pane out of sight takes the photo later than the one shown
+  @Test func putOffItWaits() async {
+    let s = Source()
+    let d = Derived { s.a }
+    s.a = 2
+    d.refresh(after: .milliseconds(100))
+    s.a = 3
+    try? await Task.sleep(for: .milliseconds(20))
+    #expect(d.value == 1)
+    await settle { d.value == 3 }
+    try? await Task.sleep(for: .milliseconds(100))
+    #expect(d.value == 3)
+    s.a = 4
+    await settle { d.value == 4 }
+    #expect(d.value == 4)
+  }
+
   // a drag's edits, one a display frame, do not each compute it again
   @Test func editsCloseTogetherAreComputedTogether() async {
     let s = Source()

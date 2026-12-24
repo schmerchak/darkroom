@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""switch-check <image> [modules] [modes] [marks] [before] [steady] [library] [culling] [arrows]: all of it, or the parts
+"""switch-check <image> [modules] [modes] [marks] [before] [steady] [library] [culling] [arrows] [panel] [opening]: all of it, or the parts
 named, each under a minute, through the app's automation channel, in the
 background.
 modules: what a module header's switch does to the inspector. On opens the
@@ -30,11 +30,16 @@ begin with the same letters; the last photo stays; undo and redo go back to the
 photo, past edits; random keys, a killed app, and what the library has then.
 arrows: left and right step through the photos wherever the focus is, except
 in what uses them itself.
+panel: the inspector shows whole: each pane, at a launch, opened the first time
+and again, goes from the skeleton to all its rows, and from the last photo's to
+the next one's, with nothing in between; photos flipped through leave it alone.
+opening: while a slow photo opens a skeleton comes, nothing edits either photo,
+and Find works; a photo that is gone leaves neither.
 """
 import json, os, random, re, shutil, signal, subprocess, sys, tempfile, time
 
 appstate = os.path.join(os.path.dirname(os.path.abspath(__file__)), "appstate")
-PARTS = ["modules", "modes", "marks", "before", "steady", "library", "culling", "arrows"]
+PARTS = ["modules", "modes", "marks", "before", "steady", "library", "culling", "arrows", "panel", "opening"]
 parts = sys.argv[2:] or PARTS
 if len(sys.argv) < 2 or not os.path.isfile(sys.argv[1]) or not set(parts) <= set(PARTS):
     sys.exit(f"usage: {sys.argv[0]} <image> [{'] ['.join(PARTS)}]")
@@ -909,6 +914,166 @@ try:
         got.append(int(real("left")["steps"]))
         if got != [1, 0]:
             failures.append(f"a curve without and with a point picked steps {got}")
+    if "panel" in parts or "opening" in parts:
+        kind = os.path.splitext(copy)[1]
+        folder = os.path.join(work, "p")
+        os.makedirs(folder)
+        three = [os.path.join(folder, n + kind) for n in "abc"]
+        for i, path in enumerate(three):
+            run("open", shutil.copy(copy, path))
+            run("wait", "settled", "--timeout", "30")
+            channel("set", module="exposure#0", field="exposure", value=i - 1.0)
+        exposures = {"a": -1, "b": 0, "c": 1}
+        run("wait", "settled", "--timeout", "30")
+        channel("photos", folder="/p")
+        ids = {p["name"][0]: p["id"] for p in channel("library")["photos"]}
+
+        def looks(what, act, rest=1.5):
+            """what the panel shows from `act` on: "s" for the skeleton, "" for
+            nothing in it, and each other look it has"""
+            global checks
+            checks += 1
+            channel("panel", start=True)
+            act()
+            time.sleep(rest)
+            run("wait", "settled", "--timeout", "30")
+            seen = channel("panel")["looks"]
+            # the search field, with nothing under it, is five
+            shown = ["s" if l["skeleton"] else int(l["look"]) if l["views"] > 6 else "" for l in seen]
+            return [s for i, s in enumerate(shown) if i == 0 or s != shown[i - 1]], seen
+
+        def whole(what, act, start, count=1, rest=1.5):
+            """`count` looks after `start`, a list of the blank and the skeleton,
+            or after another mode's: "mode" """
+            got, seen = looks(what, act, rest)
+            if "mode" in start:
+                got = got[1:]
+            full = [s for s in got if isinstance(s, int)]
+            first = next((i for i, s in enumerate(got) if isinstance(s, int)), len(got))
+            # out of the skeleton the panel fades in from nothing
+            if len(full) != count or got[first:] != full or not set(got[:first]) <= set(start):
+                brief = [(l["ms"], l["skeleton"], l["views"], l["height"], l["look"]) for l in seen]
+                failures.append(f"{what}: {got}, not {count} after {start}: {brief[:12]}")
+            return full
+
+        sharpened = channel("get", module="sharpen")["enabled"]
+
+        def step(name):
+            return lambda: channel("photo", id=ids[name])
+
+    if "panel" in parts:
+        for m in ["adjust", "modules", "info", "crop"]:
+            whole(f"{m} at first", lambda: run("mode", m), ["", "s"] if m == "adjust" else ["mode", "", "s"])
+        run("crop", "cancel")
+        for m in ["modules", "adjust", "info", "adjust", "modules"]:
+            whole(f"to {m}", lambda: run("mode", m), ["mode"])
+        run("mode", "preview")
+        time.sleep(0.6)
+        for m in ["adjust", "modules", "info"]:
+            whole(f"{m} opened again", lambda: run("mode", m), [""])
+            run("mode", "preview")
+            time.sleep(0.6)
+        # another photo while it is hidden: made anew
+        step("b")()
+        time.sleep(1.5)
+        whole("adjust after a step without it", lambda: run("mode", "adjust"), ["", "s"])
+        for m in ["adjust", "modules"]:
+            run("mode", m)
+            time.sleep(1.5)
+            for name in "cabac" if m == "adjust" else "babc":
+                whole(f"{m}, a step to {name}", step(name), [], 2)
+                value = channel("get", module="exposure", field="exposure")["fields"]["exposure"]
+                if value != exposures[name]:
+                    failures.append(f"{m}: {name} has the exposure {value}")
+        # flipped through: the last one's, the first step's, which opens at
+        # once, and the one it rests on
+        for m in ["adjust", "modules"]:
+            run("mode", m)
+            time.sleep(1.5)
+
+            def flip():
+                for name in "babababa":
+                    step(name)()
+                    time.sleep(0.05)
+            whole(f"{m}, flipped through", flip, [], 3)
+            step("c")()
+            time.sleep(1.5)
+        # a launch, with the inspector asked for before the photo is there
+        run("quit")
+        time.sleep(1)
+        launch = subprocess.Popen([appstate, "launch", copy], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        while subprocess.run([appstate, "ping"], capture_output=True).returncode:
+            time.sleep(0.05)
+
+        def early():
+            run("mode", "adjust")
+            launch.wait()
+        whole("a launch", early, ["", "s"], rest=2)
+        channel("photos", folder="/p")
+    if "opening" in parts:
+        # opens slowly
+        for m in ["adjust", "modules"]:
+            run("mode", m)
+            time.sleep(1.5)
+            channel("photo", delay=4)
+
+            def slow():
+                step("b")()
+                # on the last one's panel, and on the skeleton
+                for wait in (0.1, 0.8):
+                    time.sleep(wait)
+                    subprocess.run([appstate, "set", "exposure", "exposure", "2"], capture_output=True)
+                    subprocess.run([appstate, "enable", "sharpen", "on"], capture_output=True)
+                    frame = channel("state")["window"]["frame"]
+                    width = float(re.findall(r"[\d.]+", frame)[2])
+                    for y in range(300, 600, 25):
+                        channel("click", x=width - 100, y=y)
+            got, seen = looks(m, slow, 4)
+            full = [s for s in got if isinstance(s, int)]
+            if len(got) < 3 or not isinstance(got[0], int) or got[1] != "s" or len(full) != 2 or got[-1] != full[-1]:
+                failures.append(f"{m}, a slow photo: {got}: {[(l['ms'], l['skeleton'], l['views']) for l in seen][:12]}")
+            channel("photo", delay=0)
+            for name in "bc":
+                step(name)()
+                run("wait", "settled", "--timeout", "30")
+                time.sleep(0.5)
+                value = channel("get", module="exposure", field="exposure")["fields"]["exposure"]
+                if value != exposures[name] or channel("get", module="sharpen")["enabled"] != sharpened:
+                    failures.append(f"{m}: {name} was changed while another opened: {value}")
+        # Find while the skeleton shows, in the pane and from another one
+        for m in ["modules", "info"]:
+            run("mode", m)
+            time.sleep(1)
+            channel("photo", delay=2)
+            step("b" if m == "modules" else "c")()
+            time.sleep(0.8)
+            checks += 1
+            if not channel("panel")["skeleton"]:
+                failures.append(f"{m}: no skeleton to find in")
+            run("menu", "Edit", "Find…")
+            time.sleep(0.4)
+            run("key", "vib")
+            s = channel("state")
+            if (s["window"]["focusedView"] or {}).get("class") != "PanelSearchField" or s["search"]["text"] != "vib":
+                failures.append(f"Find over the skeleton, from {m}: {s['window']['focusedView']}, {s['search']}")
+            time.sleep(2)
+            if not channel("results")["results"] or channel("panel")["skeleton"]:
+                failures.append(f"no results once the photo was open, from {m}")
+            run("key", "esc")
+            run("key", "esc")
+            channel("photo", delay=0)
+        # gone
+        os.rename(three[0], three[0] + "x")
+        for m in ["adjust", "modules"]:
+            run("mode", m)
+            time.sleep(1)
+            step("a")()
+            time.sleep(1.5)
+            checks += 1
+            s, now = channel("state"), channel("panel")
+            if "problem" not in s or now["skeleton"] or now["views"] > 6:
+                failures.append(f"{m}, a photo that is gone: {s.get('problem')}, {now}")
+            whole(f"{m}, on from it", step("b"), ["", "s"])
     beeps = channel("state")["beeps"]
     if beeps:
         failures.append(f"{beeps} alert sounds, swallowed")

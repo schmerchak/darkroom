@@ -45,6 +45,38 @@ final class ModuleState: Identifiable {
     byName = Dictionary((fields + arrays).map { ($0.info.name, $0) }) { first, _ in first }
   }
 
+  /// the same module of another photo. only what differs is set, so that
+  /// only the controls that change redraw: made anew for each photo, every
+  /// row of the inspector was too, about 50 ms at once. false if its settings
+  /// are not the same ones
+  func adopt(_ new: ModuleInfo) -> Bool {
+    guard new.id == id, fields.elementsEqual(new.fields, by: { $0.info.name == $1.name && $0.info.kind == $1.kind }),
+          arrays.elementsEqual(new.arrayFields, by: { $0.info.name == $1.name }) else { return false }
+    if info != new { info = new }
+    if enabled != new.enabled { enabled = new.enabled }
+    for (field, f) in zip(fields + arrays, new.fields + new.arrayFields) {
+      if field.info != f { field.info = f }
+      if field.value != f.value { field.value = f.value }
+      if field.slidFrom != nil { field.slidFrom = nil }
+    }
+    let texts = Dictionary(uniqueKeysWithValues: new.textFields.map { ($0.name, $0.value) })
+    if self.texts != texts { self.texts = texts }
+    if !startingValues.isEmpty { startingValues = [:] }
+    localContrast = LocalContrast.Memory()
+    return true
+  }
+
+  /// whether it is as the engine lists it for another photo
+  func isAs(_ other: ModuleInfo) -> Bool {
+    info == other && enabled == other.enabled && startingValues.isEmpty
+      && zip(fields, other.fields).allSatisfy { $0.value == $1.value }
+      && zip(arrays, other.arrayFields).allSatisfy { $0.value == $1.value }
+      && other.textFields.allSatisfy { texts[$0.name] == $0.value }
+  }
+
+  /// its section, if it was drawn, along with the settings
+  func refreshLayout() { sectionLayout?.refresh() }
+
   /// its name in title case, as Edit > Undo names its edits: "Exposure 2"
   /// for a second instance, or the name it was given
   var title: String { label.title(info.name) }
@@ -124,15 +156,17 @@ final class ModuleState: Identifiable {
 
 @MainActor @Observable
 final class FieldState: Identifiable {
-  let info: ParamField
+  /// as the engine last described it: another photo's default differs
+  fileprivate(set) var info: ParamField
   var value: Double
   /// what the value was when the slider drag under way began; nil while
   /// none is
   var slidFrom: Double?
-  nonisolated var id: String { info.name }
+  nonisolated let id: String
 
   init(_ info: ParamField) {
     self.info = info
+    id = info.name
     value = info.value
   }
 }
@@ -365,22 +399,49 @@ final class InspectorState {
   /// the list's three groups (ModuleGroups), each module the last applied
   /// on top, as the image reads from the output back. `showHidden`: hidden
   /// settings (F12); `showHiddenModules`: modules the user hid
-  func groups(_ model: EditorModel, showHidden: Bool, showHiddenModules: Bool) -> Listed {
-    let candidates = model.modules.reversed().filter { s in
-      !s.info.hidden && !s.info.deprecated && Self.hasSettings(s.info, model, showHidden: showHidden)
-    }
-    let items = candidates.map { s in
-      // read for the switchless modules only: reading every module's
-      // values here would redraw the whole list on each edit
-      ModuleGroups.Item(id: s.id, op: s.info.op, enabled: s.enabled, canDisable: s.info.canDisable,
-                        modified: !s.info.canDisable && !s.atDefaults, hidden: hiddenOps.contains(s.info.op),
-                        pinned: pinned.contains(s.id))
+  /// `candidates`: candidates(_:), if they are worked out already
+  func groups(_ model: EditorModel, showHidden: Bool, showHiddenModules: Bool,
+              candidates: [Candidate]? = nil) -> Listed {
+    let candidates = (candidates ?? Self.candidates(model)).filter { showHidden || $0.settingsShow }
+    let items = candidates.map { c in
+      ModuleGroups.Item(id: c.module.id, op: c.op, enabled: c.enabled, canDisable: c.canDisable,
+                        modified: c.modified, hidden: hiddenOps.contains(c.op), pinned: pinned.contains(c.module.id))
     }
     let groups = ModuleGroups.partition(items, favorites: favorites, showHiddenModules: showHiddenModules)
     let modified = ModuleGroups.pipelineModified(items, favorites: favorites)
-    return Listed(groups: groups, byID: Dictionary(uniqueKeysWithValues: candidates.map { ($0.id, $0) }),
+    return Listed(groups: groups, byID: Dictionary(uniqueKeysWithValues: candidates.map { ($0.module.id, $0.module) }),
                   favoritesOpen: sectionOpen(.favorites), restOpen: sectionOpen(.rest),
                   pipelineModified: modified, pipelineOpen: pipelineOpen(modified: modified))
+  }
+
+  /// a module the list may show, and what of it decides whether and where
+  struct Candidate: Equatable {
+    let module: ModuleState
+    let op: String
+    let enabled: Bool
+    let canDisable: Bool
+    /// told of the switchless modules only: reading every module's values
+    /// would redraw the whole list on each edit
+    let modified: Bool
+    /// it has a setting that applies to the photo; one without is listed
+    /// with Show Hidden Settings
+    let settingsShow: Bool
+
+    static func == (a: Candidate, b: Candidate) -> Bool {
+      a.module === b.module && (a.enabled, a.canDisable, a.modified, a.settingsShow)
+        == (b.enabled, b.canDisable, b.modified, b.settingsShow)
+    }
+  }
+
+  /// top down, as listed
+  static func candidates(_ model: EditorModel) -> [Candidate] {
+    model.modules.reversed().compactMap { s in
+      guard !s.info.hidden, !s.info.deprecated else { return nil }
+      let shown = hasSettings(s.info, model, showHidden: false)
+      guard shown || hasSettings(s.info, model, showHidden: true) else { return nil }
+      return Candidate(module: s, op: s.info.op, enabled: s.enabled, canDisable: s.info.canDisable,
+                       modified: !s.info.canDisable && !s.atDefaults, settingsShow: shown)
+    }
   }
 
   /// the list's groups, with their modules
@@ -478,6 +539,7 @@ struct ModuleInspector: View {
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .modifier(CropPaneSwap(model: model, fill: fill))
+      .overlay(alignment: .top) { PaneSkeleton(model: model, fill: fill) }
     }
     .modifier(FillsPanes(model: model, fill: fill))
     .modifier(ShowsPickedAreas(model: model))
@@ -492,9 +554,11 @@ struct ModuleInspector: View {
       // in the readable colors: the system's own left the title at 3:1
       // and the search's description below 4.5:1
       if model.modules.isEmpty {
-        ContentUnavailableView {
-          Label { Text("No Image").foregroundStyle(.readableSecondary) } icon: {
-            Image(systemName: "camera.aperture").foregroundStyle(.readableTertiary)
+        if model.hold.shows(filled: false) == .nothing {
+          ContentUnavailableView {
+            Label { Text("No Image").foregroundStyle(.readableSecondary) } icon: {
+              Image(systemName: "camera.aperture").foregroundStyle(.readableTertiary)
+            }
           }
         }
       } else if searching && results.isEmpty && model.pane == .modules {
@@ -531,6 +595,7 @@ struct ModuleInspector: View {
           Color.clear
           if fill.list {
             ModuleList(model: model, fill: fill, showHidden: showHidden)
+              .modifier(ShownWhole(model: model, fill: fill, mode: .modules))
               // kept while searching, only hidden: building its rows again
               // after each search cost the main thread 100 ms. at opacity 0
               // it is out of the accessibility tree, and the results above
@@ -538,7 +603,7 @@ struct ModuleInspector: View {
               // as well reloaded every row, 40-50 ms a keystroke
               .opacity(searching ? 0 : 1)
           }
-          if searching { SearchResults(results: results, selection: $state.selection, open: open) }
+          if searching, !model.modules.isEmpty { SearchResults(results: results, selection: $state.selection, open: open) }
         }
         .padding(.top, 8)
       }
@@ -546,8 +611,10 @@ struct ModuleInspector: View {
       // always as when it is shown: only its offset changes with the mode
       AdjustPane(model: model, fill: fill, showHidden: showHidden)
         .padding(.top, HistogramPanel.height(model))
+        .modifier(ShownWhole(model: model, fill: fill, mode: .adjust))
         .modifier(OverPane(model: model, mode: .adjust))
       InfoPane(model: model, fill: fill)
+        .modifier(ShownWhole(model: model, fill: fill, mode: .info))
         .modifier(OverPane(model: model, mode: .info))
     }
     .modifier(WithHistogram(model: model, fill: fill))
@@ -680,13 +747,11 @@ struct ModuleList: View {
   }
 
   /// the visible modules in the list yet, and how many of the last
-  /// one's settings rows. the frame an image arrives in lists none: it
-  /// already updates the whole window, and rows in it too stalled the
-  /// main thread 46-52 ms instead of 33-42. InspectorFill adds them
+  /// one's settings rows (InspectorFill)
   private var listing: Listing {
     let listed = groups
     let all = listed.modules
-    let shown = ListBatches.shown(rows: Self.rows(all, state), allowed: fill.rows(for: model.opened))
+    let shown = ListBatches.shown(rows: Self.rows(all, state), allowed: fill.modules)
     let prefix = all.prefix(shown.items)
     let afterOpen = [listed.favorites, listed.rest, listed.pipeline].flatMap { group in
       zip(group, group.dropFirst()).filter { state.expanded.contains($0.0.id) }.map(\.1.id)
@@ -704,7 +769,8 @@ struct ModuleList: View {
   }
 
   private var groups: InspectorState.Listed {
-    state.groups(model, showHidden: showHidden, showHiddenModules: showHiddenModules)
+    state.groups(model, showHidden: showHidden, showHiddenModules: showHiddenModules,
+                 candidates: model.moduleCandidates.value)
   }
 
   private var visible: [ModuleState] { groups.modules }

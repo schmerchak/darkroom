@@ -76,6 +76,8 @@ struct HistogramPanel: View {
     guard model.imageOpen else { return 0 }
     return top + graph + gap + (model.exposure.items.isEmpty ? 0 : line + gap)
   }
+  /// the panel itself, with the line
+  static let panel = graph + gap + line + gap
   /// from the pane's top, as the search field in Modules
   private static let top = 8.0
 
@@ -250,7 +252,9 @@ struct WithHistogram: ViewModifier {
   func body(content: Content) -> some View {
     content.overlay(alignment: .top) {
       if fill.histogram, model.imageOpen {
-        HistogramPanel(model: model).modifier(Aside(shown: model.pane == .adjust))
+        HistogramPanel(model: model)
+          .modifier(ShownWhole(model: model, fill: fill, mode: .adjust))
+          .modifier(Aside(shown: model.pane == .adjust))
       }
     }
   }

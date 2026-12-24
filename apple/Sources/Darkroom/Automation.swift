@@ -61,7 +61,7 @@ final class Automation {
   static let commands = """
     ping | state | modules | get <module> [field] | set <module> <field> <value> |
     enable <module> on|off [stall] | toggle <module> | expand <module> on|off [all] [stall] | instance new|duplicate|delete|up|down <module> |
-    open <path> [stall] | library [choose] | photos [folder] | photo <id> | photo by <n> | switches [count] [by] [every] | previews [make] [forget] | placements [start] | wait <what> [timeout] |
+    open <path> [stall] | library [choose] | photos [folder] | photo <id> | photo by <n> | switches [count] [by] [every] | previews [make] [forget] | placements [start] | panel [start] | wait <what> [timeout] |
     search <text> | results | listed | select <id|index|title> | undo | redo | instance hide|show|favorite|unfavorite <module> |
     favorites [move <module> <index>] | pipeline open|close | section favorites|modules|adjust.<group> [open|close] |
     adjust [<control> [value]] | adjust reset <group> | info |
@@ -96,6 +96,7 @@ final class Automation {
     case "switches": return await switches(r)
     case "previews": return previews(r)
     case "placements": return placements(r)
+    case "panel": return panel(r)
     case "wait": return await wait(r)
     case "search": return search(r)
     case "results": return .success(results())
@@ -687,6 +688,90 @@ final class Automation {
                           "scale": .number(f.region.scale), "image": numbers(f.region.imageSize.width, f.region.imageSize.height)])
                })])
     })])
+  }
+
+  /// what the inspector shows, and has since the last call with "start": each time
+  /// it changed, when, whether that is the skeleton, how many of AppKit's
+  /// views are in sight there, how tall the scrolled content is, and all of
+  /// them with their places and values as one number
+  private func panel(_ r: AutomationRequest) -> AutomationResponse {
+    let noted = panelLooks, now = lookAtPanel()
+    panelLooks = []
+    panelWatch?.link?.invalidate()
+    panelWatch = nil
+    if r.bool("start") == true, let view = model.window?.contentView {
+      let start = ContinuousClock.now
+      panelWatch = EachFrame(of: view) { [weak self] in
+        guard let self else { return }
+        let look = lookAtPanel()
+        if panelLooks.last?.look != look { panelLooks.append((.now - start, look)) }
+      }
+    }
+    return .success(["skeleton": .bool(now.skeleton), "views": .number(Double(now.views)), "looks": .array(noted.map { at, look in
+      .object(["ms": .number(milliseconds(at).rounded()), "skeleton": .bool(look.skeleton), "views": .number(Double(look.views)),
+               "height": .number(look.height), "look": .number(Double(look.digest))])
+    })])
+  }
+
+  private struct PanelLook: Equatable {
+    var skeleton = false
+    var views = 0
+    var height = 0.0
+    var digest = 0
+  }
+  private var panelLooks: [(at: Duration, look: PanelLook)] = []
+  private var panelWatch: EachFrame?
+
+  /// before each frame of the display, when what was changed for the last one
+  /// is laid out: between the two a change is seen in part
+  @MainActor private final class EachFrame: NSObject {
+    private(set) var link: CADisplayLink?
+    private let run: () -> Void
+
+    init(of view: NSView, _ run: @escaping () -> Void) {
+      self.run = run
+      super.init()
+      let link = view.displayLink(target: self, selector: #selector(frame))
+      link.add(to: .main, forMode: .common)
+      self.link = link
+    }
+
+    @objc private func frame() { run() }
+  }
+
+  private func lookAtPanel() -> PanelLook {
+    var look = PanelLook()
+    // the split view's last part, beside the canvas
+    var beside: NSView?, above: NSView? = model.view
+    while let view = above, beside == nil {
+      if let split = view as? NSSplitView, let last = split.arrangedSubviews.last,
+         model.view?.isDescendant(of: last) == false { beside = last }
+      above = view.superview
+    }
+    guard model.inspectorPresented, let panel = beside else { return look }
+    look.skeleton = model.skeletonShown
+    var hasher = Hasher()
+    var stack = [panel]
+    while let view = stack.popLast() {
+      // a pane under another is all but transparent
+      if view.isHidden || view.alphaValue < 0.1 || (view.layer?.opacity ?? 1) < 0.1 { continue }
+      stack.append(contentsOf: view.subviews)
+      let frame = view.convert(view.bounds, to: panel)
+      // it is narrower as it slides in, over its content. the panes that wait
+      // beside the window are farther off
+      guard frame.minX >= 0, frame.minX < 480, frame.maxY > 0, frame.minY < panel.bounds.height else { continue }
+      if let scroll = view as? NSScrollView, let document = scroll.documentView, !(document is NSTextView) {
+        look.height = document.frame.height.rounded()
+      }
+      // scrollers come and go by themselves
+      guard view.subviews.isEmpty || view is NSControl, !(view is NSScroller) else { continue }
+      look.views += 1
+      hasher.combine(String(describing: type(of: view)))
+      for v in [frame.minX, frame.minY, frame.width, frame.height] { hasher.combine(Int(v.rounded())) }
+      if let control = view as? NSControl { hasher.combine(control.stringValue) }
+    }
+    look.digest = abs(hasher.finalize() % 100_000)
+    return look
   }
 
   /// typed into the search field, which is in Modules

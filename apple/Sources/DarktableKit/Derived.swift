@@ -13,6 +13,8 @@ public final class Derived<Value: Equatable> {
   @ObservationIgnored private let active: @MainActor () -> Bool
   @ObservationIgnored private let every: Duration
   @ObservationIgnored private var computedAt: ContinuousClock.Instant?
+  /// the last time it was computed is the only one that watches
+  @ObservationIgnored private var watching = 0
 
   /// `while`: whether anyone needs the value now. while not, it keeps the
   /// last one and watches only this, so that edits cost nothing; it
@@ -28,14 +30,33 @@ public final class Derived<Value: Equatable> {
     watch()
   }
 
+  /// computes the value now, not after the change that is announced: views
+  /// then show it along with what it was worked out from
+  public func refresh() { watch() }
+
+  /// the same after `delay`, and nothing before: for what is out of sight,
+  /// in a frame of its own
+  public func refresh(after delay: Duration) {
+    watching += 1
+    let turn = watching
+    Task {
+      try? await Task.sleep(for: delay)
+      if watching == turn { watch() }
+    }
+  }
+
   /// computes the value, and computes it again the next time the main
   /// actor runs after something it read changes. not at once: the change
   /// is announced before it is made
   private func watch() {
+    watching += 1
+    let turn = watching
     let new = withObservationTracking { active() ? compute() : nil } onChange: { [weak self] in
       Task { @MainActor in
+        guard self?.watching == turn else { return }
         if let self, let last = self.computedAt, last.duration(to: .now) < self.every {
           try? await Task.sleep(until: last + self.every)
+          guard self.watching == turn else { return }
         }
         self?.watch()
       }

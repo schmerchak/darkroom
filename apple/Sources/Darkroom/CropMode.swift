@@ -227,6 +227,7 @@ struct CropPaneSwap: ViewModifier {
         .animation(nil, value: shown)
         .accessibilityHidden(shown)
       CropPane(model: model, fill: fill)
+        .modifier(ShownWhole(model: model, fill: fill, mode: .crop))
         .modifier(Aside(shown: shown))
     }
     .clipped()

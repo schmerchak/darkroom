@@ -7,8 +7,9 @@ import SwiftUI
 /// module list were 30 ms more of that frame (F88), and what is let into a
 /// hidden inspector is all sized in the frame it is first shown. the
 /// mode's own pane goes in first, a piece a frame, then the others, so
-/// that switching to them finds them made. then they stay, until another
-/// photo comes while the inspector is hidden
+/// that switching to them finds them made. none of it is seen: a pane shows
+/// once it is whole (`ready`), and a skeleton until then. then they stay, and
+/// take on each photo in place
 @MainActor @Observable
 final class InspectorFill {
   /// the search field, and the panes around it
@@ -19,19 +20,17 @@ final class InspectorFill {
   /// cold, about twice as slow as later
   private(set) var list = false
   private(set) var sized = false
-  /// the module rows let in so far, for the image opened `listedFor`: an
-  /// opened image's go in a few a frame
-  private var allowed = 0
-  private var listedFor = 0
-  /// Adjust's rows let in so far. they are the same for every image and
-  /// stay through the next open: taken out and let back in, they cost it
-  /// about 8 ms more
+  /// the module rows let in so far
+  private(set) var modules = 0
+  /// Adjust's
   private(set) var adjust = 0
   /// the crop pane's pieces: its scroll view, then its rows
   private(set) var crop = 0
   private static let cropPieces = 5
   /// the Info pane's panels let in so far
   private(set) var info = 0
+  /// the panes that have all their rows
+  private(set) var ready: Set<InspectorMode> = []
 
   /// rows the list sizes in one frame, about 7 ms each
   private static let rowsPerFrame = 2
@@ -42,19 +41,19 @@ final class InspectorFill {
   func empty() {
     guard field else { return }
     (field, histogram, list, sized) = (false, false, false, false)
-    (allowed, adjust, crop, info) = (0, 0, 0, 0)
+    emptyPanes()
   }
 
-  /// the module rows let in for the open image
-  func rows(for image: Int) -> Int { listedFor == image ? allowed : 0 }
+  private func emptyPanes() {
+    (modules, adjust, crop, info) = (0, 0, 0, 0)
+    ready = []
+  }
 
   /// lets in what is missing, the shown pane's first. ends early when the
   /// task does: the pane changes, the inspector hides or an image opens
   func run(_ model: EditorModel, shown: Bool) async {
-    let image = model.opened
-    let start = ListBatches.start(allowed: allowed, listedFor: listedFor, image: image)
-    if allowed != start { allowed = start }
-    if listedFor != image { listedFor = image }
+    // a photo that could not be opened took the rows out
+    if model.modules.isEmpty { emptyPanes() }
     guard shown else { return }
     if model.pane == .crop { await fillCrop(model) }
     if model.pane == .info { await fillInfo(model) }
@@ -76,45 +75,59 @@ final class InspectorFill {
     return !Task.isCancelled
   }
 
+  /// a frame after its last rows, which come in unseen
+  private func finish(_ pane: InspectorMode, _ model: EditorModel) async {
+    guard !ready.contains(pane), !model.modules.isEmpty, await frame() else { return }
+    ready.insert(pane)
+    model.paneMoved()
+  }
+
   private func fillAdjust(_ model: EditorModel) async {
+    // film's rows depend on its data
+    while adjust < .max, model.readsFilm, await frame() {}
     // not before an image is open: with none there is nothing to let in,
     // and the first image's rows would all go in at once
     while !Task.isCancelled, adjust < .max, !model.modules.isEmpty {
       let showHidden = UserDefaults.standard.bool(forKey: HiddenSettings.key)
       let rows = model.inspector.adjust(model, showHidden: showHidden, live: false).map(\.rows).reduce(0, +)
-      guard adjust < rows else { return adjust = .max }
+      guard adjust < rows else { adjust = .max; break }
       guard await frame() else { return }
       guard model.hasImage else { continue }
       adjust += 1
     }
+    if adjust == .max, histogram { await finish(.adjust, model) }
   }
 
   private func fillModules(_ model: EditorModel) async {
     if !list, await frame() { list = true }
     let first = !sized
     if first, await frame() { sized = true }
-    while !Task.isCancelled, allowed < .max {
+    while modules < .max, model.readsFilm, await frame() {}
+    while !Task.isCancelled, modules < .max, !model.modules.isEmpty {
       let defaults = UserDefaults.standard
       let visible = model.inspector.visible(model, showHidden: defaults.bool(forKey: HiddenSettings.key),
                                             showHiddenModules: defaults.bool(forKey: HiddenModules.showKey))
       // modules made, shown or opened later go in at once
-      guard allowed < ModuleList.rows(visible, model.inspector).reduce(0, +) else { return allowed = .max }
+      guard modules < ModuleList.rows(visible, model.inspector).reduce(0, +) else { modules = .max; break }
       guard await frame() else { return }
       // the launch's image is not on the canvas yet: rows let in while it
       // renders stalled the main thread 25-70 ms a frame, and its first
       // frame came about 100 ms later. later opens keep the last image's
       // until theirs comes, and fill at once
       guard model.hasImage else { continue }
-      allowed += first ? 1 : Self.rowsPerFrame
+      modules += first ? 1 : Self.rowsPerFrame
     }
+    if modules == .max { await finish(.modules, model) }
   }
 
   private func fillCrop(_ model: EditorModel) async {
     while crop < Self.cropPieces, model.cropModule != nil, await frame() { crop += 1 }
+    if crop == Self.cropPieces { await finish(.crop, model) }
   }
 
   private func fillInfo(_ model: EditorModel) async {
     while info < InfoPane.pieces, model.imageOpen, await frame() { info += 1 }
+    if info == InfoPane.pieces { await finish(.info, model) }
   }
 }
 
@@ -125,7 +138,8 @@ struct FillsPanes: ViewModifier {
   let fill: InspectorFill
 
   func body(content: Content) -> some View {
-    content.task(id: [model.opened, model.inspectorPresented ? 1 : 0, InspectorMode.allCases.firstIndex(of: model.pane)!]) {
+    content.task(id: [model.opened, model.inspectorPresented ? 1 : 0, InspectorMode.allCases.firstIndex(of: model.pane)!,
+                      model.modules.isEmpty ? 0 : 1]) {
       await fill.run(model, shown: model.inspectorPresented)
     }
     .onChange(of: model.photo) { if !model.inspectorPresented { fill.empty() } }

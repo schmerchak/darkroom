@@ -54,7 +54,8 @@ struct CurveControls: View {
           if !values.isEmpty { model.set(module, values, action: module.title) }
         },
         end: { model.dragging(false) },
-        cancel: { model.cancelDragging() })
+        cancel: { model.cancelDragging() },
+        opened: model.opened)
         .aspectRatio(1, contentMode: .fit)
         // the graph's edges on the panel's margins, its points past them
         .padding(-CurveGraphView.inset)
@@ -111,6 +112,8 @@ struct CurveGraph: NSViewRepresentable {
   let end: () -> Void
   /// the press since begin() is taken back, leaving no step
   let cancel: () -> Void
+  /// which photo's it is
+  let opened: Int
 
   func makeNSView(context: Context) -> CurveGraphView { CurveGraphView() }
 
@@ -123,6 +126,7 @@ struct CurveGraph: NSViewRepresentable {
     view.histogram = histogram.map { ($0, shape) }
     view.setAccessibilityLabel(label)
     view.curve = curve
+    if view.opened != opened { view.opened = opened }
   }
 }
 
@@ -161,6 +165,13 @@ final class CurveGraphView: NSView {
   /// takes the click back instead of making two steps of undo
   private var added: (index: Int, closing: DispatchWorkItem)?
 
+  /// a point picked in the last photo's curve is not picked in this one's
+  var opened = 0 {
+    didSet {
+      if selected != nil { needsDisplay = true }
+      selected = nil
+    }
+  }
   /// the point Delete removes
   private var selected: Int?
   /// a press under way: the curve when it started, the point it holds,
