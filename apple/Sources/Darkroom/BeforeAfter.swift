@@ -76,8 +76,9 @@ final class BeforeAfter {
 
   private func start(_ render: Render, uploader: FrameUploader, view: MetalImageView, histogram: HistogramModel?) {
     let session = render.session
-    let live = LiveHistogram(device: uploader.device) { live in
-      HistogramWorker.shared.kick(session, overview: live, done: {})
+    // shown until another is, it does not keep the photo open
+    let live = LiveHistogram(device: uploader.device) { [weak session] live in
+      if let session { HistogramWorker.shared.kick(session, overview: live, done: {}) }
     } show: { [weak histogram] live, reading in
       histogram?.show(reading, of: live)
     }

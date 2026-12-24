@@ -2050,12 +2050,15 @@ final class EditorModel {
     let hasPreview = !view.isWaiting && view.hasTexture
     if hasPreview, let zoom = view.zoom { session.setZoom(zoom.request) }
     let uploader = view.uploader
-    let readCurves: @Sendable () -> Void = { [weak self] in
+    // the histogram on screen stays until another photo's: it does not keep
+    // this one open
+    let readCurves: @Sendable () -> Void = { [weak self, weak session] in
+      guard let session else { return }
       let histograms = session.histogramSerial
       Task { @MainActor in if session === self?.session { self?.readHistograms(at: histograms) } }
     }
-    let live = LiveHistogram(device: uploader.device) { live in
-      HistogramWorker.shared.kick(session, overview: live, done: readCurves)
+    let live = LiveHistogram(device: uploader.device) { [weak session] live in
+      if let session { HistogramWorker.shared.kick(session, overview: live, done: readCurves) }
     } show: { [weak self] live, reading in
       self?.histogram.show(reading, of: live)
     }
