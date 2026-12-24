@@ -15,6 +15,9 @@ mkdir -p "$out"
 copy="$out/$(basename "$1")"
 cp "$1" "$copy"
 rm -f "$copy.xmp"
+# a library of its own: in one with other photos a pick goes on to the next
+export DARKROOM_HOME="${DARKROOM_HOME:-$out/home}"
+mkdir -p "$DARKROOM_HOME"
 
 "$appstate" ping >/dev/null 2>&1 || true # builds the client first
 "$appstate" watch-front >"$out/frontmost.log" &
