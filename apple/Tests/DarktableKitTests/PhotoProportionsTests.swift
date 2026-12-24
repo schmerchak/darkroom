@@ -28,9 +28,12 @@ struct PhotoProportionsTests {
   }
 
   // opening it decodes the raw, and the library then has the sensor's size
-  @Test(arguments: [false, true]) func anUneditedPhotoKeepsThemAsItIsOpened(sony: Bool) async throws {
-    guard !sony || SonyFixture.present else { return }
-    let photo = try add(sony ? SonyFixture.raw : Fixture.raw)
+  @Test func anUneditedPhotoKeepsThemAsItIsOpened() async throws { try await keepsThemAsItIsOpened(Fixture.raw) }
+  @Test(.enabled(if: SonyFixture.present, "examples/_FER2603.ARW is not there"))
+  func anUneditedSonyPhotoKeepsThemAsItIsOpened() async throws { try await keepsThemAsItIsOpened(SonyFixture.raw) }
+
+  func keepsThemAsItIsOpened(_ raw: String) async throws {
+    let photo = try add(raw)
     let added = try await listed(photo)
     #expect(abs(added.aspect! - 1.5) < 0.001 && added.isMeasured)
     do { _ = try #require(Fixture.engine.open(photo: photo)) }

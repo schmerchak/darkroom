@@ -156,7 +156,10 @@ struct CropOverlayTests {
           // discards
           let want = line.shade(x: x, y: y)
           let got = out[y * w + x]
-          if want.w > 0 { covered += 1 }
+          if want.w > 0 {
+            covered += 1
+            for i in 0..<3 { #expect(abs(got[i] - want[i]) < 2e-3, "pixel \(x),\(y): \(got) vs \(want)") }
+          }
           #expect(abs(got.w - want.w) < 2e-3, "pixel \(x),\(y): \(got) vs \(want)")
         }
       }
