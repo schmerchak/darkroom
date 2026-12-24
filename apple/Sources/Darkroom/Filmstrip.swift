@@ -10,6 +10,8 @@ struct FilmstripPanel: View {
   @State private var made = false
 
   var body: some View {
+    // read only to be told of it before `filmstripShown` (slideFilmstrip)
+    let _ = model.filmstripSlides
     let shown = model.filmstripShown, height = model.filmstripHeight
     ZStack(alignment: .top) {
       if made || shown { Filmstrip(model: model).frame(height: height) }
@@ -85,8 +87,7 @@ final class FilmstripView: NSView, NSCollectionViewDataSource {
   required init?(coder: NSCoder) { fatalError("not from a nib") }
 
   override var isFlipped: Bool { true }
-  /// closed, it still lies behind the bar under it. asked of the model: SwiftUI
-  /// left out the update on the way back from the grid, and it took no clicks
+  /// closed, it still lies behind the bar under it
   override func hitTest(_ point: NSPoint) -> NSView? { isClickable && model.filmstripShown ? super.hitTest(point) : nil }
 
   override func layout() {

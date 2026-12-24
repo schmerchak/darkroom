@@ -816,8 +816,16 @@ final class EditorModel {
 
   func toggleFilmstrip() { changeChrome { $0.setFilmstrip(!$0.filmstripShown) } }
 
+  /// how often the filmstrip slid (slideFilmstrip)
+  private(set) var filmstripSlides = 0
+
+  /// in withAnimation. with changes made before it still pending, SwiftUI
+  /// brings the views up to date from within the first one here, before it is
+  /// stored: a view that then reads it has the old value, and never hears of
+  /// the new one. so the first is one the panel can miss
   private func slideFilmstrip() {
     guard filmstripShown != chrome.filmstripShown else { return }
+    filmstripSlides += 1
     filmstripShown = chrome.filmstripShown
     if filmstripShown { filmstrip?.willShow() } else { filmstrip?.hidden() }
   }

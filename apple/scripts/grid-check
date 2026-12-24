@@ -5,7 +5,7 @@ own; about a minute in all.
 select: clicks, a rectangle, the keys, marks on one and on many with undo.
 view: the square grid, the size slider, the sorts, a rating while sorted by
 stars; what is kept over a launch.
-open: a photo opened and left again, in each mode; a crop; nothing renders out
+open: a photo opened and left again, in each mode, and 60 times fast; a crop; nothing renders out
 of sight; the window resized.
 import: photos coming in while the grid scrolls.
 large: 20,000 photos: scrolled, resized, sorted, marked.
@@ -351,6 +351,16 @@ with checks.checked(work):
         expect("the filmstrip is hidden", channel("state")["chrome"]["filmstrip"], False)
         expect("where it was", grid()["scrolled"], before)
         until("the grid has the filmstrip's room", lambda: grid()["visible"], first["visible"])
+        # the room comes and goes each time, soon after the last too. not with
+        # the inspector, whose slide carries all of it
+        wrong = []
+        for i in range(60):
+            key("dg"[i % 2])
+            time.sleep(0.05 if i % 5 == 1 else 0.6)
+            c = channel("chrome")["chrome"]
+            if i % 5 != 1 and c["filmstrip"] != c["visible"][2]:
+                wrong.append((i, "dg"[i % 2]))
+        expect("60 switches: the filmstrip and its room", wrong, [])
         # the last photo, a raw
         grid(scroll=10 ** 6)
         drawn()
