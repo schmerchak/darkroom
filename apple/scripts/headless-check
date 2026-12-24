@@ -27,21 +27,20 @@ watcher=$!
 trap 'kill $watcher 2>/dev/null || true' EXIT
 
 step() {
-  echo "== $*"
-  "$appstate" "$@" || { echo "STOPPED at: $*"; exit 1; }
+  told=$("$appstate" "$@" 2>&1) || { echo "$told"; echo "FAILED: stopped at $*"; exit 1; }
 }
 
 # the inspector's mode as the app has it, and that it shows as it should
 expect() {
   state=$("$appstate" json '{"cmd":"chrome"}' | tr -d ' \n')
   shown=true; [ "$1" = preview ] && shown=false
-  case $state in *"\"mode\":\"$1\""*"\"shown\":$shown"*) echo "== in $1" ;; *) echo "STOPPED: not in $1: $state"; exit 1 ;; esac
+  case $state in *"\"mode\":\"$1\""*"\"shown\":$shown"*) ;; *) echo "FAILED: not in $1: $state"; exit 1 ;; esac
 }
 
 # the photo's stars and flag, and whether the bottom bar shows them
 marks() {
   state=$("$appstate" json '{"cmd":"marks"}' | tr -d ' \n')
-  case $state in *"\"bar\":$3"*"\"flag\":\"$2\""*"\"stars\":$1"*) echo "== $1 stars, $2, bar $3" ;; *) echo "STOPPED: not $1 stars, $2, bar $3: $state"; exit 1 ;; esac
+  case $state in *"\"bar\":$3"*"\"flag\":\"$2\""*"\"stars\":$1"*) ;; *) echo "FAILED: not $1 stars, $2, bar $3: $state"; exit 1 ;; esac
 }
 
 step launch "$copy"
@@ -85,9 +84,8 @@ beeps=$("$appstate" json '{"cmd":"state"}' | sed -n 's/.*"beeps" : \([0-9]*\).*/
 "$appstate" quit >/dev/null
 sleep 1
 kill $watcher 2>/dev/null || true
-echo "== frontmost apps during the run ($out/frontmost.log)"
-cat "$out/frontmost.log"
-if grep -q "OUR APP" "$out/frontmost.log"; then
+wait $watcher 2>/dev/null || true
+if grep "OUR APP" "$out/frontmost.log"; then
   echo "FAILED: our app became the frontmost app"
   exit 1
 fi
