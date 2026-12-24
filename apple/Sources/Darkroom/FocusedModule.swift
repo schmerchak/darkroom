@@ -56,12 +56,14 @@ extension EditorModel {
 }
 
 extension InspectorState {
-  /// whether the list shows the module: its group is open, and it is not
-  /// hidden
+  /// whether the list shows the module: its group is open, it is not
+  /// hidden, and it has something to show
   func lists(_ module: ModuleState, in model: EditorModel) -> Bool {
     let info = module.info
     let item = ModuleGroups.Item(id: module.id, op: info.op, enabled: module.enabled, canDisable: info.canDisable,
-                                 hidden: hiddenOps.contains(info.op), pinned: pinned.contains(module.id))
+                                 hidden: hiddenOps.contains(info.op), pinned: pinned.contains(module.id),
+                                 settingsShow: Self.hasSettings(info, model, showHidden: false), retired: info.deprecated)
+    guard item.isOffered(showHiddenSettings: UserDefaults.standard.bool(forKey: HiddenSettings.key)) else { return false }
     let showHiddenModules = UserDefaults.standard.bool(forKey: HiddenModules.showKey)
     let group = ModuleGroups.partition([item], favorites: favorites, showHiddenModules: showHiddenModules)
       .group(of: module.id)

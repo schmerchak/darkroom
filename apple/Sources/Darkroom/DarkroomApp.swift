@@ -3235,6 +3235,8 @@ final class EditorModel {
     guard let session else { return }
     let op = module.info.op
     defer { module.enabled = on }
+    // it stays in the list for this photo, to be seen off and put on again
+    if !on, module.info.deprecated { inspector.pinned.insert(module.id) }
     guard module.info.instance == 0 else { return }
     if on, op == ViewTransforms.film, fresh, !filmInUseAtOpen {
       for (name, value) in SpektrafilmPack.defaultFilm(hash: Engine.spektrafilmStockHash)

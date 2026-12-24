@@ -18,11 +18,16 @@ public enum ModuleGroups {
     public var modified = false
     /// the user hid it (HiddenModules)
     public var hidden = false
-    /// opened from the search while off
+    /// opened from the search, or a retired one switched off here: kept in
+    /// the list until another image opens
     public var pinned = false
+    /// it has a setting that applies to the image
+    public var settingsShow = true
+    /// darktable offers it no longer, only edits made earlier have it
+    public var retired = false
 
     public init(id: String, op: String, enabled: Bool, canDisable: Bool, modified: Bool = false,
-                hidden: Bool = false, pinned: Bool = false) {
+                hidden: Bool = false, pinned: Bool = false, settingsShow: Bool = true, retired: Bool = false) {
       self.id = id
       self.op = op
       self.enabled = enabled
@@ -30,6 +35,16 @@ public enum ModuleGroups {
       self.modified = modified
       self.hidden = hidden
       self.pinned = pinned
+      self.settingsShow = settingsShow
+      self.retired = retired
+    }
+
+    /// whether there is anything to list, whichever group it goes in. a
+    /// retired module is listed while it changes the image, whatever its
+    /// settings, and never offered to an image without it
+    public func isOffered(showHiddenSettings: Bool) -> Bool {
+      if pinned { return true }
+      return retired ? enabled : settingsShow || showHiddenSettings
     }
 
     /// always on, with no switch. one without a switch that is off does

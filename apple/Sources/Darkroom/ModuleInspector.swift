@@ -232,8 +232,9 @@ final class InspectorState {
   var expanded: Set<String> = ["exposure#0"]
   /// the search result picked with the arrow keys
   var selection: String?
-  /// modules opened from the search while off: listed even if hidden,
-  /// until another image opens
+  /// modules opened from the search, listed even if hidden or none of their
+  /// settings applies, and retired ones switched off here, which would go
+  /// from under the pointer: until another image opens
   var pinned: Set<String> = []
   /// the setting opened from the search last, by result id: shown even
   /// while hidden, and highlighted for a moment
@@ -361,7 +362,7 @@ final class InspectorState {
       // the sub-group opens, for this image
       if !adjustOpen(target.group) { adjustOverride[target.group] = true }
     } else if let m = model.modules.first(where: { $0.id == r.module }) {
-      if !m.enabled { pinned.insert(r.module) }
+      pinned.insert(r.module)
       // a module in a closed group: the group opens
       switch ModuleGroups.group(op: m.info.op, enabled: m.enabled, canDisable: m.info.canDisable,
                                 favorites: favorites) {
@@ -402,16 +403,19 @@ final class InspectorState {
   /// `candidates`: candidates(_:), if they are worked out already
   func groups(_ model: EditorModel, showHidden: Bool, showHiddenModules: Bool,
               candidates: [Candidate]? = nil) -> Listed {
-    let candidates = (candidates ?? Self.candidates(model)).filter { showHidden || $0.settingsShow }
-    let items = candidates.map { c in
-      ModuleGroups.Item(id: c.module.id, op: c.op, enabled: c.enabled, canDisable: c.canDisable,
-                        modified: c.modified, hidden: hiddenOps.contains(c.op), pinned: pinned.contains(c.module.id))
-    }
+    let candidates = candidates ?? Self.candidates(model)
+    let items = candidates.map(item).filter { $0.isOffered(showHiddenSettings: showHidden) }
     let groups = ModuleGroups.partition(items, favorites: favorites, showHiddenModules: showHiddenModules)
     let modified = ModuleGroups.pipelineModified(items, favorites: favorites)
     return Listed(groups: groups, byID: Dictionary(uniqueKeysWithValues: candidates.map { ($0.module.id, $0.module) }),
                   favoritesOpen: sectionOpen(.favorites), restOpen: sectionOpen(.rest),
                   pipelineModified: modified, pipelineOpen: pipelineOpen(modified: modified))
+  }
+
+  func item(_ c: Candidate) -> ModuleGroups.Item {
+    ModuleGroups.Item(id: c.module.id, op: c.op, enabled: c.enabled, canDisable: c.canDisable, modified: c.modified,
+                      hidden: hiddenOps.contains(c.op), pinned: pinned.contains(c.module.id),
+                      settingsShow: c.settingsShow, retired: c.retired)
   }
 
   /// a module the list may show, and what of it decides whether and where
@@ -426,6 +430,7 @@ final class InspectorState {
     /// it has a setting that applies to the photo; one without is listed
     /// with Show Hidden Settings
     let settingsShow: Bool
+    let retired: Bool
 
     static func == (a: Candidate, b: Candidate) -> Bool {
       a.module === b.module && (a.enabled, a.canDisable, a.modified, a.settingsShow)
@@ -436,11 +441,12 @@ final class InspectorState {
   /// top down, as listed
   static func candidates(_ model: EditorModel) -> [Candidate] {
     model.modules.reversed().compactMap { s in
-      guard !s.info.hidden, !s.info.deprecated else { return nil }
+      guard !s.info.hidden else { return nil }
       let shown = hasSettings(s.info, model, showHidden: false)
-      guard shown || hasSettings(s.info, model, showHidden: true) else { return nil }
+      guard shown || s.info.deprecated || hasSettings(s.info, model, showHidden: true) else { return nil }
       return Candidate(module: s, op: s.info.op, enabled: s.enabled, canDisable: s.info.canDisable,
-                       modified: !s.info.canDisable && !s.atDefaults, settingsShow: shown)
+                       modified: !s.info.canDisable && !s.atDefaults, settingsShow: shown,
+                       retired: s.info.deprecated)
     }
   }
 
@@ -474,7 +480,7 @@ final class InspectorState {
   private func searchEntries(_ model: EditorModel, showHidden: Bool) -> [InspectorSearch.Entry] {
     model.modules.reversed().compactMap { s in
       let m = s.info
-      guard !m.hidden, !m.deprecated else { return nil }
+      guard !m.hidden, !m.deprecated || s.enabled || pinned.contains(s.id) else { return nil }
       // the live values: a hidden setting's reason follows the edits
       let values = Dictionary(uniqueKeysWithValues: s.fields.map { ($0.info.name, $0.value) })
       let settings = Self.controlled(m, model, values: values).map { field, visibility in
@@ -484,14 +490,14 @@ final class InspectorState {
                                        hidden: why)
       }
       return InspectorSearch.Entry(id: s.id, name: s.name, searchable: s.label.searchable(m.name),
-                                   settings: settings, nameCounts: Self.hasSettings(m, model, showHidden: showHidden),
+                                   settings: settings, nameCounts: m.deprecated || Self.hasSettings(m, model, showHidden: showHidden),
                                    hidden: hiddenOps.contains(m.op) ? HiddenModules.reason : nil)
     }
   }
 
   /// spektrafilm's film menus and data status, white balance's menu and
   /// sliders, and orientation's buttons are controls of their own
-  private static func hasSettings(_ m: ModuleInfo, _ model: EditorModel, showHidden: Bool) -> Bool {
+  static func hasSettings(_ m: ModuleInfo, _ model: EditorModel, showHidden: Bool) -> Bool {
     m.otherFields > 0 || !m.textFields.isEmpty || m.op == "spektrafilm" || m.op == "temperature"
       || m.op == "flip"
       || controlled(m, model).contains { showHidden || $0.visibility == .shown }

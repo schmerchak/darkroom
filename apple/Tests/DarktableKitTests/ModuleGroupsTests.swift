@@ -221,4 +221,30 @@ struct GroupSectionTests {
     #expect(ModuleGroups.group(op: "rawdenoise", enabled: false, canDisable: false, favorites: []) == .rest)
     #expect(ModuleGroups.group(op: "vignette", enabled: false, canDisable: true, favorites: []) == .rest)
   }
+
+  // MARK: what is offered at all
+
+  @Test func aRetiredModuleIsOfferedWhileItIsOn() {
+    var item = ModuleGroups.Item(id: "clipping#0", op: "clipping", enabled: true, canDisable: true, retired: true)
+    #expect(item.isOffered(showHiddenSettings: false))
+    // whatever its settings: it changes the image
+    item.settingsShow = false
+    #expect(item.isOffered(showHiddenSettings: false))
+    // to no image without it, with the hidden settings shown too
+    item.enabled = false
+    #expect(!item.isOffered(showHiddenSettings: false))
+    item.settingsShow = true
+    #expect(!item.isOffered(showHiddenSettings: true))
+    // switched off here: it stays for this photo
+    item.pinned = true
+    #expect(item.isOffered(showHiddenSettings: false))
+  }
+
+  @Test func aModuleWithoutSettingsForThePhotoIsOfferedOnceOpenedFromTheSearch() {
+    var item = ModuleGroups.Item(id: "hotpixels#0", op: "hotpixels", enabled: false, canDisable: true, settingsShow: false)
+    #expect(!item.isOffered(showHiddenSettings: false))
+    #expect(item.isOffered(showHiddenSettings: true))
+    item.pinned = true
+    #expect(item.isOffered(showHiddenSettings: false))
+  }
 }
