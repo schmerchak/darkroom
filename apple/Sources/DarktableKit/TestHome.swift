@@ -14,11 +14,12 @@ public enum TestHome: Equatable, Sendable {
 
   /// the scripts' launches: with the automation channel, or a benchmark
   static let marks = ["DARKROOM_AUTOMATION", "DARKROOM_BENCH"]
+  static func isTest(_ environment: [String: String]) -> Bool { marks.contains { environment[$0]?.isEmpty == false } }
   /// what Foundation takes for the home, if it is set as the process starts
   public static let variable = "CFFIXED_USER_HOME"
 
   public static func of(_ environment: [String: String], user: String, temporary: String) -> TestHome {
-    guard marks.contains(where: { environment[$0]?.isEmpty == false }) else { return .asLaunched }
+    guard isTest(environment) else { return .asLaunched }
     guard let home = environment[variable], !home.isEmpty else {
       return .use((temporary as NSString).appendingPathComponent("darkroom-test-home"))
     }

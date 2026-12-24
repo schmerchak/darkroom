@@ -47,6 +47,46 @@ void dte_test_hold_decoded(const int image, const int hold)
     dte_release_decoded(&raw);
 }
 
+char *dte_test_rows(const int image)
+{
+  sqlite3 *db = dt_database_get(darktable.db);
+  GString *rows = g_string_new(NULL);
+  sqlite3_stmt *tables, *stmt;
+  g_mutex_lock(&dte_library_write_lock);
+  sqlite3_prepare_v2(db,
+                     "SELECT m.name, c.name FROM main.sqlite_master AS m, pragma_table_info(m.name) AS c"
+                     " WHERE m.type = 'table' AND (c.name = 'imgid' OR (m.name IN ('images', 'meta_data') AND c.name = 'id'))"
+                     " ORDER BY m.name", -1, &tables, NULL);
+  while(sqlite3_step(tables) == SQLITE_ROW)
+  {
+    const char *table = (const char *)sqlite3_column_text(tables, 0);
+    gchar *sql = g_strdup_printf("SELECT * FROM main.%s WHERE %s = %d ORDER BY 1, 2", table, sqlite3_column_text(tables, 1), image);
+    sqlite3_prepare_v2(db, sql, -1, &stmt, NULL);
+    while(sqlite3_step(stmt) == SQLITE_ROW)
+    {
+      g_string_append(rows, table);
+      for(int i = 0; i < sqlite3_column_count(stmt); i++)
+      {
+        g_string_append_printf(rows, " %s=", sqlite3_column_name(stmt, i));
+        if(sqlite3_column_type(stmt, i) == SQLITE_BLOB)
+        {
+          gchar *sum = g_compute_checksum_for_data(G_CHECKSUM_SHA1, sqlite3_column_blob(stmt, i), sqlite3_column_bytes(stmt, i));
+          g_string_append(rows, sum);
+          g_free(sum);
+        }
+        else
+          g_string_append(rows, sqlite3_column_text(stmt, i) ? (const char *)sqlite3_column_text(stmt, i) : "null");
+      }
+      g_string_append_c(rows, '\n');
+    }
+    sqlite3_finalize(stmt);
+    g_free(sql);
+  }
+  sqlite3_finalize(tables);
+  g_mutex_unlock(&dte_library_write_lock);
+  return g_string_free(rows, FALSE);
+}
+
 static gint _unlocked_writes;
 
 // on the thread that writes. that the lock can be had says that thread does

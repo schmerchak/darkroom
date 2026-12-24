@@ -57,6 +57,19 @@ public struct PhotoList: Equatable, Sendable {
     return photos.indices.contains(to) ? photos[to] : nil
   }
 
+  /// where to go on as `gone` leave the list, one photo with them: the next that
+  /// stays, or else the one before
+  public func photo(after photo: Int, without gone: Set<Int>) -> LibraryPhoto? {
+    for step in [1, -1] {
+      var by = step
+      while let next = self.photo(from: photo, by: by) {
+        if !gone.contains(next.id) { return next }
+        by += step
+      }
+    }
+    return nil
+  }
+
   /// false if it has them, or is not in the list
   @discardableResult mutating func set(_ marks: PhotoMarks, of photo: Int) -> Bool {
     guard let place = places[photo], photos[place].marks != marks else { return false }

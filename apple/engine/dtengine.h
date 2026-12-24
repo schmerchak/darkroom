@@ -739,6 +739,31 @@ int dte_is_photo_name(const char *name);
 #define DTE_TIME_LENGTH 20
 int dte_capture_time(const char *path, char *time);
 
+/* taking a photo's file out of the library: what became of it */
+enum { DTE_OUT_FAILED = 0,  /* the library could not be written */
+       DTE_OUT_DONE = 1,
+       DTE_OUT_GONE = 2,    /* the library does not have it, or kept nothing of it */
+       DTE_OUT_MISSING = 3, /* there is no such file to be moved */
+       DTE_OUT_UNSAVED = 4, /* its sidecar lacks what the library has, and could not be written */
+       DTE_OUT_SHARED = 5,  /* one of its sidecars may be another photo's */
+       DTE_OUT_USED = 6,    /* another photo's edit shows it as an overlay */
+       DTE_OUT_REFUSED = 7, /* `move` did */
+       DTE_OUT_KNOWN = 8,   /* the library has the file again */
+       DTE_OUT_BUSY = 9 };  /* it was in use for ten seconds on end: a session, an export */
+/* moves the files, all or none. 0 if it did. with `undo` it takes back what it
+   did last: the library could not be written. nothing else is written to the
+   library meanwhile, so that it must not ask the engine for anything */
+typedef int (*dte_move_files)(void *data, int undo, const char *const *paths, int count);
+/* take the file of a photo out of the library, with all its versions, once
+   their sidecars have what the library has of them. `move` gets the files that
+   go with it, itself last; NULL: they stay. `ids`: the photos the library had of
+   it, dte_free() it. until the app ends it can be put back. anything but
+   DTE_OUT_DONE has changed nothing. from a worker: it waits for the disk, and
+   until no session is open of them and nothing renders them */
+int dte_photo_take_out(int image, dte_move_files move, void *data, int **ids, int *count);
+/* and put it back, all of `ids`, as it was. `move` gets no paths */
+int dte_photo_put_back(const int *ids, int count, dte_move_files move, void *data);
+
 /* for tests: change the library with SQL. 0 on success. only one in memory,
    never a user's, which has a file */
 int dte_library_exec(const char *sql);
@@ -810,6 +835,9 @@ int dte_test_mask_count(dte_session *session);
 /* with 1, hold a decoded photo as a pass does; with 0, on the same thread, let
    it go */
 void dte_test_hold_decoded(int image, int hold);
+/* everything the library has of a photo, in whichever table names photos.
+   empty for none. release with dte_free() */
+char *dte_test_rows(int image);
 
 #ifdef __cplusplus
 }

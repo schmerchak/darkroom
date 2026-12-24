@@ -125,7 +125,7 @@ static gboolean _write_marks(const dt_imgid_t imgid, gconstpointer data)
 int dte_image_set_marks(const int image, const dte_marks *marks)
 {
   if(!darktable.db || !marks || marks->stars < 0 || marks->stars > _MAX_STARS || marks->flag < DTE_FLAG_NONE
-     || marks->flag > DTE_FLAG_REJECT || marks->labels & ~_LABELS)
+     || marks->flag > DTE_FLAG_REJECT || marks->labels & ~_LABELS || !dte_begin_use(image))
     return -1;
   g_mutex_lock(&dte_library_write_lock);
   int failed = -1;
@@ -155,5 +155,6 @@ int dte_image_set_marks(const int image, const dte_marks *marks)
     if(failed == 1) dte_set_rating_bits(image, _rating_bits_of(&change.from));
   }
   g_mutex_unlock(&dte_library_write_lock);
+  dte_end_use(image);
   return failed;
 }

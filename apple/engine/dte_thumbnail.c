@@ -21,7 +21,7 @@
 int dte_photo_look(const int image, dte_look *look)
 {
   memset(look, 0, sizeof(*look));
-  if(!darktable.db || !dt_is_valid_imgid(image)) return 0;
+  if(!darktable.db || !dte_begin_use(image)) return 0;
   g_mutex_lock(&dte_library_write_lock);
   sqlite3_stmt *stmt;
   DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db),
@@ -39,7 +39,11 @@ int dte_photo_look(const int image, dte_look *look)
   }
   sqlite3_finalize(stmt);
   g_mutex_unlock(&dte_library_write_lock);
-  if(!look->path) return 0;
+  if(!look->path)
+  {
+    dte_end_use(image);
+    return 0;
+  }
 
   look->orientation = dt_image_get_orientation(image);
   const dt_image_t *img = dt_image_cache_get(image, 'r');
@@ -51,6 +55,7 @@ int dte_photo_look(const int image, dte_look *look)
     look->height = MAX(0, img->height - img->crop_y - img->crop_bottom);
     dt_image_cache_read_release(img);
   }
+  dte_end_use(image);
   return 1;
 }
 
@@ -163,7 +168,7 @@ static void *_render(dt_develop_t *dev, const dt_mipmap_buffer_t *raw, const int
 static void *_photo_render(const int image, const int size, const gboolean large, int *width, int *height)
 {
   *width = *height = 0;
-  if(!darktable.db || !dt_is_valid_imgid(image) || size < 1) return NULL;
+  if(!darktable.db || size < 1 || !dte_begin_use(image)) return NULL;
   // the cache holds a few decoded photos, the open one's among them: this
   // one is not to push it out
   const gboolean had = dte_has_decoded(image);
@@ -179,6 +184,7 @@ static void *_photo_render(const int image, const int size, const gboolean large
   dt_dev_cleanup(&dev);
   // one that failed is tried again, the file may be put right
   if(!had) dt_mipmap_cache_evict_at_size(image, DT_MIPMAP_FULL);
+  dte_end_use(image);
   return pixels;
 }
 
@@ -213,9 +219,8 @@ gchar *dte_edit_name(const dt_imgid_t imgid)
 }
 
 // dt_image_get_final_size() works it out through dt_dev_load_image()
-double dte_photo_measure(const int image)
+static double _measure(const dt_imgid_t image)
 {
-  if(!darktable.db || !dt_is_valid_imgid(image)) return 0.0;
   g_mutex_lock(&dte_library_write_lock);
   gchar *edit = dte_edit_name(image);
   const dt_image_t *img = dt_image_cache_get(image, 'r');
@@ -264,15 +269,24 @@ double dte_photo_measure(const int image)
   return (double)width / height;
 }
 
+double dte_photo_measure(const int image)
+{
+  if(!darktable.db || !dte_begin_use(image)) return 0.0;
+  const double aspect = _measure(image);
+  dte_end_use(image);
+  return aspect;
+}
+
 int dte_photo_prepare(const int image)
 {
-  if(!darktable.db || !dt_is_valid_imgid(image)) return 0;
+  if(!darktable.db || !dte_begin_use(image)) return 0;
   dt_mipmap_buffer_t raw;
   const gboolean loaded = dte_hold_decoded(image, &raw);
   if(loaded)
     dte_release_decoded(&raw);
   else
     dte_release_failed(image, &raw);
+  dte_end_use(image);
   return loaded;
 }
 

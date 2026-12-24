@@ -7,6 +7,7 @@ struct ShortcutTests {
     #expect(Shortcut("e", [.command, .shift, .option, .control]).title == "⌃⌥⇧⌘E")
     #expect([Shortcut.zoomToFit, .sidebar, .inspector, .hiddenSettings].map(\.title) == ["⌘0", "⌃⌘S", "⌥⌘I", "⇧⌘."])
     #expect([Shortcut.confirm, .cancel, .beforeAfter, .filmstrip].map(\.title) == ["Return", "Esc", "\\", "/"])
+    #expect(Shortcut.trash.title == "⌘⌫")
   }
 
   @Test func atATooltipsEnd() {
@@ -19,7 +20,7 @@ struct ShortcutTests {
   // alert if that one is off
   @Test func noTwoAreTheSame() {
     let ordinary: [Shortcut] = [
-      .open, .export, .exportWithPreset, .find, .selectAll, .deselectAll, .zoomIn, .zoomOut, .zoomToFit, .actualSize, .beforeAfter, .clipping,
+      .open, .export, .exportWithPreset, .find, .selectAll, .deselectAll, .trash, .zoomIn, .zoomOut, .zoomToFit, .actualSize, .beforeAfter, .clipping,
       .rawClipping, .grid, .detail, .sidebar, .filmstrip, .inspector, .interface, .hiddenSettings, .hiddenModules,
       .rotateLeft, .rotateRight, .resetAll, .duplicateModule, .nextCropOverlay, .confirm, .cancel,
     ] + InspectorMode.allCases.map(\.shortcut) + PhotoMarks.ratings.map(PhotoMarks.shortcut)

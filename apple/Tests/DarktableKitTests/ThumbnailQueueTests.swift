@@ -284,6 +284,19 @@ struct ThumbnailStoreTests {
     #expect(files().contains("0-256-a-f.jpg") && files().contains("99-256-a-f.jpg") && !files().contains("50-256-a-f.jpg"))
   }
 
+  @Test func thoseOfPhotosThatLeftAreSwept() async {
+    let s = ThumbnailStore(directory: directory, limit: 1 << 20)
+    for photo in [1, 2] { s.save(FakeMaker.image(), photo: photo, size: 256, look: "a", file: "f") }
+    s.save(FakeMaker.image(), photo: 2, size: 512, look: "a", file: "f")
+    await s.sweep {
+      // added since
+      s.save(FakeMaker.image(), photo: 3, size: 256, look: "a", file: "f")
+      return [1]
+    }
+    #expect(files() == ["1-256-a-f.jpg", "3-256-a-f.jpg"])
+    #expect(s.bytes == ThumbnailStore(directory: directory, limit: 1 << 20).bytes)
+  }
+
   // written by a process that was killed, or emptied: made again
   @Test func aDamagedOneGoes() throws {
     let s = ThumbnailStore(directory: directory, limit: 1 << 20)

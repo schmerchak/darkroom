@@ -114,6 +114,17 @@ public enum PhotoLibrary {
     }
   }
 
+  /// the pictures saved for photos that have left the library. undo needs them
+  /// no more once the app has ended, so this is for a launch. a library that
+  /// tells of no photo at all may not have been read
+  public static func sweep(pictures folders: [URL]) async {
+    let known = Set(await photos(in: .all).map(\.id))
+    guard !known.isEmpty else { return }
+    for (folder, type) in folders.flatMap({ [($0, "jpg"), ($0, "heic")] }) {
+      await ThumbnailStore(directory: folder, limit: .max, type: type).sweep { Set(await photos(in: .all).map(\.id)) }
+    }
+  }
+
   /// how many photos each source has
   public static func counts(of sources: [PhotoSource], now: Date = .now) async -> [PhotoSource: Int] {
     await queue.run {

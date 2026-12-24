@@ -218,22 +218,19 @@ static dt_imageio_module_data_t *_format_params(const _settings_t *s,
   return data;
 }
 
-// the image's id, by that or by its path
+// the image's id, by that or by its path, for use: dte_end_use() follows
 static dt_imgid_t _image(const char *path)
 {
   if(path && g_ascii_isdigit(path[0]))
   {
     const dt_imgid_t imgid = atoi(path);
-    dt_image_t *img = dt_image_cache_get(imgid, 'r');
-    const gboolean there = img && dt_is_valid_imgid(img->id);
-    if(img) dt_image_cache_read_release(img);
-    return there ? imgid : NO_IMGID;
+    return dte_begin_use(imgid) ? imgid : NO_IMGID;
   }
   // one the library does not have is added to it as it is. nothing is written
   // beside it
   int added = NO_IMGID, folder = 0;
   dte_library_add(path, &added, &folder);
-  return added;
+  return dte_begin_use(added) ? added : NO_IMGID;
 }
 
 // the file an image is, to be named to the user. release with g_free()
@@ -424,6 +421,7 @@ char *dte_export_names_json(const char *settings, const char *const *paths, cons
       for(GList *l = names; l; l = g_list_next(l)) json_builder_add_string_value(b, l->data);
       g_list_free_full(names, g_free);
       g_free(error);
+      dte_end_use(imgid);
     }
     json_builder_end_array(b);
   }
@@ -547,7 +545,11 @@ static gboolean _export_image(dte_export *e, const int i, _writer_t *w)
   const gboolean valid = dt_is_valid_imgid(imgid), loaded = valid && dte_hold_decoded(imgid, &raw);
   if(!loaded)
   {
-    if(valid) dte_release_failed(imgid, &raw);
+    if(valid)
+    {
+      dte_release_failed(imgid, &raw);
+      dte_end_use(imgid);
+    }
     e->status[i] = "failed";
     gchar *source = _source(e->paths[i]);
     e->errors[i] = g_strdup_printf(_("`%s' could not be opened"), source);
@@ -617,6 +619,7 @@ static gboolean _export_image(dte_export *e, const int i, _writer_t *w)
   // darktable-cli: a batch never comes back to an image, so its decoded
   // raw would only keep memory from the next ones
   if(e->count > 1) dt_mipmap_cache_evict_at_size(imgid, DT_MIPMAP_FULL);
+  dte_end_use(imgid);
   return !error;
 }
 

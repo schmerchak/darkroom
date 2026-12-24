@@ -68,6 +68,11 @@ public final class LibraryBrowser {
   @ObservationIgnored private var serial = 0
   /// proportions measured since then, likewise
   @ObservationIgnored private var shapes: [Int: (aspect: Double, serial: Int)] = [:]
+  /// photos on their way out of the library, or gone: no list has them
+  @ObservationIgnored private var hidden: Set<Int> = []
+  /// the folder that was chosen, by its path, as its last photo went. until
+  /// another row is chosen
+  @ObservationIgnored private var left: String?
 
   public convenience init() { self.init(reader: .library) }
 
@@ -89,6 +94,7 @@ public final class LibraryBrowser {
   /// another was chosen
   public func choose(_ source: PhotoSource, by order: PhotoOrder? = nil) async {
     if let order { self.order = order }
+    left = nil
     if selection != source {
       selection = source
       store()
@@ -135,7 +141,13 @@ public final class LibraryBrowser {
       isLoaded = true
     } else if case .folder(let id) = selection, !folders.contains(where: { $0.id == id }) {
       // it is gone from the library
+      left = self.folders.first { $0.id == id }?.path
       selection = .all
+      store()
+    } else if let left, let back = folders.first(where: { $0.path == left }) {
+      // its photos were brought back
+      self.left = nil
+      selection = .folder(back.id)
       store()
     }
     if self.folders != folders { self.folders = folders }
@@ -170,6 +182,18 @@ public final class LibraryBrowser {
     if !changed.isEmpty { onChange?(.shapes(changed)) }
   }
 
+  /// photos are to go: they leave the list at once. load() follows as they did
+  public func hide(_ photos: [Int]) {
+    hidden.formUnion(photos)
+    guard list.photos.contains(where: { hidden.contains($0.id) }) else { return }
+    list = PhotoList(list.photos.filter { !hidden.contains($0.id) }, after: list)
+    onChange?(.photos)
+  }
+
+  /// they stay, or are back: load() follows
+  public func unhide(_ photos: [Int]) { hidden.subtract(photos) }
+  public func hides(_ photo: Int) -> Bool { hidden.contains(photo) }
+
   private func count() async {
     let counts = await reader.counts([.all, .picked, .rejected, .recentlyAdded] + (lastImport.map { [$0] } ?? []))
     if self.counts != counts { self.counts = counts }
@@ -177,12 +201,14 @@ public final class LibraryBrowser {
 
   private func readPhotos() async {
     asked += 1
-    let mine = asked, source = selection, order = order, since = serial
+    let mine = asked, source = selection, order = order, since = serial, hidden = hidden
     let last = list
     let isSame = listed == source
     let given = given.mapValues(\.marks), keepsOrder = order.key == .stars && sorted == order
-    let (made, change, unmeasured) = await Self.made(reader, source, order, after: isSame ? last : nil, keepsOrder: keepsOrder, given: given)
+    let (made, change, unmeasured) = await Self.made(reader, source, order, after: isSame ? last : nil, keepsOrder: keepsOrder, given: given, hidden: hidden)
     guard mine == asked else { return }
+    // some are to go, or came back, since
+    guard hidden == self.hidden else { return await readPhotos() }
     self.unmeasured = unmeasured
     // what was given meanwhile is not in it
     var list = made, late: [Int] = []
@@ -205,8 +231,9 @@ public final class LibraryBrowser {
 
   /// off the main thread: a list can hold tens of thousands. no change: nil
   private nonisolated static func made(_ reader: Reader, _ source: PhotoSource, _ order: PhotoOrder, after last: PhotoList?,
-                                       keepsOrder: Bool, given: [Int: PhotoMarks]) async -> (PhotoList, Change?, unmeasured: [Int]) {
-    let photos = await reader.photos(source, order)
+                                       keepsOrder: Bool, given: [Int: PhotoMarks], hidden: Set<Int>) async -> (PhotoList, Change?, unmeasured: [Int]) {
+    var photos = await reader.photos(source, order)
+    if !hidden.isEmpty { photos.removeAll { hidden.contains($0.id) } }
     guard let last else {
       var list = PhotoList(photos)
       for (photo, marks) in given { list.set(marks, of: photo) }

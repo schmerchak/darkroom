@@ -15,7 +15,7 @@ public struct Shortcut: Hashable, Sendable {
   /// as Apple writes it, the modifiers in its order
   public var title: String {
     let held: [(Modifiers, String)] = [(.control, "⌃"), (.option, "⌥"), (.shift, "⇧"), (.command, "⌘")]
-    let names: [Character: String] = ["\r": "Return", "\u{1b}": "Esc", "\t": "Tab", " ": "Space"]
+    let names: [Character: String] = ["\r": "Return", "\u{1b}": "Esc", "\t": "Tab", " ": "Space", "\u{8}": "⌫"]
     return held.filter { modifiers.contains($0.0) }.map(\.1).joined() + (names[key] ?? key.uppercased())
   }
 
@@ -41,6 +41,8 @@ extension Shortcut {
   public static let selectAll = Shortcut("a", .command)
   /// Lightroom's
   public static let deselectAll = Shortcut("d", .command)
+  /// Finder's. the key as SwiftUI's KeyEquivalent.delete has it
+  public static let trash = Shortcut("\u{8}", .command)
   // the canvas
   public static let zoomIn = Shortcut("+", .command)
   public static let zoomOut = Shortcut("-", .command)

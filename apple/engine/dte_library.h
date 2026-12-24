@@ -15,7 +15,8 @@
    transaction, and one that fails and rolls back takes the others with it.
    today: a session's save, its metadata and tags, an image's stars, flag
    and labels, the import, adding and first reading of an image, for an
-   export too, and Reset All. nothing is rendered with it held */
+   export too, Reset All, and a photo's way to the Trash and back, with the
+   moving of its files. nothing is rendered with it held */
 extern GMutex dte_library_write_lock;
 
 /* the order of the locks. a thread that holds one takes only those below it:
@@ -31,7 +32,8 @@ extern GMutex dte_library_write_lock;
    8. those held for a moment, with none of the above taken under them: a
       session's `lock`, darktable's metadata_threadsafe and plugin_threadsafe,
       _format_params()'s, the large preview's and the film stocks', and the
-      image cache's
+      image cache's, and that of the photos in use. taking a photo out waits
+      with none held until it is not in use
 
    - a save has 5 before 4 (_save() in dtengine.c). it has the render_lock then,
      and so has whoever waits for 5 with that history_mutex held (Reset All, in
@@ -176,6 +178,22 @@ void dte_order_modules(struct dt_develop_t *dev, GList *order);
 dt_imgid_t dte_photo_at(const char *path);
 
 typedef gboolean (*dte_write)(dt_imgid_t imgid, gconstpointer data);
+
+/* write an image's sidecar from what the library holds of it. TRUE on failure.
+   call it with the write lock held */
+gboolean dte_write_sidecar(dt_imgid_t imgid);
+
+/* a photo in use stays in the library, and one on its way out of it, or out, is
+   not used: darktable keeps a photo it did not find in its image cache, locked,
+   and whoever asks for that one next waits forever (image_cache.c,
+   dt_image_cache_read_release()). so whoever has darktable do something with a
+   photo asks first, unless with the write lock held and its row seen. an open
+   session does so by itself. FALSE: it is not in the library. call it with no
+   lock held that taking a photo out needs; dte_end_use() follows only TRUE */
+gboolean dte_begin_use(dt_imgid_t imgid);
+/* another one, by who has one */
+void dte_use_again(dt_imgid_t imgid);
+void dte_end_use(dt_imgid_t imgid);
 
 /* change what the library holds of an image beside its history, all or
    nothing, and then its sidecar. `write` does it, inside a transaction, and

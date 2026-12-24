@@ -244,6 +244,17 @@ final class ThumbnailStore: @unchecked Sendable {
 
   var bytes: Int { lock.withLock { readFolder(); return total } }
 
+  /// those of photos the library does not have go. `known` is asked once this
+  /// knows what it has, so that a photo added meanwhile is not taken for one
+  func sweep(_ known: () async -> Set<Int>) async {
+    let had = lock.withLock { readFolder(); return Set(entries!.keys) }
+    guard !had.isEmpty else { return }
+    let gone = had.subtracting(await known())
+    for photo in gone {
+      lock.withLock { for entry in entries?[photo] ?? [] { remove(entry.name, of: photo) } }
+    }
+  }
+
   // the rest with the lock held
 
   private func readFolder() {

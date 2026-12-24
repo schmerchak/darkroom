@@ -510,8 +510,17 @@ static void _note_library_ahead(const dt_imgid_t imgid)
 {
   gchar *sidecar = dte_sidecar_of(imgid);
   const int64_t time = _sidecar_time(sidecar);
-  // without one there is none to be read
-  if(time > 0) dt_image_set_write_timestamp(imgid, -time);
+  // without one, or with its disk not connected, the time it had when the
+  // library knew it: -1 if it never did
+  sqlite3_stmt *stmt;
+  DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db),
+                              "UPDATE main.images SET write_timestamp = CASE WHEN ?2 > 0 THEN -?2"
+                              " WHEN write_timestamp > 0 THEN -write_timestamp"
+                              " WHEN write_timestamp < 0 THEN write_timestamp ELSE -1 END WHERE id = ?1", -1, &stmt, NULL);
+  DT_DEBUG_SQLITE3_BIND_INT(stmt, 1, imgid);
+  DT_DEBUG_SQLITE3_BIND_INT64(stmt, 2, time);
+  sqlite3_step(stmt);
+  sqlite3_finalize(stmt);
   g_free(sidecar);
 }
 
@@ -578,10 +587,12 @@ static dt_imgid_t _import(const char *path, const char *sidecar)
   return imgid;
 }
 
+// of a photo in use
 static dte_session *_new_session(const dt_imgid_t imgid)
 {
   dte_session *s = calloc(1, sizeof(dte_session));
   s->imgid = imgid;
+  dte_use_again(imgid);
   g_mutex_init(&s->lock);
   g_mutex_init(&s->render_lock);
   g_mutex_init(&s->hist_lock);
@@ -708,11 +719,15 @@ static dte_session *_open(const dt_imgid_t imgid)
 
 dte_session *dte_session_open_photo(const int image)
 {
-  if(!_initialized || !dt_is_valid_imgid(image)) return NULL;
+  if(!_initialized || !dte_begin_use(image)) return NULL;
   char path[PATH_MAX] = { 0 };
   gboolean from_cache = FALSE;
   dt_image_full_path(image, path, sizeof(path), &from_cache);
-  if(!g_file_test(path, G_FILE_TEST_IS_REGULAR)) return NULL;
+  if(!g_file_test(path, G_FILE_TEST_IS_REGULAR))
+  {
+    dte_end_use(image);
+    return NULL;
+  }
   dt_mipmap_buffer_t raw;
   const gboolean loaded = dte_hold_decoded(image, &raw);
   dte_session *s = loaded ? _open(image) : NULL;
@@ -720,6 +735,7 @@ dte_session *dte_session_open_photo(const int image)
     dte_release_decoded(&raw);
   else
     dte_release_failed(image, &raw);
+  dte_end_use(image);
   return s;
 }
 
@@ -747,6 +763,8 @@ dte_session *dte_session_open(const char *path)
     path = own;
   }
   g_mutex_unlock(&dte_library_write_lock);
+  // it may be going just now
+  if(dt_is_valid_imgid(known) && !dte_begin_use(known)) return NULL;
   if(dt_is_valid_imgid(known)) loaded = dte_hold_decoded(known, &raw);
   int width = 0, height = 0;
   const gboolean has_preview = !dt_is_valid_imgid(known) && dte_preview_size(path, &width, &height);
@@ -771,20 +789,26 @@ dte_session *dte_session_open(const char *path)
   g_mutex_unlock(&dte_library_write_lock);
   if(imgid != known)
   {
-    if(dt_is_valid_imgid(known)) dte_release_decoded(&raw);
-    if(!dt_is_valid_imgid(imgid)) return NULL;
+    if(dt_is_valid_imgid(known))
+    {
+      dte_release_decoded(&raw);
+      dte_end_use(known);
+    }
+    if(!dt_is_valid_imgid(imgid) || !dte_begin_use(imgid)) return NULL;
     loaded = dte_hold_decoded(imgid, &raw);
   }
   if(!loaded)
   {
     if(!dt_is_valid_imgid(imgid)) return NULL;
     dte_release_failed(imgid, &raw);
+    dte_end_use(imgid);
     if(is_new) dte_library_take_back(imgid, !had_folder);
     return NULL;
   }
 
   dte_session *s = _open(imgid);
   dte_release_decoded(&raw);
+  dte_end_use(imgid);
   return s;
 }
 
@@ -890,11 +914,16 @@ static gboolean _write_text_file(const char *path, const char *text)
 // or a full disk leaves the old one or the new one, whole.
 // dt_exif_xmp_write() truncates the file it writes and does not notice a
 // failed write: it is given a copy beside the sidecar, which then takes
-// its place. a copy, as it keeps what other applications wrote there.
-// TRUE on failure
-static gboolean _write_sidecar(const dt_imgid_t imgid)
+// its place. a copy, as it keeps what other applications wrote there
+gboolean dte_write_sidecar(const dt_imgid_t imgid)
 {
   gchar *path = dte_sidecar_of(imgid);
+  if(!strcmp(path, ".xmp"))
+  {
+    // the photo is gone from the library
+    g_free(path);
+    return TRUE;
+  }
   gchar *directory = g_path_get_dirname(path);
   gchar *name = g_path_get_basename(path);
   gchar *temp = g_strdup_printf("%s/.%s.part", directory, name);
@@ -1005,7 +1034,7 @@ static int _save(dte_session *s, const uint64_t checkpoint)
       dte_end_failed_commit();
       failed = 1;
     }
-    else if(_write_sidecar(s->imgid))
+    else if(dte_write_sidecar(s->imgid))
       failed = 2;
     s->saved = failed ? _UNSAVED : change;
     const dt_hash_t geometry = _geometry_of(copy->history, copy->history_end);
@@ -1042,7 +1071,7 @@ int dte_image_write(const dt_imgid_t imgid, const dte_write write, gconstpointer
   if(dte_end_failed_commit()) failed = 1;
   if(failed)
     dt_print(DT_DEBUG_ALWAYS, "[dtengine] could not write to the library");
-  else if(_write_sidecar(imgid))
+  else if(dte_write_sidecar(imgid))
     failed = 2;
   return failed;
 }
@@ -1092,6 +1121,7 @@ void dte_session_close(dte_session *s)
   g_mutex_clear(&s->render_lock);
   g_mutex_unlock(&s->hist_lock);
   g_mutex_clear(&s->hist_lock);
+  dte_end_use(s->imgid);
   free(s);
 }
 

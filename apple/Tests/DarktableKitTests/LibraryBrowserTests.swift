@@ -32,6 +32,16 @@ struct PhotoListTests {
     #expect(PhotoList().photo(from: from, by: -1) == nil)
   }
 
+  @Test func whereToGoOnAsSomeLeave() {
+    let list = PhotoList(ids: [1, 2, 3, 4, 5])
+    #expect(list.photo(after: 2, without: [2])?.id == 3)
+    #expect(list.photo(after: 2, without: [2, 3, 5])?.id == 4)
+    #expect(list.photo(after: 4, without: [4, 5, 3])?.id == 2)
+    #expect(list.photo(after: 2, without: [1, 2, 3, 4, 5]) == nil)
+    // it had left the list
+    #expect(PhotoList(ids: [1, 2, 4, 5], after: list).photo(after: 3, without: [3])?.id == 4)
+  }
+
   // unflagged while Picked is shown: the next is the one after it, as if it
   // was still there, and none is skipped
   @Test func aPhotoThatLeftKeepsItsPlace() {
@@ -340,5 +350,41 @@ struct FolderNamesTests {
     }
     #expect(PhotoOrder(stored: "x-name") == nil && PhotoOrder(stored: "") == nil && PhotoOrder(stored: nil) == nil)
     #expect(PhotoOrder().by(.stars).descending && PhotoOrder(descending: true).by(.captured).descending)
+  }
+
+  @Test func whatIsToGoLeavesAtOnce() async {
+    let b = browser()
+    await b.load()
+    let ids = b.list.photos.map(\.id)
+    var changes: [LibraryBrowser.Change] = []
+    b.onChange = { changes.append($0) }
+    b.hide([ids[1]])
+    #expect(b.list.photos.map(\.id) == ids.filter { $0 != ids[1] } && changes == [.photos] && b.hides(ids[1]))
+    // the library still has it
+    await b.load()
+    #expect(b.list.place(of: ids[1]) == nil && changes == [.photos])
+    b.unhide([ids[1]])
+    await b.load()
+    #expect(b.list.photos.map(\.id) == ids && changes == [.photos, .photos])
+  }
+
+  @Test func aFolderThatComesBackIsChosenAgain() async throws {
+    let b = browser()
+    await b.load()
+    let folder = try #require(b.folders.first), all = library.content.withLock { $0.folders }
+    await b.choose(.folder(folder.id))
+    library.content.withLock { $0.folders.removeAll { $0.id == folder.id } }
+    await b.load()
+    #expect(b.selection == .all)
+    library.content.withLock { $0.folders = all }
+    await b.load()
+    #expect(b.selection == .folder(folder.id))
+    // the user went on to another row
+    library.content.withLock { $0.folders.removeAll { $0.id == folder.id } }
+    await b.load()
+    await b.choose(.picked)
+    library.content.withLock { $0.folders = all }
+    await b.load()
+    #expect(b.selection == .picked)
   }
 }
