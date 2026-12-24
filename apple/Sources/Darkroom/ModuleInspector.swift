@@ -169,6 +169,12 @@ final class FieldState: Identifiable {
     id = info.name
     value = info.value
   }
+
+  /// what a control shows in place of what is stored
+  convenience init(_ info: ParamField, showing value: Double) {
+    self.init(info)
+    self.value = value
+  }
 }
 
 /// what a module's section shows apart from its settings' values: which

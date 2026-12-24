@@ -242,10 +242,7 @@ struct WhiteBalanceControls: View {
   /// As Shot and Camera Reference leave the stored one alone, and it can be
   /// another photo's, pasted with its edit (temperature.c gui_update)
   private func shown(_ field: FieldState, as applied: Double) -> FieldState {
-    guard Float(applied) != Float(field.value) else { return field }
-    let shown = FieldState(field.info)
-    shown.value = applied
-    return shown
+    Float(applied) == Float(field.value) ? field : FieldState(field.info, showing: applied)
   }
 
   private func labeledSlider(_ label: String, value: Double, format: ValueFormat, unit: String? = nil,

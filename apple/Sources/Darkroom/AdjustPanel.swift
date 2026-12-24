@@ -333,12 +333,27 @@ private struct GrainControl: View {
 
   var body: some View {
     // the strength as Grain shows it, for the slider and the field
-    let shown = FieldState(amount.info)
-    let _ = shown.value = Adjust.grainAmount(["grain_on": on.value, "grain_amount": amount.value])
+    let shown = FieldState(amount.info, showing: Adjust.grainAmount(["grain_on": on.value, "grain_amount": amount.value]))
     FieldControl(field: shown, choices: [], label: Adjust.Control.grain.label, display: entry.display,
                  range: entry.range) {
       model.set(module, Adjust.grain($0), action: Adjust.Control.grain.undoName, focus: false)
     }
+  }
+}
+
+/// Whites or Blacks as a position, -100..+100%, with nothing stored that is it
+private struct PositionControl: View {
+  /// any number of the module's: the display says all that shows
+  let info: ParamField
+  let label: String
+  let position: Double
+  let set: (Double) -> Void
+
+  var body: some View {
+    FieldControl(field: FieldState(info, showing: position), choices: [], label: label,
+                 display: FieldDisplay(label: label, range: -1...1, defaultValue: 0, scale: 100, unit: "%",
+                                       fractionLength: 0),
+                 range: SliderRange(everyday: -1...1, limits: -1...1), set: set)
   }
 }
 
@@ -350,7 +365,6 @@ private struct AgxEndControl: View {
   let module: ModuleState
   let control: Adjust.Control
   let end: Adjust.AgxEnd
-  private static let range = SliderRange(everyday: -1...1, limits: -1...1)
 
   var body: some View {
     let names = ["range_white_relative_ev", "range_black_relative_ev", "curve_pivot_x", end.powerField]
@@ -358,12 +372,7 @@ private struct AgxEndControl: View {
       module.field(named: name).map { (name, $0.value) }
     })
     if let field = module.field(named: end.endField) {
-      let shown = FieldState(field.info)
-      let _ = shown.value = end.position(values)
-      FieldControl(field: shown, choices: [], label: control.label,
-                   display: FieldDisplay(label: control.label, range: -1...1, defaultValue: 0, scale: 100,
-                                         unit: "%", fractionLength: 0),
-                   range: Self.range) {
+      PositionControl(info: field.info, label: control.label, position: end.position(values)) {
         model.set(module, end.setting($0, values: module.values), action: control.undoName, focus: false)
       }
     }
@@ -376,17 +385,10 @@ private struct AgxEndControl: View {
 private struct FilmLevelControl: View {
   let model: EditorModel
   let control: Adjust.Control
-  private static let range = SliderRange(everyday: -1...1, limits: -1...1)
 
   var body: some View {
-    // any number of the module's: the display says all that shows
     if let field = model.modules.first(where: { $0.info.op == FilmLevels.op })?.arrays.first {
-      let shown = FieldState(field.info)
-      let _ = shown.value = model.filmLevels[control]
-      FieldControl(field: shown, choices: [], label: control.label,
-                   display: FieldDisplay(label: control.label, range: -1...1, defaultValue: 0, scale: 100,
-                                         unit: "%", fractionLength: 0),
-                   range: Self.range) {
+      PositionControl(info: field.info, label: control.label, position: model.filmLevels[control]) {
         model.setFilmLevel(control, $0)
       }
     }
