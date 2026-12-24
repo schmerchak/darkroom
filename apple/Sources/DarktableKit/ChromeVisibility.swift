@@ -115,7 +115,7 @@ public struct ChromeVisibility: Equatable, Sendable {
 
   /// a mode's button or key: on, or off to Preview when it is on. with
   /// everything hidden nothing says which is on, so it shows the mode; but
-  /// for crop, whose box does
+  /// for crop, whose box does.
   /// in the grid it opens the photo in that mode
   public mutating func press(_ mode: InspectorMode) {
     if grid { return reveal(mode) }

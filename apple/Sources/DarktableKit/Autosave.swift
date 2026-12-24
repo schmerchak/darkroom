@@ -21,7 +21,7 @@ public final class Autosave {
   private var sleep: Task<Void, Never>?
 
   /// the time since some start, and a sleep until a time that ends early
-  /// when its task is cancelled: tests bring their own
+  /// when its task is canceled: tests bring their own
   struct Time {
     var now: () -> Duration
     var sleep: @MainActor (Duration) async -> Void

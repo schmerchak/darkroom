@@ -31,7 +31,7 @@ public struct ExposureInfo: Equatable, Sendable {
     ].compactMap { $0 }
   }
 
-  /// at most one decimal, and none at 10 and above
+  /// at most one decimal, and from 10 on none if it is nearly whole
   private static func short(_ v: Double) -> String {
     let tenths = (v * 10).rounded() / 10
     return v >= 10 && abs(v - v.rounded()) < 0.25 || tenths == tenths.rounded()

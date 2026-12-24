@@ -129,7 +129,7 @@ public struct CanvasZoom: Equatable, Sendable {
     fitting = true
   }
 
-  /// zoom to `newScale`, keeping the image point under `point` there
+  /// zoom to `newScale`, keeping the image point under `point` there.
   /// a zoom shows no more of the margin than was shown, and zooming out
   /// takes it away in step, so that none is left at fit
   public mutating func zoom(to newScale: Double, about point: CGPoint) {

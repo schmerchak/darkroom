@@ -461,7 +461,7 @@ extension Adjust {
     amount > 0 ? ["grain_on": 1, "grain_amount": amount] : ["grain_on": 0]
   }
 
-  /// a sub-group as the panel lists it: its header, and while open the  /// a sub-group as the panel lists it: its header, and while open the
+  /// a sub-group as the panel lists it: its header, and while open the
   /// controls it shows
   public struct Listed: Equatable, Sendable {
     public let group: Group

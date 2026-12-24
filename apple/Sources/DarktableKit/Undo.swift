@@ -124,7 +124,7 @@ public final class EditUndo<State> {
   public var inTask: Bool { task != nil }
 
   /// the edit as it was when the task under way began: what a save writes
-  /// meanwhile, as the task may yet be cancelled
+  /// meanwhile, as the task may yet be canceled
   public var taskStart: EditSession.Checkpoint? { task?.before.checkpoint }
 
   /// the task is done: its changes still in effect become one step named
