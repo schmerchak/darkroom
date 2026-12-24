@@ -96,8 +96,7 @@ struct CropPrompt: View {
     }
     .padding(.horizontal, 14)
     .padding(.vertical, 10)
-    .background(OverlayBackground(), in: .rect(cornerRadius: 12))
-    .environment(\.colorScheme, .dark)
+    .overlayPanel()
     .padding(.bottom, 16)
     // the canvas fits the image above it, so it covers none of the box
     .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { model.cropPromptHeight($0) }

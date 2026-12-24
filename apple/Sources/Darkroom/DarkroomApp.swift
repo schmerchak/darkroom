@@ -3463,8 +3463,7 @@ struct CanvasArea: View {
         if let busy = model.busy, !model.gridShown || model.opensFile {
           ProgressView(busy)
             .padding(20)
-            .background(OverlayBackground(), in: .rect(cornerRadius: 12))
-            .environment(\.colorScheme, .dark)
+            .overlayPanel()
         }
       }
       FilmstripPanel(model: model)
@@ -3503,8 +3502,7 @@ struct CanvasArea: View {
           }
           .fixedSize()
           .padding(24)
-          .background(OverlayBackground(), in: .rect(cornerRadius: 12))
-          .environment(\.colorScheme, .dark)
+          .overlayPanel()
         }
       }
   }
@@ -3627,8 +3625,7 @@ struct PickPrompt: View {
     }
     .padding(.horizontal, 14)
     .padding(.vertical, 10)
-    .background(OverlayBackground(), in: .rect(cornerRadius: 12))
-    .environment(\.colorScheme, .dark)
+    .overlayPanel()
     .padding(.bottom, 16)
   }
 }
@@ -3772,8 +3769,7 @@ struct StatsView: View {
     }
     .font(.caption.monospacedDigit())
     .padding(8)
-    .background(OverlayBackground(), in: .rect(cornerRadius: 8))
-    .environment(\.colorScheme, .dark)
+    .overlayPanel(in: .rect(cornerRadius: 8))
     .padding()
   }
 }
@@ -3791,14 +3787,13 @@ extension Color {
   static let neutralSelection = Color(white: 0.4)
 }
 
-/// an opaque neutral gray for panels over the image: a material would blur
-/// the photo's colors into them, right where they are being judged. dark
-/// in either appearance, as the canvas around the image is, so what is on
-/// it is drawn in the dark appearance: in light, black text on it was
-/// 1.9:1
-struct OverlayBackground: ShapeStyle {
-  func resolve(in environment: EnvironmentValues) -> Color {
-    Color(.sRGBLinear, white: 0.05)
+extension View {
+  /// on a panel over the image, an opaque neutral gray: a material would blur
+  /// the photo's colors into it, right where they are being judged. dark in
+  /// either appearance, as the canvas around the image is, so what is on it
+  /// is drawn in the dark appearance: in light, black text on it was 1.9:1
+  func overlayPanel(in shape: some Shape = .rect(cornerRadius: 12)) -> some View {
+    background(Color(.sRGBLinear, white: 0.05), in: shape).environment(\.colorScheme, .dark)
   }
 }
 

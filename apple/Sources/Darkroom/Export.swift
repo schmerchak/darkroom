@@ -590,8 +590,7 @@ struct CornerNote<Content: View>: View {
     HStack(spacing: 10) { content }
       .padding(.horizontal, 14)
       .padding(.vertical, 10)
-      .background(OverlayBackground(), in: .rect(cornerRadius: 12))
-      .environment(\.colorScheme, .dark)
+      .overlayPanel()
       .transition(.opacity)
   }
 }

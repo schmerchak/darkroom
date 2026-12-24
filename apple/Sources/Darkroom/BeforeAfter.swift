@@ -143,8 +143,7 @@ struct BeforeLabel: View {
       Text("Before")
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
-        .background(OverlayBackground(), in: .capsule)
-        .environment(\.colorScheme, .dark)
+        .overlayPanel(in: .capsule)
         .padding(.top, 16)
         .allowsHitTesting(false)
     }
