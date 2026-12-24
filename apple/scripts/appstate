@@ -74,6 +74,11 @@
 #                                ends it with one: one step of undo
 #   appstate adjust reset <group>   a sub-group's reset (whiteBalance, light,
 #                                color, film), as its header's button
+#   appstate json '{"cmd":"hold","at":"down","x":930,"y":249}'   the mouse
+#                                held on a slider or a curve, then "drag" and
+#                                "up": other commands can come in between.
+#                                answers the number fields in sight, without
+#                                "at" too; not with the screen locked
 #   appstate json '{"cmd":"histogram"}'   Adjust's histogram: whether and how
 #                                often it counted, its means, what clips, the
 #                                line under it; "toggle":"shadows"|"highlights":

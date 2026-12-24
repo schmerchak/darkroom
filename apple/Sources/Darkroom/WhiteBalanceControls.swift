@@ -21,7 +21,9 @@ struct WhiteBalanceControls: View {
   /// show yet, as a sub-group's rows go in a few a frame. nil: all
   var rows: Int? = nil
   @State private var showsMultipliers: Bool?
-  @Environment(\.sliderEditing) private var editing
+  @State private var temperatureHold = SliderHold()
+  @State private var tintHold = SliderHold()
+  @State private var tuningHold = SliderHold()
 
   /// the menu's choices: a camera preset at any fine-tuning is one entry
   enum Choice: Hashable {
@@ -158,7 +160,8 @@ struct WhiteBalanceControls: View {
     return labeledSlider("Fine-tune", value: Double(tuning), format: ValueFormat(fractionLength: 0),
                          range: Double(range.lowerBound)...Double(range.upperBound),
                          step: SliderStops.step(for: Double(range.lowerBound)...Double(range.upperBound)),
-                         slider: Binding(get: { Double(tuning) }, set: { _ = set($0) }), commit: set)
+                         slider: Binding(get: { Double(tuning) }, set: { _ = set($0) }), hold: tuningHold,
+                         commit: set)
       .help("The camera's fine-tuning of this preset, as set on the camera.")
   }
 
@@ -174,7 +177,7 @@ struct WhiteBalanceControls: View {
     return VStack(alignment: .leading, spacing: 0) {
       labeledSlider("Temperature", value: temperature, format: ValueFormat(fractionLength: 0, unit: "K"), unit: "K",
                     range: mireds, slider: Binding(get: { -1e6 / temperature }, set: { _ = set(-1e6 / $0) }),
-                    commit: set)
+                    hold: temperatureHold, commit: set)
       ends("Cool", "Warm")
     }
     .help("The color temperature of the light, in kelvin: higher balances for bluer light and warms the image.")
@@ -191,10 +194,10 @@ struct WhiteBalanceControls: View {
     let shown = WhiteBalance.signedTint(tint)
     let slider = WhiteBalance.signedTintSlider
     // a value typed past the everyday span stretches the slider to it
-    let span = min(slider.lowerBound, shown)...max(slider.upperBound, shown)
+    let span = tintHold.span ?? min(slider.lowerBound, shown)...max(slider.upperBound, shown)
     return VStack(alignment: .leading, spacing: 0) {
       labeledSlider("Tint", value: shown, format: WhiteBalance.signedTintFormat(), range: span,
-                    slider: Binding(get: { shown }, set: { _ = set($0) }), commit: set)
+                    slider: Binding(get: { shown }, set: { _ = set($0) }), hold: tintHold, commit: set)
       ends("Green", "Magenta")
     }
     .contextMenu {
@@ -241,7 +244,7 @@ struct WhiteBalanceControls: View {
 
   private func labeledSlider(_ label: String, value: Double, format: ValueFormat, unit: String? = nil,
                              range: ClosedRange<Double>, step: Double? = nil, slider: Binding<Double>,
-                             commit: @escaping (Double) -> Bool) -> some View {
+                             hold: SliderHold, commit: @escaping (Double) -> Bool) -> some View {
     VStack(alignment: .leading, spacing: 2) {
       LabeledContent(label) {
         HStack(spacing: 2) {
@@ -252,13 +255,7 @@ struct WhiteBalanceControls: View {
         }
       }
       .readableLabel()
-      Group {
-        if let step {
-          Slider(value: slider, in: range, step: step) { Text(label) } onEditingChanged: { editing($0) }
-        } else {
-          Slider(value: slider, in: range) { Text(label) } onEditingChanged: { editing($0) }
-        }
-      }
+      HeldSlider(label: label, value: slider, range: range, step: step, span: range, hold: hold)
       .labelsHidden()
       .tint(.neutralControl)
     }

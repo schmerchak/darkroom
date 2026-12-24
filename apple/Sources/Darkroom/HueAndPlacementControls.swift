@@ -12,8 +12,10 @@ struct AnchorHueControl: View {
   let value: Double
   let set: (Double) -> Void
   @Environment(\.isEnabled) private var isEnabled
-  @Environment(\.sliderEditing) private var editing
-  @State private var dragging = false
+  @Environment(\.heldControls) private var controls
+  @State private var hold = SliderHold()
+  /// false again too when the drag is taken away and never ends
+  @GestureState private var pressed = false
 
   private var degrees: Double { Double(AnchorHue.applied(stored: value)) }
 
@@ -72,14 +74,14 @@ struct AnchorHueControl: View {
       }
       .contentShape(.rect)
       .gesture(DragGesture(minimumDistance: 0)
+        .updating($pressed) { _, pressed, _ in pressed = true }
         .onChanged { g in
           guard isEnabled else { return }
-          if !dragging { dragging = true; editing(true) }
-          setDegrees((g.location.x - Self.knob / 2) / usable * AnchorHue.range.upperBound)
-        }
-        .onEnded { _ in
-          if dragging { dragging = false; editing(false) }
+          if !hold.isHeld { hold.pressed(in: controls) }
+          if hold.takes { setDegrees((g.location.x - Self.knob / 2) / usable * AnchorHue.range.upperBound) }
         })
+      .onChange(of: pressed) { if !pressed { hold.released() } }
+      .onDisappear { hold.released() }
     }
     .frame(height: Self.knob + 2)
   }

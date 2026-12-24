@@ -54,6 +54,7 @@ struct CropAspectControls: View {
 struct CropAngleControls: View {
   let model: EditorModel
   private static let format = ValueFormat(fractionLength: 2)
+  @State private var hold = SliderHold()
 
   var body: some View {
     let angle = model.cropAngle
@@ -75,9 +76,8 @@ struct CropAngleControls: View {
         }
       }
       .readableLabel()
-      Slider(value: Binding(get: { angle }, set: { model.setCropAngle($0) }), in: Straighten.range) {
-        Text("Angle")
-      } onEditingChanged: { model.angleDragging($0) }
+      HeldSlider(label: "Angle", value: Binding(get: { angle }, set: { model.setCropAngle($0) }),
+                 range: Straighten.range, span: Straighten.range, hold: hold) { model.angleDragging($0) }
       .labelsHidden()
       .tint(.neutralControl)
     }

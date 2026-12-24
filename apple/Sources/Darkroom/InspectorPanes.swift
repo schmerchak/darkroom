@@ -221,7 +221,6 @@ struct AdjustPane: View {
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
       }
-      .environment(\.sliderEditing) { [model] in model.dragging($0) }
       .onChange(of: model.inspector.highlighted) { reveal(proxy) }
     }
     .onChange(of: fill.adjust) { model.paneMoved() }

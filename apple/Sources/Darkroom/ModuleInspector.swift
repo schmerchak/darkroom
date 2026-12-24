@@ -516,7 +516,7 @@ final class InspectorState {
 /// about 15 ms
 struct InspectorRoot: View {
   let model: EditorModel
-  var body: some View { ModuleInspector(model: model) }
+  var body: some View { ModuleInspector(model: model).environment(\.heldControls, model.controls) }
 }
 
 /// the inspector: the modules' pane, with its search field, and those of
@@ -689,7 +689,6 @@ struct ModuleList: View {
       .onReceive(NotificationCenter.default.publisher(for: NSScrollView.didLiveScrollNotification)) { [state] in
         if ($0.object as? NSScrollView)?.documentView is NSTableView { state.scrollPause.moved() }
       }
-      .environment(\.sliderEditing) { [model] in model.dragging($0) }
       .onChange(of: state.highlighted) {
         guard let id = state.highlighted, let r = state.revealed, r.id == id else { return }
         guard InspectorMode.holding(module: r.module, setting: r.setting) == .modules else { return }
@@ -1535,11 +1534,6 @@ struct FieldControl: View {
   private var title: String { label ?? DisplayText.sentence(info.label) }
   private var defaultValue: Double { display?.defaultValue ?? info.defaultValue }
   @Environment(\.isEnabled) private var isEnabled
-  @Environment(\.sliderEditing) private var editing
-  /// the slider's span while it is dragged: it would otherwise shrink under
-  /// the pointer when a value beyond the everyday stretch is dragged back
-  /// into it
-  @State private var dragSpan: ClosedRange<Double>?
 
   var body: some View {
     control
@@ -1606,11 +1600,8 @@ struct FieldControl: View {
           }
           .readableLabel()
           // labeled for VoiceOver; the label shows above
-          FieldSlider(field: field, label: label, range: range, display: display, center: center,
-                      dragSpan: dragSpan, set: set, drag: drag)
+          FieldSlider(field: field, label: label, range: range, display: display, center: center, set: set)
           .labelsHidden()
-          // gone in the middle of a drag, it never hears the end of it
-          .onDisappear { if field.slidFrom != nil { field.slidFrom = nil } }
           // not on the pop-ups: tinted, their text looked disabled
           .tint(.neutralControl)
           // disabled, it loses its fill but keeps a bright knob that reads
@@ -1648,11 +1639,6 @@ struct FieldControl: View {
 
   private var format: ValueFormat { .of(info, display: display) }
 
-  private func drag(_ started: Bool, _ span: ClosedRange<Double>) {
-    dragSpan = started ? span : nil
-    field.slidFrom = started ? field.value : nil
-    editing(started)
-  }
   private func shown(_ value: Double) -> Double { display?.shown(value) ?? value }
 
   /// "%" after the number, where it is a percentage
@@ -1736,33 +1722,73 @@ private struct FieldSlider: View {
   let range: SliderRange
   let display: FieldDisplay?
   let center: Double?
-  /// the span the drag started with, kept while it lasts
-  let dragSpan: ClosedRange<Double>?
   let set: (Double) -> Void
-  let drag: (Bool, ClosedRange<Double>) -> Void
+  @State private var hold = SliderHold()
 
   var body: some View {
-    let span = dragSpan ?? range.span(showing: field.value)
+    let span = hold.span ?? range.span(showing: field.value)
     let binding = Binding(get: { field.value }, set: set)
+    let held = { (held: Bool) in field.slidFrom = held ? field.value : nil }
     if let center {
       let slider = CenteredSlider(center: center)
-      Slider(value: Binding(get: { slider.position(of: field.value, in: span) },
-                            set: { set(slider.value(at: $0, in: span)) }),
-             in: -1...1) { Text(label) } onEditingChanged: { drag($0, span) }
+      HeldSlider(label: label, value: Binding(get: { slider.position(of: field.value, in: span) },
+                                              set: { set(slider.value(at: $0, in: span)) }),
+                 range: -1...1, span: span, hold: hold, held: held)
     } else if field.info.kind == .int, let step = SliderStops.step(for: span) {
-      Slider(value: binding, in: span, step: step) { Text(label) } onEditingChanged: { drag($0, span) }
+      HeldSlider(label: label, value: binding, range: span, step: step, span: span, hold: hold, held: held)
     } else if field.info.kind == .int {
-      Slider(value: Binding(get: { field.value }, set: { set(SliderStops.snap($0, in: span)) }),
-             in: span) { Text(label) } onEditingChanged: { drag($0, span) }
+      HeldSlider(label: label, value: Binding(get: { field.value }, set: { set(SliderStops.snap($0, in: span)) }),
+                 range: span, span: span, hold: hold, held: held)
     } else if let display, display.scale < 0 {
       // shown the other way around: the slider moves with the
       // number, as darktable reverses it (bauhaus.c:3868)
       let lo = display.shown(span.upperBound), hi = display.shown(span.lowerBound)
-      Slider(value: Binding(get: { display.shown(field.value) }, set: { set(display.stored($0)) }),
-             in: lo...hi) { Text(label) } onEditingChanged: { drag($0, span) }
+      HeldSlider(label: label, value: Binding(get: { display.shown(field.value) }, set: { set(display.stored($0)) }),
+                 range: lo...hi, span: span, hold: hold, held: held)
     } else {
-      Slider(value: binding, in: span) { Text(label) } onEditingChanged: { drag($0, span) }
+      HeldSlider(label: label, value: binding, range: span, span: span, hold: hold, held: held)
     }
+  }
+}
+
+/// a slider of an edit: from the press to the release it is one step of
+/// undo, of the photo it was pressed on (HeldControls)
+struct HeldSlider: View {
+  let label: String
+  let value: Binding<Double>
+  let range: ClosedRange<Double>
+  var step: Double? = nil
+  /// what `hold` keeps while it is held
+  let span: ClosedRange<Double>
+  let hold: SliderHold
+  /// pressed (true), before its first change, and let go, before its step
+  /// closes
+  var held: (Bool) -> Void = { _ in }
+  @Environment(\.heldControls) private var controls
+
+  var body: some View {
+    let value = Binding(get: { value.wrappedValue }, set: { if hold.takes { value.wrappedValue = $0 } })
+    Group {
+      if let step {
+        Slider(value: value, in: range, step: step) { Text(label) } onEditingChanged: { press($0) }
+      } else {
+        Slider(value: value, in: range) { Text(label) } onEditingChanged: { press($0) }
+      }
+    }
+    // gone while it is held, it never hears the release
+    .onDisappear { release() }
+  }
+
+  private func press(_ pressed: Bool) {
+    guard pressed else { return release() }
+    hold.pressed(in: controls, span: span)
+    held(true)
+  }
+
+  private func release() {
+    guard hold.isHeld else { return }
+    held(false)
+    hold.released()
   }
 }
 
@@ -1799,10 +1825,11 @@ struct ValueField: View {
   let format: ValueFormat
   /// false: the value was refused, and the field shows the old one
   let commit: (Double) -> Bool
-  /// the text typed, until the value it commits arrives; nil: the field
-  /// shows the value. formatted in the body, not copied into state on
-  /// each change: during a drag that was a second update a tick
-  @State private var edit: String?
+  /// the text typed; without any, the field shows the value. formatted in
+  /// the body, not copied into state on each change: during a drag that was
+  /// a second update a tick
+  @State private var typed = TypedNumber()
+  @Environment(\.heldControls) private var controls
   @FocusState private var focused: Bool
   /// the value is changing because this field committed it
   @State private var committing = false
@@ -1819,7 +1846,8 @@ struct ValueField: View {
   }
 
   var body: some View {
-    TextField(label, text: Binding(get: { edit ?? format.format(value) }, set: { edit = $0 }))
+    TextField(label, text: Binding(get: { typed.shown(over: value, format: format, commit: commit) },
+                                   set: { typed.type($0, in: controls) }))
       .labelsHidden()
       .accessibilityLabel(label)
       .monospacedDigit()
@@ -1833,13 +1861,14 @@ struct ValueField: View {
         Task {
           try? await Task.sleep(for: .milliseconds(300))
           returned = false
+          committing = false
         }
       }
       // Esc puts back the value an edit replaced, as Esc does in the
       // search field; in an unedited field it leaves it, so that keys
       // reach the canvas's shortcuts (J) again
       .onExitCommand {
-        if let edit, edit != format.format(value) { self.edit = nil } else { focused = false }
+        if let text = typed.text, text != format.format(value) { typed.drop() } else { focused = false }
       }
       // a commit that left the value as it was changes nothing to clear
       // the flag
@@ -1860,7 +1889,7 @@ struct ValueField: View {
       // field
       .onChange(of: value) {
         // writes only what changed: a write is another update
-        if edit != nil { edit = nil }
+        typed.drop()
         // changed from elsewhere while being typed in: the edit ends. the
         // field editor took the new text for typing, which a second ⌘Z
         // put back and leaving the field then committed as a new value;
@@ -1871,25 +1900,13 @@ struct ValueField: View {
   }
 
   private func apply() {
-    let typed: Double
-    do {
-      guard let typedText = edit, let edited = try format.edited(typedText, from: value) else { return }
-      typed = edited
-    } catch {
-      // not a number: refused whole, as AppKit's formatters refuse one,
-      // with the beep and the value shown again
-      NSSound.beep()
-      edit = nil
-      return
-    }
-    // `value` is still the old one here; a clamped value arrives through
-    // onChange
-    edit = format.format(typed)
+    guard typed.text != nil else { return }
     committing = true
-    if !commit(typed) {
-      // a number the setting cannot take: the same beep
+    if !typed.commit() {
+      // not a number, or one the setting cannot take: refused whole, as
+      // AppKit's formatters refuse one, with the beep and the value shown
+      // again
       NSSound.beep()
-      edit = nil
       committing = false
     }
   }
@@ -2072,9 +2089,8 @@ struct HiddenSettingsCommands: Commands {
 extension EnvironmentValues {
   /// the scrolling of the list a row is in
   @Entry var scrollPause: ScrollPause? = nil
-  /// a slider's drag starts (true) or ends: what it changes in between is
-  /// one step of undo
-  @Entry var sliderEditing: (Bool) -> Void = { _ in }
+  /// the open photo's, for a control that is held or typed in
+  @Entry var heldControls: HeldControls? = nil
   /// the pointer is over the module header's row that a view is in; true
   /// elsewhere, where a disclosure always shows
   @Entry var headerHovered = true

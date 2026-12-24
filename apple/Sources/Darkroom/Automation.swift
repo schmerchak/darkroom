@@ -134,6 +134,7 @@ final class Automation {
     case "before": return before(r)
     case "choices": return choices(r)
     case "click": return click(r)
+    case "hold": return hold(r)
     case "key": return await key(r)
     case "keyloop": return keyLoop()
     case "focus": return focus(r)
@@ -2163,6 +2164,52 @@ final class Automation {
     }
     return .success(["clicked": .array([.number(x), .number(y)]), "count": .number(Double(count))])
   }
+
+  /// a control held with the mouse: "at" "down" at x, y, "drag" to there and
+  /// "up", each a command of its own, so that others can come in between. it
+  /// answers the number fields and curves in sight, and what the fields show.
+  /// not with the screen locked: the inspector then never ends sliding in, and
+  /// stays beside the window, where nothing is hit
+  private func hold(_ r: AutomationRequest) -> AutomationResponse {
+    guard let window = model.window, let content = window.contentView else { return .failure("no window yet") }
+    func views() -> [NSView] {
+      var stack = [content], found: [NSView] = []
+      while let v = stack.popLast() {
+        found.append(v)
+        stack.append(contentsOf: v.subviews.reversed())
+      }
+      return found
+    }
+    if let phase = r.string("at") {
+      let types: [String: NSEvent.EventType] = ["down": .leftMouseDown, "drag": .leftMouseDragged, "up": .leftMouseUp]
+      guard let type = types[phase], let x = r.number("x"), let y = r.number("y"),
+            phase != "down" || content.bounds.contains(CGPoint(x: x, y: y)),
+            let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: content.bounds.height - y), modifierFlags: [],
+                                           timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                           context: nil, eventNumber: 0, clickCount: 1, pressure: phase == "up" ? 0 : 1)
+      else { return .failure("hold needs \"at\": down, drag or up, and \"x\" and \"y\" in the window") }
+      // an inactive window keeps a press from a curve (click)
+      if phase == "down" { heldCurve = content.superview?.hitTest(event.locationInWindow) as? CurveGraphView }
+      switch (heldCurve, type) {
+      case (let curve?, .leftMouseDown): curve.mouseDown(with: event)
+      case (let curve?, .leftMouseDragged): curve.mouseDragged(with: event)
+      case (let curve?, _): curve.mouseUp(with: event)
+      default: window.sendEvent(event)
+      }
+    }
+    return .success(["controls": .array(views().compactMap { v in
+      guard v.convert(v.bounds, to: nil).intersects(content.bounds), !v.isHiddenOrHasHiddenAncestor else { return nil }
+      var o = describe(v, in: window)
+      if let field = v as? NSTextField, field.isEditable {
+        o["text"] = .string(field.stringValue)
+        o["focused"] = .bool(field.currentEditor() != nil)
+      } else if !(v is CurveGraphView) {
+        return nil
+      }
+      return .object(o)
+    })])
+  }
+  private weak var heldCurve: CurveGraphView?
 
   /// a key typed, within this app: esc, return, tab, delete, or text (one
   /// key per character). "command" adds ⌘, "option" ⌥. it goes where AppKit takes it:

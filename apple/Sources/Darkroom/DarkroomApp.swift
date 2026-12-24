@@ -980,7 +980,10 @@ final class EditorModel {
   func finishCrop() {
     guard cropping else { return }
     view?.finishCrop()
-    if angleDrag { angleDragging(false) }
+    if angleDrag {
+      angleDragging(false)
+      dragging(false)
+    }
   }
 
   /// an image was asked for during the launch: it ends once that is on
@@ -1534,6 +1537,8 @@ final class EditorModel {
   private func leave() {
     cropsOnceOpen = false
     if problem != nil { problem = nil }
+    // the angle is typed too: before the crop ends
+    endTyping()
     finishCrop()
     if cropping {
       editedSinceOpen = true
@@ -1544,7 +1549,7 @@ final class EditorModel {
       previews?.left(photo, showing: frame.map { LargePreview(texture: $0.texture, isRender: true) }, edited: editedSinceOpen)
     }
     settling?.cancel()
-    endTyping()
+    controls.photoChanged()
     let retired = Retired(loop: loop, session: session)
     loop?.stop()
     retired.before = before.close()
@@ -1797,6 +1802,8 @@ final class EditorModel {
   /// the photo in the window is open: its edit is shown and can be changed
   private func take(_ opened: Opened) {
     let session = opened.session, infos = opened.modules
+    // what was pressed or typed while it opened was the last one's
+    controls.photoChanged()
     self.session = session
     let photo = session.libraryID
     autosave = Autosave { [weak self, weak session] in
@@ -2473,7 +2480,6 @@ final class EditorModel {
     if active {
       angleDrag = true
       angleStart = angleGeometry()
-      dragging(true)
       view?.straightenGrid = true
       return
     }
@@ -2484,7 +2490,6 @@ final class EditorModel {
     angleTurned = false
     view?.cropPreview = nil
     view?.readout = nil
-    dragging(false)
     view?.straightenGrid = false
   }
 
@@ -2920,9 +2925,9 @@ final class EditorModel {
     autosave?.now()
   }
 
-  /// what is typed in the Info pane is done, and stored for this photo
+  /// what is typed in the inspector is done, and stored for this photo
   private func endTyping() {
-    if pane == .info, window?.firstResponder is NSText { window?.makeFirstResponder(nil) }
+    if controls.finishTyping() || pane == .info && window?.firstResponder is NSText { window?.makeFirstResponder(nil) }
     details.commit()
   }
 
@@ -3332,6 +3337,11 @@ final class EditorModel {
     if let undo { return undo.edit(name, body) }
     return session?.batch(body) ?? false
   }
+
+  /// the inspector's controls as they are held and typed in
+  @ObservationIgnored private(set) lazy var controls = HeldControls(
+    began: { [weak self] in self?.dragging(true) },
+    ended: { [weak self] canceled in if canceled { self?.cancelDragging() } else { self?.dragging(false) } })
 
   /// a slider is being dragged: its edits are one step of undo
   func dragging(_ active: Bool) {
@@ -3749,6 +3759,8 @@ final class EditorModel {
   func angleDrag(to angle: Double, events: Int) async -> GestureTiming? {
     guard cropping, angleGeometry() != nil else { return nil }
     let from = cropAngle
+    let hold = controls.hold()
+    defer { hold.end() }
     angleDragging(true)
     let timing = await gesture(events: events) { [self] _, i in
       let swing = sin(Double.pi * 2.5 * Double(i + 1) / Double(events))
