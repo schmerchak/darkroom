@@ -2088,7 +2088,7 @@ final class EditorModel {
     let mapper = Adjust.toneMapper(in: infos, film: film)
     // each module once, in the panel's order: all of it, or the settings
     var scopes: [(module: ModuleState, whole: Bool, fields: [String])] = []
-    for control in Adjust.inPanel where control.group == group && adjustVisibility(control, in: infos) == .shown {
+    for control in Adjust.controls(in: group) where adjustVisibility(control, in: infos) == .shown {
       guard let module = adjustModule(control, in: infos) else { continue }
       let owned = Adjust.owned(by: control, toneMapper: mapper)
       if owned == .nothing { continue }

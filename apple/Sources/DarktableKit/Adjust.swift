@@ -20,13 +20,18 @@ public enum Adjust {
     }
   }
 
+  /// the panel's controls, in the order they are shown. film's format is
+  /// offered with every stock: the pack's profiles name no formats of their
+  /// own, and darktable lists every still and cine format for each
+  /// (spektrafilm.c:549-562), so there is always more than one to choose
+  /// (design-adjust.md 2d)
   public enum Control: String, CaseIterable, Sendable {
     case exposure, blackLevel, contrast, highlights, shadows, whites, blacks
     case whiteBalancePreset, temperature, tint
     case vibrance, saturation
     /// spektrafilm's switch, in the Film header
     case film
-    case filmStock, paper, filmFormat, filmDevelopment, paperDevelopment, filmExposure
+    case filmStock, paper, filmDevelopment, paperDevelopment, filmFormat, filmExposure
     /// Lightroom's Grain Amount: spektrafilm's strength and its switch (Adjust.grain)
     case grain
 
@@ -94,18 +99,6 @@ public enum Adjust {
     public var op: String { rawValue }
   }
 
-  /// what Highlights and Shadows move. contrastntexture is local and
-  /// edge-aware, brilliance global and cheaper (design-adjust.md,
-  /// decision 1: contrastntexture if it adds under about 10 ms a pass).
-  /// A3 measured on the ARW at 900x600 pt, exposure dragged: a draft pass
-  /// 9.9 ms without it, 19.2 ms with it (+9.3; brilliance +1.5), and the
-  /// full-resolution frame after the drag 209 ms, 282 ms with it
-  public enum HighlightsShadows: CaseIterable, Sendable {
-    case contrastntexture, brilliance
-  }
-
-  public static let highlightsShadows: HighlightsShadows = .contrastntexture
-
   /// a stored number as shown: shown = (stored - base) * scale, where base
   /// is the parameter's default for a control shown as an offset from it,
   /// else 0. a negative scale makes "+" brighten where the parameter runs
@@ -125,12 +118,6 @@ public enum Adjust {
 
     public func stored(_ shown: Double, default value: Double) -> Double {
       shown / scale + (fromDefault ? value : 0)
-    }
-
-    /// a range of stored values as shown, lowest first
-    func shown(_ range: ClosedRange<Double>, default value: Double) -> ClosedRange<Double> {
-      let a = shown(range.lowerBound, default: value), b = shown(range.upperBound, default: value)
-      return min(a, b)...max(a, b)
     }
   }
 
@@ -188,8 +175,7 @@ public enum Adjust {
   /// the setting behind a control. Whites and Blacks belong to the tone
   /// mapper, under film to a curve of their own after it (FilmLevels), and
   /// have none without a tone mapper
-  public static func backing(of control: Control, toneMapper: ToneMapper?,
-                             highlightsShadows: HighlightsShadows = highlightsShadows) -> Backing? {
+  public static func backing(of control: Control, toneMapper: ToneMapper?) -> Backing? {
     func number(_ op: String, _ field: String, _ t: Transform, _ unit: String) -> Backing {
       Backing(op: op, binding: .number(field, t, unit: unit))
     }
@@ -205,16 +191,14 @@ public enum Adjust {
     case .blackLevel: return number("exposure", "black", Transform(), "")
     // colorbalancergb.c:100, a fraction shown as a percentage (:1838)
     case .contrast: return number("colorbalancergb", "contrast", percent, "%")
-    case .highlights, .shadows:
-      let shadows = control == .shadows
-      switch highlightsShadows {
-      // contrastntexture.c:110-111, shown as stored (:1192-1198)
-      case .contrastntexture:
-        return number("contrastntexture", shadows ? "gain_shadows" : "gain_highlights", Transform(), "")
-      // colorbalancergb.c:90, :92, percentages (:1899, :1909)
-      case .brilliance:
-        return number("colorbalancergb", shadows ? "brilliance_shadows" : "brilliance_highlights", percent, "%")
-      }
+    // contrastntexture.c:110-111, shown as stored (:1192-1198). it is local
+    // and edge-aware, where color balance rgb's brilliance is global and
+    // cheaper (design-adjust.md, decision 1: contrastntexture if it adds
+    // under about 10 ms a pass). measured on the ARW at 900x600 pt, exposure
+    // dragged: a draft pass 9.9 ms without it, 19.2 ms with it (brilliance
+    // +1.5), and the full-resolution frame after the drag 209 and 282 ms
+    case .highlights: return number("contrastntexture", "gain_highlights", Transform(), "")
+    case .shadows: return number("contrastntexture", "gain_shadows", Transform(), "")
     case .whites, .blacks:
       let whites = control == .whites
       // offsets from the default, "+" brightening
@@ -282,27 +266,13 @@ public enum Adjust {
   /// the module instance a control reads and writes; for Whites and
   /// Blacks, the tone mapper that is on, or under film the curve after it,
   /// which is made when one of them first leaves 0
-  public static func module(for control: Control, in modules: [ModuleInfo], film: SpektrafilmPack? = nil,
-                            highlightsShadows: HighlightsShadows = highlightsShadows) -> ModuleInfo? {
+  public static func module(for control: Control, in modules: [ModuleInfo], film: SpektrafilmPack? = nil) -> ModuleInfo? {
     if control == .whites || control == .blacks {
       guard let mapper = toneMapperModule(in: modules, film: film) else { return nil }
       return mapper.op == ToneMapper.film.op ? FilmLevels.instance(in: modules) : mapper
     }
-    guard let backing = backing(of: control, toneMapper: nil, highlightsShadows: highlightsShadows) else { return nil }
+    guard let backing = backing(of: control, toneMapper: nil) else { return nil }
     return instance(of: backing.op, in: modules)
-  }
-
-  /// a slider's span and typed limits in shown units: the module
-  /// setting's (SliderRange, darktable's soft range) through the transform
-  public static func sliderRange(of control: Control, module: ModuleInfo, toneMapper: ToneMapper?,
-                                 highlightsShadows: HighlightsShadows = highlightsShadows) -> SliderRange? {
-    guard let backing = backing(of: control, toneMapper: toneMapper, highlightsShadows: highlightsShadows),
-          case .number(let name, let t, _) = backing.binding, backing.op == module.op,
-          let field = module.fields.first(where: { $0.name == name }),
-          let row = SliderRange.of(field, op: module.op, display: nil) else { return nil }
-    let range = span(of: control, row: row)
-    return SliderRange(everyday: t.shown(range.everyday, default: field.defaultValue),
-                       limits: t.shown(range.limits, default: field.defaultValue))
   }
 
   /// a control's slider from its module row's, in the parameter's units:
@@ -347,8 +317,7 @@ public enum Adjust {
   /// spektrafilm is on and has its data. the backing module's own rules
   /// (ParamRules) still apply
   public static func visibility(of control: Control, in modules: [ModuleInfo], image: ImageTraits,
-                                film: SpektrafilmPack?,
-                                highlightsShadows: HighlightsShadows = highlightsShadows) -> ParamRules.Visibility {
+                                film: SpektrafilmPack?) -> ParamRules.Visibility {
     if control == .whites || control == .blacks {
       switch toneMapper(in: modules, film: film) {
       case nil: return .hidden(because: "Needs a tone mapper: sigmoid, filmic rgb or AgX.")
@@ -362,10 +331,10 @@ public enum Adjust {
       }
     }
     let mapper = toneMapper(in: modules, film: film)
-    guard let bound = backing(of: control, toneMapper: mapper, highlightsShadows: highlightsShadows),
-          let instance = module(for: control, in: modules, film: film, highlightsShadows: highlightsShadows)
+    guard let bound = backing(of: control, toneMapper: mapper),
+          let instance = module(for: control, in: modules, film: film)
     else {
-      let op = backing(of: control, toneMapper: nil, highlightsShadows: highlightsShadows)?.op ?? ""
+      let op = backing(of: control, toneMapper: nil)?.op ?? ""
       return .hidden(because: "Needs the \(moduleNames[op] ?? op) module.")
     }
     let values = Dictionary(instance.fields.map { ($0.name, $0.value) }, uniquingKeysWith: { a, _ in a })
@@ -409,16 +378,6 @@ public enum Adjust {
 // MARK: the panel
 
 extension Adjust {
-  /// the controls the panel has (design-adjust.md 5, A2-A6). film's
-  /// format is offered with every stock: the pack's profiles name no
-  /// formats of their own, and darktable lists every still and cine
-  /// format for each (spektrafilm.c:549-562), so there is always more
-  /// than one to choose (design-adjust.md 2d)
-  public static let inPanel: [Control] = [.exposure, .blackLevel, .contrast, .highlights, .shadows, .whites, .blacks,
-                                          .whiteBalancePreset, .temperature, .tint, .vibrance, .saturation,
-                                          .film, .filmStock, .paper, .filmDevelopment, .paperDevelopment,
-                                          .filmFormat, .filmExposure, .grain]
-
   /// how a control's slider shows its parameter: as the module's row
   /// does, or for a control shown as an offset from the default (Whites
   /// and Blacks), in the row's units and decimals but through the
@@ -480,10 +439,9 @@ extension Adjust {
 
   /// the sub-groups listed, in order. `visible`: a control is shown, or
   /// grayed with Show Hidden Settings. a sub-group with none is left out
-  public static func listed(visible: (Control) -> Bool, open: (Group) -> Bool,
-                            controls: [Control] = inPanel) -> [Listed] {
+  public static func listed(visible: (Control) -> Bool, open: (Group) -> Bool) -> [Listed] {
     Group.allCases.compactMap { group in
-      let shown = controls.filter { $0.group == group && visible($0) }
+      let shown = controls(in: group).filter(visible)
       return shown.isEmpty ? nil : Listed(group: group, controls: shown, open: open(group))
     }
   }
@@ -554,11 +512,10 @@ extension Adjust {
   /// modules: each control with why it is hidden, the sub-group by its
   /// name while it is listed. Film's switch is its header, found as the
   /// sub-group
-  public static func searchEntries(showHidden: Bool, controls: [Control] = inPanel,
+  public static func searchEntries(showHidden: Bool,
                                    visibility: (Control) -> ParamRules.Visibility?) -> [InspectorSearch.Entry] {
     Group.allCases.map { group in
-      let mine = controls.filter { $0.group == group }
-      let seen = mine.map { ($0, visibility($0)) }
+      let seen = controls(in: group).map { ($0, visibility($0)) }
       let settings = seen.compactMap { control, v -> InspectorSearch.Setting? in
         guard control != .film else { return nil }
         switch v {

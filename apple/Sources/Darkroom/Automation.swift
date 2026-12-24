@@ -2008,8 +2008,8 @@ final class Automation {
     }
     // a slider's drag: the values set until its end are one step of undo
     if let drag = r.bool("drag") { model.dragging(drag) }
-    guard let control = Adjust.Control.named(name), Adjust.inPanel.contains(control) else {
-      return .failure("no Adjust control \"\(name)\": \(Adjust.inPanel.map(\.rawValue).joined(separator: ", "))")
+    guard let control = Adjust.Control.named(name) else {
+      return .failure("no Adjust control \"\(name)\": \(Adjust.Control.allCases.map(\.rawValue).joined(separator: ", "))")
     }
     if let choice = r.string("choice") {
       if case .hidden(let why) = model.adjustVisibility(control, in: modules) {

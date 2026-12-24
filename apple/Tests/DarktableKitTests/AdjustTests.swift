@@ -35,7 +35,6 @@ struct AdjustTests {
                                   [("red", 0, 8, 1, 2), ("green", 0, 8, 1, 1), ("blue", 0, 8, 1, 1.5)])
   static let colorbalancergb = module("colorbalancergb", [
     ("contrast", -1, 1, 0, 0), ("vibrance", -1, 1, 0, 0), ("saturation_global", -1, 1, 0, 0),
-    ("brilliance_shadows", -1, 1, 0, 0), ("brilliance_highlights", -1, 1, 0, 0),
   ])
   static let contrastntexture = module("contrastntexture", [("gain_shadows", -5, 5, 0, 0),
                                                             ("gain_highlights", -5, 5, 0, 0)])
@@ -82,8 +81,8 @@ struct AdjustTests {
     #expect(A.controls(in: .whiteBalance) == [.whiteBalancePreset, .temperature, .tint])
     #expect(A.controls(in: .light) == [.exposure, .blackLevel, .contrast, .highlights, .shadows, .whites, .blacks])
     #expect(A.controls(in: .color) == [.vibrance, .saturation])
-    #expect(A.controls(in: .film) == [.film, .filmStock, .paper, .filmFormat, .filmDevelopment,
-                                      .paperDevelopment, .filmExposure, .grain])
+    #expect(A.controls(in: .film) == [.film, .filmStock, .paper, .filmDevelopment, .paperDevelopment,
+                                      .filmFormat, .filmExposure, .grain])
     // undo steps are named for the control
     #expect(A.Control.whiteBalancePreset.undoName == "White Balance")
     #expect(A.Control.shadows.undoName == "Shadows")
@@ -97,6 +96,8 @@ struct AdjustTests {
       return (b?.op ?? "", b?.field, nil, nil)
     }
     #expect(number(.exposure) == ("exposure", "exposure", 1, " EV"))
+    #expect(number(.highlights) == ("contrastntexture", "gain_highlights", 1, ""))
+    #expect(number(.shadows) == ("contrastntexture", "gain_shadows", 1, ""))
     #expect(number(.contrast) == ("colorbalancergb", "contrast", 100, "%"))
     #expect(number(.vibrance) == ("colorbalancergb", "vibrance", 100, "%"))
     #expect(number(.saturation) == ("colorbalancergb", "saturation_global", 100, "%"))
@@ -115,19 +116,6 @@ struct AdjustTests {
             == .init(op: "spektrafilm", binding: .menu("development_min")))
     #expect(A.backing(of: .paperDevelopment, toneMapper: nil)
             == .init(op: "spektrafilm", binding: .menu("print_development_min")))
-  }
-
-  @Test func highlightsAndShadowsSwitchBetweenTheirTwoBackings() {
-    let local = A.backing(of: .shadows, toneMapper: .sigmoid, highlightsShadows: .contrastntexture)
-    #expect(local?.op == "contrastntexture" && local?.field == "gain_shadows")
-    #expect(A.backing(of: .highlights, toneMapper: .sigmoid, highlightsShadows: .contrastntexture)?.field
-            == "gain_highlights")
-    if case .number(_, let t, let unit)? = local?.binding { #expect(t.scale == 1 && unit == "") }
-    let global = A.backing(of: .shadows, toneMapper: .sigmoid, highlightsShadows: .brilliance)
-    #expect(global?.op == "colorbalancergb" && global?.field == "brilliance_shadows")
-    #expect(A.backing(of: .highlights, toneMapper: .sigmoid, highlightsShadows: .brilliance)?.field
-            == "brilliance_highlights")
-    if case .number(_, let t, let unit)? = global?.binding { #expect(t.scale == 100 && unit == "%") }
   }
 
   // MARK: whites and blacks follow the tone mapper (2b)
@@ -178,25 +166,22 @@ struct AdjustTests {
     #expect(try transform(.contrast, .sigmoid).shown(0.25, default: 0) == 25)
   }
 
-  @Test func slidersSpanTheEverydayRangeInShownUnits() throws {
+  // darktable's soft ranges, typed values out to the parameter's limits
+  // (design-adjust.md 2), in the parameter's units
+  @Test func slidersSpanTheEverydayRange() throws {
     func range(_ c: A.Control, _ m: ModuleInfo, _ t: A.ToneMapper? = .sigmoid) throws -> SliderRange {
-      try #require(A.sliderRange(of: c, module: m, toneMapper: t))
+      let name = try #require(A.backing(of: c, toneMapper: t)?.rowField)
+      let field = try #require(m.fields.first { $0.name == name })
+      return A.span(of: c, row: try #require(ParamRules.sliderRange(of: field, op: m.op, values: [:])))
     }
-    // the doc's spans (design-adjust.md 2): darktable's soft ranges, typed
-    // values out to the parameter's limits
     #expect(try range(.exposure, Self.exposure) == SliderRange(everyday: -5...5, limits: -18...18))
-    #expect(try range(.contrast, Self.colorbalancergb) == SliderRange(everyday: -50...50, limits: -100...100))
+    #expect(try range(.contrast, Self.colorbalancergb) == SliderRange(everyday: -0.5...0.5, limits: -1...1))
     // Vibrance spans all of it, as Lightroom's does (darktable: ±50%)
-    #expect(try range(.vibrance, Self.colorbalancergb) == SliderRange(everyday: -100...100, limits: -100...100))
-    #expect(try range(.saturation, Self.colorbalancergb) == SliderRange(everyday: -100...100, limits: -100...100))
+    #expect(try range(.vibrance, Self.colorbalancergb) == SliderRange(everyday: -1...1, limits: -1...1))
+    #expect(try range(.saturation, Self.colorbalancergb) == SliderRange(everyday: -1...1, limits: -1...1))
     #expect(try range(.shadows, Self.contrastntexture) == SliderRange(everyday: -2...2, limits: -5...5))
-    // inverted: filmic's white 2...8 EV soft range (filmicrgb.c:4389) about
-    // its default of 4, limits 0.1...16
-    let w = try range(.whites, Self.filmic(), .filmicrgb)
-    #expect(w.everyday == -4...2)
-    #expect(abs(w.limits.lowerBound - -12) < 1e-9 && abs(w.limits.upperBound - 3.9) < 1e-9)
-    // a control the tone mapper has no setting for has no slider
-    #expect(A.sliderRange(of: .whites, module: Self.sigmoid(), toneMapper: .film) == nil)
+    // filmic's white (filmicrgb.c:4389)
+    #expect(try range(.whites, Self.filmic(), .filmicrgb) == SliderRange(everyday: 2...8, limits: 0.1...16))
   }
 
   // MARK: which tone mapper
@@ -240,9 +225,8 @@ struct AdjustTests {
   // MARK: visibility (section 3 and the decisions)
 
   func visibility(_ c: A.Control, _ modules: [ModuleInfo], film: SpektrafilmPack? = pack,
-                  image: ImageTraits = [.raw, .bayer],
-                  highlightsShadows: A.HighlightsShadows = .contrastntexture) -> ParamRules.Visibility {
-    A.visibility(of: c, in: modules, image: image, film: film, highlightsShadows: highlightsShadows)
+                  image: ImageTraits = [.raw, .bayer]) -> ParamRules.Visibility {
+    A.visibility(of: c, in: modules, image: image, film: film)
   }
 
   @Test func blacksOnlyUnderSigmoidBothUnderFilmicAgxAndFilm() {
@@ -279,8 +263,6 @@ struct AdjustTests {
     let noLocal = Self.pipe(without: ["contrastntexture"])
     #expect(visibility(.shadows, noLocal) == .hidden(because: "Needs the contrast & texture module."))
     #expect(visibility(.highlights, noLocal) == .hidden(because: "Needs the contrast & texture module."))
-    // brilliance does not need it
-    #expect(visibility(.shadows, noLocal, highlightsShadows: .brilliance) == .shown)
     #expect(visibility(.contrast, Self.pipe(without: ["colorbalancergb"]))
             == .hidden(because: "Needs the color balance rgb module."))
     #expect(visibility(.exposure, Self.pipe(without: ["exposure"])) == .hidden(because: "Needs the exposure module."))
@@ -396,12 +378,9 @@ struct AdjustEngineTests {
     var checked = 0
     for control in Adjust.Control.allCases {
       for mapper in Adjust.ToneMapper.allCases {
-        for hs in Adjust.HighlightsShadows.allCases {
-          guard let backing = Adjust.backing(of: control, toneMapper: mapper, highlightsShadows: hs),
-                let name = backing.field else { continue }
-          #expect(field(backing.op, name) != nil, "\(backing.op).\(name)")
-          checked += 1
-        }
+        guard let backing = Adjust.backing(of: control, toneMapper: mapper), let name = backing.field else { continue }
+        #expect(field(backing.op, name) != nil, "\(backing.op).\(name)")
+        checked += 1
       }
     }
     #expect(checked > 0)
@@ -409,7 +388,7 @@ struct AdjustEngineTests {
     let limits: [(String, String, ClosedRange<Double>)] = [
       ("exposure", "exposure", -18...18), ("colorbalancergb", "contrast", -1...1),
       ("colorbalancergb", "vibrance", -1...1), ("colorbalancergb", "saturation_global", -1...1),
-      ("colorbalancergb", "brilliance_shadows", -1...1), ("contrastntexture", "gain_shadows", -5...5),
+      ("contrastntexture", "gain_shadows", -5...5),
       ("contrastntexture", "gain_highlights", -5...5), ("sigmoid", "display_black_target", 0...15),
       ("filmicrgb", "white_point_source", 0.1...16), ("agx", "range_black_relative_ev", -20...(-0.1)),
       ("spektrafilm", "exposure_ev", -12...12),
@@ -421,7 +400,7 @@ struct AdjustEngineTests {
     }
     // every module Adjust uses is built into the engine
     let values = Adjust.Control.allCases.map {
-      Adjust.visibility(of: $0, in: modules, image: session.image, film: nil, highlightsShadows: .contrastntexture)
+      Adjust.visibility(of: $0, in: modules, image: session.image, film: nil)
     }
     for (control, v) in zip(Adjust.Control.allCases, values) {
       if case .hidden(let reason) = v { #expect(!reason.hasSuffix(" module."), "\(control): \(reason)") }

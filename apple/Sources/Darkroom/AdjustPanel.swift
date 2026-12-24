@@ -26,7 +26,7 @@ extension EditorModel {
   /// the ops the panel's controls set under any tone mapper, and those
   /// their rules consult
   private static let adjustReads: Set<String> = {
-    let used = Set(Adjust.inPanel.flatMap { control in
+    let used = Set(Adjust.Control.allCases.flatMap { control in
       ([nil] + Adjust.ToneMapper.allCases).compactMap { Adjust.backing(of: control, toneMapper: $0)?.op }
     })
     return used.union(used.flatMap { ParamRules.consulted(by: $0) })
@@ -138,7 +138,7 @@ extension EditorModel {
     guard !modules.isEmpty else { return [:] }
     let infos = adjustModules(live: true)
     let mapper = Adjust.toneMapper(in: infos, film: film)
-    return Dictionary(uniqueKeysWithValues: Adjust.inPanel.map { control in
+    return Dictionary(uniqueKeysWithValues: Adjust.Control.allCases.map { control in
       let instance = Adjust.module(for: control, in: infos, film: film)
       var entry = AdjustEntry(module: instance?.id, visibility: adjustVisibility(control, in: infos))
       if let instance, let state = modules.first(where: { $0.id == instance.id }) {

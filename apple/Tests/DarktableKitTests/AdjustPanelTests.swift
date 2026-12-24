@@ -15,10 +15,6 @@ struct AdjustPanelTests {
   // (F85: Light first, then White Balance, as the user asked; exposure's
   // black level right after Exposure)
   @Test func thePanelHasLightWhiteBalanceColorAndFilm() {
-    #expect(A.inPanel == [.exposure, .blackLevel, .contrast, .highlights, .shadows, .whites, .blacks,
-                          .whiteBalancePreset, .temperature, .tint, .vibrance, .saturation,
-                          .film, .filmStock, .paper, .filmDevelopment, .paperDevelopment, .filmFormat,
-                          .filmExposure, .grain])
     let listed = A.listed(visible: { _ in true }, open: { _ in true })
     #expect(listed.map(\.group) == [.light, .whiteBalance, .color, .film])
     #expect(listed.map(\.controls) == [[.exposure, .blackLevel, .contrast, .highlights, .shadows, .whites, .blacks],
@@ -117,7 +113,6 @@ struct AdjustPanelTests {
   // A3 measured contrastntexture's cost on the ARW at 900x600 (about 9 ms
   // added to a draft pass) under the user's 10 ms rule: it backs them
   @Test func highlightsAndShadowsAreContrastAndTexture() {
-    #expect(A.highlightsShadows == .contrastntexture)
     #expect(A.backing(of: .shadows, toneMapper: .sigmoid)?.op == "contrastntexture")
     #expect(A.Control.highlights.undoName == "Highlights")
   }
@@ -151,7 +146,6 @@ struct AdjustPanelTests {
   // and darktable offers every still and cine format with each
   // (spektrafilm.c:549-562)
   @Test func filmsFormatIsAMenuOfTheFilmGroup() throws {
-    #expect(A.inPanel.contains(.filmFormat))
     #expect(A.Control.filmFormat.ownControl)
     #expect(A.Control.filmFormat.undoName == "Format")
     #expect(A.owned(by: .filmFormat, toneMapper: nil) == .fields(["film_format_mm"]))
