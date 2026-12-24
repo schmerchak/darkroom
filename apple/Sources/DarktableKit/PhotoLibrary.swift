@@ -217,6 +217,13 @@ public enum PhotoLibrary {
   /// whether its file can be read now. as path(of:), and it asks the disk
   public static func state(of photo: Int) -> FileState { path(of: photo).map { FileState(path: $0) } ?? .missing }
 
+  /// the file is the photo's, by whatever way: off the main thread
+  public static func isFile(_ path: String, of photo: Int) -> Bool {
+    var one = stat(), other = stat()
+    guard let own = self.path(of: photo), stat(path, &one) == 0, stat(own, &other) == 0 else { return false }
+    return one.st_dev == other.st_dev && one.st_ino == other.st_ino
+  }
+
   /// whether each folder can be read now
   public static func states(of folders: [LibraryFolder]) async -> [LibraryFolder.ID: FileState] {
     await run(on: disks) {

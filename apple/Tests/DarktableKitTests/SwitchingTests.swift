@@ -177,6 +177,18 @@ import Testing
     #expect(engine.prepare(photo: id) && dte_image_decoded(Int32(id), 0) != 0 && engine.open(photo: id) != nil)
   }
 
+  // opened again by whatever path, the photo in the window is known for it
+  @Test func itsFileIsKnownByAnyWayThere() throws {
+    let path = Fixture.raw, link = Fixture.scratch.appending(path: "link-\(UUID())").path
+    let id = try #require(engine.open(path: path)).libraryID
+    try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: URL(filePath: path).deletingLastPathComponent().path)
+    for way in [path, link + "/" + URL(filePath: path).lastPathComponent] { #expect(PhotoLibrary.isFile(way, of: id)) }
+    // a copy is another photo
+    #expect(!PhotoLibrary.isFile(Fixture.raw, of: id) && !PhotoLibrary.isFile(path, of: 99_999_999))
+    try FileManager.default.removeItem(atPath: path)
+    #expect(!PhotoLibrary.isFile(path, of: id))
+  }
+
   @Test func aDuplicateHasAnEditOfItsOwn() throws {
     let path = Fixture.raw
     let first = try #require(engine.open(path: path))

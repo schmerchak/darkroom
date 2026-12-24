@@ -1202,6 +1202,7 @@ final class EditorModel {
       }
       loop?.resume()
       if session != nil, !settled { setCanvasBusy(true) }
+      openAgain()
       return wantThumbnails()
     }
     cropsOnceOpen = false
@@ -1226,6 +1227,17 @@ final class EditorModel {
     previews?.retryFailed()
     unmeasurable = []
     measure()
+    openAgain()
+  }
+
+  /// the photo in the window could not be opened: it is once its file is there
+  private func openAgain() {
+    guard !gridShown, let photo, problem == .offline || problem == .missing else { return }
+    Task {
+      let state = await Task.detached { PhotoLibrary.state(of: photo) }.value
+      guard state == .present, !gridShown, photo == self.photo, problem != nil else { return }
+      open(photo, name: names[photo] ?? title, marks: marks.marks)
+    }
   }
 
   /// the photos whose proportions could not be told
@@ -1686,6 +1698,19 @@ final class EditorModel {
     await closings.closed()
     await marks.flushed()
     // asked for since: this one is not wanted any more
+    guard latest() else { return }
+    // the photo in the window stays as it is: read again, it would lack what
+    // was changed since its last save
+    if problem == nil, let photo,
+       await Task.detached(priority: .userInitiated, operation: { PhotoLibrary.isFile(url.path, of: photo) }).value {
+      guard latest() else { return }
+      busy = nil
+      error = nil
+      changeChrome { $0.showPhoto() }
+      // its own opening gave way to this one
+      if session == nil { openSession(after: .zero) }
+      return
+    }
     guard latest() else { return }
     let filmRead = filmRead, filmPacks = filmPacks
     let made = await Task.detached(priority: .userInitiated) {
