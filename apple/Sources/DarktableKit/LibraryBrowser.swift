@@ -11,11 +11,11 @@ public final class LibraryBrowser {
     var folders: @Sendable () async -> [LibraryFolder]
     var states: @Sendable ([LibraryFolder]) async -> [LibraryFolder.ID: FileState]
     var photos: @Sendable (PhotoSource, PhotoOrder) async -> [LibraryPhoto]
-    var count: @Sendable (PhotoSource) async -> Int
+    var counts: @Sendable ([PhotoSource]) async -> [PhotoSource: Int]
 
     static let library = Reader(folders: { await PhotoLibrary.folders() }, states: { await PhotoLibrary.states(of: $0) },
                                 photos: { await PhotoLibrary.photos(in: $0, by: $1) },
-                                count: { await PhotoLibrary.count(of: $0) })
+                                counts: { await PhotoLibrary.counts(of: $0) })
   }
 
   /// the sidebar's row, by name in the user's defaults: a folder by its path,
@@ -172,8 +172,7 @@ public final class LibraryBrowser {
   }
 
   private func count() async {
-    var counts: [PhotoSource: Int] = [:]
-    for source in [PhotoSource.all, .picked, .rejected, .recentlyAdded] + (lastImport.map { [$0] } ?? []) { counts[source] = await reader.count(source) }
+    let counts = await reader.counts([.all, .picked, .rejected, .recentlyAdded] + (lastImport.map { [$0] } ?? []))
     if self.counts != counts { self.counts = counts }
   }
 

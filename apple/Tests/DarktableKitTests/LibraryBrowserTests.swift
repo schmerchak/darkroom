@@ -113,7 +113,7 @@ struct FolderNamesTests {
               await self.content.withLock(\.onRead)?()
               return list
             },
-            count: { self.list($0).count })
+            counts: { Dictionary(uniqueKeysWithValues: $0.map { ($0, self.list($0).count) }) })
     }
   }
 

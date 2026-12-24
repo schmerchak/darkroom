@@ -56,14 +56,16 @@ struct PhotoLibraryTests {
   }
 
   @Test func countsAreTheListsLengths() async {
-    for source in [PhotoSource.all, .picked, .rejected, .recentlyAdded, .folder(Self.first)] {
-      // other tests add photos to the library meanwhile
-      var counts = (counted: -1, listed: 0)
-      for _ in 0..<1000 where counts.counted != counts.listed {
-        counts = await (PhotoLibrary.count(of: source, now: Self.now), PhotoLibrary.photos(in: source, now: Self.now).count)
-      }
-      #expect(counts.counted == counts.listed)
+    let sources = [PhotoSource.all, .picked, .rejected, .recentlyAdded, .folder(Self.first)]
+    // other tests add photos to the library meanwhile
+    var counted: [PhotoSource: Int] = [:], listed = counted
+    for _ in 0..<1000 where counted.isEmpty || counted != listed {
+      counted = await PhotoLibrary.counts(of: sources, now: Self.now)
+      for source in sources { listed[source] = await PhotoLibrary.photos(in: source, now: Self.now).count }
     }
+    #expect(counted == listed)
+    // of the made-up ones alone: a rejected one that has the tag is not picked
+    #expect((counted[.picked] ?? 0) >= 514 && (counted[.rejected] ?? 0) >= 429 && counted[.folder(Self.first)] == 1000)
   }
 
   @Test func sources() async {

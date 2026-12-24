@@ -114,12 +114,20 @@ public enum PhotoLibrary {
     }
   }
 
-  /// how many photos a source has
-  public static func count(of source: PhotoSource, now: Date = .now) async -> Int {
+  /// how many photos each source has
+  public static func counts(of sources: [PhotoSource], now: Date = .now) async -> [PhotoSource: Int] {
     await run(on: queue) {
-      if case .added = source { return read(source, PhotoOrder(), now).count }
-      let (kind, value) = query(source, now)
-      return max(Int(dte_library_count(kind, value)), 0)
+      let counts = dte_library_counts(query(.recentlyAdded, now).1)
+      func count(_ source: PhotoSource) -> Int {
+        switch source {
+        case .all: Int(counts.all)
+        case .picked: Int(counts.picked)
+        case .rejected: Int(counts.rejected)
+        case .recentlyAdded: Int(counts.added_since)
+        case .folder, .added: read(source, PhotoOrder(), now).count
+        }
+      }
+      return Dictionary(uniqueKeysWithValues: sources.map { ($0, count($0)) })
     }
   }
 

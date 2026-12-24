@@ -712,8 +712,13 @@ typedef struct dte_photo
    NULL for no such source or sort. release with dte_photos_free() */
 dte_photo *dte_library_photos(int source, int64_t value, int sort, int descending, int *count);
 void dte_photos_free(dte_photo *photos, int count);
-/* how many photos a source has; -1 for no such source */
-int dte_library_count(int source, int64_t value);
+/* how many photos the sources have that are no folder; `added_since` those
+   added since a time */
+typedef struct dte_counts
+{
+  int all, picked, rejected, added_since;
+} dte_counts;
+dte_counts dte_library_counts(int64_t since);
 
 /* adding a photo to the library where it is: what became of it */
 enum { DTE_ADD_FAILED = 0,   /* the library could not be written */

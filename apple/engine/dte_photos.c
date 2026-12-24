@@ -61,14 +61,14 @@ static const char *const _wheres[] = {
   [DTE_PHOTOS_FOLDER] = "film_id = ?1",
 };
 
+#define _PICKED_TAG "(SELECT id FROM data.tags WHERE name = '" DTE_PICKED "')"
+// the tag's id is looked up once, not for each photo
 #define _PICKED_COLUMN                                                                                       \
-  "EXISTS (SELECT 1 FROM main.tagged_images AS t JOIN data.tags AS g ON g.id = t.tagid"                      \
-  "        WHERE t.imgid = i.id AND g.name = '" DTE_PICKED "') AS picked"
+  "EXISTS (SELECT 1 FROM main.tagged_images WHERE imgid = i.id AND tagid = " _PICKED_TAG ") AS picked"
 
-static void _bind_value(sqlite3_stmt *stmt, const int source, const int64_t value)
+static sqlite3_int64 _library_time(const int64_t seconds)
 {
-  sqlite3_bind_int64(stmt, 1, source == DTE_PHOTOS_ADDED_SINCE
-                                ? (sqlite3_int64)((value + _UNIX_EPOCH_SECONDS) * 1e6) : value);
+  return (seconds + _UNIX_EPOCH_SECONDS) * 1e6;
 }
 
 // a photo's width over its height, from its row: the size its edit leaves, or
@@ -87,20 +87,27 @@ static double _aspect(const int final_width, const int final_height, const int w
   return usual > 0.0 && (raw || file == 0.0) ? usual : file;
 }
 
-int dte_library_count(const int source, const int64_t value)
+dte_counts dte_library_counts(const int64_t since)
 {
-  if(!darktable.db || source < 0 || source >= G_N_ELEMENTS(_wheres)) return -1;
-  gchar *query = g_strdup_printf("SELECT COUNT(*) FROM (SELECT flags, film_id, import_timestamp, " _PICKED_COLUMN
-                                 " FROM main.images AS i) WHERE %s", _wheres[source]);
+  dte_counts counts = { 0 };
+  if(!darktable.db) return counts;
   g_mutex_lock(&dte_library_write_lock);
   sqlite3_stmt *stmt;
-  DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db), query, -1, &stmt, NULL);
-  _bind_value(stmt, source, value);
-  const int count = sqlite3_step(stmt) == SQLITE_ROW ? sqlite3_column_int(stmt, 0) : -1;
+  // as _wheres has them, in one pass over the photos. the picked are few, and
+  // found by their tag
+  DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db),
+                              "SELECT COUNT(*),"
+                              "       (SELECT COUNT(*) FROM main.tagged_images AS t JOIN main.images AS p ON p.id = t.imgid"
+                              "        WHERE t.tagid = " _PICKED_TAG " AND p.flags & 8 = 0),"
+                              "       SUM(flags & 8 = 8), SUM(import_timestamp >= ?1)"
+                              " FROM main.images", -1, &stmt, NULL);
+  DT_DEBUG_SQLITE3_BIND_INT64(stmt, 1, _library_time(since));
+  if(sqlite3_step(stmt) == SQLITE_ROW)
+    counts = (dte_counts){ .all = sqlite3_column_int(stmt, 0), .picked = sqlite3_column_int(stmt, 1),
+                           .rejected = sqlite3_column_int(stmt, 2), .added_since = sqlite3_column_int(stmt, 3) };
   sqlite3_finalize(stmt);
   g_mutex_unlock(&dte_library_write_lock);
-  g_free(query);
-  return count;
+  return counts;
 }
 
 dte_photo *dte_library_photos(const int source, const int64_t value, const int sort, const int descending, int *count)
@@ -129,7 +136,7 @@ dte_photo *dte_library_photos(const int source, const int64_t value, const int s
   g_mutex_lock(&dte_library_write_lock);
   sqlite3_stmt *stmt;
   DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db), query, -1, &stmt, NULL);
-  _bind_value(stmt, source, value);
+  DT_DEBUG_SQLITE3_BIND_INT64(stmt, 1, source == DTE_PHOTOS_ADDED_SINCE ? _library_time(value) : value);
   while(sqlite3_step(stmt) == SQLITE_ROW)
   {
     const int flags = sqlite3_column_int(stmt, 3);

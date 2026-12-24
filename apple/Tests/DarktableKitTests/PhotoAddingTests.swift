@@ -253,7 +253,7 @@ struct PhotoFilesTests {
       let source = try #require(report.lastImport)
       #expect(report.added.count == 2)
       #expect(await Set(PhotoLibrary.photos(in: source).map(\.id)) == Set(report.added))
-      #expect(await PhotoLibrary.count(of: source) == 2)
+      #expect(await PhotoLibrary.counts(of: [source]) == [source: 2])
     }
   }
 
