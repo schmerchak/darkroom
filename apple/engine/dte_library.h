@@ -186,6 +186,9 @@ typedef gboolean (*dte_write)(dt_imgid_t imgid, gconstpointer data);
 /* write an image's sidecar from what the library holds of it. TRUE on failure.
    call it with the write lock held */
 gboolean dte_write_sidecar(dt_imgid_t imgid);
+/* the fields of a sidecar by their exiv2 names, as text; empty for none, or one
+   that cannot be read. g_hash_table_destroy() it */
+GHashTable *dte_sidecar_fields(const char *path);
 
 /* a photo in use stays in the library, and one on its way out of it, or out, is
    not used: darktable keeps a photo it did not find in its image cache, locked,

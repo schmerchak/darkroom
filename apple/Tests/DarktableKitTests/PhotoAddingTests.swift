@@ -262,6 +262,40 @@ struct PhotoFilesTests {
     #expect(try String(contentsOfFile: other + ".xmp", encoding: .utf8).contains("Dunes"))
   }
 
+  // of a photo added before they were read
+  @Test func textsTheLibraryLacksOutliveTheNextSidecar() throws {
+    let path = try raw("t/3.cr2"), sidecar = path + ".xmp"
+    let photo = try #require(id(PhotoLibrary.add(path)))
+    let session = try #require(Fixture.engine.open(photo: photo))
+    let texts = { () -> [String] in
+      let info = session.photoInfo(path: path)
+      return [info[.title], info[.creator]]
+    }
+    #expect(session.write(.text(.title, "Dunes")) && session.write(.text(.creator, "Ansel")))
+    #expect(dte_library_exec("DELETE FROM main.meta_data WHERE id = \(photo)") == 0)
+    #expect(texts() == ["", ""])
+    #expect(PhotoMarks(stars: 2, flag: .none, labels: []).write(image: photo))
+    #expect(texts() == ["Dunes", "Ansel"])
+    let written = try String(contentsOfFile: sidecar, encoding: .utf8)
+    #expect(written.contains("Dunes") && written.contains("Ansel"))
+    // an edit is written another way
+    #expect(dte_library_exec("DELETE FROM main.meta_data WHERE id = \(photo)") == 0)
+    session.set(op: "exposure", field: "exposure", value: 1.25)
+    #expect(session.save() && texts() == ["Dunes", "Ansel"])
+
+    // one that was cleared stays so, also if the sidecar could not be told
+    #expect(session.write(.text(.title, "")))
+    #expect(PhotoMarks(stars: 3, flag: .none, labels: []).write(image: photo))
+    #expect(texts() == ["", "Ansel"])
+    let folder = (path as NSString).deletingLastPathComponent
+    try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder)
+    #expect(!session.write(.text(.creator, "")))
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder)
+    #expect(PhotoMarks(stars: 4, flag: .none, labels: []).write(image: photo))
+    let last = try String(contentsOfFile: sidecar, encoding: .utf8)
+    #expect(texts() == ["", ""] && !last.contains("Ansel"))
+  }
+
   // a card is copied, and a folder added meanwhile
   @Test func twoImportsAtOnceAreToldApart() async throws {
     var card = AddReport(), folder = AddReport()

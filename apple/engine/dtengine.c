@@ -506,30 +506,6 @@ static int64_t _sidecar_time(const char *sidecar)
    a sidecar changed after that time is another application's or the user's, and
    is read. darktable's own crawler takes a time below zero for an old one, and
    asks */
-static void _note_library_ahead(const dt_imgid_t imgid)
-{
-  gchar *sidecar = dte_sidecar_of(imgid);
-  const int64_t time = _sidecar_time(sidecar);
-  // without one, or with its disk not connected, the time it had when the
-  // library knew it: -1 if it never did
-  sqlite3_stmt *stmt;
-  DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db),
-                              "UPDATE main.images SET write_timestamp = CASE WHEN ?2 > 0 THEN -?2"
-                              " WHEN write_timestamp > 0 THEN -write_timestamp"
-                              " WHEN write_timestamp < 0 THEN write_timestamp ELSE -1 END WHERE id = ?1", -1, &stmt, NULL);
-  DT_DEBUG_SQLITE3_BIND_INT(stmt, 1, imgid);
-  DT_DEBUG_SQLITE3_BIND_INT64(stmt, 2, time);
-  sqlite3_step(stmt);
-  sqlite3_finalize(stmt);
-  g_free(sidecar);
-}
-
-void dte_note_sidecar_read(const dt_imgid_t imgid, const char *sidecar)
-{
-  const int64_t time = _sidecar_time(sidecar);
-  if(time > 0) dt_image_set_write_timestamp(imgid, time);
-}
-
 static gboolean _library_is_ahead(const dt_imgid_t imgid, const char *sidecar)
 {
   if(!dt_is_valid_imgid(imgid)) return FALSE;
@@ -549,6 +525,53 @@ static gboolean _library_is_ahead(const dt_imgid_t imgid, const char *sidecar)
                                        : g_access(directory, W_OK) != 0 && (known == 0 || time <= known));
   g_free(directory);
   return ahead;
+}
+
+// the texts of a sidecar were passed over as a photo was added, and the next
+// sidecar is written without what the library lacks. they are taken over first,
+// unless the library is ahead: a text the user cleared is in neither then
+static void _take_texts(const dt_imgid_t imgid, const char *sidecar)
+{
+  if(_library_is_ahead(imgid, sidecar)) return;
+  GHashTable *fields = dte_sidecar_fields(sidecar);
+  dt_pthread_mutex_lock(&darktable.metadata_threadsafe);
+  for(const GList *l = dt_metadata_get_list(); l; l = g_list_next(l))
+  {
+    const char *key = ((const dt_metadata_t *)l->data)->tagname;
+    const char *text = g_hash_table_lookup(fields, key);
+    if(!text || !text[0]) continue;
+    GList *own = dt_metadata_get(imgid, key, NULL);
+    if(!own) dt_metadata_set_import(imgid, key, text);
+    g_list_free_full(own, g_free);
+  }
+  dt_pthread_mutex_unlock(&darktable.metadata_threadsafe);
+  g_hash_table_destroy(fields);
+}
+
+// before the library is written
+static void _note_library_ahead(const dt_imgid_t imgid)
+{
+  gchar *sidecar = dte_sidecar_of(imgid);
+  const int64_t time = _sidecar_time(sidecar);
+  if(time > 0) _take_texts(imgid, sidecar);
+  // without one, or with its disk not connected, the time it had when the
+  // library knew it: -1 if it never did
+  sqlite3_stmt *stmt;
+  DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db),
+                              "UPDATE main.images SET write_timestamp = CASE WHEN ?2 > 0 THEN -?2"
+                              " WHEN write_timestamp > 0 THEN -write_timestamp"
+                              " WHEN write_timestamp < 0 THEN write_timestamp ELSE -1 END WHERE id = ?1", -1, &stmt, NULL);
+  DT_DEBUG_SQLITE3_BIND_INT(stmt, 1, imgid);
+  DT_DEBUG_SQLITE3_BIND_INT64(stmt, 2, time);
+  sqlite3_step(stmt);
+  sqlite3_finalize(stmt);
+  g_free(sidecar);
+}
+
+void dte_note_sidecar_read(const dt_imgid_t imgid, const char *sidecar)
+{
+  const int64_t time = _sidecar_time(sidecar);
+  if(time > 0) dt_image_set_write_timestamp(imgid, time);
 }
 
 // import an image, or find it in the library, which then takes over what
