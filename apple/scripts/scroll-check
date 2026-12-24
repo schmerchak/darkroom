@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -B
 """scroll-check <image> [apple dir ...]: how the Modules pane scrolls, through
 the app's automation channel, in the background, in about a minute an app.
 
@@ -14,12 +14,11 @@ says when that never came. Compare runs of one session only: the figures are a
 background window's, which macOS clocks lower than one the user works in.
 ROUNDS=<n> repeats all of it, alternating the apps. Build first (apple/run.sh)."""
 import json, os, re, shutil, statistics, subprocess, sys, tempfile, time
+import checks
 
 if len(sys.argv) < 2 or not os.path.isfile(sys.argv[1]):
     sys.exit(__doc__)
-# the app writes the user's preferences: all of them are put back at the end
-if "PREFERENCES_KEPT" not in os.environ:
-    os.execv(os.path.join(os.path.dirname(os.path.abspath(__file__)), "keep-prefs"), ["keep-prefs", sys.executable, *sys.argv])
+checks.keep_prefs()
 here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 apps = [os.path.abspath(a) for a in sys.argv[2:]] or [here]
 OPEN = ["exposure", "sigmoid", "colorbalancergb", "toneequal", "diffuse"]

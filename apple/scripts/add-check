@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -B
 """add-check <image> [folders] [crash] [card]: photos coming into the library, through
 the app's automation channel, in the background, with a library and photos of
 its own; each part takes about a minute.
@@ -13,53 +13,19 @@ After each step the library is checked, and that nothing was written beside
 the photos. The preferences it changes are put back.
 Prints only what is wrong, then one line.
 """
-import hashlib, json, os, random, re, shutil, signal, sqlite3, subprocess, sys, tempfile, time
+import hashlib, json, os, random, re, shutil, sqlite3, subprocess, tempfile, time
+import checks
+from checks import channel, counted, expect, failures, prefer, run, trouble, until
 
-appstate = os.path.join(os.path.dirname(os.path.abspath(__file__)), "appstate")
-PARTS = ["folders", "crash", "card"]
-parts = sys.argv[2:] or PARTS
-if len(sys.argv) < 2 or not os.path.isfile(sys.argv[1]) or not set(parts) <= set(PARTS):
-    sys.exit(f"usage: {sys.argv[0]} <image> [{'] ['.join(PARTS)}]")
-# the app writes the user's preferences: all of them are put back at the end
-if "PREFERENCES_KEPT" not in os.environ:
-    os.execv(os.path.join(os.path.dirname(os.path.abspath(__file__)), "keep-prefs"), ["keep-prefs", sys.executable, *sys.argv])
+photo, parts = checks.begin(["folders", "crash", "card"])
 # by its real path, as the library names it
 work = os.path.realpath(tempfile.mkdtemp(prefix="add-check-"))
 home = os.environ["DARKROOM_HOME"] = os.path.join(work, "home")
 os.makedirs(home, exist_ok=True)
-kind = os.path.splitext(sys.argv[1])[1]
-copy = shutil.copy(sys.argv[1], os.path.join(work, "first" + kind))
-failures, checks = [], 0
+kind = os.path.splitext(photo)[1]
+copy = shutil.copy(photo, os.path.join(work, "first" + kind))
 # what is random is so again with the same SEED
-seed = os.environ.get("SEED") or str(random.randrange(10**6))
-chance = random.Random(seed)
-
-
-def run(*args):
-    r = subprocess.run([appstate, *args], capture_output=True, text=True)
-    if r.returncode:
-        sys.exit(f"STOPPED at {' '.join(args)}: {r.stdout}{r.stderr}")
-    return r.stdout
-
-
-def channel(cmd, **more):
-    return json.loads(run("json", json.dumps({"cmd": cmd, **more})))
-
-
-def expect(what, got, want):
-    global checks
-    checks += 1
-    if got != want:
-        failures.append(f"{what}: want {want}, got {got}")
-
-
-def until(what, ask, want, seconds=20):
-    end = time.time() + seconds
-    while (got := ask()) != want and time.time() < end:
-        time.sleep(0.05)
-    expect(what, got, want)
-
-
+chance = random.Random(os.environ.setdefault("SEED", str(random.randrange(10**6))))
 small = os.path.join(work, "small.jpg")
 subprocess.run(["sips", "-s", "format", "jpeg", "-Z", "160", copy, "--out", small], check=True, capture_output=True)
 
@@ -82,8 +48,7 @@ def tree(name, count, raws=1):
 
 def library():
     """what the library has, by path, once it is found whole"""
-    global checks
-    checks += 1
+    counted()
     # not read-only: after a kill in a write its journal is to be rolled back
     db = sqlite3.connect(f"{home}/Library/Application Support/DarktableApple/library.db", timeout=20)
     for pragma, want in [("integrity_check", [("ok",)]), ("foreign_key_check", [])]:
@@ -125,12 +90,6 @@ def title():
 
 def selection():
     return channel("library")["selection"].removeprefix(work + "/")
-
-
-def no_trouble(what):
-    s = channel("state")
-    if s.get("alert") or s.get("problem"):
-        failures.append(f"{what}: {s.get('alert')} {s.get('problem')}")
 
 
 # disk images, by where they are mounted: only these are ever detached
@@ -189,14 +148,15 @@ def copied(at=None, then=None):
     """presses Copy, does something once so many files are there, and waits"""
     card(do="copy")
     if at:
-        while (now := card())["phase"] == "running" and now["done"] < at:
+        end = time.time() + 60
+        while (now := card())["phase"] == "running" and now["done"] < at and time.time() < end:
             pass
         expect("it is in the middle", now["phase"], "running")
         then()
-        if then is kill:
+        if then is checks.kill_app:
             return None
     run("wait", "copied", "--timeout", "90")
-    no_trouble("copying")
+    trouble("copying")
     return card()
 
 
@@ -233,23 +193,22 @@ def strip_is_true(what):
     return len(gone)
 
 
-def kill():
-    os.kill(int(channel("state")["pid"]), signal.SIGKILL)
-    time.sleep(1)
-
-
-DOMAIN = "local.darktable.darkroom"
 # by capture time, the default
-subprocess.run(["defaults", "delete", DOMAIN, "photoOrder"], capture_output=True)
-subprocess.run(["defaults", "write", DOMAIN, "showFilmstrip", "-bool", "true"], check=True)
-subprocess.run(["defaults", "write", DOMAIN, "librarySelection", "-string", "all"], check=True)
+prefer(photoOrder=None, showFilmstrip=True, librarySelection="all")
 if "card" in parts:
     # never the user's own Pictures, not even for a moment
     support = os.path.join(home, "Library/Application Support/DarktableApple")
     os.makedirs(support)
     os.makedirs(os.path.join(work, "mac"))
     json.dump({"folder": os.path.join(work, "mac"), "organize": "byDate", "backsUp": False}, open(os.path.join(support, "card-copy.json"), "w"))
-try:
+
+
+def detach():
+    for at in list(mounted):
+        subprocess.run(["hdiutil", "detach", "-force", at], capture_output=True)
+
+
+with checks.checked(work, detach):
     run("launch", copy)
     if "folders" in parts:
         three = os.path.join(work, "three")
@@ -285,7 +244,7 @@ try:
         run("wait", "added", "--timeout", "90")
         got = channel("add")
         expect("a tree", (got["added"], got["known"], [f["name"] for f in got["failed"]]), (count, 0, ["noise.arw"]))
-        no_trouble("a tree")
+        trouble("a tree")
         run("wait", "settled", "--timeout", "30")
         time.sleep(1.5)
         expect("whoever went on stays", (selection(), title() in [n + kind for n in "abc"]), ("three", True))
@@ -358,8 +317,7 @@ try:
             for _ in range(400):
                 if channel("add").get("done", 0) > 100 * i + chance.randrange(5, 60):
                     break
-            os.kill(int(channel("state")["pid"]), signal.SIGKILL)
-            time.sleep(1)
+            checks.kill_app()
             some = under(root)
             expect("some were added before the kill", 0 < some <= count, True)
             expect("nothing is left beside them", sidecars(root), [])
@@ -368,8 +326,7 @@ try:
         some = under(root)
         got = add(root, wait=False)
         time.sleep(0.4)
-        run("quit")
-        time.sleep(1)
+        checks.quit_app()
         expect("a quit keeps what was added", some <= under(root) <= count, True)
         run("launch", copy)
         got = add(root)
@@ -449,8 +406,7 @@ try:
             shutil.rmtree(mac)
             os.makedirs(mac)
             if relaunch:
-                run("quit")
-                time.sleep(1)
+                checks.quit_app()
                 run("launch", copy)
                 expect("deleted files are missing", strip_is_true("deleted"), photos)
             got = sheet(at) and copied()
@@ -491,7 +447,7 @@ try:
 
         # the app is killed, with a file half written
         sheet(at, folder=three)
-        copied(40, kill)
+        copied(40, checks.kill_app)
         names = [p for p in contents(three) if not os.path.basename(p).startswith(".")]
         expect("whole files after a kill", {contents(three)[p][0] for p in names} <= set(data(wanted)), True)
         library()
@@ -529,15 +485,4 @@ try:
         expect("the card is as it was", contents(at), was)
         expect("nothing is left over", [f for r in (mac, two, three, four, backup, tiny) for _, _, fs in os.walk(r) for f in fs if "partial" in f], [])
         run("launch", copy)
-    beeps = channel("state")["beeps"]
-    if beeps:
-        failures.append(f"{beeps} alert sounds, swallowed")
-finally:
-    subprocess.run([appstate, "kill"], capture_output=True)
-    for at in list(mounted):
-        subprocess.run(["hdiutil", "detach", "-force", at], capture_output=True)
-    shutil.rmtree(work, ignore_errors=True)
-    if failures:
-        print("\n".join(failures + [f"SEED={seed}"]))
-print(f"{'FAILED' if failures else 'PASSED'}: {checks} states, {len(failures)} wrong")
-sys.exit(bool(failures))
+    trouble("at the end")

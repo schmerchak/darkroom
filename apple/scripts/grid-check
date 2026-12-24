@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -B
 """grid-check <raw> [select] [view] [open] [import] [large]: the photo grid, through the
 app's automation channel, in the background, with a library and photos of its
 own; about a minute in all.
@@ -13,50 +13,19 @@ All along, that the rows are whole and no thumbnail changes a cell's frame.
 The preferences it changes are put back.
 Prints only what is wrong, then one line.
 """
-import json, os, random, re, shutil, sqlite3, subprocess, sys, tempfile, time
+import os, random, re, shutil, sqlite3, subprocess, tempfile, time
+import checks
+from checks import channel, expect, prefer, run, trouble, until
 
-appstate = os.path.join(os.path.dirname(os.path.abspath(__file__)), "appstate")
-PARTS = ["select", "view", "open", "import", "large"]
-parts = sys.argv[2:] or PARTS
-if len(sys.argv) < 2 or not os.path.isfile(sys.argv[1]) or not set(parts) <= set(PARTS):
-    sys.exit(f"usage: {sys.argv[0]} <raw> [{'] ['.join(PARTS)}]")
-# the app writes the user's preferences: all of them are put back at the end
-if "PREFERENCES_KEPT" not in os.environ:
-    os.execv(os.path.join(os.path.dirname(os.path.abspath(__file__)), "keep-prefs"), ["keep-prefs", sys.executable, *sys.argv])
+photo, parts = checks.begin(["select", "view", "open", "import", "large"])
 work = os.path.realpath(tempfile.mkdtemp(prefix="grid-check-"))
 home = os.environ["DARKROOM_HOME"] = os.path.join(work, "home")
 photos = os.path.join(work, "photos")
 for d in (home, photos):
     os.makedirs(d)
-kind = os.path.splitext(sys.argv[1])[1]
-shutil.copy(sys.argv[1], os.path.join(photos, "z-raw" + kind))
+kind = os.path.splitext(photo)[1]
+shutil.copy(photo, os.path.join(photos, "z-raw" + kind))
 DB = f"{home}/Library/Application Support/DarktableApple/library.db"
-failures, checks = [], 0
-
-
-def run(*args):
-    r = subprocess.run([appstate, *args], capture_output=True, text=True)
-    if r.returncode:
-        raise RuntimeError(f"STOPPED at {' '.join(args)}: {r.stdout}{r.stderr}"[:600])
-    return r.stdout
-
-
-def channel(cmd, **more):
-    return json.loads(run("json", json.dumps({"cmd": cmd, **more})))
-
-
-def expect(what, got, want):
-    global checks
-    checks += 1
-    if got != want:
-        failures.append(f"{what}: want {want}, got {got}")
-
-
-def until(what, ask, want, seconds=30):
-    end = time.time() + seconds
-    while (got := ask()) != want and time.time() < end:
-        time.sleep(0.05)
-    expect(what, got, want)
 
 
 def grid(**more):
@@ -101,10 +70,10 @@ def marks(name):
 def drawn():
     try:
         run("wait", "grid", "--timeout", "30")
-    except RuntimeError as e:
+    except checks.Stopped as e:
         g = grid(cells=True)
         g["cells"] = [c for c in g["cells"] if not c["image"][0] and not c["problem"]]
-        raise RuntimeError(f"{str(e)[:120]}\n  {g}")
+        raise checks.Stopped(f"{str(e)[:120]}\n  {g}")
 
 
 def uneven(g):
@@ -140,17 +109,11 @@ def frames(g):
     return {c["name"]: c["frame"] for c in g["cells"]}
 
 
-def trouble(what):
-    s = channel("state")
-    if s.get("alert") or s.get("problem") or s["beeps"]:
-        failures.append(f"{what}: {s.get('alert')} {s.get('problem')} beeps {s['beeps']}")
-
-
 def shapes(count, name, to, side=640):
     """small photos of many shapes, all from one"""
     big = os.path.join(work, "big.jpg")
     if not os.path.exists(big):
-        subprocess.run(["sips", "-s", "format", "jpeg", "-Z", "1800", sys.argv[1], "--out", big], check=True, capture_output=True)
+        subprocess.run(["sips", "-s", "format", "jpeg", "-Z", "1800", photo, "--out", big], check=True, capture_output=True)
     sizes = [(1200, 800), (800, 1200), (1000, 1000), (1500, 500), (1600, 900), (900, 1600 // 2), (1200, 900), (1500, 300), (400, 1000)]
     os.makedirs(to, exist_ok=True)
     made = []
@@ -165,12 +128,7 @@ def shapes(count, name, to, side=640):
         shutil.copy(made[shape], os.path.join(to, f"{name}-{i:04}.jpg"))
 
 
-DOMAIN = "local.darktable.darkroom"
-for k in ("showFilmstrip", "showSidebar", "autoAdvance"):
-    subprocess.run(["defaults", "write", DOMAIN, k, "-bool", "true"], check=True)
-subprocess.run(["defaults", "write", DOMAIN, "librarySelection", "-string", "all"], check=True)
-for k in ("gridStyle", "gridRowHeight", "photoOrder"):
-    subprocess.run(["defaults", "delete", DOMAIN, k], capture_output=True)
+prefer(showFilmstrip=True, showSidebar=True, autoAdvance=True, librarySelection="all", gridStyle=None, gridRowHeight=None, photoOrder=None)
 
 
 def add(path, wait=True):
@@ -180,7 +138,7 @@ def add(path, wait=True):
         run("wait", "added", "--timeout", "90")
 
 
-try:
+with checks.checked(work):
     shapes(59, "p", photos)
     run("launch")
     s = channel("state")
@@ -346,8 +304,7 @@ try:
         key("0")
         # kept
         grid(style="square", size=150, sort="-name")
-        run("quit")
-        until("it has quit", lambda: subprocess.run([appstate, "ping"], capture_output=True).returncode != 0, True)
+        checks.quit_app()
         run("launch")
         until("it is all kept", lambda: (g := grid(), g.get("style"), g.get("rowHeight"), g.get("sort"))[1:], ("square", 150, "-name"))
         until("the photos are", listed, sorted(everything, reverse=True))
@@ -472,8 +429,8 @@ try:
         expect("the selected photo stays where it is", max(places, key=lambda v: abs(v - held)) if None not in places else None, held)
         after = next(c["name"] for c in grid(cells=True)["cells"] if c["name"] != chosen)
         click(after)
-        worst = 0
-        while channel("add")["phase"] == "running":
+        worst, end = 0, time.time() + 90
+        while channel("add")["phase"] == "running" and time.time() < end:
             worst = max(worst, grid(fling=60, events=40)["worstStallMs"], grid(fling=-50, events=40)["worstStallMs"])
         # what the user selected meanwhile keeps the window from going to them
         until("all are there", lambda: len(listed()), n + 400)
@@ -483,8 +440,7 @@ try:
         trouble("importing")
 
     if "large" in parts:
-        run("quit")
-        until("it has quit", lambda: subprocess.run([appstate, "ping"], capture_output=True).returncode != 0, True)
+        checks.quit_app()
         # entries made from one, over a few real files; every tenth has none
         many = os.path.join(work, "many")
         os.makedirs(many)
@@ -552,13 +508,3 @@ try:
         grid(sort="-name")
         until("20,000 by name", lambda: (grid()["laidOut"], grid(scroll=0, cells=True)["cells"][0]["name"]), (True, "m-19999.jpg"))
         trouble("20,000") if channel("state").get("alert") else None
-
-except RuntimeError as e:
-    failures.append(str(e))
-finally:
-    subprocess.run([appstate, "kill"], capture_output=True)
-    if failures:
-        print("\n".join("WRONG " + f for f in failures))
-    shutil.rmtree(work, ignore_errors=True)
-print(f"grid-check: {checks} checks, {len(failures)} wrong")
-sys.exit(bool(failures))

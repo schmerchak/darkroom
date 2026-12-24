@@ -1,7 +1,7 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -B
 """switch-check <image> [modules] [modes] [marks] [before] [steady] [library] [culling] [arrows] [panel] [opening]: all of it, or the parts
-named, each under a minute, through the app's automation channel, in the
-background.
+named, each under a minute and from a start of its own, through the app's
+automation channel, in the background.
 modules: what a module header's switch does to the inspector. On opens the
 module and off closes it, with the module focus; undo, redo, Reset All
 Settings, Adjust's film switch and a module replaced by another leave what is
@@ -36,47 +36,30 @@ the next one's, with nothing in between; photos flipped through leave it alone.
 opening: while a slow photo opens a skeleton comes, nothing edits either photo,
 and Find works; a photo that is gone leaves neither.
 """
-import json, os, random, re, shutil, signal, subprocess, sys, tempfile, time
+import json, os, random, re, shutil, subprocess, tempfile, time
+import checks
+from checks import appstate, attempt, channel, counted, failures, prefer, run, until
 
-appstate = os.path.join(os.path.dirname(os.path.abspath(__file__)), "appstate")
-PARTS = ["modules", "modes", "marks", "before", "steady", "library", "culling", "arrows", "panel", "opening"]
-parts = sys.argv[2:] or PARTS
-if len(sys.argv) < 2 or not os.path.isfile(sys.argv[1]) or not set(parts) <= set(PARTS):
-    sys.exit(f"usage: {sys.argv[0]} <image> [{'] ['.join(PARTS)}]")
-# the app writes the user's preferences: all of them are put back at the end
-if "PREFERENCES_KEPT" not in os.environ:
-    os.execv(os.path.join(os.path.dirname(os.path.abspath(__file__)), "keep-prefs"), ["keep-prefs", sys.executable, *sys.argv])
+photo, parts = checks.begin(["modules", "modes", "marks", "before", "steady", "library", "culling", "arrows", "panel", "opening"], apart=True)
 work = tempfile.mkdtemp(prefix="switch-check-")
 # a library of its own
 home = os.environ["DARKROOM_HOME"] = os.path.join(work, "home")
 os.makedirs(home)
-copy = shutil.copy(sys.argv[1], work)
-failures, checks = [], 0
+# the parts tell photos apart by the first letter: none of theirs begins with s
+kind = os.path.splitext(photo)[1]
+copy = shutil.copy(photo, os.path.join(work, "source" + kind))
 # what is random is so again with the same SEED
-seed = os.environ.get("SEED") or str(random.randrange(10**6))
-chance = random.Random(seed)
-
-
-def run(*args):
-    r = subprocess.run([appstate, *args], capture_output=True, text=True)
-    if r.returncode:
-        sys.exit(f"STOPPED at {' '.join(args)}: {r.stdout}{r.stderr}")
-    return r.stdout
-
-
-def channel(cmd, **more):
-    return json.loads(run("json", json.dumps({"cmd": cmd, **more})))
+chance = random.Random(os.environ.setdefault("SEED", str(random.randrange(10**6))))
 
 
 def check(what, on, opened, focus, undo=None):
     """the modules on or off, the open ones, the focused one, the undo name"""
-    global checks
-    checks += 1
+    counted()
     run("wait", "settled", "--timeout", "30")
     s = channel("state")
     s = s.get("state", s)
     if s.get("alert"):
-        sys.exit(f"STOPPED, an alert: {s['alert']}")
+        raise checks.Stopped(f"STOPPED, an alert: {s['alert']}")
     enabled = {m: channel("get", module=m)["enabled"] for m in on}
     got = (enabled, sorted(s["expanded"]), s.get("focusedModule"))
     want = (on, sorted(m + "#0" for m in opened), focus and focus + "#0")
@@ -88,15 +71,9 @@ def check(what, on, opened, focus, undo=None):
 
 # a module in a closed group is not listed, and has no focus: the groups
 # start open, and the canvas is as wide as the window. inspectorPanel changes
-# with the modes
-DOMAIN = "local.darktable.darkroom"
-# by capture time, the default
-subprocess.run(["defaults", "delete", DOMAIN, "photoOrder"], capture_output=True)
-for k in ("favoritesOpen", "modulesOpen", "autoAdvance"):
-    subprocess.run(["defaults", "write", DOMAIN, k, "-bool", "true"], check=True)
-for k in ("showSidebar", "showFilmstrip"):
-    subprocess.run(["defaults", "write", DOMAIN, k, "-bool", "false"], check=True)
-try:
+# with the modes. by capture time, the default
+prefer(photoOrder=None, favoritesOpen=True, modulesOpen=True, autoAdvance=True, showSidebar=False, showFilmstrip=False)
+with checks.checked(work):
     run("launch", copy)
     if "modules" in parts:
         check("opened", {"exposure": True, "sigmoid": True, "spektrafilm": False}, ["exposure"], "exposure")
@@ -131,8 +108,7 @@ try:
 
     def mode(what, want, commands=None):
         """the mode, that the inspector shows it, and the canvas beside it"""
-        global checks
-        checks += 1
+        counted()
         time.sleep(0.6)
         s = channel("state")
         c = s["chrome"]
@@ -196,8 +172,7 @@ try:
 
     def marks(what, stars, flag, label=None, bar=True, badge=None):
         """the photo's marks, whether the bar shows them, and what a badge tells"""
-        global checks
-        checks += 1
+        counted()
         m = channel("marks")["marks"]
         got = (int(m["stars"]), m["flag"], m["label"], m["bar"], m["badge"] and re.sub(r"DarktableKit\.\w+\.", "", m["badge"]))
         if got != (stars, flag, label, bar, badge):
@@ -205,7 +180,7 @@ try:
 
     def ignored(key):
         """a key that has no use now: its menu item may be off, or not yet"""
-        subprocess.run([appstate, "key", key], capture_output=True)
+        attempt("key", key)
         marks(f"{key} in crop mode", 5, "reject", bar=False)
 
     if "marks" in parts:
@@ -270,8 +245,7 @@ try:
     def shows(what, before, zoom="fit"):
         """whether the canvas shows the photo before the edit, which is darker, and
         the zoom control that is pressed in"""
-        global checks
-        checks += 1
+        counted()
         run("wait", "settled", "--timeout", "30")
         for _ in range(30):
             h = channel("histogram")
@@ -331,7 +305,7 @@ try:
         run("mode", "crop")
         time.sleep(0.6)
         shows("crop mode", False)
-        if not subprocess.run([appstate, "before", "on"], capture_output=True).returncode:
+        if attempt("before", "on"):
             failures.append("Before/After could be clicked in crop mode")
         run("crop", "done")
         time.sleep(0.6)
@@ -344,8 +318,7 @@ try:
         run("key", "z")
         shows("a flag given", True)
         time.sleep(1.5)
-        exe = os.path.join(os.path.dirname(os.path.dirname(appstate)), ".build/Darkroom.app/Contents/MacOS/Darkroom")
-        subprocess.run(["pkill", "-9", "-f", "^" + exe], check=True)
+        checks.kill_app()
         run("launch", copy)
         run("mode", "adjust")
         time.sleep(0.6)
@@ -357,8 +330,7 @@ try:
     if "steady" in parts:
         def steady(what, *act):
             """does `act`, then looks at every drawing since"""
-            global checks
-            checks += 1
+            counted()
             if act:
                 channel("placements", start=True)
                 channel(act[0], **act[1])
@@ -381,7 +353,6 @@ try:
                         return failures.append(f"{what}: {off:.1f} px off after {d['ms']} ms: {f}, "
                                                f"then {end['frames'][-1]}")
 
-        kind = os.path.splitext(copy)[1]
         three = [shutil.copy(copy, os.path.join(work, f"{n}{kind}")) for n in ("a", "b", "c")]
         steady("the launch")
         for path in three:
@@ -410,7 +381,6 @@ try:
         steady("with the sidebar and the filmstrip", "photo", {"by": 1})
         steady("with them, back", "photo", {"by": -1})
     if "library" in parts:
-        kind = os.path.splitext(copy)[1]
         folders = [os.path.join(work, d) for d in ("shoot 1/img", "shoot 2/img", "gone")]
         for folder, names in zip(folders, ["abc", "de", "f"]):
             os.makedirs(folder)
@@ -420,8 +390,7 @@ try:
 
         def listed(what, selection, photos):
             """the sidebar's row, and its photos once they are listed"""
-            global checks
-            checks += 1
+            counted()
             for _ in range(100):
                 s = channel("library")
                 got = (s["selection"].removeprefix(work + "/"), "".join(p["name"][0] for p in s["photos"]))
@@ -443,8 +412,7 @@ try:
             failures.append(f"the sidebar did not {'open' if on else 'close'}")
 
         def shown(what, name):
-            global checks
-            checks += 1
+            counted()
             run("wait", "settled", "--timeout", "30")
             time.sleep(0.1)
             title = channel("state")["title"]
@@ -509,8 +477,7 @@ try:
 
         def cells(what, names, current, **of_current):
             """what the filmstrip draws, at once"""
-            global checks
-            checks += 1
+            counted()
             c = channel("strip")["cells"]
             got = ("".join(x["name"][0] for x in c), "".join(x["name"][0] for x in c if x["current"]))
             mine = next((x for x in c if x["current"]), {})
@@ -549,16 +516,14 @@ try:
         time.sleep(1)
         if not channel("strip")["shown"]:
             failures.append("crop mode hides the filmstrip")
-        clicked = subprocess.run([appstate, "json", json.dumps({"cmd": "strip", "click": before["a"]["id"]})], capture_output=True)
-        if not clicked.returncode:
+        if attempt("json", json.dumps({"cmd": "strip", "click": before["a"]["id"]})):
             failures.append("crop mode's filmstrip takes a click")
         run("crop", "cancel")
         time.sleep(1)
 
         def slides(what, *act):
             """the photo is in the canvas's middle all the way, and renders once"""
-            global checks
-            checks += 1
+            counted()
             run("wait", "settled", "--timeout", "30")
             before = channel("state")["framesArrived"]
             channel("placements", start=True)
@@ -616,8 +581,7 @@ try:
         channel("library", choose="shoot 2/img")
         listed("chosen", "shoot 2/img", "de")
         time.sleep(1.2)
-        run("quit")
-        time.sleep(1)
+        checks.quit_app()
         run("launch", copy)
         listed("after a relaunch", "shoot 2/img", "de")
         if not channel("chrome")["chrome"]["sidebar"]:
@@ -625,11 +589,10 @@ try:
         if (got := channel("strip"))["height"] != 120 or not got["shown"]:
             failures.append(f"the filmstrip after a relaunch: {got['height']} high, shown {got['shown']}")
         run("kill")
-        subprocess.run(["defaults", "write", DOMAIN, "librarySelection", "-string", "folder:/not/there"], check=True)
+        prefer(librarySelection="folder:/not/there")
         run("launch", copy)
         listed("a folder the library has no more", "all", "".join(p["name"][0] for p in channel("library")["photos"]))
     if "culling" in parts or "arrows" in parts:
-        kind = os.path.splitext(copy)[1]
 
         def shoot(folder, names):
             os.makedirs(os.path.join(work, folder))
@@ -642,8 +605,7 @@ try:
 
         def photos(what, flags, name=None, stars=None):
             """each photo's flag as the list has it, and the one in the window"""
-            global checks
-            checks += 1
+            counted()
             for _ in range(40):
                 listed = channel("library")["photos"]
                 got = ("".join({"pick": "z", "reject": "x", "none": "-"}[p["flag"]] for p in listed), channel("state")["title"][0],
@@ -813,9 +775,7 @@ try:
             time.sleep(0.5)
             if beeps := channel("state")["beeps"]:
                 failures.append(f"{beeps} alert sounds, swallowed")
-            os.kill(int(channel("state")["pid"]), signal.SIGKILL)
-            # opened at once, the system may still take it for running (-600)
-            time.sleep(1)
+            checks.kill_app()
             run("launch", copy)
             row("z1", 6)
             photos("after a kill", want)
@@ -829,8 +789,7 @@ try:
 
         def steps(what, right, left, **both):
             """how often each asks for another photo"""
-            global checks
-            checks += 1
+            counted()
             got = [int(real(k)["steps"]) for k in ("right", "left")]
             if got != [right, left]:
                 failures.append(f"{what}: right and left step {got}, not {[right, left]}")
@@ -879,7 +838,7 @@ try:
         for _ in range(60):
             if len(seen) == 3:
                 break
-            subprocess.run([appstate, "key", "tab"], capture_output=True)
+            attempt("key", "tab")
             time.sleep(0.15)
             f = channel("state")["window"]["focusedView"]
             if not f or f["frame"][0] < 800:
@@ -893,7 +852,7 @@ try:
                 right = real("right")["steps"]
                 seen[it] = (int(left), int(right), changed)
         for it, want in [("field", (0, 0, False)), ("slider", (0, 0, True)), ("chevron", (0, 0, True))]:
-            checks += 1
+            counted()
             if seen.get(it) != want:
                 failures.append(f"a {it} in Adjust: want {want}, got {seen.get(it)}")
 
@@ -911,7 +870,7 @@ try:
         views = channel("keyloop")["views"]
         i, graph = next((i, v["frame"]) for i, v in enumerate(views) if v["class"] == "CurveGraphView")
         channel("focus", view=i)
-        checks += 1
+        counted()
         got = [int(real("right")["steps"])]
         run("wait", "settled", "--timeout", "30")
         time.sleep(1)
@@ -920,7 +879,6 @@ try:
         if got != [1, 0]:
             failures.append(f"a curve without and with a point picked steps {got}")
     if "panel" in parts or "opening" in parts:
-        kind = os.path.splitext(copy)[1]
         folder = os.path.join(work, "p")
         os.makedirs(folder)
         three = [os.path.join(folder, n + kind) for n in "abc"]
@@ -936,8 +894,7 @@ try:
         def looks(what, act, rest=1.5):
             """what the panel shows from `act` on: "s" for the skeleton, "" for
             nothing in it, and each other look it has"""
-            global checks
-            checks += 1
+            counted()
             channel("panel", start=True)
             act()
             time.sleep(rest)
@@ -1004,11 +961,9 @@ try:
             step("c")()
             time.sleep(1.5)
         # a launch, with the inspector asked for before the photo is there
-        run("quit")
-        time.sleep(1)
+        checks.quit_app()
         launch = subprocess.Popen([appstate, "launch", copy], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        while subprocess.run([appstate, "ping"], capture_output=True).returncode:
-            time.sleep(0.05)
+        until("it answers", lambda: attempt("ping"), True, 60)
 
         def early():
             run("mode", "adjust")
@@ -1027,8 +982,8 @@ try:
                 # on the last one's panel, and on the skeleton
                 for wait in (0.1, 0.8):
                     time.sleep(wait)
-                    subprocess.run([appstate, "set", "exposure", "exposure", "2"], capture_output=True)
-                    subprocess.run([appstate, "enable", "sharpen", "on"], capture_output=True)
+                    attempt("set", "exposure", "exposure", "2")
+                    attempt("enable", "sharpen", "on")
                     frame = channel("state")["window"]["frame"]
                     width = float(re.findall(r"[\d.]+", frame)[2])
                     for y in range(300, 600, 25):
@@ -1052,7 +1007,7 @@ try:
             channel("photo", delay=2)
             step("b" if m == "modules" else "c")()
             time.sleep(0.8)
-            checks += 1
+            counted()
             if not channel("panel")["skeleton"]:
                 failures.append(f"{m}: no skeleton to find in")
             run("menu", "Edit", "Find…")
@@ -1074,18 +1029,10 @@ try:
             time.sleep(1)
             step("a")()
             time.sleep(1.5)
-            checks += 1
+            counted()
             s, now = channel("state"), channel("panel")
             if "problem" not in s or now["skeleton"] or now["views"] > 6:
                 failures.append(f"{m}, a photo that is gone: {s.get('problem')}, {now}")
             whole(f"{m}, on from it", step("b"), ["", "s"])
-    beeps = channel("state")["beeps"]
-    if beeps:
+    if beeps := channel("state")["beeps"]:
         failures.append(f"{beeps} alert sounds, swallowed")
-finally:
-    run("kill")
-    shutil.rmtree(work, ignore_errors=True)
-    if failures:
-        print("\n".join(failures + [f"SEED={seed}"]))
-print(f"{'FAILED' if failures else 'PASSED'}: {checks} states, {len(failures)} wrong")
-sys.exit(bool(failures))

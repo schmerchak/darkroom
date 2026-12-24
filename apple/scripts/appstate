@@ -254,7 +254,10 @@ fi
 case "$1" in
 launch)
   if [ -z "$interactive" ]; then
-    DARKROOM_AUTOMATION="$APPSTATE_SOCKET" "$apple/run.sh" "$2" >/dev/null
+    # just after one ended, the system may still take it for running (-600)
+    i=0; until said=$(DARKROOM_AUTOMATION="$APPSTATE_SOCKET" "$apple/run.sh" "$2" 2>&1 >/dev/null); do
+      i=$((i + 1)); case $said in *"error -600"*) [ $i -le 20 ] || { echo "$said"; exit 1; } ;; *) echo "$said"; exit 1 ;; esac; sleep 0.2
+    done
     # a socket left by a killed run answers nothing: wait for the new one
     i=0; until "$bin" ping; do
       i=$((i + 1)); [ $i -gt 200 ] && { echo "NOT RUNNING: the app did not open its channel (to see why: DARKROOM_AUTOMATION=\$APPSTATE_SOCKET \$APPSTATE_EXE)"; exit 2; }; sleep 0.1
