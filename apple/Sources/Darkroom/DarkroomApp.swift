@@ -106,6 +106,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     if event.charactersIgnoringModifiers == "d" {
       setDictationKey(focus is NSText || event.modifierFlags.contains(.function))
     }
+    // a box just moved with the arrow keys is what ⌘Z takes back
+    if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers?.lowercased() == "z", !(focus is NSText) {
+      model.settleCropBox()
+    }
     if event.modifierFlags.contains(.command) || !(focus is NSText) {
       updateMenus(for: event.charactersIgnoringModifiers ?? "")
     }
@@ -2169,6 +2173,7 @@ final class EditorModel {
 
   /// crop's aspect ratio, the box fitted to it: one step of undo
   func setCropAspect(_ module: ModuleState, _ preset: CropAspect.Preset) {
+    settleCropBox()
     let shown = cropFrameShown
     let change = (shown.map { (Double($0.bounds.width), Double($0.bounds.height)) } ?? cropInput)
       .map { CropAspect.choosing(preset, values: module.values, input: $0) }
@@ -2178,6 +2183,7 @@ final class EditorModel {
 
   /// crop's box turned from landscape to portrait or back, at its ratio
   func turnCrop(_ module: ModuleState) {
+    settleCropBox()
     let shown = cropFrameShown
     let change = (shown.map { (Double($0.bounds.width), Double($0.bounds.height)) } ?? cropInput)
       .map { CropAspect.turning(values: module.values, input: $0) }
@@ -2261,8 +2267,9 @@ final class EditorModel {
   /// it entered: one sharp frame
   private func leaveCrop(done: Bool) {
     guard cropping, let session else { return }
-    // Return while the Angle slider is held keeps the box its angle gives
-    if done, angleDrag { angleDragging(false) }
+    // Return keeps the box its angle gives while the slider is held, and one
+    // the arrow keys just moved
+    if done { finishCrop() } else { overtakeCropBox() }
     if done, let pending = cropCommit {
       Task {
         await pending.value
@@ -2349,16 +2356,14 @@ final class EditorModel {
     }
     let ratio = cropAligners
     let previous = cropCommit
-    cropCommits += 1
-    let id = cropCommits
-    angleEditsAtCommit[id] = angleEdits
+    let id = cropBoxes.begin()
     cropCommit = Task {
       await previous?.value
       let params = await Task.detached(priority: .userInitiated) { session.cropParams(box: box, ratio: ratio) }.value
-      defer { if cropCommits == id { cropCommit = nil } }
+      defer { if cropBoxes.isLast(id) { cropCommit = nil } }
       guard session === self.session else {
         // the photo was left meanwhile: the crop is kept, as Done keeps it
-        guard session === leftCropping, !angleSince(id), let params else { return }
+        guard session === leftCropping, cropBoxes.isWanted(id), let params else { return }
         _ = session.batch {
           var changed = false
           for (name, value) in params where session.store(op: CropAspect.op, instance: 0, field: name, value: value) != nil {
@@ -2368,22 +2373,43 @@ final class EditorModel {
         }
         return
       }
-      // an angle set since works from the box drawn, and its params are
-      // of the turned image: these, of the image before, would undo it
-      if cropping, !angleSince(id), let params, let crop = cropModule { set(crop, params, action: crop.title) }
-      view?.releaseCropHold(after: session.generation)
+      // a change made since started from the box drawn: this would undo it
+      if cropping, cropBoxes.isWanted(id), let params, let crop = cropModule { set(crop, params, action: crop.title) }
+      // the box drawn is of the last
+      if cropBoxes.isLast(id) { view?.releaseCropHold(after: session.generation) }
     }
+  }
+
+  /// whatever is on its way to crop is not wanted: the crop changes now
+  private func overtakeCropBox() {
+    view?.dropNudge()
+    cropBoxes.overtake()
+  }
+
+  /// a box on its way becomes crop's now, as a step of its own, for a change
+  /// that starts from crop's params. they are worked out as an angle's are,
+  /// without waiting for the history lock
+  func settleCropBox() {
+    guard cropping, let session, let crop = cropModule, view?.isNudged == true || cropCommit != nil && cropBoxes.hasWanted,
+          let start = angleGeometry() else { return }
+    let box = Straighten.turned(start, to: cropAngle)
+    guard box.box.width > 0, box.box.height > 0 else { return }
+    overtakeCropBox()
+    _ = set([(crop, box.params)], action: crop.title)
+    view?.releaseCropHold(after: session.generation)
   }
   /// a box on its way to crop's params: Done waits for it, so that a
   /// Return right after a drag or the arrow keys keeps what they did
   @ObservationIgnored private var cropCommit: Task<Void, Never>?
-  @ObservationIgnored private var cropCommits = 0
+  @ObservationIgnored private var cropBoxes = BoxCommits()
 
   /// the Crop pane's Reset: no crop, no aspect and no angle, as a new
   /// image has, as one step. orientation stays: it is not a crop
   func resetCrop() {
     guard let crop = cropModule else { return }
-    let angle = ashiftModule.flatMap { m in m.field(named: Straighten.field).map { (m, $0) } }
+    settleCropBox()
+    // one that is off gives no angle, and a change would switch it on
+    let angle = ashiftModule.flatMap { m in m.enabled ? m.field(named: Straighten.field).map { (m, $0) } : nil }
     let changed = step("Reset \(crop.title)") {
       var changed = resetting(crop)
       if let (ashift, field) = angle, field.value != 0, let session,
@@ -2393,10 +2419,7 @@ final class EditorModel {
       }
       return changed
     }
-    if changed {
-      angleEdits += 1
-      edited()
-    }
+    if changed { edited() }
   }
 
   /// the Crop pane's Reset has something to take back
@@ -2421,15 +2444,6 @@ final class EditorModel {
   @ObservationIgnored private var angleDrag = false
   /// the drag under way changed the angle: its box goes to crop on release
   @ObservationIgnored private var angleTurned = false
-  /// angles set so far: a box commit started before one is stale
-  @ObservationIgnored private var angleEdits = 0
-  @ObservationIgnored private var angleEditsAtCommit: [Int: Int] = [:]
-
-  /// a box commit `id` was overtaken by an angle set after it started
-  private func angleSince(_ id: Int) -> Bool {
-    defer { angleEditsAtCommit[id] = nil }
-    return angleEditsAtCommit[id].map { $0 != angleEdits } ?? false
-  }
 
   /// the geometry the canvas shows now, if a frame of crop mode turned
   /// as the edit is lies on top. the box drawn, which a drag or the
@@ -2525,7 +2539,7 @@ final class EditorModel {
       }
     }
     if set([(ashift, rotation(shown, ashift))], action: "Angle") {
-      angleEdits += 1
+      overtakeCropBox()
       angleTurned = true
     }
     // the angle over the box, as the slider moves it
@@ -2540,7 +2554,7 @@ final class EditorModel {
     let turned = Straighten.turned(start, to: shown)
     guard turned.box.width > 0, turned.box.height > 0 else { return }
     guard set([(ashift, rotation(shown, ashift)), (crop, turned.params)], action: action) else { return }
-    angleEdits += 1
+    overtakeCropBox()
     // the box comes with the frames that have the new angle
     view?.releaseCropHold(after: session.generation)
   }
@@ -3270,6 +3284,7 @@ final class EditorModel {
   func turn(_ turn: Orientation.Turn) {
     guard let session, let flip = orientationModule, let field = flip.field(named: "orientation") else { return }
     if picking != nil { cancelPick() }
+    settleCropBox()
     let next = Double(shownOrientation.applying(turn).rawValue)
     let changed = step(turn.title) {
       guard session.set(op: flip.info.op, field: field.info.name, value: next) else { return false }
@@ -3344,6 +3359,7 @@ final class EditorModel {
   /// history to match. only what differs is set, so that only the
   /// controls that change redraw
   private func show(_ snapshot: EditorSnapshot) {
+    overtakeCropBox()
     // the instances there were: the engine restores them, numbers and
     // order too, with the history
     if !modules.elementsEqual(snapshot.modules, by: { $0 === $1.state }) {
@@ -3366,6 +3382,7 @@ final class EditorModel {
       readFilmLevels()
     }
     edited()
+    if cropping, let session { view?.releaseCropHold(after: session.generation) }
   }
 
   private func edited() {

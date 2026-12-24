@@ -993,6 +993,7 @@ final class Automation {
     guard let u = model.undoManager else { return .failure("no undo manager: is the window up?") }
     let name = redo ? u.redoActionName : u.undoActionName
     guard redo ? u.canRedo : u.canUndo else { return .failure("nothing to \(redo ? "redo" : "undo")") }
+    model.settleCropBox()
     if redo { u.redo() } else { u.undo() }
     return .success([redo ? "redid" : "undid": .string(name)])
   }

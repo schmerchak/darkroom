@@ -228,7 +228,7 @@ final class MetalImageView: NSView {
   var picking = false {
     didSet {
       guard picking != oldValue else { return }
-      if dragFrom != nil, zoom?.fitting == false { NSCursor.pop() }
+      letGoOfCursor()
       dragFrom = nil
       pickFrom = nil
       pickTo = nil
@@ -267,7 +267,7 @@ final class MetalImageView: NSView {
       } else if !picking, !interfaceHidden, window?.firstResponder === self {
         window?.makeFirstResponder(nil)
       }
-      if cropDrag?.grab == .move { NSCursor.pop() }
+      letGoOfCursor()
       cropDrag = nil
       cropPointer = nil
       autoscrollAt = nil
@@ -282,7 +282,7 @@ final class MetalImageView: NSView {
       readout = nil
       guideHide?.cancel()
       guideShown = false
-      nudgeCommit?.cancel()
+      nudgeCommit.cancel()
       window?.invalidateCursorRects(for: self)
       setNeedsRedraw()
     }
@@ -307,7 +307,8 @@ final class MetalImageView: NSView {
   /// are being worked out
   private var cropHeldUntil: UInt64 = 0
   /// the box was moved by keys: given to the engine once they stop
-  private var nudgeCommit: DispatchWorkItem?
+  private let nudgeCommit = DelayedWork(delay: 0.3)
+  var isNudged: Bool { nudgeCommit.isPending }
   /// the box was moved: crop's params should become it, as when
   /// darktable's crop GUI commits it on release (crop.c:1915-1935)
   var onCropBox: ((CGRect) -> Void)?
@@ -326,9 +327,14 @@ final class MetalImageView: NSView {
   /// the engine has the box: frames of `generation` on show it. the frame
   /// on top already may
   func releaseCropHold(after generation: UInt64) {
+    // the keys moved it on since
+    guard !isNudged else { return }
     cropHeldUntil = generation
     if let top = detail ?? whole { takeCropBox(from: top) }
   }
+
+  /// the crop is changed in another way, which started from the box as drawn
+  func dropNudge() { nudgeCommit.cancel() }
 
   private func takeCropBox(from frame: UploadedFrame) {
     guard cropping, let crop = frame.crop else { return }
@@ -417,7 +423,7 @@ final class MetalImageView: NSView {
     let p = zoom.imagePoint(canvasPoint(event))
     straightenLine = (p, p)
     straightenGrid = true
-    NSCursor.crosshair.push()
+    hold(.crosshair)
     return true
   }
 
@@ -452,9 +458,9 @@ final class MetalImageView: NSView {
     guard cropShown, let zoom, let box = cropBox else { return false }
     let p = zoom.imagePoint(canvasPoint)
     guard let grab = CropBox.grab(at: p, box: box, reach: cropReach(zoom)) else { return false }
-    nudgeCommit?.perform()
+    nudgeCommit.now()
     cropDrag = (grab, box, p)
-    if grab == .move { NSCursor.closedHand.push() }
+    if grab == .move { hold(.closedHand) }
     // the thirds show while the box is held, and its size
     showSize(of: box)
     setNeedsRedraw()
@@ -656,7 +662,7 @@ final class MetalImageView: NSView {
     cropPointer = nil
     autoscrollAt = nil
     readout = nil
-    if drag.grab == .move { NSCursor.pop() }
+    letGoOfCursor()
     setNeedsRedraw()
     if let box = cropBox, box != drag.start { commitCrop(box) }
   }
@@ -664,7 +670,7 @@ final class MetalImageView: NSView {
   /// what was done to the box goes to the engine now: the photo is left
   func finishCrop() {
     endCropDrag()
-    if let nudge = nudgeCommit, !nudge.isCancelled { nudge.perform() }
+    nudgeCommit.now()
   }
 
   private func commitCrop(_ box: CGRect) {
@@ -686,16 +692,24 @@ final class MetalImageView: NSView {
     cropBox = moved
     cropHeldUntil = .max
     setNeedsRedraw()
-    nudgeCommit?.cancel()
-    let commit = DispatchWorkItem { [weak self] in
-      guard let self, let box = cropBox else { return }
-      nudgeCommit = nil
-      commitCrop(box)
+    nudgeCommit.after { [weak self] in
+      if let self, let box = cropBox { commitCrop(box) }
     }
-    nudgeCommit = commit
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: commit)
     return true
   }
+
+  /// the cursor while the mouse is held, whatever is under it. what it holds
+  /// may end first (Return, Esc, ⌘0): it is let go once, then or with the mouse
+  private func hold(_ cursor: NSCursor) {
+    letGoOfCursor()
+    cursor.push()
+    holdsCursor = true
+  }
+  private func letGoOfCursor() {
+    if holdsCursor { NSCursor.pop() }
+    holdsCursor = false
+  }
+  private var holdsCursor = false
 
   /// the pointer's look over the box: a resize arrow on an edge or a
   /// corner, a hand inside
@@ -824,7 +838,6 @@ final class MetalImageView: NSView {
     } else if picking, event.keyCode == 53 {
       onCancelPick?()
     } else if cropping, event.keyCode == 36 || event.keyCode == 76 || event.keyCode == 53 {
-      nudgeCommit?.perform()
       onEndCrop?(event.keyCode != 53)
     } else if cropping, event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
               let key = event.charactersIgnoringModifiers?.lowercased(), key == "o" || key == "x" {
@@ -1261,7 +1274,7 @@ final class MetalImageView: NSView {
       return
     }
     dragFrom = canvasPoint(event)
-    if zoom?.fitting == false { NSCursor.closedHand.push() }
+    if zoom?.fitting == false { hold(.closedHand) }
   }
 
   override func mouseDragged(with event: NSEvent) {
@@ -1296,6 +1309,7 @@ final class MetalImageView: NSView {
   }
 
   override func mouseUp(with event: NSEvent) {
+    letGoOfCursor()
     if picking {
       defer {
         pickFrom = nil
@@ -1311,12 +1325,8 @@ final class MetalImageView: NSView {
                      width: r.width / zoom.image.width, height: r.height / zoom.image.height))
       return
     }
-    if straightenLine != nil {
-      NSCursor.pop()
-      return endStraighten()
-    }
+    if straightenLine != nil { return endStraighten() }
     if cropDrag != nil { return endCropDrag() }
-    if dragFrom != nil, zoom?.fitting == false { NSCursor.pop() }
     dragFrom = nil
   }
 
