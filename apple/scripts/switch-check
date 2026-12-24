@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3 -B
-"""switch-check <image> [modules] [modes] [marks] [before] [steady] [library] [culling] [arrows] [select] [panel] [opening] [tooltips]: all of it, or the parts
+"""switch-check <image> [modules] [modes] [marks] [before] [steady] [library] [culling] [arrows] [select] [trash] [panel] [opening] [tooltips]: all of it, or the parts
 named, each under a minute and from a start of its own, through the app's
 automation channel, in the background.
 modules: what a module header's switch does to the inspector. On opens the
@@ -33,6 +33,11 @@ in what uses them itself.
 select: several photos of the filmstrip, by clicks and keys wherever the focus
 is; their marks and undo; what the bar says; the grid has the same ones; a list
 that changes; an edit is saved as the selection opens another photo.
+trash: photos to the Trash, which is a folder of the test's own, and out of the
+library, by the keys wherever the focus is and the menu; undo and redo, after
+stepping on and among marks; an unsaved edit; the last photo; one whose file is
+gone; a kill after it, during it and after undo; 1,000 at once. the library and
+the disk are compared each time.
 panel: the inspector shows whole: each pane, at a launch, opened the first time
 and again, goes from the skeleton to all its rows, and from the last photo's to
 the next one's, with nothing in between; photos flipped through leave it alone.
@@ -45,7 +50,7 @@ import json, os, random, re, shutil, subprocess, tempfile, time
 import checks
 from checks import appstate, attempt, channel, counted, failures, prefer, run, until
 
-photo, parts = checks.begin(["modules", "modes", "marks", "before", "steady", "library", "culling", "arrows", "select", "panel", "opening", "tooltips"], apart=True)
+photo, parts = checks.begin(["modules", "modes", "marks", "before", "steady", "library", "culling", "arrows", "select", "trash", "panel", "opening", "tooltips"], apart=True)
 work = tempfile.mkdtemp(prefix="switch-check-")
 # a library of its own
 home = os.environ["DARKROOM_HOME"] = os.path.join(work, "home")
@@ -645,7 +650,7 @@ with checks.checked(work):
         prefer(librarySelection="folder:/not/there")
         run("launch", copy)
         listed("a folder the library has no more", "all", "".join(p["name"][0] for p in channel("library")["photos"]))
-    if {"culling", "arrows", "select"} & set(parts):
+    if {"culling", "arrows", "select", "trash"} & set(parts):
 
         def shoot(folder, names):
             os.makedirs(os.path.join(work, folder))
@@ -931,6 +936,248 @@ with checks.checked(work):
         got.append(int(real("left")["steps"]))
         if got != [1, 0]:
             failures.append(f"a curve without and with a point picked steps {got}")
+    if "trash" in parts:
+        shoot("t1", "abcdef")
+        run("chrome", "sidebar")
+        row("t1", 6)
+        channel("window", frame=[100, 100, 1500, 900])
+        folder, bin = os.path.join(work, "t1"), os.path.join(home, "test-trash")
+        ids = {p["name"][0]: p["id"] for p in channel("library")["photos"]}
+        letters = {i: n for n, i in ids.items()}
+
+        def files(at):
+            return sorted(os.listdir(at)) if os.path.isdir(at) else []
+
+        def whole(what, names, current=None, selected=None, grid=False, out=None):
+            """the list, the disk, the Trash and what is selected. `out`: those that
+            left the library alone"""
+            run("wait", "removed", "--timeout", "60")
+            def now():
+                s, c = channel("state"), channel("grid" if grid else "strip")
+                return ("".join(p["name"][0] for p in channel("library")["photos"]), "".join(letters.get(i, "?") for i in c["selected"]),
+                        letters.get(c["current"]) if grid else s["title"][:1])
+            until(what, now, (names, selected or current or "", current or (None if grid else "")), 10)
+            there = [n for n in files(folder) if n.endswith(kind)]
+            checks.expect(f"{what}: the files", "".join(n[0] for n in there), "".join(sorted(names + (out or ""))))
+            # none without its photo, and none in both
+            gone = {n for n in files(folder) if n.endswith(".xmp") and n[:-4] not in there}
+            checks.expect(f"{what}: sidecars left behind", gone, set())
+            checks.expect(f"{what}: the Trash", {n[0] for n in files(bin)} & {n[0] for n in files(folder)}, set())
+            if t := channel("state")["removing"]["trouble"]:
+                failures.append(f"{what}: {t}")
+
+        def press(name, view="strip", **held):
+            until(f"a click on {name}", lambda: attempt("json", json.dumps({"cmd": view, "click": ids[name], **held})), True, 5)
+
+        def key(name, held=None):
+            answer = channel("key", key=name, real=True, **({held: True} if held else {}))
+            checks.expect(f"{held} {name}: alert sounds", answer["beeps"], 0)
+
+        def undo_name():
+            u = channel("state")["undo"]
+            return u["undoName"], u["redoName"]
+
+        # one, with an edit that is not saved yet
+        press("b")
+        run("wait", "settled", "--timeout", "30")
+        real("4")
+        channel("set", module="exposure#0", field="exposure", value=2)
+        key("delete", "command")
+        whole("one, just edited", "acdef", "c")
+        checks.expect("its undo", undo_name()[0], "Move to Trash")
+        said = open(os.path.join(bin, "b" + kind + ".xmp")).read()
+        checks.expect("its sidecar has the edit and the stars", ('operation="exposure"' in said, 'xmp:Rating="4"' in said), (True, True))
+        run("undo")
+        whole("undone", "abcdef", "b")
+        checks.expect("the Trash is empty", files(bin), [])
+        run("wait", "settled", "--timeout", "30")
+        checks.expect("with its edit and stars", (channel("get", module="exposure", field="exposure")["fields"]["exposure"], channel("marks")["marks"]["stars"]), (2, 4))
+        run("redo")
+        whole("redone", "acdef", "c")
+        run("undo")
+        whole("undone again", "abcdef", "b")
+
+        # several, wherever the focus is. Delete alone does nothing
+        for on in ("photo", "sidebar", "filmstrip"):
+            press("b")
+            press("d", command=True)
+            channel("focus", on=on)
+            key("delete")
+            whole(f"Delete alone, the focus on the {on}", "abcdef", "b", "bd")
+            key("delete", "command")
+            whole(f"two, the focus on the {on}", "acef", "c")
+            checks.expect("the undo of two", undo_name()[0], "Move to Trash (2 Photos)")
+            # from another photo
+            key("right")
+            whole("on from there", "acef", "e")
+            run("undo")
+            whole(f"two undone, the focus on the {on}", "abcdef", "b", "bd")
+        # the last of the list
+        press("f")
+        key("delete", "command")
+        whole("the last of the list", "abcde", "e")
+        run("undo")
+        whole("the last is back", "abcdef", "f")
+
+        # in a field they are the text's
+        press("a")
+        run("wait", "settled", "--timeout", "30")
+        run("mode", "info")
+        time.sleep(1)
+        channel("info", focus="title")
+        run("key", "abc")
+        run("key", "delete")
+        checks.expect("Delete in a field", channel("info").get("editing"), "ab")
+        channel("key", key="delete", command=True)
+        checks.expect("Command-Delete in a field", channel("info").get("editing"), "")
+        run("key", "esc")
+        run("mode", "preview")
+        whole("the photos stay", "abcdef", "a")
+
+        # among marks: each a step, in the order they were made
+        press("c")
+        real("z")
+        press("c")
+        key("delete", "command")
+        whole("a picked one", "abdef", "d")
+        real("x")
+        press("a")
+        run("undo")
+        run("undo")
+        whole("the reject and the Trash undone", "abcdef", "c")
+        run("undo")
+        until("then the pick", lambda: "".join(p["flag"][0] for p in channel("library")["photos"]), "nnnnnn")
+        for _ in range(3):
+            run("redo")
+        whole("all redone", "abdef", "d")
+        until("the reject too", lambda: [p["flag"] for p in channel("library")["photos"]][2], "reject")
+        for _ in range(3):
+            run("undo")
+        whole("and undone", "abcdef", "c")
+
+        # as fast as the keys come
+        press("b")
+        for _ in range(3):
+            key("delete", "command")
+        whole("three times", "aef", "e")
+        for _ in range(3):
+            run("undo")
+        whole("three times undone", "abcdef", "b")
+
+        # all, and the folder with them
+        key("a", "command")
+        items = [i["title"] for i in channel("menu", path=["Image"])["items"]]
+        checks.expect("the menu counts", "Move 6 Photos to Trash" in items and "Remove 6 Photos from Library" in items, True)
+        key("delete", "command")
+        run("wait", "removed", "--timeout", "60")
+        until("all: no folder, and the grid", lambda: (any(f["path"].endswith("t1") for f in channel("library")["folders"]), channel("grid")["shown"]), (False, True))
+        checks.expect("nothing is left on the disk", files(folder), [])
+        s = channel("state")
+        checks.expect("and no photo is open", (s["title"], s["imageOpen"], s["removing"]["trouble"]), ("", False, None))
+        run("undo")
+        whole("all undone", "abcdef", "b", "abcdef", grid=True)
+
+        # the grid
+        press("c", "grid")
+        press("e", "grid", command=True)
+        key("delete")
+        whole("Delete alone in the grid", "abcdef", "e", "ce", grid=True)
+        key("delete", "command")
+        whole("two in the grid", "abdf", "f", grid=True)
+        run("undo")
+        whole("undone in the grid", "abcdef", "e", "ce", grid=True)
+        press("d", "grid")
+        run("menu", "Image", "Remove from Library")
+        whole("removed from the library", "abcef", "e", grid=True, out="d")
+        checks.expect("the undo of that", undo_name()[0], "Remove from Library")
+        run("undo")
+        whole("and undone", "abcdef", "d", grid=True)
+        key("d")
+        whole("the photo", "abcdef", channel("state")["title"][:1])
+
+        # its file is not there
+        press("b")
+        run("wait", "settled", "--timeout", "30")
+        moved = os.path.join(work, "away" + kind)
+        os.rename(os.path.join(folder, "b" + kind), moved)
+        key("delete", "command")
+        run("wait", "removed", "--timeout", "60")
+        checks.expect("one whose file is gone", channel("state")["removing"]["trouble"],
+                      f"“b{kind}” wasn’t moved to the Trash. The file is no longer there. You can remove the photo from the library instead.")
+        until("it stays", lambda: ("".join(p["name"][0] for p in channel("library")["photos"]), channel("state")["title"][:1]), ("abcdef", "b"), 5)
+        os.rename(moved, os.path.join(folder, "b" + kind))
+
+        # killed after it, during it and after undo
+        def again(during=False):
+            checks.kill_app()
+            run("launch", copy)
+            there = "".join(n[0] for n in files(folder) if n.endswith(kind))
+            channel("library", choose="t1")
+            until("after a kill the library has what is on the disk", lambda: set(there) - {p["name"][0] for p in channel("library")["photos"]}, set(), 5)
+            listed = "".join(p["name"][0] for p in channel("library")["photos"])
+            # one was just moved: its entry goes after its file, never before
+            checks.expect("and no more", len(set(listed) - set(there)) <= during, True)
+            both = {n for n in files(folder) if not n.startswith(".")} & set(files(bin))
+            checks.expect("and nothing is there twice", both, set())
+            raws = sorted(n[0] for at in (folder, bin) for n in files(at) if n.endswith(kind))
+            checks.expect("or lost", "".join(raws), "abcdef")
+            return listed
+
+        press("a")
+        real("5")
+        key("delete", "command")
+        run("wait", "removed", "--timeout", "60")
+        checks.expect("killed after it", again(), "bcdef")
+        press("c")
+        key("delete", "command")
+        run("wait", "removed", "--timeout", "60")
+        run("undo")
+        run("wait", "removed", "--timeout", "60")
+        checks.expect("killed after undo", again(), "bcdef")
+        press("b")
+        press("d", shift=True)
+        key("delete", "command")
+        time.sleep(chance.random() * 0.1)
+        again(during=True)
+        # the Finder puts them back, and the folder is added again
+        for n in files(bin):
+            os.rename(os.path.join(bin, n), os.path.join(folder, n))
+        channel("add", paths=[folder])
+        run("wait", "added", "--timeout", "90")
+        row("t1", 6)
+        until("a's stars came with its sidecar", lambda: channel("library")["photos"][0]["stars"], 5)
+
+        # a thousand small ones
+        many, small = os.path.join(work, "t2"), os.path.join(work, "small.jpg")
+        os.makedirs(many)
+        subprocess.run(["sips", "-s", "format", "jpeg", "-Z", "64", copy, "--out", small], check=True, capture_output=True)
+        for i in range(1000):
+            shutil.copy(small, os.path.join(many, f"p{i:04}.jpg"))
+        channel("add", paths=[many])
+        time.sleep(1)
+        run("wait", "added", "--timeout", "120")
+        row("t2", 1000)
+        run("wait", "settled", "--timeout", "30")
+        run("key", "g")
+        time.sleep(2)
+        key("a", "command")
+        def timed(what, seconds=6, **command):
+            start = time.time()
+            answer = channel(stall=True, after=seconds, **command)
+            print(what, {k: v for k, v in answer.items() if "all" in k.lower() or "busy" in k.lower()}) if "TELL" in os.environ else None
+            run("wait", "removed", "--timeout", "120")
+            print(f"  done after {time.time() - start:.1f} s") if "TELL" in os.environ else None
+        timed("1,000 to the Trash", cmd="menu", path=["Image", "Move 1,000 Photos to Trash"])
+        checks.expect("all of them went", (files(many), len([n for n in files(bin) if n.endswith(".jpg")])), ([], 1000))
+        timed("and back", cmd="undo")
+        row("t2", 1000)
+        checks.expect("all of them came back", (len([n for n in files(many) if n.endswith(".jpg")]), [n for n in files(bin) if n.startswith("p")]), (1000, []))
+        # stopped by quitting: it is done to the end
+        run("redo")
+        checks.quit_app()
+        checks.expect("quitting waits for it", (files(many), len([n for n in files(bin) if n.endswith(".jpg")])), ([], 1000))
+        run("launch", copy)
+        checks.expect("and the library knows", any(f["path"].endswith("t2") for f in channel("library")["folders"]), False)
     if "select" in parts:
         shoot("s1", "abcdef")
         run("chrome", "sidebar")

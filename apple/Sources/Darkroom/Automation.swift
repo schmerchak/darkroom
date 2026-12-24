@@ -211,11 +211,24 @@ final class Automation {
     s["chrome"] = chromeState()
     s["crop"] = cropState()
     s["marks"] = marksState()
+    s["removing"] = removingState()
     if let u = model.undoManager {
       s["undo"] = .object(["canUndo": .bool(u.canUndo), "undoName": .string(u.undoActionName),
                            "canRedo": .bool(u.canRedo), "redoName": .string(u.redoActionName)])
     }
     return s
+  }
+
+  /// photos on their way to the Trash, out of the library or back, and what the
+  /// corner note says
+  private func removingState() -> JSONValue {
+    let removing = model.removing
+    return .object([
+      "running": .bool(removing.isRunning),
+      "progress": removing.progress.map { .string($0.summary) } ?? .null,
+      "trouble": removing.trouble.map { .string($0.summary) } ?? .null,
+      "failures": .array((removing.trouble?.failures ?? []).map { .object(["name": .string($0.name), "reason": .string($0.reason)]) }),
+    ])
   }
 
   /// a click in the bottom bar: "star" 1 to 5, "flag" pick or reject, or
@@ -1633,7 +1646,8 @@ final class Automation {
       case "copied": done = !model.copying.isRunning && model.copying.phase != .idle
       case "grid": done = model.gridShown && model.grid?.isLaidOut == true && model.grid?.cells.allSatisfy { $0.cell.drawn?.image != nil || $0.cell.drawn?.hasProblem == true } == true
       case "added": done = !model.adding.isRunning && model.adding.phase != .idle
-      default: return .failure("wait for started, open, added, copied, rendered, settled, drafted, grid or alert")
+      case "removed": done = !model.removing.isRunning
+      default: return .failure("wait for started, open, added, copied, removed, rendered, settled, drafted, grid or alert")
       }
       if done {
         var answer = state()

@@ -101,6 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   /// a key press, before anything else gets it: true if that is all it does
   static func takes(_ event: NSEvent, _ model: EditorModel) -> Bool {
     let focus = event.window?.firstResponder, flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+    if takesDelete(event, model) { return true }
     if flags == .command, event.charactersIgnoringModifiers?.lowercased() == String(Shortcut.selectAll.key) {
       // with a folder just chosen too: the sidebar's list would take it
       if event.window === model.window, !(focus is NSText), model.canSelectAll {
@@ -147,7 +148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   /// a control beside the photos has the focus, and may have a use for the
   /// arrow keys, with Shift or Command too: a slider, a header that folds, a
   /// curve
-  private static func usesArrows(_ focus: NSResponder?) -> Bool {
+  static func usesArrows(_ focus: NSResponder?) -> Bool {
     guard let view = focus as? NSView else { return false }
     return !(view is NSCollectionView || view is NSTableView || view is MetalImageView)
   }
@@ -458,6 +459,8 @@ final class EditorModel {
   }
   /// files and folders on their way into the library
   let adding = PhotoAdding()
+  /// photos on their way to the Trash, out of the library, or back
+  let removing = PhotoRemoving(trash: .of(ProcessInfo.processInfo.environment, home: NSHomeDirectory()))
   /// photos on a card, that the sheet asks about
   var card: CardOffer?
   /// a card on its way to the Mac
@@ -610,7 +613,11 @@ final class EditorModel {
     _ = adjustLayout
     _ = moduleCandidates
     export.engine = { [weak self] in await self?.engine?.value }
-    export.paths = { [weak self] in self?.photo.map { [String($0)] } ?? [] }
+    export.paths = { [weak self] in
+      guard let self, let photo else { return [] }
+      exported = photo
+      return [String(photo)]
+    }
     export.save = { [weak self] in await self?.saveForExport() ?? false }
     engine = Task {
       // the environment and locale are set here, on the main thread;
@@ -666,6 +673,7 @@ final class EditorModel {
       undo?.undoManager = undoManager
       details.undoManager = undoManager
       marks.undoManager = undoManager
+      removing.undoManager = undoManager
     }
   }
   /// each edit of the open image as a step of undo
@@ -1007,12 +1015,15 @@ final class EditorModel {
     }
   }
 
+  /// the photo an export was last asked for
+  @ObservationIgnored private var exported: Int?
+
   /// asks whether to quit (AppDelegate)
   @ObservationIgnored var quitAlert: NSAlert?
 
   /// something of a photo is still to be saved, or to be opened
   var isBusyToQuit: Bool {
-    !closings.isEmpty || marks.isWriting || adding.isRunning || copying.isRunning || export.running || opening || (cropping && cropCommit != nil)
+    !closings.isEmpty || marks.isWriting || removing.isRunning || adding.isRunning || copying.isRunning || export.running || opening || (cropping && cropCommit != nil)
   }
 
   /// what quitting waits for. a crop goes on as it stands, as with Done
@@ -1029,6 +1040,8 @@ final class EditorModel {
     await closings.closed()
     // many at once take a while: about 1 ms each
     await marks.flushed()
+    // all that was asked for: each is whole by itself
+    await removing.finished()
     await adding.finished()
     await copying.finished()
     await export.finished()
@@ -1148,6 +1161,11 @@ final class EditorModel {
     marks.listed = { [weak self] photo in self?.listed(photo)?.marks }
     marks.goTo = { [weak self] photo in self?.goBack(to: photo) }
     marks.goToAll = { [weak self] in self?.goBack(toAll: $0) }
+    removing.prepare = { [weak self] in await self?.readyToRemove($0) }
+    removing.onLeaving = { [weak self] in self?.leaves($0) }
+    removing.onReturning = { [weak self] in self?.spotAtUndo = self?.spot }
+    removing.onOut = { [weak self] in await self?.left($0, stayed: $1) }
+    removing.onBack = { [weak self] in await self?.cameBack($0, stayed: $1) }
     // a folder's disk
     for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
       NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -1162,7 +1180,11 @@ final class EditorModel {
     copying.onAdded = { [weak self] in self?.listSoon() }
     copying.onFinished = { [weak self] in self?.added($0.library, since: self?.lookingAtCopy) }
     if let last = LastImport(in: Paths.support) { library.imported(last.source) }
-    Task { await library.load() }
+    Task {
+      await library.load()
+      let folders = ["thumbnails", "previews"].map { Paths.support.appending(path: $0) }
+      Task.detached(priority: .background) { await PhotoLibrary.sweep(pictures: folders) }
+    }
   }
 
   /// a row of the sidebar: its photos are in the grid, or listed in the
@@ -1484,8 +1506,96 @@ final class EditorModel {
   private static let steppingPause = Duration.milliseconds(400)
   private static let rest = Duration.milliseconds(150)
 
+  // MARK: to the Trash, and back
+
+  func name(of photo: Int) -> String { listed(photo)?.name ?? names[photo] ?? "" }
+
+  /// what the window shows, by which it is told whether the user went on to
+  /// something else
+  private struct Spot: Equatable {
+    let photo: Int?
+    let selection: PhotoSelection
+    let grid: Bool
+  }
+  private var spot: Spot { Spot(photo: photo, selection: selection, grid: gridShown) }
+  /// once photos had left, and as they were called back
+  @ObservationIgnored private var spotAfterLeaving: Spot?
+  @ObservationIgnored private var spotAtUndo: Spot?
+
+  /// they are to go: the next one is in their place at once, and the rest
+  /// follows on a worker
+  private func leaves(_ photos: [Int]) {
+    let going = Set(photos), current = gridShown ? selection.current : photo
+    let next = current.flatMap { going.contains($0) ? library.list.photo(after: $0, without: going) : nil }
+    if let photo, going.contains(photo) {
+      if !gridShown, let next {
+        selectOne(next.id)
+        open(next)
+      } else {
+        closePhoto()
+      }
+    }
+    library.hide(photos)
+    if gridShown, let current, going.contains(current) {
+      var one = PhotoSelection()
+      one.select(next?.id)
+      select(one)
+      if let next { grid?.reveal(next.id) }
+    }
+    spotAfterLeaving = spot
+  }
+
+  /// no photo is in the window: the grid is
+  private func closePhoto() {
+    // it may be opening still
+    opens.cancel()
+    leave()
+    photo = nil
+    title = ""
+    imageOpen = false
+    busy = nil
+    renderTime = nil
+    latency = nil
+    hold.failed()
+    modules = []
+    image = []
+    view?.clear()
+    setCanvasBusy(false)
+    shownLarge = nil
+    changeChrome { $0.showGrid() }
+  }
+
+  /// what may still write beside them ends first
+  private func readyToRemove(_ photos: [Int]) async {
+    if export.running, let exported, photos.contains(exported) { await export.finished() }
+    for photo in photos { await closings.closed(photo) }
+    await marks.flushed()
+  }
+
+  private func left(_ photos: [Int], stayed: [Int]) async {
+    library.unhide(stayed)
+    await library.load()
+    // nothing went: as it was, unless the user has gone on
+    if stayed.count == photos.count, spot == spotAfterLeaving { goBack(toAll: stayed) }
+  }
+
+  private func cameBack(_ photos: [Int], stayed: [Int]) async {
+    let out = Set(stayed), back = photos.filter { !out.contains($0) }
+    library.unhide(back)
+    await library.load()
+    guard !back.isEmpty else { return }
+    tryAgain()
+    // whoever has gone on to something else stays there
+    guard spot == spotAtUndo else { return }
+    goBack(toAll: back)
+    // the next undo may have been asked for before this
+    spotAtUndo = spot
+  }
+
   /// undo or redo of a mark given to another photo. it may have left the list
   private func goBack(to photo: Int) {
+    // it could not be brought back
+    guard !library.hides(photo) else { return }
     if gridShown {
       selectsOnceListed = [photo]
       selectReturned()
@@ -1499,6 +1609,7 @@ final class EditorModel {
 
   /// the same of a mark given to several: they are selected again
   private func goBack(toAll photos: [Int]) {
+    let photos = photos.filter { !library.hides($0) }
     if !gridShown, let first = photos.first, !photos.contains(where: { $0 == photo }) {
       direction = 1
       open(first, name: names[first] ?? listed(first)?.name ?? "", marks: listed(first)?.marks ?? PhotoMarks())
@@ -3628,6 +3739,7 @@ struct CanvasArea: View {
       .overlay(alignment: .bottomTrailing) {
         if !model.interfaceHidden {
           VStack(alignment: .trailing, spacing: 8) {
+            RemovingNote(removing: model.removing)
             AddingNote(model: model)
             CardNote(model: model)
             ExportProgress(export: model.export)

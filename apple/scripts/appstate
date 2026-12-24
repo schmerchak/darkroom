@@ -37,7 +37,7 @@
 #                                last time, with "settings" changed; "cancel";
 #                                the sheet and its presets (Automation.swift,
 #                                export)
-#   appstate wait started|open [name]|added|copied|rendered|settled|drafted|grid|alert [--timeout s]
+#   appstate wait started|open [name]|added|copied|removed|rendered|settled|drafted|grid|alert [--timeout s]
 #                                (default 10 s; any wait but `alert` stops at
 #                                an alert and prints it)
 #   appstate modules | get <module> [field]

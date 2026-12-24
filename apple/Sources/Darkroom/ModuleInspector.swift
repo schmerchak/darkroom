@@ -2111,6 +2111,8 @@ struct ImageCommands: Commands {
       Divider()
       MarkCommandItems(model: model)
       Divider()
+      RemoveCommandItems(model: model)
+      Divider()
       // Lightroom Classic's name and key; ⌘R alone turns the image. grayed
       // while cropping: crop mode's Cancel takes back its own changes
       Button("Reset All Settings") { model.resetAll() }
