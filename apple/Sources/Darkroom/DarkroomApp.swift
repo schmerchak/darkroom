@@ -3316,11 +3316,11 @@ final class EditorModel {
   /// its changes are queued as one batch
   private func step(_ name: String, _ body: () -> Bool) -> Bool {
     let body = {
-      let tones = self.stockTones, curve = self.filmLevelsModule.map(self.curveValues)
+      let levels = self.filmLevelsModule.map { (curve: self.curveValues($0), tones: self.stockTones) }
       let changed = body()
       // another film or paper: Whites and Blacks keep their places, measured
       // from its white and black
-      if changed, let curve, self.stockTones != tones, let module = self.filmLevelsModule,
+      if changed, let (curve, tones) = levels, self.stockTones != tones, let module = self.filmLevelsModule,
          self.curveValues(module) == curve {
         let levels = FilmLevels.positions(curve, tones: tones)
         if !levels.isZero { _ = self.write(levels, enabled: module.enabled) }

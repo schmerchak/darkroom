@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Synchronization
 import Testing
 @testable import DarktableKit
@@ -272,6 +273,19 @@ struct FolderNamesTests {
     library.content.withLock { $0.onRead = { await b.measured([2: 0.5]) } }
     await b.load()
     #expect(b.unmeasured == library.content.withLock { $0.photos.map(\.id).filter { $0 != 2 } })
+  }
+
+  // all that draws the list would be drawn again
+  @Test func measuredAsItWasIsNoChangeOfTheList() async {
+    let b = browser()
+    await b.load()
+    b.measured([2: 0.5])
+    let writes = Mutex(0)
+    withObservationTracking { _ = b.list } onChange: { writes.withLock { $0 += 1 } }
+    b.measured([2: 0.5])
+    #expect(writes.withLock { $0 } == 0)
+    b.measured([2: 0.75])
+    #expect(writes.withLock { $0 } == 1 && b.list.photos[1].aspect == 0.75)
   }
 
   @Test func readAgainWithNothingNewItTellsNothing() async {

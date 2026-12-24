@@ -86,6 +86,7 @@ struct PhotoInfoTests {
     #expect(Tag.completions(of: "spa", known: known, attached: []) == ["places|Spain", "spaniel"])
     #expect(Tag.completions(of: "spa", known: known, attached: ["spaniel"]) == ["places|Spain"])
     #expect(Tag.completions(of: "cafe", known: known, attached: []) == ["café"])
+    #expect(Tag.completions(of: "sp", known: ["a", "spa", "spb", "x|spc", "spd"], attached: ["spa"], limit: 2) == ["spb", "x|spc"])
     #expect(Tag.completions(of: " ", known: known, attached: []).isEmpty)
   }
 

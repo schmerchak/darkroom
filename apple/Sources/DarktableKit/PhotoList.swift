@@ -62,6 +62,12 @@ public struct PhotoList: Equatable, Sendable {
     return true
   }
 
+  /// whether set(aspect:of:) would change anything
+  func lacks(aspect: Double, of photo: Int) -> Bool {
+    guard let place = places[photo] else { return false }
+    return !photos[place].isMeasured || photos[place].aspect != aspect
+  }
+
   /// a photo's proportions are known now
   @discardableResult mutating func set(aspect: Double, of photo: Int) -> Bool {
     guard let place = places[photo] else { return false }

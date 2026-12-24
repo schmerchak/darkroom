@@ -161,12 +161,11 @@ public final class LibraryBrowser {
   public func measured(_ aspects: [Int: Double]) {
     serial += 1
     var changed: [Int] = []
-    var list = list
     for (photo, aspect) in aspects {
       shapes[photo] = (aspect, serial)
-      if list.set(aspect: aspect, of: photo) { changed.append(photo) }
+      // whoever watches the list is told of every write, a change or not
+      if list.lacks(aspect: aspect, of: photo), list.set(aspect: aspect, of: photo) { changed.append(photo) }
     }
-    self.list = list
     unmeasured.removeAll { aspects[$0] != nil }
     if !changed.isEmpty { onChange?(.shapes(changed)) }
   }

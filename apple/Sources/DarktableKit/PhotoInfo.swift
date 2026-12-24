@@ -228,11 +228,15 @@ public enum Tag {
   public static func completions(of text: String, known: [String], attached: [String], limit: Int = 8) -> [String] {
     let typed = text.trimmingCharacters(in: .whitespaces)
     guard !typed.isEmpty else { return [] }
+    let attached = Set(attached)
     let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .anchored]
-    return Array(known.lazy.filter { tag in
-      !attached.contains(tag) && (tag.range(of: typed, options: options) != nil
-        || tag.split(separator: "|").contains { $0.range(of: typed, options: options) != nil })
-    }.prefix(limit))
+    var found: [String] = []
+    for tag in known where !attached.contains(tag) {
+      if found.count == limit { break }
+      if tag.range(of: typed, options: options) != nil
+        || tag.split(separator: "|").contains(where: { $0.range(of: typed, options: options) != nil }) { found.append(tag) }
+    }
+    return found
   }
 
   /// a tag as shown: its levels, with the arrows a menu path has
