@@ -30,7 +30,8 @@ extern GMutex dte_library_write_lock;
    7. darktable.dev_threadsafe
    8. those held for a moment, with none of the above taken under them: a
       session's `lock`, darktable's metadata_threadsafe and plugin_threadsafe,
-      _format_params()'s and the large preview's, and the image cache's
+      _format_params()'s, the large preview's and the film stocks', and the
+      image cache's
 
    - a save has 5 before 4 (_save() in dtengine.c). it has the render_lock then,
      and so has whoever waits for 5 with that history_mutex held (Reset All, in
