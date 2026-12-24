@@ -966,7 +966,7 @@ final class EditorModel {
 
   /// something of a photo is still to be saved, or to be opened
   var isBusyToQuit: Bool {
-    !closings.isEmpty || adding.isRunning || copying.isRunning || export.running || opening || (cropping && cropCommit != nil)
+    !closings.isEmpty || marks.isWriting || adding.isRunning || copying.isRunning || export.running || opening || (cropping && cropCommit != nil)
   }
 
   /// what quitting waits for. a crop goes on as it stands, as with Done
@@ -981,6 +981,8 @@ final class EditorModel {
     await cropCommit?.value
     await opens.finished()
     await closings.closed()
+    // many at once take a while: about 1 ms each
+    await marks.flushed()
     await adding.finished()
     await copying.finished()
     await export.finished()

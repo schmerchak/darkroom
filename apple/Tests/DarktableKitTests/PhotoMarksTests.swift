@@ -161,6 +161,73 @@ struct PhotoMarksTests {
     #expect(listed[8] == had[8] && !undo.canUndo)
   }
 
+  // the step says how many had something else, on the way back and forth
+  @Test func aStepOfSeveralNamesThem() {
+    var listed = [8: PhotoMarks(stars: 3, flag: .none, labels: []), 9: PhotoMarks(stars: 2, flag: .none, labels: [])]
+    current.listed = { listed[$0] }
+    current.onChange = { listed.merge($0) { $1 } }
+    current.others = [7, 8, 9]
+    current.set(.reject)
+    #expect(undo.undoActionName == "Reject (3 Photos)")
+    undo.undo()
+    #expect(undo.redoActionName == "Reject (3 Photos)")
+    current.rate(3)
+    #expect(undo.undoActionName == "Rating (2 Photos)")
+    current.others = [7, 8]
+    current.set(.green)
+    current.others = []
+    current.rate(1)
+    #expect(undo.undoActionName == "Rating")
+    undo.undo()
+    #expect(undo.undoActionName == "Color Label (2 Photos)" && listed[8]?.label == .green)
+  }
+
+  // the last ones first, each to what it had, wherever the window is by then
+  @Test func stepsOfSeveralAndOfOneGoBackInTurn() {
+    let had = [7: PhotoMarks(), 8: PhotoMarks(stars: 5, flag: .reject, labels: []), 9: PhotoMarks(stars: 1, flag: .pick, labels: [.blue])]
+    var listed = had
+    current.listed = { listed[$0] }
+    current.onChange = { listed.merge($0) { $1 } }
+    current.goToAll = { [current] photos in if !photos.contains(current.image ?? 0) { current.show(listed[photos[0]] ?? PhotoMarks(), of: photos[0]) } }
+    current.goTo = { [current] in current.show(listed[$0] ?? PhotoMarks(), of: $0) }
+    current.others = [7, 8, 9]
+    current.set(.pick)
+    current.show(listed[9]!, of: 9)
+    current.rate(4)
+    current.show(PhotoMarks(), of: 3)
+    undo.undo()
+    #expect(current.image == 9 && listed[9]?.stars == 1)
+    undo.undo()
+    #expect(listed == had && !undo.canUndo)
+    undo.redo()
+    undo.redo()
+    #expect(listed[8]?.flag == .pick && listed[7]?.flag == .pick && listed[9] == PhotoMarks(stars: 4, flag: .pick, labels: [.blue]))
+  }
+
+  @Test func overThePhotoAloneItSaysHowMany() {
+    current.others = [7, 8, 9]
+    #expect(current.badge == nil)
+    current.tellsChanges = true
+    current.tellSelected()
+    #expect(current.badge?.content == nil && current.badge?.photos == 3)
+    current.set(.pick)
+    #expect(current.badge?.content == .flag(.pick) && current.badge?.photos == 3)
+    current.others = [7]
+    current.set(.reject)
+    #expect(current.badge?.photos == 1)
+  }
+
+  // tried once each, not all of those before again with every one
+  @Test func manyThatCannotBeWritten() {
+    final class Tried: @unchecked Sendable { var count = 0 }
+    let tried = Tried(), writer = LibraryWriter<MarksChange> { _ in tried.count += 1; return false }
+    #expect(!writer.isWriting)
+    writer.set((0..<100).map { MarksChange(image: $0, marks: PhotoMarks()) })
+    writer.set(MarksChange(image: 5, marks: PhotoMarks()))
+    #expect(!writer.flushToLibrary() && !writer.isWriting)
+    #expect(tried.count == 300)
+  }
+
   @Test func withoutAPhotoNothingHappens() {
     current.set(.pick)
     current.show(PhotoMarks(), of: nil)

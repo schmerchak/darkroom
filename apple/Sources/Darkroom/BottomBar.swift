@@ -366,7 +366,12 @@ struct MarkBadge: View {
   var body: some View {
     ZStack {
       if let badge = current.badge {
-        content(badge.content)
+        HStack(spacing: 8) {
+          if let content = badge.content { self.content(content) }
+          if badge.photos > 1 {
+            Text("\(badge.photos.formatted()) \(badge.content == nil ? "Selected" : "Photos")").monospacedDigit()
+          }
+        }
           .font(.title3)
           .padding(.horizontal, 16)
           .padding(.vertical, 8)

@@ -264,7 +264,7 @@ final class Automation {
     return .object(["stars": .number(Double(m.stars)), "flag": .string(String(describing: m.flag)),
                     "label": m.label.map { .string(String(describing: $0)) } ?? .null,
                     "bar": .bool(model.showsBar),
-                    "badge": model.marks.badge.map { .string(String(describing: $0.content)) } ?? .null])
+                    "badge": model.marks.badge.map { .string(($0.content.map { String(describing: $0) } ?? "selected") + ($0.photos > 1 ? " \($0.photos)" : "")) } ?? .null])
   }
 
   /// the app's error alert, or any sheet or modal window, with its text

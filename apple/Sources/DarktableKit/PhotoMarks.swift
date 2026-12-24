@@ -144,7 +144,9 @@ public final class CurrentMarks {
   /// photos' marks are others: given here, or read from the library
   @ObservationIgnored public var onChange: (([Int: PhotoMarks]) -> Void)?
   /// the photos selected beside `image`, which a change is for too
-  @ObservationIgnored public var others: Set<Int> = []
+  @ObservationIgnored public var others: Set<Int> = [] {
+    didSet { if others != oldValue { tellSelected() } }
+  }
   /// the marks one of those has, as the list shows them
   @ObservationIgnored public var listed: ((Int) -> PhotoMarks?)?
   /// the window's
@@ -195,7 +197,10 @@ public final class CurrentMarks {
     public enum Content: Equatable, Sendable {
       case stars(Int), flag(PhotoFlag), label(ColorLabel?)
     }
-    public let content: Content
+    /// nil: nothing was given, and it tells how many a key will mark
+    public let content: Content?
+    /// how many it is about
+    public let photos: Int
     /// tells one from the next with the same content
     public let serial: Int
   }
@@ -312,6 +317,15 @@ public final class CurrentMarks {
     return isInLibrary
   }
 
+  /// something given is still on its way to the library
+  public var isWriting: Bool { writer.isWriting || reading.contains { !$0.value.isEmpty } }
+
+  /// over the photo alone nothing else says that a key marks several
+  public func tellSelected() {
+    let count = others.union(image.map { [$0] } ?? []).count
+    if image != nil, count > 1 { tell(nil, of: count) }
+  }
+
   private func change(_ name: String, _ told: Badge.Content, _ change: @escaping (inout PhotoMarks) -> Void) {
     guard let image else { return }
     let first = Step(image, name, told, change)
@@ -322,10 +336,10 @@ public final class CurrentMarks {
 
   /// of several photos, as one step of undo
   private func make(_ steps: [Step]) {
-    var made: [Step] = [], changed: [Int: PhotoMarks] = [:]
+    var made: [Step] = [], changed: [Int: PhotoMarks] = [:], toWrite: [MarksChange] = []
     for step in steps {
       let photo = step.image
-      if let first = steps.first, photo == first.image { tell(step.told) }
+      if let first = steps.first, photo == first.image { tell(step.told, of: steps.count) }
       let was = photo == image ? marks : reading[photo] != nil ? known[photo] ?? PhotoMarks() : listed?(photo) ?? known[photo] ?? PhotoMarks()
       var to = was
       step.apply(to: &to)
@@ -335,18 +349,20 @@ public final class CurrentMarks {
       changed[photo] = to
       known[photo] = to
       if photo == image { marks = to }
-      if reading[photo] != nil { reading[photo]!.append(step) } else { writer.set(MarksChange(image: photo, marks: to)) }
+      if reading[photo] != nil { reading[photo]!.append(step) } else { toWrite.append(MarksChange(image: photo, marks: to)) }
     }
     guard !made.isEmpty else { return }
+    if !toWrite.isEmpty { writer.set(toWrite) }
     if !changed.isEmpty { onChange?(changed) }
-    undoManager?.registerStep(made[0].name, with: self) { target in
+    let name = made.count == 1 ? made[0].name : "\(made[0].name) (\(made.count.formatted()) Photos)"
+    undoManager?.registerStep(name, with: self) { target in
       target.goToAll?(made.map(\.image))
       target.make(made.map(\.back))
     }
   }
 
-  private func tell(_ content: Badge.Content) {
-    if tellsChanges { badge = Badge(content: content, serial: (badge?.serial ?? 0) + 1) }
+  private func tell(_ content: Badge.Content?, of photos: Int = 1) {
+    if tellsChanges { badge = Badge(content: content, photos: photos, serial: (badge?.serial ?? 0) + 1) }
   }
 
   /// the photo in the window's
