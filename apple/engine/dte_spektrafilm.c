@@ -148,26 +148,40 @@ static const char *_state_name(const int state)
   }
 }
 
-// spektrafilm.c _scan_profiles(): every profile in the pack, from its info
-// header. a profile that does not load is left out, as there
-static void _add_profiles(JsonBuilder *b, const char *packdir, int *count)
+// the files of a pack's profiles, by path
+static GPtrArray *_profile_files(const char *packdir)
 {
+  GPtrArray *files = g_ptr_array_new_with_free_func(g_free);
   gchar *profdir = g_build_filename(packdir, "profiles", NULL);
   GDir *d = g_dir_open(profdir, 0, NULL);
   const char *fn;
   while(d && (fn = g_dir_read_name(d)))
+    if(g_str_has_suffix(fn, ".json")) g_ptr_array_add(files, g_build_filename(profdir, fn, NULL));
+  if(d) g_dir_close(d);
+  g_free(profdir);
+  return files;
+}
+
+static sf_profile_t *_load_profile(const char *path, const float development)
+{
+  char *err = NULL;
+  sf_profile_t *prof = sf_profile_load(path, development, &err);
+  free(err);
+  return prof;
+}
+
+// spektrafilm.c _scan_profiles(): every profile in the pack, from its info
+// header. a profile that does not load is left out, as there
+static JsonNode *_stocks(const GPtrArray *files)
+{
+  JsonBuilder *b = json_builder_new();
+  json_builder_begin_array(b);
+  for(guint f = 0; f < files->len; f++)
   {
-    if(!g_str_has_suffix(fn, ".json")) continue;
-    gchar *path = g_build_filename(profdir, fn, NULL);
-    char *err = NULL;
-    sf_profile_t *prof = sf_profile_load(path, 0.5f, &err);
-    g_free(path);
-    if(!prof)
-    {
-      free(err);
-      continue;
-    }
-    gchar *stock = g_strdup(sf_profile_stock(prof) ? sf_profile_stock(prof) : fn);
+    const char *path = g_ptr_array_index(files, f);
+    sf_profile_t *prof = _load_profile(path, 0.5f);
+    if(!prof) continue;
+    gchar *stock = sf_profile_stock(prof) ? g_strdup(sf_profile_stock(prof)) : g_path_get_basename(path);
     char *dot = strstr(stock, ".json");
     if(dot) *dot = 0;
     char name[128];
@@ -193,12 +207,13 @@ static void _add_profiles(JsonBuilder *b, const char *packdir, int *count)
     for(int i = 0; i < n_dev; i++) json_builder_add_double_value(b, times[i]);
     json_builder_end_array(b);
     json_builder_end_object(b);
-    (*count)++;
     g_free(stock);
     sf_profile_free(prof);
   }
-  if(d) g_dir_close(d);
-  g_free(profdir);
+  json_builder_end_array(b);
+  JsonNode *stocks = json_builder_get_root(b);
+  g_object_unref(b);
+  return stocks;
 }
 
 char *dte_spektrafilm_pack_json(const uint32_t pack_hash, const uint32_t lut_hash,
@@ -210,13 +225,14 @@ char *dte_spektrafilm_pack_json(const uint32_t pack_hash, const uint32_t lut_has
   JsonBuilder *b = json_builder_new();
   json_builder_begin_object(b);
   dte_json_string(b, "directory", dir);
-  json_builder_set_member_name(b, "stocks");
-  json_builder_begin_array(b);
-  int count = 0;
-  if(state != DTE_SPEKTRAFILM_PACK_NONE) _add_profiles(b, dir, &count);
-  json_builder_end_array(b);
+  GPtrArray *files = state == DTE_SPEKTRAFILM_PACK_NONE ? g_ptr_array_new() : _profile_files(dir);
+  JsonNode *stocks = _stocks(files);
+  g_ptr_array_unref(files);
   // found, but nothing in it loads
-  if(state != DTE_SPEKTRAFILM_PACK_NONE && !count) state = DTE_SPEKTRAFILM_PACK_UNREADABLE;
+  if(state != DTE_SPEKTRAFILM_PACK_NONE && !json_array_get_length(json_node_get_array(stocks)))
+    state = DTE_SPEKTRAFILM_PACK_UNREADABLE;
+  json_builder_set_member_name(b, "stocks");
+  json_builder_add_value(b, stocks);
   sf_table_info_t info[SF_MAX_TABLES];
   const int ntab = state != DTE_SPEKTRAFILM_PACK_NONE ? sf_pack_peek_tables(dir, info, SF_MAX_TABLES) : 0;
   // the default table's id names the release, "irradiance_xy_tc@0.3.3"
@@ -303,25 +319,17 @@ char *dte_spektrafilm_tones_json(const uint32_t pack_hash, const uint32_t lut_ha
   if(!pack) return NULL;
 
   GPtrArray *profiles = g_ptr_array_new_with_free_func((GDestroyNotify)sf_profile_free);
-  gchar *profdir = g_build_filename(dir, "profiles", NULL);
-  GDir *d = g_dir_open(profdir, 0, NULL);
-  const char *fn;
-  while(d && (fn = g_dir_read_name(d)))
+  GPtrArray *files = _profile_files(dir);
+  for(guint i = 0; i < files->len; i++)
   {
-    if(!g_str_has_suffix(fn, ".json")) continue;
-    gchar *path = g_build_filename(profdir, fn, NULL);
-    err = NULL;
     // at its default development time, which moves these tones little
-    sf_profile_t *prof = sf_profile_load(path, 0.0f, &err);
-    free(err);
+    sf_profile_t *prof = _load_profile(g_ptr_array_index(files, i), 0.0f);
     if(prof && sf_profile_stock(prof) && sf_profile_stage(prof))
       g_ptr_array_add(profiles, prof);
     else if(prof)
       sf_profile_free(prof);
-    g_free(path);
   }
-  if(d) g_dir_close(d);
-  g_free(profdir);
+  g_ptr_array_unref(files);
 
   JsonBuilder *b = json_builder_new();
   json_builder_begin_array(b);
