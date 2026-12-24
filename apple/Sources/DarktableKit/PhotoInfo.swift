@@ -257,9 +257,7 @@ extension EditSession {
   /// what the library and the file say of the photo. it waits for a write
   /// to the library: off the main thread
   public func photoInfo(path: String) -> PhotoInfo {
-    let json = dte_session_metadata_json(handle)
-    defer { dte_free(json) }
-    return PhotoInfo(json: json.map { Data(bytes: $0, count: strlen($0)) }, path: path)
+    PhotoInfo(json: engineData(dte_session_metadata_json(handle)), path: path)
   }
 
   /// write a change to the library and the sidecar: off the main thread.
@@ -283,9 +281,7 @@ extension EditSession {
   /// the tags in use in the library, the most used first: off the main
   /// thread
   public static func libraryTags() -> [String] {
-    guard let json = dte_tags_json() else { return [] }
-    defer { dte_free(json) }
-    return (try? JSONDecoder().decode([String].self, from: Data(bytes: json, count: strlen(json)))) ?? []
+    decoded(dte_tags_json()) ?? []
   }
 }
 

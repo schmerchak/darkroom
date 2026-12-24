@@ -38,9 +38,7 @@ extension Engine {
   /// it simulates every stock, some 200 ms: call it from a worker
   public func spektrafilmTones(pack: UInt32 = 0, table: UInt32 = 0, upsampling: UInt32 = 0) -> [UInt32: StockTones] {
     struct Row: Decodable { let hash: UInt32, light: Double, dark: Double }
-    guard let json = dte_spektrafilm_tones_json(pack, table, upsampling) else { return [:] }
-    defer { dte_free(json) }
-    let rows = (try? JSONDecoder().decode([Row].self, from: Data(bytes: json, count: strlen(json)))) ?? []
+    let rows: [Row] = decoded(dte_spektrafilm_tones_json(pack, table, upsampling)) ?? []
     return Dictionary(rows.map { ($0.hash, StockTones(light: $0.light, dark: $0.dark)) }) { a, _ in a }
   }
 }

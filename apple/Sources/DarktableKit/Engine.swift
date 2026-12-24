@@ -41,20 +41,22 @@ public final class Engine: Sendable {
   public func forget(photo: Int) { _ = dte_image_decoded(Int32(photo), 1) }
 
   /// the profiles darktable offers for export, in its menu's order
-  public func outputProfiles() -> [ColorProfile] { ColorProfile.decode(dte_output_profiles_json()) }
+  public func outputProfiles() -> [ColorProfile] { decoded(dte_output_profiles_json()) ?? [] }
 
   /// the working profiles colorin offers, in its menu's order
-  public func workProfiles() -> [ColorProfile] { ColorProfile.decode(dte_work_profiles_json()) }
+  public func workProfiles() -> [ColorProfile] { decoded(dte_work_profiles_json()) ?? [] }
 }
 
-extension ColorProfile {
-  /// a list the engine made, released here
-  static func decode(_ json: UnsafeMutablePointer<CChar>?) -> [ColorProfile] {
-    guard let json else { return [] }
-    defer { dte_free(json) }
-    let data = Data(bytes: json, count: strlen(json))
-    return (try? JSONDecoder().decode([ColorProfile].self, from: data)) ?? []
-  }
+/// a text the engine made, copied and released
+func engineData(_ text: UnsafeMutablePointer<CChar>?) -> Data? {
+  guard let text else { return nil }
+  defer { dte_free(text) }
+  return Data(bytes: text, count: strlen(text))
+}
+
+/// JSON the engine made, decoded and released
+func decoded<T: Decodable>(_ json: UnsafeMutablePointer<CChar>?) -> T? {
+  engineData(json).flatMap { try? JSONDecoder().decode(T.self, from: $0) }
 }
 
 /// a module as a pipe last took it from the history: whether it runs, and
@@ -145,10 +147,7 @@ public final class EditSession: @unchecked Sendable {
   /// synchronized from the history. it waits for a pass in progress: for
   /// tests
   public func pipeState(draft: Bool) -> [PipeNode] {
-    guard let json = dte_session_pipe_json(handle, draft ? 1 : 0) else { return [] }
-    defer { dte_free(json) }
-    let data = Data(bytes: json, count: strlen(json))
-    return (try? JSONDecoder().decode([PipeNode].self, from: data)) ?? []
+    decoded(dte_session_pipe_json(handle, draft ? 1 : 0)) ?? []
   }
 
   /// queue a value for a scalar params field (float, int, bool as 0/1,
@@ -190,14 +189,12 @@ public final class EditSession: @unchecked Sendable {
   /// the input profiles colorin offers for this image, in its menu's
   /// order: the image's own first. it reads the image cache, so it
   /// belongs off the main thread
-  public func inputProfiles() -> [ColorProfile] { ColorProfile.decode(dte_session_input_profiles_json(handle)) }
+  public func inputProfiles() -> [ColorProfile] { decoded(dte_session_input_profiles_json(handle)) ?? [] }
 
   /// the image's white balance data, read at load. cheap, but it walks
   /// darktable's preset list: read it with the modules
   public func whiteBalance() -> WhiteBalance? {
-    guard let json = dte_session_white_balance_json(handle) else { return nil }
-    defer { dte_free(json) }
-    return try? JSONDecoder().decode(WhiteBalance.self, from: Data(bytes: json, count: strlen(json)))
+    decoded(dte_session_white_balance_json(handle))
   }
 
   /// queue a profile for a slot, its type and file name as one edit
@@ -303,10 +300,7 @@ public final class EditSession: @unchecked Sendable {
 
   /// the history as applied, oldest first, up to its end
   public var history: [HistoryItem] {
-    guard let json = dte_session_history_json(handle) else { return [] }
-    defer { dte_free(json) }
-    let data = Data(bytes: json, count: strlen(json))
-    return (try? JSONDecoder().decode([HistoryItem].self, from: data)) ?? []
+    decoded(dte_session_history_json(handle)) ?? []
   }
 
   public func isEnabled(op: String, instance: Int = 0) -> Bool? {
@@ -386,10 +380,7 @@ public final class EditSession: @unchecked Sendable {
   /// every module in pipeline order, with its editable parameters and
   /// their current values. never waits for a render pass
   public func modules() -> [ModuleInfo] {
-    guard let json = dte_session_modules_json(handle) else { return [] }
-    defer { dte_free(json) }
-    let data = Data(bytes: json, count: strlen(json))
-    return (try? JSONDecoder().decode([ModuleInfo].self, from: data)) ?? []
+    decoded(dte_session_modules_json(handle)) ?? []
   }
 
   /// moves with every queued change

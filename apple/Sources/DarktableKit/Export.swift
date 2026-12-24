@@ -185,9 +185,7 @@ public final class ExportJob: @unchecked Sendable {
   /// export, blocking: on a worker. once only
   public func run() -> ExportResult {
     dte_export_run(handle)
-    let json = dte_export_result_json(handle)
-    defer { dte_free(json) }
-    return ExportResult(json: json.map { Data(bytes: $0, count: strlen($0)) }, of: paths)
+    return ExportResult(json: engineData(dte_export_result_json(handle)), of: paths)
   }
 
   /// stop before the next image; an image being rendered is finished, but
@@ -201,19 +199,14 @@ public final class ExportJob: @unchecked Sendable {
 extension Engine {
   /// the formats this build exports to, in the menu's order
   public func exportFormats() -> [ExportFormat] {
-    guard let json = dte_export_formats_json() else { return [] }
-    defer { dte_free(json) }
-    return (try? JSONDecoder().decode([ExportFormat].self, from: Data(bytes: json, count: strlen(json)))) ?? []
+    decoded(dte_export_formats_json()) ?? []
   }
 
   /// per image, the files it would be written to now: the template
   /// expanded and the conflict policy applied, empty where it would be
   /// skipped. it reads the library and the disk: off the main thread
   public func exportNames(_ settings: ExportSettings, paths: [String]) -> [[String]]? {
-    let json = withCStrings(paths) { dte_export_names_json(settings.engineJSON, $0, Int32(paths.count)) }
-    guard let json else { return nil }
-    defer { dte_free(json) }
-    return try? JSONDecoder().decode([[String]].self, from: Data(bytes: json, count: strlen(json)))
+    decoded(withCStrings(paths) { dte_export_names_json(settings.engineJSON, $0, Int32(paths.count)) })
   }
 
   /// an export of these images, each from its history as saved: save an

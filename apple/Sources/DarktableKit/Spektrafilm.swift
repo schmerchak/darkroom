@@ -263,9 +263,7 @@ extension Engine {
   /// spektrafilm's data pack for an edit naming these, or with zeros the
   /// one a new edit uses. it parses every profile: tens of ms
   public func spektrafilmPack(pack: UInt32 = 0, table: UInt32 = 0, upsampling: UInt32 = 0) -> SpektrafilmPack? {
-    guard let json = dte_spektrafilm_pack_json(pack, table, upsampling) else { return nil }
-    defer { dte_free(json) }
-    return try? JSONDecoder().decode(SpektrafilmPack.self, from: Data(bytes: json, count: strlen(json)))
+    decoded(dte_spektrafilm_pack_json(pack, table, upsampling))
   }
 
   /// the hash film_hash and paper_hash name a stock by, from its profile's
