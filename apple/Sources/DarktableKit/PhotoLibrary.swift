@@ -224,13 +224,13 @@ public enum PhotoLibrary {
     return aspect > 0 ? aspect : nil
   }
 
-  /// the longer side of the whole photo, roughly; nil if it was never read.
-  /// as path(of:)
-  public static func longSide(of photo: Int) -> Int? {
+  /// how large the photo is in full (dte_look); nil if it was never read. as
+  /// path(of:)
+  public static func fullSize(of photo: Int) -> CGSize? {
     var look = dte_look()
     guard dte_photo_look(Int32(photo), &look) != 0 else { return nil }
     defer { dte_look_free(&look) }
-    return look.width > 0 ? Int(max(look.width, look.height)) : nil
+    return look.width > 0 && look.height > 0 ? CGSize(width: Int(look.width), height: Int(look.height)) : nil
   }
 
   /// whether its file can be read now. as path(of:), and it asks the disk

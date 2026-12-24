@@ -51,8 +51,9 @@ int dte_photo_look(const int image, dte_look *look)
   {
     // their orientation is not read right (mipmap_cache.c, _init_8)
     look->render = look->edit || !strncmp(img->exif_maker, "Phase One", 9);
-    look->width = MAX(0, img->width - img->crop_x - img->crop_right);
-    look->height = MAX(0, img->height - img->crop_y - img->crop_bottom);
+    const gboolean final = img->final_width > 0 && img->final_height > 0;
+    look->width = final ? img->final_width : MAX(0, img->width - img->crop_x - img->crop_right);
+    look->height = final ? img->final_height : MAX(0, img->height - img->crop_y - img->crop_bottom);
     dt_image_cache_read_release(img);
   }
   dte_end_use(image);

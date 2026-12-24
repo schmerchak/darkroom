@@ -56,9 +56,9 @@ final class FrameUploader: @unchecked Sendable {
                          cropInput: frame.cropInput, mipmaps: mipmaps)
   }
 
-  /// a photo's preview, in the canvas's colors, for a photo whose longer side
-  /// is about `side` pixels in full. off the main thread: 10-20 ms
-  func texture(for preview: CGImage, side: Int?) -> UploadedFrame? {
+  /// a photo's preview, in the canvas's colors, for a photo of `full` pixels.
+  /// off the main thread: 10-20 ms
+  func texture(for preview: CGImage, full: CGSize?) -> UploadedFrame? {
     let w = preview.width, h = preview.height
     let info = CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.floatComponents.rawValue
       | CGBitmapInfo.byteOrder16Little.rawValue
@@ -67,22 +67,18 @@ final class FrameUploader: @unchecked Sendable {
     c.draw(preview, in: CGRect(x: 0, y: 0, width: w, height: h))
     guard let base = c.data, let (tex, mipmaps) = texture(.rgba16Float, width: w, height: h, base, bytesPerRow: w * 8)
     else { return nil }
-    return previewFrame(tex, side: side, mipmaps: mipmaps)
+    return previewFrame(tex, full: full, mipmaps: mipmaps)
   }
 
   /// the same of a large preview, which is a texture already
-  func frame(of preview: LargePreview, side: Int?) -> UploadedFrame {
+  func frame(of preview: LargePreview, full: CGSize?) -> UploadedFrame {
     let mipmaps = Mipmaps()
     mipmaps.done.store(true, ordering: .releasing)
-    return previewFrame(preview.texture, side: side, mipmaps: mipmaps)
+    return previewFrame(preview.texture, full: full, mipmaps: mipmaps)
   }
 
-  private func previewFrame(_ tex: MTLTexture, side: Int?, mipmaps: Mipmaps) -> UploadedFrame {
-    let w = tex.width, h = tex.height
-    let scale = side.map { Double(max(w, h)) / Double(max($0, 1)) } ?? 1
-    let region = FrameRegion(x: 0, y: 0, width: w, height: h, scale: scale, imageWidth: Int((Double(w) / scale).rounded()),
-                             imageHeight: Int((Double(h) / scale).rounded()))
-    return UploadedFrame(texture: tex, generation: 0, edit: 0, region: region, geometry: 0, orientation: .none, crop: nil,
+  private func previewFrame(_ tex: MTLTexture, full: CGSize?, mipmaps: Mipmaps) -> UploadedFrame {
+    UploadedFrame(texture: tex, generation: 0, edit: 0, region: FrameRegion(preview: tex.width, tex.height, full: full), geometry: 0, orientation: .none, crop: nil,
                          cropInput: nil, mipmaps: mipmaps, isPreview: true)
   }
 

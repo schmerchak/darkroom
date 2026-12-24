@@ -34,6 +34,26 @@ public struct FrameRegion: Equatable, Sendable {
     self.top = top ?? (scale > 0 ? Double(y) / scale : 0)
   }
 
+  /// a whole photo's preview of `width` x `height` pixels. `full`: the photo's
+  /// size as the library knows it, turned or not. it is taken as it is where
+  /// it can have been rounded to the preview's: worked out from a preview of
+  /// 1024 pixels, a side is off by up to 7, and the photo moves as its render
+  /// comes. a preview of another shape, cropped, has only its longer side
+  public init(preview width: Int, _ height: Int, full: CGSize?) {
+    var size = CGSize(width: width, height: height), scale = 1.0
+    if let full, full.width > 0, full.height > 0 {
+      let turned = CGSize(width: full.height, height: full.width)
+      func off(_ s: CGSize) -> Double {
+        let k = max(size.width, size.height) / max(s.width, s.height)
+        return max(abs(s.width * k - size.width), abs(s.height * k - size.height))
+      }
+      let known = off(turned) < off(full) ? turned : full
+      scale = max(size.width, size.height) / max(full.width, full.height)
+      size = off(known) <= 1 ? known : CGSize(width: (size.width / scale).rounded(), height: (size.height / scale).rounded())
+    }
+    self.init(x: 0, y: 0, width: width, height: height, scale: scale, imageWidth: Int(size.width), imageHeight: Int(size.height))
+  }
+
   /// the part of the image it shows, in image pixels: each of its pixels
   /// a square 1 / scale wide
   public var imageRect: CGRect {

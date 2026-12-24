@@ -521,3 +521,23 @@ struct ZoomStateTests {
     }
   }
 }
+
+/// a preview has the size of the render that takes its place
+struct PreviewSizeTests {
+  @Test(arguments: [(1024, 682), (1024, 683), (2946, 1964)])
+  func isTheLibrarysWhereThePreviewOnlyRoundedIt(w: Int, h: Int) {
+    let full = CGSize(width: 7032, height: 4688)
+    #expect(FrameRegion(preview: w, h, full: full).imageSize == full)
+    #expect(FrameRegion(preview: h, w, full: full).imageSize == CGSize(width: 4688, height: 7032))
+  }
+
+  @Test func keepsTheShapeOfACroppedOne() {
+    let region = FrameRegion(preview: 1000, 800, full: CGSize(width: 6000, height: 4000))
+    #expect(region.imageSize == CGSize(width: 6000, height: 4800))
+    #expect(region.isWhole)
+  }
+
+  @Test func isItsOwnUntilTheLibraryKnows() {
+    for full in [nil, CGSize.zero] { #expect(FrameRegion(preview: 1024, 682, full: full).imageSize == CGSize(width: 1024, height: 682)) }
+  }
+}

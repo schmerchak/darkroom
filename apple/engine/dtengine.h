@@ -789,8 +789,9 @@ typedef struct dte_look
   int orientation;
   /* its embedded preview does not show it: dte_photo_render() */
   int render;
-  /* roughly how large the photo is in full, uncropped and not turned; 0, 0 if
-     the library does not know yet */
+  /* how large the photo is in full with its edit, or where that has not been
+     worked out, uncropped and not turned; 0, 0 if the library does not know
+     yet */
   int width, height;
 } dte_look;
 

@@ -1381,6 +1381,8 @@ with checks.checked(work):
         run("wait", "settled", "--timeout", "30")
         run("mode", "crop")
         run("aspect", "5:4")
+        # a slow photo has no box on the canvas yet
+        run("wait", "settled", "--timeout", "30")
         before = channel("state")["crop"]["shown"]
         arrow("right")
         arrow("right", "shift")

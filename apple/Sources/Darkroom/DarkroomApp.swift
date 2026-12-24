@@ -1133,7 +1133,7 @@ final class EditorModel {
   @ObservationIgnored private var direction = 1
   @ObservationIgnored private var lastSwitch: ContinuousClock.Instant?
   /// how large the photos around are in full, read ahead of time
-  @ObservationIgnored private var longSides: [Int: Int] = [:]
+  @ObservationIgnored private var fullSizes: [Int: CGSize] = [:]
   /// the photo being made ready to open, or made ready last
   @ObservationIgnored private var prepared: Int?
   /// a preview is on its way to the canvas, and the image last put there
@@ -1723,13 +1723,13 @@ final class EditorModel {
     let shown = framesArrived == 0 ? photo.map { [$0] } ?? [] : []
     thumbnails.want("photo", visible: shown, near: near, pixels: Self.quickPixels)
     previews?.want(shown.first, near: [1, 2, -1, -2].compactMap { photo(by: $0 * direction)?.id })
-    let unknown = (shown + near).filter { longSides[$0] == nil }
+    let unknown = (shown + near).filter { fullSizes[$0] == nil }
     guard !unknown.isEmpty else { return }
     // the library may be busy: no preview waits for it
-    for photo in unknown { longSides[photo] = 0 }
+    for photo in unknown { fullSizes[photo] = .zero }
     Task {
-      let sides = await Task.detached(priority: .utility) { unknown.map { PhotoLibrary.longSide(of: $0) } }.value
-      for (photo, side) in zip(unknown, sides) { longSides[photo] = side }
+      let sizes = await Task.detached(priority: .utility) { unknown.map { PhotoLibrary.fullSize(of: $0) } }.value
+      for (photo, size) in zip(unknown, sizes) { fullSizes[photo] = size }
     }
   }
 
@@ -1737,7 +1737,7 @@ final class EditorModel {
     guard let photo, framesArrived == 0, let view else { return }
     if let large = previews?.preview(of: photo) {
       guard shownLarge !== large.texture,
-            view.show(preview: view.uploader.frame(of: large, side: longSides[photo].flatMap { $0 > 0 ? $0 : nil })) else { return }
+            view.show(preview: view.uploader.frame(of: large, full: fullSizes[photo])) else { return }
       shownLarge = large.texture
       busy = nil
       note(\.large)
@@ -1750,9 +1750,9 @@ final class EditorModel {
           previewed?.photo != photo || previewed?.image !== image else { return }
     makingPreview = true
     previewed = (photo, image)
-    let uploader = view.uploader, side = longSides[photo].flatMap { $0 > 0 ? $0 : nil }
+    let uploader = view.uploader, full = fullSizes[photo]
     Task {
-      let made = await Task.detached(priority: .userInteractive) { uploader.texture(for: image, side: side) }.value
+      let made = await Task.detached(priority: .userInteractive) { uploader.texture(for: image, full: full) }.value
       makingPreview = false
       if photo == self.photo, framesArrived == 0, shownLarge == nil, let made, view.show(preview: made) { busy = nil }
       // another photo by now, or a better preview
