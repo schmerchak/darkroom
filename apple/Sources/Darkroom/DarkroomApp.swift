@@ -14,7 +14,6 @@ enum Main {
   }
 }
 
-/// the spike's app: open a raw, drag exposure, see it at display rate
 struct DarkroomApp: App {
   @NSApplicationDelegateAdaptor private var delegate: AppDelegate
   // the delegate's, not the window's: the menu bar's commands act on it
@@ -239,7 +238,7 @@ private final class Retired: @unchecked Sendable {
 }
 
 enum Paths {
-  // the spike runs from the source tree: the engine's data and plugins are
+  // the app runs from the source tree: the engine's data and plugins are
   // in darktable's build directory
   static let repo = URL(filePath: #filePath)
     .deletingLastPathComponent().deletingLastPathComponent()
@@ -3777,8 +3776,6 @@ struct StatsView: View {
     .environment(\.colorScheme, .dark)
     .padding()
   }
-
-  private func ms(_ d: Duration) -> String { Darkroom.ms(d) }
 }
 
 // grays for controls that would show the system accent, a saturated blue

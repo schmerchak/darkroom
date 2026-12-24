@@ -285,8 +285,6 @@ final class Automation {
   }
 
   /// the app's error alert, or any sheet or modal window, with its text
-  private var quitAlert: NSAlert? { model.quitAlert }
-
   private func alert() -> JSONValue? {
     if model.showingError, let error = model.error {
       return .object(["title": .string(error.title), "message": .string(error.message)])
@@ -294,7 +292,7 @@ final class Automation {
     if model.export.showingFailure, let failure = model.export.failure {
       return .object(["title": .string(failure.title), "message": .string(failure.message)])
     }
-    if let alert = quitAlert { return .object(["title": .string(alert.messageText), "message": .string(alert.informativeText)]) }
+    if let alert = model.quitAlert { return .object(["title": .string(alert.messageText), "message": .string(alert.informativeText)]) }
     if let sheet = model.window?.attachedSheet { return .object(["sheet": .string(sheet.title)]) }
     if let modal = NSApp.modalWindow { return .object(["modal": .string(modal.title)]) }
     return nil
@@ -1430,7 +1428,7 @@ final class Automation {
   /// the alert, answered after the script has read it: its only button is OK
   /// `button`: another than the one that changes nothing
   private func dismiss(_ r: AutomationRequest) -> AutomationResponse {
-    if let alert = quitAlert {
+    if let alert = model.quitAlert {
       let name = r.string("button") ?? "Cancel"
       guard let button = alert.buttons.first(where: { $0.title == name }) else { return .failure("no button \(name)") }
       // from the run loop, as a click comes (quit)
@@ -1580,13 +1578,6 @@ final class Automation {
 
   // MARK: waiting
 
-  /// wait until something holds, without holding the main thread:
-  /// - started: darktable is up
-  /// - open: an image is open (named `name`, if given) with a frame of it
-  /// - rendered: a frame of the open image has arrived
-  /// - settled: every edit has rendered, at full resolution
-  /// - drafted: every edit has rendered, as a draft (`draft hold`)
-  /// every wait but `alert` stops at an alert and returns its text
   /// photos on a card: what the sheet shows, then the copy. "folder",
   /// "backup" (null for none) and "organize" set it, "do" presses "copy",
   /// "add" or "cancel" in it, "stop" stops the copy, and "close" its note
@@ -1651,6 +1642,13 @@ final class Automation {
     return .success(answer)
   }
 
+  /// wait until something holds, without holding the main thread:
+  /// - started: darktable is up
+  /// - open: an image is open (named `name`, if given) with a frame of it
+  /// - rendered: a frame of the open image has arrived
+  /// - settled: every edit has rendered, at full resolution
+  /// - drafted: every edit has rendered, as a draft (`draft hold`)
+  /// every wait but `alert` stops at an alert and returns its text
   private func wait(_ r: AutomationRequest) async -> AutomationResponse {
     let what = r.string("for") ?? "settled"
     let timeout = r.seconds("timeout", default: 10)
