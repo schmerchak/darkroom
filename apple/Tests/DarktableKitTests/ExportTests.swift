@@ -1,6 +1,7 @@
 import CDTEngine
 import Foundation
 import ImageIO
+import Synchronization
 import Testing
 @testable import DarktableKit
 
@@ -191,25 +192,33 @@ struct ExportTests {
     #expect(Fixture.engine.exportNames(s, paths: [path]) == [[link.appending(path: "a_01.jpg").path]])
   }
 
-  // canceled while it renders: what was there stays, and nothing else does
-  @Test func aCanceledExportLeavesTheEarlierFile() async throws {
+  // canceled while it writes: what was there stays, and nothing else does
+  @Test func aCanceledExportLeavesTheEarlierFile() throws {
     let raw = Fixture.raw, out = try folder()
-    let id = try #require(Fixture.engine.open(path: raw)).libraryID
     let earlier = out.appending(path: stem(raw) + ".jpg").path
-    try Data("earlier".utf8).write(to: URL(filePath: earlier))
+    let part = out.appending(path: ".\(stem(raw)).jpg.part").path
     var s = settings(out)
     s.sizeMode = .original
     s.conflict = .overwrite
-    Fixture.engine.forget(photo: id)
-    let job = try #require(Fixture.engine.export(s, paths: [raw]))
-    let run = Task.detached { job.run() }
-    let limit = ContinuousClock.now + .seconds(60)
-    while dte_image_decoded(Int32(id), 0) == 0, ContinuousClock.now < limit { try await Task.sleep(for: .milliseconds(1)) }
-    job.cancel()
-    let result = await run.value
-    #expect(result.images.map(\.status) == [.canceled] && result.files.isEmpty)
-    #expect(data(earlier) == Data("earlier".utf8))
-    #expect(try FileManager.default.contentsOfDirectory(atPath: out.path) == [stem(raw) + ".jpg"])
+    // a busy machine may see the file too late, and the export is done: again
+    for _ in 0..<20 {
+      try Data("earlier".utf8).write(to: URL(filePath: earlier))
+      let job = try #require(Fixture.engine.export(s, paths: [raw]))
+      let done = Mutex<ExportResult?>(nil)
+      let work = EngineLockTests.Work { let r = job.run(); done.withLock { $0 = r } }
+      work.start()
+      let limit = ContinuousClock.now + .seconds(60)
+      while !FileManager.default.fileExists(atPath: part), done.withLock({ $0 }) == nil, ContinuousClock.now < limit { usleep(100) }
+      job.cancel()
+      #expect(work.ended())
+      let result = try #require(done.withLock { $0 })
+      if result.images.map(\.status) == [.exported] { continue }
+      #expect(result.images.map(\.status) == [.canceled] && result.files.isEmpty)
+      #expect(data(earlier) == Data("earlier".utf8))
+      #expect(try FileManager.default.contentsOfDirectory(atPath: out.path) == [stem(raw) + ".jpg"])
+      return
+    }
+    Issue.record("never canceled in time")
   }
 
   // each writes to a file of another name first: no format minds
