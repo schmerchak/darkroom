@@ -194,6 +194,39 @@ def copied(at=None, then=None):
     return card()
 
 
+def sight():
+    """the photos in sight, and which of them the strip says have no file"""
+    cells = channel("strip")["cells"]
+    return {int(c["id"]) for c in cells}, {int(c["id"]) for c in cells if c["dimmed"]}, all(c["image"][0] or c["dimmed"] for c in cells)
+
+
+def strip_is_true(what):
+    """each photo in the strip has its thumbnail, or the ? of a missing file,
+    as the disk has it. those in sight first, before anything scrolls"""
+    channel("library", choose="all")
+    ids = {i: p for p, i in library().items()}
+    until(f"{what}: all are listed", lambda: len(channel("library")["photos"]), len(ids))
+    gone = {i for i, p in ids.items() if not os.path.exists(p)}
+
+    def wrong():
+        seen, dimmed, are_there = sight()
+        return sorted(ids[i] for i in dimmed ^ (seen & gone)) if are_there else "not all are drawn"
+    until(f"{what}: in sight", wrong, [])
+    s, seen, x = channel("strip"), set(), 0
+    width = max(c["x"] + c["width"] for c in s["cells"]) - min(c["x"] for c in s["cells"])
+    while x < s["length"]:
+        channel("strip", scroll=x)
+        before = len(failures)
+        until(f"{what}: at {x:.0f}", wrong, [])
+        if len(failures) > before:
+            break
+        seen |= sight()[0]
+        x += width / 2
+    expect(f"{what}: all were seen", seen, set(ids))
+    channel("strip", scroll=0)
+    return len(gone)
+
+
 def kill():
     os.kill(int(channel("state")["pid"]), signal.SIGKILL)
     time.sleep(1)
@@ -400,8 +433,25 @@ try:
         expect("in the library", (under(mac), under(at), under(backup)), (photos, 0, 0))
         until("they are shown", lambda: len(channel("library")["photos"]), photos)
         expect("the raw's stars came along", [p["stars"] for p in channel("library")["photos"] if p["name"] == "R" + kind.upper()], [4])
+        expect("the strip after a copy", strip_is_true("a copy"), 0)
         got = sheet(at) and copied()
         expect("again", (got["safe"], got["copied"], got["skipped"], got["known"], under(mac)), (True, 0, count, photos, photos))
+
+        # the user deletes the copies while the app runs, and copies again. then
+        # after a launch, which shows each ? first
+        for relaunch in (False, True):
+            shutil.rmtree(mac)
+            os.makedirs(mac)
+            if relaunch:
+                run("quit")
+                time.sleep(1)
+                run("launch", copy)
+                expect("deleted files are missing", strip_is_true("deleted"), photos)
+            got = sheet(at) and copied()
+            expect("copied again", (got["safe"], got["copied"], got["known"]), (True, count, photos))
+            # as the user sees it: nothing chosen, scrolled or started
+            until("no ? stays in sight", lambda: sight()[1:], (set(), True))
+            expect("the strip after copying again", strip_is_true("copied again"), 0)
 
         # the backup is pulled out in the middle, and then there again
         def fresh(name):
@@ -414,6 +464,7 @@ try:
         expect("the backup is pulled out", (got["safe"], got["copied"], 0 < got["notBackedUp"] < count), (True, count, True))
         expect("it says so", got["headline"], f"All photos are copied and checked. Safe to eject “CARD”, but {got['notBackedUp']} files are NOT backed up.")
         expect("the Mac's copy without it", data(contents(two)), data(wanted))
+        expect("the strip without the backup", strip_is_true("the backup is pulled out"), 0)
         expect("nothing goes where it was", os.listdir(backup) if os.path.isdir(backup) else [], [])
         s = sheet(at)
         expect("a missing backup is told, and is no reason to stop", ("can’t be found" in (s["backupProblem"] or ""), s["canCopy"]), (True, True))
