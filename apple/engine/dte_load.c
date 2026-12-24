@@ -82,14 +82,18 @@ GList *dte_starting_order(const dt_image_t *img)
                                                                                      : DT_DEFAULT_IOP_ORDER_JPG);
 }
 
-void dte_begin_loading(dte_loading *l, const dt_imgid_t imgid)
+gchar *dte_sidecar_of(const dt_imgid_t imgid)
 {
   char path[PATH_MAX] = { 0 };
   gboolean from_cache = FALSE;
   dt_image_full_path(imgid, path, sizeof(path), &from_cache);
-  // a duplicate has a sidecar of its own
   dt_image_path_append_version(imgid, path, sizeof(path));
-  l->sidecar = g_strconcat(path, ".xmp", NULL);
+  return g_strconcat(path, ".xmp", NULL);
+}
+
+void dte_begin_loading(dte_loading *l, const dt_imgid_t imgid)
+{
+  l->sidecar = dte_sidecar_of(imgid);
   g_mutex_lock(&dte_library_write_lock);
   l->had_sidecar = g_file_test(l->sidecar, G_FILE_TEST_EXISTS);
   // for an old edit without a white balance it switches the workflow for a

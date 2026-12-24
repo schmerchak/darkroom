@@ -57,6 +57,9 @@ gboolean dte_has_decoded(dt_imgid_t imgid);
    library or beside the photo. FALSE if it cannot be decoded. it takes the
    write lock for a moment */
 gboolean dte_load_edit(struct dt_develop_t *dev, dt_imgid_t imgid, gboolean starting);
+/* where a photo's sidecar is, there or not: a duplicate has one of its own.
+   g_free() it */
+gchar *dte_sidecar_of(dt_imgid_t imgid);
 /* around darktable's own reading of a photo's edit (dt_dev_load_image()), which
    writes the edit it read to the library, and may write a sidecar: with the
    write lock held between the two, a photo that had no sidecar left without,

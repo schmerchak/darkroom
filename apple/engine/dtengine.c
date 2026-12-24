@@ -469,25 +469,49 @@ int dte_session_at_defaults(dte_session *s)
   return at;
 }
 
-// the library holds more of a photo than its sidecar: where that cannot be
-// written, what was given since is in the library alone. one put there later,
-// newer than the one the library read, is read (as control/crawler.c tells)
+// when a sidecar was changed last, or 0 without one
+static int64_t _sidecar_time(const char *sidecar)
+{
+  GStatBuf there;
+  return g_stat(sidecar, &there) ? 0 : there.st_mtime;
+}
+
+/* which of a photo's library entry and sidecar is newer, for opening it by its
+   path, where darktable reads the sidecar over the library. images'
+   write_timestamp tells: it is the time of the sidecar that the library last
+   read or wrote (as control/crawler.c has it), and below zero, the time negated,
+   while the library holds more than that sidecar. it is made so before the
+   library is written, and put right once the sidecar is, so that it holds
+   whether the sidecar cannot be written or the app is killed between the two.
+   a sidecar changed after that time is another application's or the user's, and
+   is read. darktable's own crawler takes a time below zero for an old one, and
+   asks */
+static void _note_library_ahead(const dt_imgid_t imgid)
+{
+  gchar *sidecar = dte_sidecar_of(imgid);
+  const int64_t time = _sidecar_time(sidecar);
+  // without one there is none to be read
+  if(time > 0) dt_image_set_write_timestamp(imgid, -time);
+  g_free(sidecar);
+}
+
 static gboolean _library_is_ahead(const dt_imgid_t imgid, const char *path)
 {
   if(!dt_is_valid_imgid(imgid)) return FALSE;
   gchar *directory = g_path_get_dirname(path), *sidecar = g_strconcat(path, ".xmp", NULL);
-  GStatBuf there;
-  gboolean ahead = g_access(directory, W_OK) != 0 && !g_stat(sidecar, &there);
-  if(ahead)
-  {
-    sqlite3_stmt *stmt;
-    DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db),
-                                "SELECT write_timestamp FROM main.images WHERE id = ?1", -1, &stmt, NULL);
-    DT_DEBUG_SQLITE3_BIND_INT(stmt, 1, imgid);
-    if(sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_int64(stmt, 0) > 0)
-      ahead = there.st_mtime <= sqlite3_column_int64(stmt, 0);
-    sqlite3_finalize(stmt);
-  }
+  const int64_t time = _sidecar_time(sidecar);
+  int64_t known = 0;
+  sqlite3_stmt *stmt;
+  DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db),
+                              "SELECT write_timestamp FROM main.images WHERE id = ?1", -1, &stmt, NULL);
+  DT_DEBUG_SQLITE3_BIND_INT(stmt, 1, imgid);
+  if(sqlite3_step(stmt) == SQLITE_ROW) known = sqlite3_column_int64(stmt, 0);
+  sqlite3_finalize(stmt);
+  // a library from before the times below zero: where the sidecar cannot be
+  // written, what was given since is in the library alone
+  const gboolean ahead = time > 0
+                         && (known < 0 ? time <= -known
+                                       : g_access(directory, W_OK) != 0 && (known == 0 || time <= known));
   g_free(sidecar);
   g_free(directory);
   return ahead;
@@ -515,9 +539,8 @@ static dt_imgid_t _import(const char *path)
   darktable.prefer_library_history = FALSE;
   dt_conf_set_int("ui_last/import_initial_rating", 0);
   gchar *sidecar = g_strconcat(path, ".xmp", NULL);
-  GStatBuf there;
-  if(!ahead && dt_is_valid_imgid(imgid) && !g_stat(sidecar, &there))
-    dt_image_set_write_timestamp(imgid, there.st_mtime);
+  const int64_t time = _sidecar_time(sidecar);
+  if(!ahead && dt_is_valid_imgid(imgid) && time > 0) dt_image_set_write_timestamp(imgid, time);
   g_free(sidecar);
   // another edit may leave it another size
   gchar *now = dte_edit_name(imgid);
@@ -864,11 +887,7 @@ static gboolean _write_text_file(const char *path, const char *text)
 // TRUE on failure
 static gboolean _write_sidecar(const dt_imgid_t imgid)
 {
-  char path[PATH_MAX] = { 0 };
-  gboolean from_cache = FALSE;
-  dt_image_full_path(imgid, path, sizeof(path), &from_cache);
-  dt_image_path_append_version(imgid, path, sizeof(path));
-  g_strlcat(path, ".xmp", sizeof(path));
+  gchar *path = dte_sidecar_of(imgid);
   gchar *directory = g_path_get_dirname(path);
   gchar *name = g_path_get_basename(path);
   gchar *temp = g_strdup_printf("%s/.%s.part", directory, name);
@@ -904,11 +923,14 @@ static gboolean _write_sidecar(const dt_imgid_t imgid)
     g_unlink(temp);
     dt_print(DT_DEBUG_ALWAYS, "[dtengine] could not write %s", path);
   }
+  else
+    dt_image_set_write_timestamp(imgid, _sidecar_time(path));
   g_free(before);
   g_free(after);
   g_free(temp);
   g_free(name);
   g_free(directory);
+  g_free(path);
   return failed;
 }
 
@@ -956,6 +978,7 @@ static int _save(dte_session *s, const uint64_t checkpoint)
   int failed = 0;
   if(copy)
   {
+    _note_library_ahead(s->imgid);
     // the items' modules live as long as the session
     dt_dev_write_history(copy);
     if(!_library_holds(s->imgid, copy))
@@ -993,6 +1016,7 @@ int dte_image_write(const dt_imgid_t imgid, const dte_write write, gconstpointer
 {
   int failed = 0;
   dt_database_start_transaction(darktable.db);
+  _note_library_ahead(imgid);
   if(write(imgid, data))
     dt_database_release_transaction(darktable.db);
   else
@@ -1826,6 +1850,7 @@ static void _discard_history(dte_session *s)
     }
   }
 
+  _note_library_ahead(s->imgid);
   dt_history_delete_on_image_ext(s->imgid, FALSE, FALSE);
   // its init_history step, _remove_preset_flag() (common/history.c:49),
   // without the reload that goes with it there

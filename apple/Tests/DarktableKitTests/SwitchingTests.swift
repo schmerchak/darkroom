@@ -229,6 +229,64 @@ import Testing
     for id in ids { #expect(try #require(engine.open(photo: id)).get(op: "exposure", field: "exposure") == 1) }
   }
 
+  /// a photo alone in a folder, for what is done to the folder
+  private func photo() throws -> String {
+    let folder = Fixture.scratch.appending(path: "alone-\(UUID())")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let path = folder.appending(path: "a.cr2").path
+    try FileManager.default.copyItem(atPath: Fixture.raw, toPath: path)
+    return path
+  }
+
+  private func edit(_ path: String, _ value: Double) throws -> Bool {
+    let s = try #require(engine.open(path: path))
+    s.set(op: "exposure", field: "exposure", value: value)
+    return s.save()
+  }
+
+  private func exposure(_ path: String) throws -> Double? {
+    try #require(engine.open(path: path)).get(op: "exposure", field: "exposure")
+  }
+
+  // the edit reached the library but not the sidecar: a full disk, or the
+  // app was killed between the two
+  @Test func anEditTheSidecarMissedIsKept() throws {
+    let path = try photo(), files = FileManager.default
+    #expect(try edit(path, 1))
+    let old = try Data(contentsOf: URL(filePath: path + ".xmp"))
+    // where the sidecar is written first
+    let part = URL(filePath: path).deletingLastPathComponent().appending(path: ".a.cr2.xmp.part/x")
+    try files.createDirectory(at: part, withIntermediateDirectories: true)
+    #expect(try !edit(path, 2))
+    #expect(try exposure(path) == 2)
+    #expect(try exposure(path) == 2)
+    // one that another application wrote since is newer than both
+    try old.write(to: URL(filePath: path + ".xmp"))
+    try files.setAttributes([.modificationDate: Date.now + 60], ofItemAtPath: path + ".xmp")
+    #expect(try exposure(path) == 1)
+    // and once it can be written they agree again
+    try files.removeItem(at: part.deletingLastPathComponent())
+    #expect(try edit(path, 3))
+    #expect(try exposure(path) == 3)
+    try old.write(to: URL(filePath: path + ".xmp"))
+    #expect(try exposure(path) == 1)
+  }
+
+  // the sidecar the app wrote itself, a while after the photo was opened
+  @Test func aFolderLockedAfterASaveKeepsWhatTheLibraryHolds() throws {
+    let path = try photo(), folder = URL(filePath: path).deletingLastPathComponent().path
+    do {
+      let s = try #require(engine.open(path: path))
+      #expect(dte_library_exec("UPDATE main.images SET write_timestamp = write_timestamp - 100 WHERE id = \(s.libraryID)") == 0)
+      s.set(op: "exposure", field: "exposure", value: 1)
+      #expect(s.save())
+      try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder)
+      s.set(op: "exposure", field: "exposure", value: 2)
+    }
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder) }
+    #expect(try exposure(path) == 2)
+  }
+
   // the sidecar there cannot be written, and is older than what the library
   // was given since
   @Test func aFolderThatCannotBeWrittenKeepsWhatTheLibraryHolds() throws {
