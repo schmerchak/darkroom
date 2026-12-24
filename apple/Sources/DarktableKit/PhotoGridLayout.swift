@@ -55,14 +55,14 @@ public struct PhotoGridLayout: Sendable {
   public init(_ aspects: [Double?], _ metrics: Metrics) {
     self.metrics = metrics
     self.aspects = aspects.map(Self.usable)
-    build(from: 0)
+    build()
   }
 
   /// the same photos at another size
   public func with(_ metrics: Metrics) -> PhotoGridLayout {
     var other = PhotoGridLayout([], metrics)
     other.aspects = aspects
-    other.build(from: 0)
+    other.build()
     return other
   }
 
@@ -77,12 +77,18 @@ public struct PhotoGridLayout: Sendable {
 
   private func rounded(_ v: Double) -> Double { (v * metrics.scale).rounded() / metrics.scale }
 
+  /// of the square grid: how many to a row, and how large
+  private var squares: (across: Int, side: Double) {
+    let across = max(((inside + Self.gap) / (metrics.rowHeight + Self.gap)).rounded(.down), 1)
+    return (Int(across), (inside - (across - 1) * Self.gap) / across)
+  }
+
   /// how many photos the row beginning at `first` has, and its height
   private func row(at first: Int) -> (count: Int, height: Double) {
     let pixel = 1 / metrics.scale
     if metrics.style == .square {
-      let across = max(((inside + Self.gap) / (metrics.rowHeight + Self.gap)).rounded(.down), 1)
-      return (min(Int(across), count - first), max(rounded((inside - (across - 1) * Self.gap) / across), pixel))
+      let (across, side) = squares
+      return (min(across, count - first), max(rounded(side), pixel))
     }
     var sum = 0.0, last = Double.infinity
     for place in first..<count {
@@ -100,15 +106,18 @@ public struct PhotoGridLayout: Sendable {
     return (count - first, rounded(metrics.rowHeight))
   }
 
-  private mutating func build(from first: Int, y: Double = PhotoGridLayout.gap) {
-    var place = first, y = y
-    if first == 0 { rows.reserveCapacity(count / 4 + 1) }
-    while place < count {
-      let (n, height) = row(at: place)
-      rows.append(Row(first: place, count: n, y: y, height: height))
-      place += n
-      y += height + Self.gap
-    }
+  /// the row beginning at `place`, and on to the next
+  private mutating func addRow(_ place: inout Int, _ y: inout Double) {
+    let (n, height) = row(at: place)
+    rows.append(Row(first: place, count: n, y: y, height: height))
+    place += n
+    y += height + Self.gap
+  }
+
+  private mutating func build() {
+    var place = 0, y = Self.gap
+    rows.reserveCapacity(count / 4 + 1)
+    while place < count { addRow(&place, &y) }
   }
 
   /// some photos have other proportions. rows before them stay, and so do
@@ -131,10 +140,7 @@ public struct PhotoGridLayout: Sendable {
         rows += old[next...].map { Row(first: $0.first, count: $0.count, y: $0.y + down, height: $0.height) }
         return
       }
-      let (n, height) = row(at: place)
-      rows.append(Row(first: place, count: n, y: y, height: height))
-      place += n
-      y += height + Self.gap
+      addRow(&place, &y)
     }
   }
 
@@ -156,8 +162,7 @@ public struct PhotoGridLayout: Sendable {
   /// width's edge
   private func edges(of row: Row) -> [(left: Double, right: Double)] {
     if metrics.style == .square {
-      let across = max(((inside + Self.gap) / (metrics.rowHeight + Self.gap)).rounded(.down), 1)
-      let side = (inside - (across - 1) * Self.gap) / across
+      let side = squares.side
       return (0..<row.count).map { n in
         let x = Self.gap + Double(n) * (side + Self.gap)
         return (rounded(x), rounded(x + side))

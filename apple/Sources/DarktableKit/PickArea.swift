@@ -35,7 +35,7 @@ public enum PickOutline {
 
   /// how much of the pixel at (x, y), the square from (x, y) to (x+1,
   /// y+1), `bar` covers, with dashes and gaps `dash` long along its longer
-  /// side, as bars(dash:) cuts them. as foutline
+  /// side, starting with a dash. as foutline
   public static func coverage(_ bar: CGRect, dash: CGFloat, x: Int, y: Int) -> CGFloat {
     let lo = CGPoint(x: max(CGFloat(x), bar.minX), y: max(CGFloat(y), bar.minY))
     let hi = CGPoint(x: min(CGFloat(x + 1), bar.maxX), y: min(CGFloat(y + 1), bar.maxY))
@@ -69,30 +69,14 @@ public enum PickOutline {
     return SIMD4(rgb.x, rgb.y, rgb.z, a)
   }
 
-  /// the four bars of a rectangle's outline, `width` wide, inside `r`;
-  /// with `dash`, each cut into dashes and gaps that long, starting with a
-  /// dash at each corner
-  public static func bars(_ r: CGRect, width: CGFloat, dash: CGFloat? = nil) -> [CGRect] {
+  /// the four bars of a rectangle's outline, `width` wide, inside `r`
+  static func bars(_ r: CGRect, width: CGFloat) -> [CGRect] {
     let w = min(width, r.width / 2), h = min(width, r.height / 2)
-    let sides = [
+    return [
       CGRect(x: r.minX, y: r.minY, width: r.width, height: h),
       CGRect(x: r.minX, y: r.maxY - h, width: r.width, height: h),
       CGRect(x: r.minX, y: r.minY + h, width: w, height: r.height - 2 * h),
       CGRect(x: r.maxX - w, y: r.minY + h, width: w, height: r.height - 2 * h),
     ]
-    guard let dash, dash > 0 else { return sides }
-    return sides.flatMap { side -> [CGRect] in
-      let horizontal = side.width >= side.height
-      let length = horizontal ? side.width : side.height
-      var out: [CGRect] = []
-      var at: CGFloat = 0
-      while at < length {
-        let piece = min(dash, length - at)
-        out.append(horizontal ? CGRect(x: side.minX + at, y: side.minY, width: piece, height: side.height)
-                              : CGRect(x: side.minX, y: side.minY + at, width: side.width, height: piece))
-        at += 2 * dash
-      }
-      return out
-    }
   }
 }

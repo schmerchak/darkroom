@@ -79,9 +79,7 @@ struct SignedTintTests {
 
   @Test func theSliderSpansLightroomsRangeAndTypingDarktables() {
     #expect(WhiteBalance.signedTintSlider == -150...150)
-    let limits = WhiteBalance.signedTintLimits
-    #expect(abs(limits.lowerBound - WhiteBalance.signedTint(WhiteBalance.tints.upperBound)) < 1e-9)
-    #expect(abs(limits.upperBound - WhiteBalance.signedTint(WhiteBalance.tints.lowerBound)) < 1e-9)
+    let limits = WhiteBalance.signedTint(WhiteBalance.tints.upperBound)...WhiteBalance.signedTint(WhiteBalance.tints.lowerBound)
     #expect(limits.contains(-150) && limits.contains(150))
     // darktable's limits land nearly symmetric on this scale
     #expect(abs(limits.lowerBound + limits.upperBound) < 0.1 * limits.upperBound)

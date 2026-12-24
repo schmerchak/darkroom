@@ -307,9 +307,8 @@ public enum Adjust {
         return ParamRules.Context(module, values: module.values, image: image, pipe: nil, others: others, film: film)
       }
       let on = modules.filter { $0.enabled && !$0.deprecated }
-      let mappers = Set([ToneMapper.sigmoid, .filmicrgb, .agx].map(\.op))
       let mapper = (filmRenders(film) ? on.last { $0.op == ToneMapper.film.op } : nil)
-        ?? on.last { mappers.contains($0.op) }
+        ?? on.last { ViewTransforms.replaced.contains($0.op) }
       list = modules
       self.film = film
       self.mapper = mapper.map(context)

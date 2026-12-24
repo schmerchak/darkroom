@@ -18,7 +18,7 @@ struct ChromeVisibilityTests {
   @Test func aLaunchIsPreview() {
     let c = ChromeVisibility()
     #expect(c.mode == nil && !c.inspectorPresented)
-    #expect(c.toolbarShown && c.overlaysShown)
+    #expect(c.toolbarShown)
     #expect(c.inspectorTitle == "Show Inspector")
     #expect(c.allTitle == "Hide Interface")
   }
@@ -132,7 +132,7 @@ struct ChromeVisibilityTests {
   @Test(arguments: [nil] + Mode.allCases)
   func hidingAllKeepsTheMode(mode: Mode?) {
     var c = chrome(mode, hidden: true)
-    #expect(!c.inspectorPresented && !c.toolbarShown && !c.overlaysShown)
+    #expect(!c.inspectorPresented && !c.toolbarShown)
     #expect(c.mode == mode)
     #expect(c.allTitle == "Show Interface" && c.inspectorTitle == "Show Inspector")
     c.toggleAll()

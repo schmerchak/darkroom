@@ -3004,7 +3004,7 @@ final class EditorModel {
 
   /// Whites and Blacks with film on: FilmLevels' curve, if there is one
   var filmLevelsModule: ModuleState? {
-    modules.last { $0.info.op == FilmLevels.op && $0.info.multiNameHandEdited && $0.info.multiName == FilmLevels.name }
+    modules.last { FilmLevels.isOurs($0.info) }
   }
 
   /// where the two sliders were put while the curve is being made
@@ -3546,8 +3546,7 @@ final class EditorModel {
       if now - last > .microseconds(12500) { lateTicks += 1 }
       last = now
     }
-    let elapsed = Double((clock.now - start).components.attoseconds) / 1e18
-      + Double((clock.now - start).components.seconds)
+    let elapsed = (clock.now - start) / .seconds(1)
     let arrived = framesArrived - arrivedBefore
     // the full-resolution frame that follows the drag's drafts
     let ended = clock.now
@@ -3673,8 +3672,7 @@ final class EditorModel {
       if now - last > .microseconds(12500) { lateTicks += 1 }
       last = now
     }
-    let elapsed = Double((clock.now - start).components.attoseconds) / 1e18
-      + Double((clock.now - start).components.seconds)
+    let elapsed = (clock.now - start) / .seconds(1)
     return """
       gesture \(ticks) events at 120 Hz (pinch in, pan, pinch out), took \(String(format: "%.2f", elapsed))s
       frames from the engine meanwhile: \(view.framesShown - shown.0), zoomed regions among them \(view.regionsShown - shown.1)
@@ -4316,6 +4314,6 @@ struct OverlayBackground: ShapeStyle {
 }
 
 func ms(_ d: Duration) -> String {
-  String(format: "%.1f ms", Double(d.components.attoseconds) / 1e15 + Double(d.components.seconds) * 1000)
+  String(format: "%.1f ms", d / .milliseconds(1))
 }
 

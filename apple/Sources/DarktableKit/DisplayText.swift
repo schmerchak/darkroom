@@ -14,28 +14,7 @@ public enum DisplayText {
   /// the first letter in capitals, acronyms in theirs, and every other
   /// letter as darktable wrote it. localizedCapitalized would turn "AgX"
   /// into "Agx" and "rgb" into "Rgb"
-  public static func sentence(_ text: String) -> String {
-    var out = ""
-    var word = ""
-    func flush() {
-      if let acronym = acronyms[word] {
-        out += acronym
-      } else if out.allSatisfy({ !$0.isLetter }), let first = word.first,
-                !word.contains(where: \.isUppercase) {
-        // the first word, unless it has capitals of its own: an acronym
-        // or a name such as sRGB keeps its case
-        out += first.uppercased() + word.dropFirst()
-      } else {
-        out += word
-      }
-      word = ""
-    }
-    for c in text {
-      if c.isLetter || c.isNumber { word.append(c) } else { flush(); out.append(c) }
-    }
-    flush()
-    return out
-  }
+  public static func sentence(_ text: String) -> String { capitalizing(text) { _, isFirst in isFirst } }
 
   // short words a title leaves in lowercase, except as its first word
   private static let minor: Set<String> = ["a", "an", "and", "as", "at", "by", "for", "in", "of", "on", "or", "the", "to"]
@@ -43,13 +22,19 @@ public enum DisplayText {
   /// title case, as menu items are written: "Undo Color Balance RGB".
   /// acronyms and darktable's own capitals stay as in sentence(_:)
   public static func title(_ text: String) -> String {
+    capitalizing(text) { word, isFirst in isFirst || !minor.contains(word) }
+  }
+
+  // a word with capitals of its own, an acronym or a name such as sRGB,
+  // keeps its case
+  private static func capitalizing(_ text: String, where capitalizes: (_ word: String, _ isFirst: Bool) -> Bool) -> String {
     var out = ""
     var word = ""
     func flush() {
       if let acronym = acronyms[word] {
         out += acronym
       } else if let first = word.first, !word.contains(where: \.isUppercase),
-                out.allSatisfy({ !$0.isLetter }) || !minor.contains(word) {
+                capitalizes(word, out.allSatisfy { !$0.isLetter }) {
         out += first.uppercased() + word.dropFirst()
       } else {
         out += word
@@ -62,4 +47,10 @@ public enum DisplayText {
     flush()
     return out
   }
+}
+
+extension Int {
+  /// "1 photo", "312 photos"
+  public var photos: String { self == 1 ? "1 photo" : "\(formatted()) photos" }
+  public var files: String { self == 1 ? "1 file" : "\(formatted()) files" }
 }

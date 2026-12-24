@@ -20,8 +20,7 @@ public enum Contrast {
       self.init(bytes: UInt8(v >> 16 & 0xff), UInt8(v >> 8 & 0xff), UInt8(v & 0xff))
     }
     public var description: String {
-      func byte(_ c: Double) -> Int { Int((min(max(c, 0), 1) * 255).rounded()) }
-      return String(format: "#%02x%02x%02x", byte(r), byte(g), byte(b))
+      String(format: "#%02x%02x%02x", byte(r), byte(g), byte(b))
     }
   }
 
@@ -71,12 +70,6 @@ public enum Contrast {
     return hi
   }
 
-  /// luminance of linear-light components, as the canvas blends: it
-  /// draws in extended linear sRGB
-  public static func linearLuminance(_ r: Double, _ g: Double, _ b: Double) -> Double {
-    0.2126 * r + 0.7152 * g + 0.0722 * b
-  }
-
   /// contrast between two luminances
   public static func ratio(luminance a: Double, _ b: Double) -> Double {
     (max(a, b) + 0.05) / (min(a, b) + 0.05)
@@ -110,5 +103,5 @@ public enum Contrast {
     return Sample(background: background, foreground: foreground, ratio: ratio(foreground, background))
   }
 
-  private static func byte(_ v: Double) -> UInt8 { UInt8((min(max(v, 0), 1) * 255).rounded()) }
+  private static func byte(_ v: Double) -> UInt8 { UInt8((v.held(to: 0...1) * 255).rounded()) }
 }

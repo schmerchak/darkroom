@@ -177,10 +177,15 @@ public struct CurveLayout: Sendable {
   public func count(_ channel: Int) -> String { "\(counts)[\(channel)]" }
   public func type(_ channel: Int) -> String { "\(types)[\(channel)]" }
 
-  /// a channel's curve from the params' values. the count is clamped as
-  /// the modules clamp it when committed (_tonecurve_nodes, _rgbcurve_nodes)
+  /// clamped as the modules clamp it when committed (_tonecurve_nodes,
+  /// _rgbcurve_nodes)
+  private func nodeCount(_ channel: Int, _ value: (String) -> Double?) -> Int {
+    (value(count(channel))?.integer() ?? 2).held(to: 1...Curve.maxNodes)
+  }
+
+  /// a channel's curve from the params' values
   public func curve(_ channel: Int, _ value: (String) -> Double?) -> Curve {
-    let n = min(max(value(count(channel))?.integer() ?? 2, 1), Curve.maxNodes)
+    let n = nodeCount(channel, value)
     let nodes = (0..<n).map { CurvePoint(x: value(x(channel, $0)) ?? 0, y: value(y(channel, $0)) ?? 0) }
     let type = value(type(channel))?.integer().flatMap(CurveInterpolation.init(rawValue:)) ?? .monotonic
     return Curve(nodes: nodes, interpolation: type)
@@ -196,7 +201,7 @@ public struct CurveLayout: Sendable {
       if let old = value(name), Float(old) == Float(v) { return }
       out[name] = v
     }
-    let before = min(max(value(count(channel))?.integer() ?? 2, 1), Curve.maxNodes)
+    let before = nodeCount(channel, value)
     for (k, n) in curve.nodes.enumerated() {
       put(x(channel, k), n.x)
       put(y(channel, k), n.y)

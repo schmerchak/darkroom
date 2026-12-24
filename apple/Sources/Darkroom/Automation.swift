@@ -2568,7 +2568,7 @@ final class Automation {
 }
 
 private func milliseconds(_ d: Duration) -> Double {
-  ((Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15) * 10).rounded() / 10
+  (d / .milliseconds(1) * 10).rounded() / 10
 }
 
 /// how long the main run loop goes without waiting, at the longest

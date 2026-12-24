@@ -64,10 +64,6 @@ public struct WhiteBalance: Sendable, Equatable {
 
   /// the tint slider's everyday span: Lightroom's
   public static let signedTintSlider = -150.0...150.0
-  /// what can be typed: darktable's limits
-  public static var signedTintLimits: ClosedRange<Double> {
-    signedTint(tints.upperBound)...signedTint(tints.lowerBound)
-  }
   /// a tenth of a unit is finer than darktable's three decimals of tint
   public static func signedTintFormat(locale: Locale = .autoupdatingCurrent) -> ValueFormat {
     ValueFormat(fractionLength: 1, plusSign: true, locale: locale)
@@ -268,15 +264,7 @@ extension WhiteBalance: Decodable {
   }
 }
 
-extension WhiteBalance.CameraPreset: Decodable {
-  private enum Keys: String, CodingKey { case position, name, tunings }
-  public init(from decoder: Decoder) throws {
-    let c = try decoder.container(keyedBy: Keys.self)
-    position = try c.decode(Int.self, forKey: .position)
-    name = try c.decode(String.self, forKey: .name)
-    tunings = try c.decode([Tuning].self, forKey: .tunings)
-  }
-}
+extension WhiteBalance.CameraPreset: Decodable {}
 
 extension WhiteBalance.CameraPreset.Tuning: Decodable {
   private enum Keys: String, CodingKey { case tuning, coeffs }

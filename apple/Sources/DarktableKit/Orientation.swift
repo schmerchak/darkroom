@@ -21,7 +21,6 @@ public struct Orientation: Hashable, Sendable, CustomStringConvertible {
   public static let counterclockwise = Orientation(rawValue: flipX | swapXY)
   public static let halfTurn = Orientation(rawValue: flipY | flipX)
   public static let mirrored = Orientation(rawValue: flipX)
-  public static let upsideDownMirrored = Orientation(rawValue: flipY)
   public static let all = (0..<8).map { Orientation(rawValue: Int32($0)) }
 
   /// ORIENTATION_NULL: the module's default, the orientation the camera

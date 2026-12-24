@@ -59,17 +59,9 @@ func decoded<T: Decodable>(_ json: UnsafeMutablePointer<CChar>?) -> T? {
   engineData(json).flatMap { try? JSONDecoder().decode(T.self, from: $0) }
 }
 
-/// a module as a pipe last took it from the history: whether it runs, and
-/// darktable's hash of its params and blending
-public struct PipeNode: Decodable, Equatable, Sendable {
-  public let op: String
-  public let instance: Int
-  public let enabled: Bool
-  public let hash: String
-}
-
-/// an item of an edit's history: a module, whether it is on, and a hash
-/// of its params and blending
+/// an item of an edit's history, or of a pipe as it last took them from it:
+/// a module, whether it is on, and darktable's hash of its params and
+/// blending
 public struct HistoryItem: Decodable, Equatable, Sendable {
   public let op: String
   public let instance: Int
@@ -146,7 +138,7 @@ public final class EditSession: @unchecked Sendable {
   /// each module of the full pipe, or the draft pipe, as it was last
   /// synchronized from the history. it waits for a pass in progress: for
   /// tests
-  public func pipeState(draft: Bool) -> [PipeNode] {
+  public func pipeState(draft: Bool) -> [HistoryItem] {
     decoded(dte_session_pipe_json(handle, draft ? 1 : 0)) ?? []
   }
 
@@ -325,14 +317,8 @@ public final class EditSession: @unchecked Sendable {
   /// queued
   public func moduleInput(op: String, instance: Int = 0, maxSize: Int) -> PixelBuffer? {
     var width: Int32 = 0, height: Int32 = 0
-    guard let pixels = dte_session_module_input(handle, op, Int32(instance), Int32(maxSize), &width, &height)
-    else {
-      return nil
-    }
-    defer { dte_free(pixels) }
-    let count = Int(width) * Int(height) * 4
-    return PixelBuffer(width: Int(width), height: Int(height),
-                       pixels: Array(UnsafeBufferPointer(start: pixels, count: count)))
+    let pixels = dte_session_module_input(handle, op, Int32(instance), Int32(maxSize), &width, &height)
+    return PixelBuffer(taking: pixels, width: width, height: height)
   }
 
   /// an area of the module's input, as moduleInput(op:maxSize:) renders
@@ -343,14 +329,8 @@ public final class EditSession: @unchecked Sendable {
   public func moduleInput(op: String, instance: Int = 0, area: CGRect, maxSize: Int) -> PixelBuffer? {
     var width: Int32 = 0, height: Int32 = 0
     let box: [Float] = [Float(area.minX), Float(area.minY), Float(area.maxX), Float(area.maxY)]
-    guard let pixels = dte_session_module_input_area(handle, op, Int32(instance), box, Int32(maxSize),
-                                                     &width, &height) else {
-      return nil
-    }
-    defer { dte_free(pixels) }
-    let count = Int(width) * Int(height) * 4
-    return PixelBuffer(width: Int(width), height: Int(height),
-                       pixels: Array(UnsafeBufferPointer(start: pixels, count: count)))
+    let pixels = dte_session_module_input_area(handle, op, Int32(instance), box, Int32(maxSize), &width, &height)
+    return PixelBuffer(taking: pixels, width: width, height: height)
   }
 
   /// rgb curve's middle gray compensation: values in the module's working
@@ -497,6 +477,14 @@ public struct PixelBuffer: Sendable {
     self.height = height
     self.pixels = pixels
   }
+
+  /// pixels the engine made, copied and released
+  fileprivate init?(taking pixels: UnsafeMutablePointer<Float>?, width: Int32, height: Int32) {
+    guard let pixels else { return nil }
+    defer { dte_free(pixels) }
+    let count = Int(width) * Int(height) * 4
+    self.init(width: Int(width), height: Int(height), pixels: Array(UnsafeBufferPointer(start: pixels, count: count)))
+  }
 }
 
 /// where crop lies in a frame rendered in crop mode, in image pixels at
@@ -514,8 +502,7 @@ public struct CropFrame: Equatable, Sendable {
   public init(box: CGRect, bounds: CGRect, image: [CGPoint]? = nil) {
     self.box = box
     self.bounds = bounds
-    self.image = image ?? [CGPoint(x: bounds.minX, y: bounds.minY), CGPoint(x: bounds.maxX, y: bounds.minY),
-                           CGPoint(x: bounds.maxX, y: bounds.maxY), CGPoint(x: bounds.minX, y: bounds.maxY)]
+    self.image = image ?? CropBox.corners(bounds)
   }
 }
 

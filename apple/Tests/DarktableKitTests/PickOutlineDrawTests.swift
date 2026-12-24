@@ -30,12 +30,16 @@ struct PickOutlineDrawTests {
       let light: CGFloat = solid.light.reduce(0, +), dark: CGFloat = solid.dark.reduce(0, +)
       #expect(abs(light - lightArea) < 1e-9)
       #expect(abs(dark - darkArea) < 1e-9)
-      // dashed: as much as the dashes bars(dash:) cuts
+      // dashed: as much as each bar cut into dashes and gaps, a dash first
       let dashed = covers(r, dash: 8)
-      let pieces = PickOutline.bars(r.insetBy(dx: -2, dy: -2), width: 2, dash: 8) + PickOutline.bars(r, width: 2, dash: 8)
-      let area: CGFloat = pieces.map { $0.width * $0.height }.reduce(0, +)
+      let area: CGFloat = PickOutline.rings(r, width: 2).map { bar in
+        let long = max(bar.width, bar.height), short = min(bar.width, bar.height)
+        return stride(from: 0, to: long, by: 16).map { min(8, long - $0) }.reduce(0, +) * short
+      }.reduce(0, +)
       let drawn: CGFloat = dashed.dark.reduce(0, +) + dashed.light.reduce(0, +)
       #expect(abs(drawn - area) < 1e-9)
+      // the outer corner is drawn
+      #expect(dashed.dark[Int(r.minY - 2) * width + Int(r.minX - 2)] > 0)
       // no pixel is covered more than once
       #expect(zip(solid.dark, solid.light).allSatisfy { $0 + $1 <= 1 + 1e-9 })
     }

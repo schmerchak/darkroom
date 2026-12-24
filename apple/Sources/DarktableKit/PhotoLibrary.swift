@@ -98,7 +98,7 @@ public enum PhotoLibrary {
 
   /// by name, as the Finder sorts
   public static func folders() async -> [LibraryFolder] {
-    await run(on: queue) {
+    await queue.run {
       var count: Int32 = 0
       guard let list = dte_library_folders(&count) else { return [] }
       defer { dte_folders_free(list, count) }
@@ -116,7 +116,7 @@ public enum PhotoLibrary {
 
   /// how many photos each source has
   public static func counts(of sources: [PhotoSource], now: Date = .now) async -> [PhotoSource: Int] {
-    await run(on: queue) {
+    await queue.run {
       let counts = dte_library_counts(query(.recentlyAdded, now).1)
       func count(_ source: PhotoSource) -> Int {
         switch source {
@@ -145,7 +145,7 @@ public enum PhotoLibrary {
 
   public static func photos(in source: PhotoSource, by order: PhotoOrder = PhotoOrder(),
                             now: Date = .now) async -> [LibraryPhoto] {
-    await run(on: queue) { read(source, order, now) }
+    await queue.run { read(source, order, now) }
   }
 
   private static func read(_ source: PhotoSource, _ order: PhotoOrder, _ now: Date) -> [LibraryPhoto] {
@@ -234,13 +234,28 @@ public enum PhotoLibrary {
 
   /// whether each folder can be read now
   public static func states(of folders: [LibraryFolder]) async -> [LibraryFolder.ID: FileState] {
-    await run(on: disks) {
+    await disks.run {
       Dictionary(folders.map { ($0.id, FileState(path: $0.path)) }, uniquingKeysWith: { a, _ in a })
     }
   }
+}
 
-  private static func run<T: Sendable>(on queue: DispatchQueue, _ work: @escaping @Sendable () -> T) async -> T {
-    await withCheckedContinuation { done in queue.async { done.resume(returning: work()) } }
+extension DispatchQueue {
+  /// what `work` returns, run on the queue
+  func run<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+    await withCheckedContinuation { done in async { done.resume(returning: work()) } }
+  }
+}
+
+/// ten times a second at most, the first a tenth from its making: more
+/// often no one could read what it paces
+struct Pace {
+  private var last = ContinuousClock.now
+
+  mutating func isTime() -> Bool {
+    guard .now - last > .milliseconds(100) else { return false }
+    last = .now
+    return true
   }
 }
 

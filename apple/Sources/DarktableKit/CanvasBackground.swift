@@ -47,19 +47,6 @@ public enum CanvasBackground: String, CaseIterable, Identifiable, Sendable {
   /// as the shader and the pass's clear color take it, opaque
   public var rgba: SIMD4<Float> { [linear, linear, linear, 1] }
 
-  /// CIE L*, 0...100
-  public var lightness: Double {
-    let y = Double(linear)
-    return y > 216.0 / 24389 ? 116 * cbrt(y) - 16 : y * 24389 / 27
-  }
-
-  /// the 8-bit sRGB code it shows as
-  public var srgb8: Int {
-    let y = Double(linear)
-    let v = y <= 0.0031308 ? 12.92 * y : 1.055 * pow(y, 1 / 2.4) - 0.055
-    return Int((v * 255).rounded())
-  }
-
   /// Y from L* (CIE 1976)
   static func luminance(lightness l: Float) -> Float {
     l > 8 ? pow((l + 16) / 116, 3) : l * 27 / 24389

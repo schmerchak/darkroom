@@ -75,13 +75,7 @@ public enum Negadoctor {
   /// left out. nil for an area too small to tell
   public static func filmBase(inArea image: PixelBuffer) -> FilmBase? {
     let px = image.pixels
-    var levels: [(level: Float, index: Int)] = []
-    for i in stride(from: 0, to: px.count, by: 4) {
-      let r = px[i], g = px[i + 1], b = px[i + 2]
-      guard r.isFinite, g.isFinite, b.isFinite else { continue }
-      let level = (r + g + b) / 3
-      if level > 0 { levels.append((level, i)) }
-    }
+    let levels = levels(px)
     guard levels.count >= 16 else { return nil }
     let median = levels.map(\.level).sorted()[levels.count / 2]
     guard let color = meanColor(px, levels.filter { abs(log2($0.level / median)) <= 0.2 }.map(\.index))
@@ -98,14 +92,7 @@ public enum Negadoctor {
   /// is the level above which a pixel is light
   private static func clearestFilm(in image: PixelBuffer) -> (color: [Double], level: Float, light: Float)? {
     let px = image.pixels
-    var levels: [(level: Float, index: Int)] = []
-    levels.reserveCapacity(px.count / 4)
-    for i in stride(from: 0, to: px.count, by: 4) {
-      let r = px[i], g = px[i + 1], b = px[i + 2]
-      guard r.isFinite, g.isFinite, b.isFinite else { continue }
-      let level = (r + g + b) / 3
-      if level > 0 { levels.append((level, i)) }
-    }
+    var levels = levels(px)
     guard levels.count >= 1000 else { return nil }
     levels.sort { $0.level < $1.level }
     let film = levels.count - lightPixels(levels.map(\.level))
@@ -126,12 +113,6 @@ public enum Negadoctor {
   /// anyway. it takes the side with the most such lines, at least two
   private static func rebate(in image: PixelBuffer, clearest: Float, light: Float) -> [Double]? {
     let px = image.pixels, w = image.width, h = image.height
-    func level(_ i: Int) -> Float? {
-      let r = px[i], g = px[i + 1], b = px[i + 2]
-      guard r.isFinite, g.isFinite, b.isFinite else { return nil }
-      let l = (r + g + b) / 3
-      return l > 0 && l <= light ? l : nil
-    }
     var best: [(level: Float, index: Int)] = [], bestLines = 0
     // top, bottom, left, right: lines of `length` pixels, `count` of them
     for side in 0..<4 {
@@ -145,7 +126,7 @@ public enum Negadoctor {
         film.reserveCapacity(length)
         for j in 0..<length {
           let i = (rows ? line * w + j : j * w + line) * 4
-          if let l = level(i) { film.append((l, i)) }
+          if let l = level(px, i), l <= light { film.append((l, i)) }
         }
         guard film.count >= length * 3 / 10 else { continue }
         let sorted = film.map(\.level).sorted()
@@ -163,6 +144,23 @@ public enum Negadoctor {
     guard !best.isEmpty else { return nil }
     let median = best.map(\.level).sorted()[best.count / 2]
     return meanColor(px, best.filter { abs(log2($0.level / median)) <= 0.15 }.map(\.index))
+  }
+
+  /// a pixel's level; nil for one that is not finite, or not above 0
+  private static func level(_ px: [Float], _ i: Int) -> Float? {
+    let r = px[i], g = px[i + 1], b = px[i + 2]
+    guard r.isFinite, g.isFinite, b.isFinite else { return nil }
+    let level = (r + g + b) / 3
+    return level > 0 ? level : nil
+  }
+
+  private static func levels(_ px: [Float]) -> [(level: Float, index: Int)] {
+    var levels: [(level: Float, index: Int)] = []
+    levels.reserveCapacity(px.count / 4)
+    for i in stride(from: 0, to: px.count, by: 4) {
+      if let level = level(px, i) { levels.append((level, i)) }
+    }
+    return levels
   }
 
   /// the mean color of the pixels at these offsets

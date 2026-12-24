@@ -79,10 +79,12 @@ public enum FilmLevels {
     }
   }
 
-  /// our instance; nil until a slider first left 0
-  public static func instance(in modules: [ModuleInfo]) -> ModuleInfo? {
-    modules.last { $0.op == op && $0.multiNameHandEdited && $0.multiName == name }
+  public static func isOurs(_ module: ModuleInfo) -> Bool {
+    module.op == op && module.multiNameHandEdited && module.multiName == name
   }
+
+  /// our instance; nil until a slider first left 0
+  public static func instance(in modules: [ModuleInfo]) -> ModuleInfo? { modules.last(where: isOurs) }
 
   private static let middle = 0.5
   /// how far past the paper's own tone, in lightness, a full slider reaches

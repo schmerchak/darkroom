@@ -133,12 +133,7 @@ public final class PhotoAdding {
       await last?.value
       // it takes what is asked for until here, on the main thread
       repeat {
-        await withCheckedContinuation { done in
-          Self.queue.async { [look, add] in
-            Self.work(run, look, add) { [weak self] in self?.tell(run) }
-            done.resume()
-          }
-        }
+        await Self.queue.run { [look, add] in Self.work(run, look, add) { [weak self] in self?.tell(run) } }
       } while run.state.withLock { !$0.waiting.isEmpty && !$0.isCanceled }
       finish(run)
     }
@@ -159,7 +154,7 @@ public final class PhotoAdding {
 
   private nonisolated static func work(_ run: Run, _ look: ([URL], () -> Bool) -> PhotoFiles, _ add: (String) -> AddOutcome,
                                       tell: @escaping @MainActor @Sendable () -> Void) {
-    var last = ContinuousClock.now
+    var pace = Pace()
     func isCanceled() -> Bool { run.state.withLock { $0.isCanceled } }
     while let urls = run.state.withLock({ $0.isCanceled || $0.waiting.isEmpty ? nil : $0.waiting.removeFirst() }) {
       run.state.withLock { $0.isLooking = true }
@@ -181,10 +176,7 @@ public final class PhotoAdding {
           $0.done += 1
         }
         // a count no one could read would only keep the main thread busy
-        if .now - last > .milliseconds(100) {
-          last = .now
-          DispatchQueue.main.async { MainActor.assumeIsolated(tell) }
-        }
+        if pace.isTime() { DispatchQueue.main.async { MainActor.assumeIsolated(tell) } }
       }
     }
   }

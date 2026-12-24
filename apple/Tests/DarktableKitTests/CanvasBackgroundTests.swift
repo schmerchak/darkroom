@@ -1,4 +1,4 @@
-import CoreGraphics
+import Foundation
 import Testing
 @testable import DarktableKit
 
@@ -11,8 +11,10 @@ struct CanvasBackgroundTests {
     ]
     for b in CanvasBackground.allCases {
       let e = try! #require(expected[b])
-      #expect(abs(b.lightness - e.lightness) < 0.05, "\(b): L* \(b.lightness)")
-      #expect(b.srgb8 == e.srgb, "\(b): sRGB \(b.srgb8)")
+      let y = Double(b.linear), lightness = StockTones.lightness(y) * 100
+      #expect(abs(lightness - e.lightness) < 0.05, "\(b): L* \(lightness)")
+      let srgb = Int(((y <= 0.0031308 ? 12.92 * y : 1.055 * pow(y, 1 / 2.4) - 0.055) * 255).rounded())
+      #expect(srgb == e.srgb, "\(b): sRGB \(srgb)")
       #expect(b.rgba == [b.linear, b.linear, b.linear, 1])
     }
     #expect(abs(CanvasBackground.middleGray.linear - 0.18419) < 1e-4)

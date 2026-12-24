@@ -87,14 +87,10 @@ public final class CardOffer: Identifiable {
   /// reads the card. once
   public func read() async {
     let (urls, time) = (urls, time)
-    let files = await withCheckedContinuation { (done: CheckedContinuation<CardFiles, Never>) in
-      Self.queue.async { [self] in
-        var last = ContinuousClock.now
-        done.resume(returning: CardFiles(in: urls, isCanceled: { isOver.withLock { $0 } }, time: time) { count, of in
-          guard .now - last > .milliseconds(100) else { return }
-          last = .now
-          DispatchQueue.main.async { MainActor.assumeIsolated { self.reading = (count, of) } }
-        })
+    let files = await Self.queue.run { [self] in
+      var pace = Pace()
+      return CardFiles(in: urls, isCanceled: { isOver.withLock { $0 } }, time: time) { count, of in
+        if pace.isTime() { DispatchQueue.main.async { MainActor.assumeIsolated { self.reading = (count, of) } } }
       }
     }
     guard !isOver.withLock({ $0 }) else { return }
@@ -194,10 +190,8 @@ public final class CardCopying {
     // the Mac does not fall asleep over it
     let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Copying photos")
     worker = Task {
-      let report = await withCheckedContinuation { (done: CheckedContinuation<CardReport, Never>) in
-        Self.queue.async { [add, disk] in
-          done.resume(returning: Self.work(run, files, settings, disk, add) { [weak self] in self?.tell(run, count, size) })
-        }
+      let report = await Self.queue.run { [add, disk] in
+        Self.work(run, files, settings, disk, add) { [weak self] in self?.tell(run, count, size) }
       }
       ProcessInfo.processInfo.endActivity(activity)
       self.run = nil
@@ -221,18 +215,13 @@ public final class CardCopying {
 
   private nonisolated static func work(_ run: Run, _ files: CardFiles, _ settings: CardSettings, _ disk: any CopyDisk,
                                        _ add: @escaping @Sendable (String) -> AddOutcome, tell: @escaping @MainActor @Sendable () -> Void) -> CardReport {
-    let last = Mutex(ContinuousClock.now), began = Date.now
+    let pace = Mutex(Pace()), began = Date.now
     var copy = CardCopy(disk: disk)
     copy.isCanceled = { run.state.withLock { $0.isCanceled } }
     copy.progress = { progress in
       run.state.withLock { $0.progress = progress }
       // a count no one could read would only keep the main thread busy
-      let isTime = last.withLock { last in
-        guard .now - last > .milliseconds(100) else { return false }
-        last = .now
-        return true
-      }
-      if isTime { DispatchQueue.main.async { MainActor.assumeIsolated(tell) } }
+      if pace.withLock({ $0.isTime() }) { DispatchQueue.main.async { MainActor.assumeIsolated(tell) } }
     }
     copy.arrived = { paths in
       var report = AddReport()
@@ -264,7 +253,7 @@ extension CardReport {
   /// whether the card can go, and what is missing: what has to be read first
   public func headline(card: String) -> String {
     let only = files - copied - skipped
-    let kept = only > 0 ? " \(Self.files(only)) \(only == 1 ? "is" : "are") only on the card." : ""
+    let kept = only > 0 ? " \(only.files) \(only == 1 ? "is" : "are") only on the card." : ""
     switch stop {
     case .canceled: return "Canceled.\(kept)"
     case .cardGone: return "“\(card)” was removed before everything was copied.\(kept)"
@@ -279,19 +268,19 @@ extension CardReport {
     }
     let safe = "All photos are copied and checked. Safe to eject “\(card)”"
     guard notBackedUp > 0 else { return safe + "." }
-    return "\(safe), but \(Self.files(notBackedUp)) \(notBackedUp == 1 ? "is" : "are") NOT backed up."
+    return "\(safe), but \(notBackedUp.files) \(notBackedUp == 1 ? "is" : "are") NOT backed up."
   }
 
   /// the counts, and what else there is to know: a sentence each
   public var details: [String] {
     var lines: [String] = []
-    var counts = ["\(Self.files(copied)) copied"]
+    var counts = ["\(copied.files) copied"]
     if hasBackup { counts.append("\((backedUp + backupSkipped).formatted()) backed up") }
     if skipped > 0 { counts.append("\(skipped.formatted()) already there") }
     if !failures.isEmpty { counts.append("\(failures.count.formatted()) failed") }
     lines.append(counts.joined(separator: ", ") + ".")
     if hasBackup, !isSafeToEject, notBackedUp > 0 {
-      lines.append("\(Self.files(notBackedUp)) \(notBackedUp == 1 ? "is" : "are") NOT backed up.")
+      lines.append("\(notBackedUp.files) \(notBackedUp == 1 ? "is" : "are") NOT backed up.")
     }
     switch backupTrouble {
     case .gone: lines.append("The backup drive was not connected, or was removed.")
@@ -301,7 +290,7 @@ extension CardReport {
     }
     if undated > 0 { lines.append("\(undated == 1 ? "1 photo has" : "\(undated.formatted()) photos have") no capture date: the file’s date was used.") }
     if others > 0 { lines.append("\(others == 1 ? "1 other file, such as a video, was" : "\(others.formatted()) other files, such as videos, were") not copied.") }
-    if !library.failures.isEmpty { lines.append("\(Self.files(library.failures.count)) couldn’t be added to the library.") }
+    if !library.failures.isEmpty { lines.append("\(library.failures.count.files) couldn’t be added to the library.") }
     return lines
   }
 
@@ -310,6 +299,4 @@ extension CardReport {
     failures + backupFailures.map { FileFailure(path: $0.path, reason: "Not backed up. \($0.reason)") }
       + library.failures.map { FileFailure(path: $0.path, reason: "Not in the library. \($0.reason)") }
   }
-
-  private static func files(_ count: Int) -> String { count == 1 ? "1 file" : "\(count.formatted()) files" }
 }

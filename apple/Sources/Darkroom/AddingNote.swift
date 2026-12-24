@@ -57,12 +57,6 @@ extension AddReport {
   }
 }
 
-extension Int {
-  /// "1 photo", "312 photos"
-  var photos: String { self == 1 ? "1 photo" : "\(formatted()) photos" }
-  var files: String { self == 1 ? "1 file" : "\(formatted()) files" }
-}
-
 /// the names of what failed, and why
 struct FailuresButton: View {
   var title = "Details"
