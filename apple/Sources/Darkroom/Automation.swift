@@ -743,7 +743,10 @@ final class Automation {
     if r.bool("start") == true, let view = model.window?.contentView {
       let start = ContinuousClock.now
       panelWatch = EachFrame(of: view) { [weak self] in
-        guard let self else { return }
+        // not between an update and its drawing: the fields have the new
+        // photo's values by then, in the last one's rows, and none of it is
+        // on the screen
+        guard let self, model.window?.viewsNeedDisplay == false else { return }
         let look = lookAtPanel()
         if panelLooks.last?.look != look { panelLooks.append((.now - start, look)) }
       }
