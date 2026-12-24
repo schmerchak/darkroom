@@ -1771,6 +1771,45 @@ private struct FieldSlider: View {
   }
 }
 
+/// a number of a hand-made control: its name, the number to type, and its
+/// slider below. FieldControl is the one for a parameter as it is stored
+struct NumberSliderRow<Accessory: View>: View {
+  let label: String
+  let value: Double
+  let format: ValueFormat
+  var unit = ""
+  /// VoiceOver reads the unit on its own too, after the field's value
+  var readsUnit = false
+  let range: ClosedRange<Double>
+  var step: Double? = nil
+  let slider: Binding<Double>
+  let hold: SliderHold
+  var held: (Bool) -> Void = { _ in }
+  /// false for a number it refuses, with a beep
+  let commit: (Double) -> Bool
+  /// before the number
+  @ViewBuilder let accessory: Accessory
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 2) {
+      LabeledContent(label) {
+        HStack(spacing: 6) {
+          accessory
+          HStack(spacing: 2) {
+            ValueField(label: label, value: value, format: format, accept: commit)
+              .frame(width: 64)
+            if !unit.isEmpty { Text(unit).foregroundStyle(.readableSecondary).accessibilityHidden(!readsUnit) }
+          }
+        }
+      }
+      .readableLabel()
+      HeldSlider(label: label, value: slider, range: range, step: step, span: range, hold: hold, held: held)
+        .labelsHidden()
+        .tint(.neutralControl)
+    }
+  }
+}
+
 /// a slider of an edit: from the press to the release it is one step of
 /// undo, of the photo it was pressed on (HeldControls)
 struct HeldSlider: View {

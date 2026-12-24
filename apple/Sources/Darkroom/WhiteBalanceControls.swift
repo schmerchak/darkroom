@@ -153,11 +153,11 @@ struct WhiteBalanceControls: View {
       model.set(module, values, action: "Fine-Tune", focus: !essentials)
       return true
     }
-    return labeledSlider("Fine-tune", value: Double(tuning), format: ValueFormat(fractionLength: 0),
-                         range: Double(range.lowerBound)...Double(range.upperBound),
-                         step: SliderStops.step(for: Double(range.lowerBound)...Double(range.upperBound)),
-                         slider: Binding(get: { Double(tuning) }, set: { _ = set($0) }), hold: tuningHold,
-                         commit: set)
+    let span = Double(range.lowerBound)...Double(range.upperBound)
+    return NumberSliderRow(label: "Fine-tune", value: Double(tuning), format: ValueFormat(fractionLength: 0), range: span,
+                           step: SliderStops.step(for: span),
+                           slider: Binding(get: { Double(tuning) }, set: { _ = set($0) }), hold: tuningHold,
+                           commit: set) {}
       .help("The camera's fine-tuning of this preset, as set on the camera.")
   }
 
@@ -171,9 +171,10 @@ struct WhiteBalanceControls: View {
     }
     let mireds = -1e6 / WhiteBalance.temperatures.lowerBound ... -1e6 / WhiteBalance.temperatures.upperBound
     return VStack(alignment: .leading, spacing: 0) {
-      labeledSlider("Temperature", value: temperature, format: ValueFormat(fractionLength: 0, unit: "K"), unit: "K",
-                    range: mireds, slider: Binding(get: { -1e6 / temperature }, set: { _ = set(-1e6 / $0) }),
-                    hold: temperatureHold, commit: set)
+      NumberSliderRow(label: "Temperature", value: temperature, format: ValueFormat(fractionLength: 0, unit: "K"),
+                      unit: "K", readsUnit: true, range: mireds,
+                      slider: Binding(get: { -1e6 / temperature }, set: { _ = set(-1e6 / $0) }),
+                      hold: temperatureHold, commit: set) {}
       ends("Cool", "Warm")
     }
     .help("The color temperature of the light, in kelvin: higher balances for bluer light and warms the image.")
@@ -192,8 +193,8 @@ struct WhiteBalanceControls: View {
     // a value typed past the everyday span stretches the slider to it
     let span = tintHold.span ?? min(slider.lowerBound, shown)...max(slider.upperBound, shown)
     return VStack(alignment: .leading, spacing: 0) {
-      labeledSlider("Tint", value: shown, format: WhiteBalance.signedTintFormat(), range: span,
-                    slider: Binding(get: { shown }, set: { _ = set($0) }), hold: tintHold, commit: set)
+      NumberSliderRow(label: "Tint", value: shown, format: WhiteBalance.signedTintFormat(), range: span,
+                      slider: Binding(get: { shown }, set: { _ = set($0) }), hold: tintHold, commit: set) {}
       ends("Green", "Magenta")
     }
     .contextMenu {
@@ -243,25 +244,6 @@ struct WhiteBalanceControls: View {
   /// another photo's, pasted with its edit (temperature.c gui_update)
   private func shown(_ field: FieldState, as applied: Double) -> FieldState {
     Float(applied) == Float(field.value) ? field : FieldState(field.info, showing: applied)
-  }
-
-  private func labeledSlider(_ label: String, value: Double, format: ValueFormat, unit: String? = nil,
-                             range: ClosedRange<Double>, step: Double? = nil, slider: Binding<Double>,
-                             hold: SliderHold, commit: @escaping (Double) -> Bool) -> some View {
-    VStack(alignment: .leading, spacing: 2) {
-      LabeledContent(label) {
-        HStack(spacing: 2) {
-          // a value the camera cannot represent is refused with a beep
-          ValueField(label: label, value: value, format: format, accept: commit)
-            .frame(width: 64)
-          if let unit { Text(unit).foregroundStyle(.readableSecondary) }
-        }
-      }
-      .readableLabel()
-      HeldSlider(label: label, value: slider, range: range, step: step, span: range, hold: hold)
-      .labelsHidden()
-      .tint(.neutralControl)
-    }
   }
 
   /// what each end of a slider does to the image

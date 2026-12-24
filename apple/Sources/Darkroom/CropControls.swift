@@ -58,28 +58,16 @@ struct CropAngleControls: View {
 
   var body: some View {
     let angle = model.cropAngle
-    VStack(alignment: .leading, spacing: 2) {
-      LabeledContent("Angle") {
-        HStack(spacing: 6) {
-          Toggle(isOn: Binding(get: { model.straightening }, set: { model.straightening = $0 })) {
-            Label("Straighten", systemImage: "level")
-          }
-          .toggleStyle(.button)
-          .labelStyle(.iconOnly)
-          .buttonStyle(.borderless)
-          .help("Draw a line along the horizon to level it (or hold Command and drag)")
-          HStack(spacing: 2) {
-            ValueField(label: "Angle", value: angle, format: Self.format) { model.setCropAngle($0) }
-              .frame(width: 64)
-            Text("°").foregroundStyle(.readableSecondary).accessibilityHidden(true)
-          }
-        }
+    NumberSliderRow(label: "Angle", value: angle, format: Self.format, unit: "°", range: Straighten.range,
+                    slider: Binding(get: { angle }, set: { model.setCropAngle($0) }), hold: hold,
+                    held: { model.angleDragging($0) }, commit: { model.setCropAngle($0); return true }) {
+      Toggle(isOn: Binding(get: { model.straightening }, set: { model.straightening = $0 })) {
+        Label("Straighten", systemImage: "level")
       }
-      .readableLabel()
-      HeldSlider(label: "Angle", value: Binding(get: { angle }, set: { model.setCropAngle($0) }),
-                 range: Straighten.range, span: Straighten.range, hold: hold) { model.angleDragging($0) }
-      .labelsHidden()
-      .tint(.neutralControl)
+      .toggleStyle(.button)
+      .labelStyle(.iconOnly)
+      .buttonStyle(.borderless)
+      .help("Draw a line along the horizon to level it (or hold Command and drag)")
     }
   }
 }

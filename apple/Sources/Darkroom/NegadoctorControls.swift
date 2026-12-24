@@ -147,19 +147,9 @@ private struct PrintExposure: View {
     if let field = module.field(named: "exposure") {
       let ev = log2(max(field.value, 0.5))
       let set = { (ev: Double) in model.set(module, field, value: pow(2, min(max(ev, -1), 1))) }
-      VStack(alignment: .leading, spacing: 2) {
-        LabeledContent("Print exposure") {
-          HStack(spacing: 2) {
-            ValueField(label: "Print exposure", value: ev, format: ValueFormat(fractionLength: 2, unit: " EV"), commit: set)
-              .frame(width: 64)
-            Text(" EV").foregroundStyle(.readableSecondary).accessibilityHidden(true)
-          }
-        }
-        .readableLabel()
-        HeldSlider(label: "Print exposure", value: Binding(get: { ev }, set: set), range: -1...1, span: -1...1, hold: hold)
-          .labelsHidden()
-          .tint(.neutralControl)
-      }
+      NumberSliderRow(label: "Print exposure", value: ev, format: ValueFormat(fractionLength: 2, unit: " EV"), unit: " EV",
+                      range: -1...1, slider: Binding(get: { ev }, set: set), hold: hold,
+                      commit: { set($0); return true }) {}
       .help("The print's exposure, in EV.")
       .contextMenu {
         if field.value != field.info.defaultValue {
