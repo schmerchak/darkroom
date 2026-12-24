@@ -5,7 +5,8 @@
     history in the library, gives a photo its presets there and may write its
     sidecar. beside a session's save that would lose an edit. it writes none
     of it for a snapshot of a history (dev->snapshot_id), which lives in
-    memory: that is what is read here
+    memory: that is what is read here. and what a photo's edit is read with:
+    its decoded raw
 */
 
 #include "dte_library.h"
@@ -89,6 +90,42 @@ gchar *dte_sidecar_of(const dt_imgid_t imgid)
   dt_image_full_path(imgid, path, sizeof(path), &from_cache);
   dt_image_path_append_version(imgid, path, sizeof(path));
   return g_strconcat(path, ".xmp", NULL);
+}
+
+gboolean dte_hold_decoded(const dt_imgid_t imgid, dt_mipmap_buffer_t *buf)
+{
+  dt_mipmap_cache_get(buf, imgid, DT_MIPMAP_FULL, DT_MIPMAP_BLOCKING, 'r');
+  return buf->buf && buf->loader_status == DT_IMAGEIO_OK;
+}
+
+// a photo that failed to decode before comes without a buffer, but held
+void dte_release_decoded(dt_mipmap_buffer_t *buf)
+{
+  dt_mipmap_cache_release(buf);
+}
+
+void dte_release_failed(const dt_imgid_t imgid, dt_mipmap_buffer_t *buf)
+{
+  // first: evicting waits for whoever has it
+  dte_release_decoded(buf);
+  dt_mipmap_cache_evict_at_size(imgid, DT_MIPMAP_FULL);
+}
+
+void dte_drop_decoded(const dt_imgid_t imgid)
+{
+  // dt_mipmap_cache_evict_at_size() waits for whoever has it, a pass even
+  dt_mipmap_buffer_t buf;
+  dt_mipmap_cache_get(&buf, imgid, DT_MIPMAP_FULL, DT_MIPMAP_TESTLOCK, 'w');
+  if(!buf.cache_entry) return;
+  dt_mipmap_cache_release(&buf);
+  dt_mipmap_cache_evict_at_size(imgid, DT_MIPMAP_FULL);
+}
+
+gboolean dte_has_decoded(const dt_imgid_t imgid)
+{
+  // mipmap_cache.c, _get_key()
+  const uint32_t key = ((uint32_t)DT_MIPMAP_FULL << 28) | ((imgid - 1) & 0xfffffff);
+  return dt_cache_contains(&darktable.mipmap_cache->mip_full.cache, key);
 }
 
 void dte_begin_loading(dte_loading *l, const dt_imgid_t imgid)

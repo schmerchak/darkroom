@@ -90,35 +90,6 @@ void dte_set_rating_bits(const dt_imgid_t imgid, const int bits)
   dt_image_cache_write_release(img, DT_IMAGE_CACHE_RELAXED);
 }
 
-gboolean dte_hold_decoded(const dt_imgid_t imgid, dt_mipmap_buffer_t *buf)
-{
-  dt_mipmap_cache_get(buf, imgid, DT_MIPMAP_FULL, DT_MIPMAP_BLOCKING, 'r');
-  return buf->buf && buf->loader_status == DT_IMAGEIO_OK;
-}
-
-// a photo that failed to decode before comes without a buffer, but held
-void dte_release_decoded(dt_mipmap_buffer_t *buf)
-{
-  dt_mipmap_cache_release(buf);
-}
-
-void dte_drop_decoded(const dt_imgid_t imgid)
-{
-  // dt_mipmap_cache_evict_at_size() waits for whoever has it, a pass even
-  dt_mipmap_buffer_t buf;
-  dt_mipmap_cache_get(&buf, imgid, DT_MIPMAP_FULL, DT_MIPMAP_TESTLOCK, 'w');
-  if(!buf.cache_entry) return;
-  dt_mipmap_cache_release(&buf);
-  dt_mipmap_cache_evict_at_size(imgid, DT_MIPMAP_FULL);
-}
-
-gboolean dte_has_decoded(const dt_imgid_t imgid)
-{
-  // mipmap_cache.c, _get_key()
-  const uint32_t key = ((uint32_t)DT_MIPMAP_FULL << 28) | ((imgid - 1) & 0xfffffff);
-  return dt_cache_contains(&darktable.mipmap_cache->mip_full.cache, key);
-}
-
 typedef struct _change_t
 {
   dte_marks from, to;

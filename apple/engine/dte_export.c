@@ -587,12 +587,7 @@ int dte_export_run(dte_export *e)
     const gboolean valid = dt_is_valid_imgid(imgid), loaded = valid && dte_hold_decoded(imgid, &raw);
     if(!loaded)
     {
-      if(valid)
-      {
-        dte_release_decoded(&raw);
-        // the file may be put right, or its disk back
-        dt_mipmap_cache_evict_at_size(imgid, DT_MIPMAP_FULL);
-      }
+      if(valid) dte_release_failed(imgid, &raw);
       e->status[i] = "failed";
       gchar *source = _source(e->paths[i]);
       e->errors[i] = g_strdup_printf(_("`%s' could not be opened"), source);

@@ -269,8 +269,10 @@ int dte_photo_prepare(const int image)
   if(!darktable.db || !dt_is_valid_imgid(image)) return 0;
   dt_mipmap_buffer_t raw;
   const gboolean loaded = dte_hold_decoded(image, &raw);
-  dte_release_decoded(&raw);
-  if(!loaded) dt_mipmap_cache_evict_at_size(image, DT_MIPMAP_FULL);
+  if(loaded)
+    dte_release_decoded(&raw);
+  else
+    dte_release_failed(image, &raw);
   return loaded;
 }
 

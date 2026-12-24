@@ -127,6 +127,9 @@ gchar *dte_edit_name(dt_imgid_t imgid);
    way. the write lock may be held */
 gboolean dte_hold_decoded(dt_imgid_t imgid, dt_mipmap_buffer_t *buf);
 void dte_release_decoded(dt_mipmap_buffer_t *buf);
+/* instead of it, for one that could not be decoded: the cache would remember
+   that, and the file may be put right, or its disk back */
+void dte_release_failed(dt_imgid_t imgid, dt_mipmap_buffer_t *buf);
 /* it goes from memory, unless it is in use */
 void dte_drop_decoded(dt_imgid_t imgid);
 /* dt_image_import() for a file of a folder, whose sidecar it reads. NO_IMGID if

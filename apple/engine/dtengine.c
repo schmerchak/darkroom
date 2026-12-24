@@ -692,9 +692,10 @@ dte_session *dte_session_open_photo(const int image)
   dt_mipmap_buffer_t raw;
   const gboolean loaded = dte_hold_decoded(image, &raw);
   dte_session *s = loaded ? _open(image) : NULL;
-  dte_release_decoded(&raw);
-  // as in dte_session_open(): the file may be put right, or its disk back
-  if(!loaded) dt_mipmap_cache_evict_at_size(image, DT_MIPMAP_FULL);
+  if(loaded)
+    dte_release_decoded(&raw);
+  else
+    dte_release_failed(image, &raw);
   return s;
 }
 
@@ -753,9 +754,7 @@ dte_session *dte_session_open(const char *path)
   if(!loaded)
   {
     if(!dt_is_valid_imgid(imgid)) return NULL;
-    dte_release_decoded(&raw);
-    // the cache would remember the failure of a file put right since
-    dt_mipmap_cache_evict_at_size(imgid, DT_MIPMAP_FULL);
+    dte_release_failed(imgid, &raw);
     if(is_new) dte_library_take_back(imgid, !had_folder);
     return NULL;
   }
