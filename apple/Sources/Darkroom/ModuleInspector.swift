@@ -736,7 +736,6 @@ struct ModuleList: View {
                   expand: { open, all in
                     model.disclose(module, open: open, all: all, listed: visible.map(\.id))
                   })
-      .equatable()
   }
 
   /// what the list shows while it fills
@@ -1118,7 +1117,8 @@ struct ModuleSection: View {
 }
 
 /// all but `expand`, which is made anew each time the list is evaluated: every
-/// row on screen was then evaluated with it
+/// row on screen was then evaluated with it. not through .equatable(): in the
+/// list that stalled a scroll past open modules, 200 ms
 extension ModuleSection: @MainActor Equatable {
   static func == (a: Self, b: Self) -> Bool {
     a.model === b.model && a.module === b.module && a.showHidden == b.showHidden && a.hiddenModule == b.hiddenModule
