@@ -975,7 +975,7 @@ final class EditorModel {
   func finishCrop() {
     guard cropping else { return }
     view?.finishCrop()
-    if angleDrag {
+    if angleDrag != nil {
       angleDragging(false)
       dragging(false)
     }
@@ -1564,14 +1564,11 @@ final class EditorModel {
     undo = nil
     if cropping {
       cropping = false
-      angleStart = nil
-      angleTurned = false
       straightening = false
       view?.cropping = false
     }
     changeChrome { $0.endCrop() }
-    if picking != nil { picking = nil }
-    if pickingModule != nil { pickingModule = nil }
+    if armed != nil { armed = nil }
     if !pickedAreas.isEmpty { pickedAreas = [:] }
     edits = []
     framesArrived = 0
@@ -2276,9 +2273,7 @@ final class EditorModel {
     if done { undo?.endTask("Crop") } else { undo?.cancelTask() }
     autosave?.changed()
     editedSinceOpen = true
-    angleStart = nil
-    angleDrag = false
-    angleTurned = false
+    angleDrag = nil
     straightening = false
     session.setCropEditing(false)
     cropping = false
@@ -2432,12 +2427,15 @@ final class EditorModel {
     return Straighten.shown(field.value, orientation: shownOrientation)
   }
 
-  /// what an angle drag works from: the geometry of the frame on the
-  /// canvas when it started, as a box drag works from its start box
-  @ObservationIgnored private var angleStart: Straighten.Start?
-  @ObservationIgnored private var angleDrag = false
-  /// the drag under way changed the angle: its box goes to crop on release
-  @ObservationIgnored private var angleTurned = false
+  private struct AngleDrag {
+    /// what it works from: the geometry of the frame on the canvas when it
+    /// started, as a box drag works from its start box. nil until there is one
+    var start: Straighten.Start?
+    /// it changed the angle: its box goes to crop on release
+    var turned = false
+  }
+  /// the drag under way
+  @ObservationIgnored private var angleDrag: AngleDrag?
 
   /// the geometry the canvas shows now, if a frame of crop mode turned
   /// as the edit is lies on top. the box drawn, which a drag or the
@@ -2464,16 +2462,13 @@ final class EditorModel {
   /// tick kept the history lock from the main thread for 3-8 ms
   func angleDragging(_ active: Bool) {
     if active {
-      angleDrag = true
-      angleStart = angleGeometry()
+      angleDrag = AngleDrag(start: angleGeometry())
       view?.straightenGrid = true
       return
     }
-    guard angleDrag else { return }
-    angleDrag = false
-    if let start = angleStart, angleTurned { turnCrop(to: cropAngle, from: start, action: "Angle") }
-    angleStart = nil
-    angleTurned = false
+    guard let drag = angleDrag else { return }
+    angleDrag = nil
+    if let start = drag.start, drag.turned { turnCrop(to: cropAngle, from: start, action: "Angle") }
     view?.cropPreview = nil
     view?.readout = nil
     view?.straightenGrid = false
@@ -2484,9 +2479,9 @@ final class EditorModel {
   /// stays inside it (Straighten.turned). in a drag, from where it started
   func setCropAngle(_ shown: Double, action: String = "Angle") {
     // a drag that began before a frame of crop mode arrived starts here
-    if angleDrag, angleStart == nil { angleStart = angleGeometry() }
-    guard let start = angleStart ?? angleGeometry() else { return }
-    if angleDrag {
+    if angleDrag != nil, angleDrag?.start == nil { angleDrag?.start = angleGeometry() }
+    guard let start = angleDrag?.start ?? angleGeometry() else { return }
+    if angleDrag != nil {
       rotate(to: shown, from: start)
     } else {
       turnCrop(to: shown, from: start, action: action)
@@ -2528,7 +2523,7 @@ final class EditorModel {
     }
     if set([(ashift, rotation(shown, ashift))], action: "Angle") {
       overtakeCropBox()
-      angleTurned = true
+      angleDrag?.turned = true
     }
     // the angle over the box, as the slider moves it
     view?.showAngle(shown)
@@ -2626,8 +2621,8 @@ final class EditorModel {
   /// inspector says is one. nil until one is measured on this image
   private(set) var negativeBase: Negadoctor.FilmBase.Source?
   /// a negadoctor measure waiting for an area to be drawn on the canvas
-  private(set) var picking: NegativePick?
-  @ObservationIgnored private var pickingModule: ModuleState?
+  var picking: NegativePick? { armed?.pick }
+  private var armed: (pick: NegativePick, module: ModuleState)?
   /// the last area each measure was drawn on, in fractions of the image
   /// as it was turned then; none measures the whole image. kept while the
   /// image is open
@@ -2649,23 +2644,21 @@ final class EditorModel {
     guard session != nil, !measuringNegative else { return }
     focusEdited(module)
     showEdit()
-    picking = pick
-    pickingModule = module
+    armed = (pick, module)
     view?.picking = true
     showPickedAreas()
   }
 
   /// stop waiting for an area
   func cancelPick() {
-    picking = nil
-    pickingModule = nil
+    armed = nil
     view?.picking = false
     showPickedAreas()
   }
 
   /// measure the whole image instead of an area
   func pickWholeImage() {
-    guard let pick = picking, let module = pickingModule else { return }
+    guard let (pick, module) = armed else { return }
     pickedAreas[pick] = nil
     cancelPick()
     measureNegative(module, pick)
@@ -2673,7 +2666,7 @@ final class EditorModel {
 
   /// an area was drawn on the canvas
   func picked(_ area: CGRect) {
-    guard let pick = picking, let module = pickingModule else { return }
+    guard let (pick, module) = armed else { return }
     pickedAreas[pick] = (area, shownOrientation)
     cancelPick()
     measureNegative(module, pick)

@@ -230,8 +230,7 @@ final class MetalImageView: NSView {
       guard picking != oldValue else { return }
       letGoOfCursor()
       dragFrom = nil
-      pickFrom = nil
-      pickTo = nil
+      pickDrag = nil
       window?.invalidateCursorRects(for: self)
       // the keyboard comes here: a search field that kept it took Esc
       // to clear itself
@@ -855,7 +854,7 @@ final class MetalImageView: NSView {
   }
   /// the area being drawn: where the drag started and where it is, in
   /// image pixels, so that a scroll during the drag keeps it on the image
-  private var pickFrom: CGPoint?, pickTo: CGPoint?
+  private var pickDrag: (from: CGPoint, to: CGPoint)?
 
   /// the size in pixels the image should be rendered at, and the view in it
   var onPixelSize: ((CGSize, ZoomRequest?) -> Void)?
@@ -1253,8 +1252,8 @@ final class MetalImageView: NSView {
       setNeedsRedraw()
     }
     if picking, let zoom {
-      pickFrom = zoom.imagePoint(canvasPoint(event))
-      pickTo = pickFrom
+      let p = zoom.imagePoint(canvasPoint(event))
+      pickDrag = (p, p)
       return
     }
     if cropping, beginStraighten(event) { return }
@@ -1271,8 +1270,8 @@ final class MetalImageView: NSView {
 
   override func mouseDragged(with event: NSEvent) {
     if picking {
-      guard pickFrom != nil, let zoom else { return }
-      pickTo = zoom.imagePoint(canvasPoint(event))
+      guard pickDrag != nil, let zoom else { return }
+      pickDrag?.to = zoom.imagePoint(canvasPoint(event))
       setNeedsRedraw()
       return
     }
@@ -1304,11 +1303,10 @@ final class MetalImageView: NSView {
     letGoOfCursor()
     if picking {
       defer {
-        pickFrom = nil
-        pickTo = nil
+        pickDrag = nil
         setNeedsRedraw()
       }
-      guard let from = pickFrom, let zoom else { return }
+      guard let from = pickDrag?.from, let zoom else { return }
       let to = zoom.imagePoint(canvasPoint(event))
       let r = zoom.imageRect(from: zoom.canvasPoint(from), to: zoom.canvasPoint(to))
       // a click, or a sliver: at least 3 canvas pixels each way
@@ -1378,7 +1376,7 @@ final class MetalImageView: NSView {
       (CGRect(x: $0.minX * imageSize.width, y: $0.minY * imageSize.height,
               width: $0.width * imageSize.width, height: $0.height * imageSize.height), true)
     }
-    if let from = pickFrom, let to = pickTo {
+    if let (from, to) = pickDrag {
       areas.append((z.imageRect(from: z.canvasPoint(from), to: z.canvasPoint(to)), false))
     }
     guard !areas.isEmpty else { return }
