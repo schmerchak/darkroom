@@ -257,24 +257,17 @@ struct AdjustRows: View {
     case .whiteBalance:
       // F5's controls as they are, the module's own: the menu, then
       // temperature and tint
-      if let module = module(entries[.whiteBalancePreset]?.module) {
+      let module = module(entries[.whiteBalancePreset]?.module)
+      if let module {
         WhiteBalanceControls(model: model, module: module,
                              showHidden: group.controls.contains { $0 != .whiteBalancePreset && showing($0) },
                              essentials: true, highlighted: highlighted, rows: filling)
-        // what they leave out without saying: a camera whose colors give
-        // no temperature. color calibration's lock they say themselves
-        ForEach(group.controls.filter { $0 != .whiteBalancePreset }, id: \.self) { control in
-          if case .hidden(let why) = entries[control]?.visibility, why != ParamRules.colorCalibrationSetsWhiteBalance {
-            grayed(Text(control.label).foregroundStyle(.readableTertiary), why)
-              .modifier(SettingHighlight(on: highlighted == control))
-          }
-        }
-      } else {
-        ForEach(group.controls, id: \.self) { control in
-          if case .hidden(let why) = entries[control]?.visibility {
-            grayed(Text(control.label).foregroundStyle(.readableTertiary), why)
-              .modifier(SettingHighlight(on: highlighted == control))
-          }
+      }
+      // what they leave out without saying: a camera whose colors give no
+      // temperature. color calibration's lock they say themselves
+      ForEach(group.controls.filter { module == nil || $0 != .whiteBalancePreset }, id: \.self) { control in
+        if case .hidden(let why) = entries[control]?.visibility, why != ParamRules.colorCalibrationSetsWhiteBalance {
+          name(of: control, why).modifier(SettingHighlight(on: highlighted == control))
         }
       }
     default:
@@ -289,28 +282,21 @@ struct AdjustRows: View {
           if entry?.filmLevel == true, why == nil {
             FilmLevelControl(model: model, control: control)
           } else if let entry, let module = module(entry.module), let end = model.agxEnd(control, module) {
-            let row = AgxEndControl(model: model, module: module, control: control, end: end)
-            if let why { grayed(row.disabled(true), why) } else { row }
+            grayed(AgxEndControl(model: model, module: module, control: control, end: end), why)
           } else if control == .grain, let entry, let module = module(entry.module),
              let on = module.field(named: "grain_on"), let amount = module.field(named: "grain_amount") {
-            let row = GrainControl(model: model, module: module, on: on, amount: amount, entry: entry)
-            if let why { grayed(row.disabled(true), why) } else { row }
+            grayed(GrainControl(model: model, module: module, on: on, amount: amount, entry: entry), why)
           } else if let entry, let module = module(entry.module), let name = entry.field,
                     let field = module.field(named: name) {
             // the control alone watches its value: a view here reading the
             // module's settings was redrawn on each tick of a drag, and with
             // it the whole list (F73)
-            let row = FieldControl(field: field, choices: [], label: control.label, display: entry.display,
-                                   range: entry.range, center: entry.center) {
+            grayed(FieldControl(field: field, choices: [], label: control.label, display: entry.display,
+                                range: entry.range, center: entry.center) {
               model.set(module, field, value: $0, action: control.undoName, focus: false)
-            }
-            if let why {
-              grayed(row.disabled(true), why)
-            } else {
-              row
-            }
+            }, why)
           } else if let why {
-            grayed(Text(control.label).foregroundStyle(.readableTertiary), why)
+            name(of: control, why)
           }
         }
         .modifier(SettingHighlight(on: highlighted == control))
@@ -319,17 +305,18 @@ struct AdjustRows: View {
     }
   }
 
-  /// a hidden control shown in place, grayed out and saying why, as a
-  /// module's hidden setting is (ModuleSection)
-  private func grayed(_ content: some View, _ why: String) -> some View {
-    VStack(alignment: .leading, spacing: 2) {
-      content
-      Text(why)
-        .font(.caption)
-        .foregroundStyle(.readableSecondary)
-    }
-    // the row's width, as a control's, for the search's highlight
-    .frame(maxWidth: .infinity, alignment: .leading)
+  /// a control, grayed out if there is a reason it is hidden
+  @ViewBuilder private func grayed(_ control: some View, _ why: String?) -> some View {
+    if let why { control.disabled(true).hiddenReason(why) } else { control }
+  }
+
+  /// a hidden control with nothing to show it by: its name
+  private func name(of control: Adjust.Control, _ why: String) -> some View {
+    Text(control.label)
+      .foregroundStyle(.readableTertiary)
+      .hiddenReason(why)
+      // the row's width, as a control's, for the search's highlight
+      .frame(maxWidth: .infinity, alignment: .leading)
   }
 }
 

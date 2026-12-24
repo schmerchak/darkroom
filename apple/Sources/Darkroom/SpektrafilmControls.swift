@@ -163,18 +163,6 @@ private struct StockPickers: View {
   }
 }
 
-private extension View {
-  /// grayed out under View > Show Hidden Settings, saying why
-  func hiddenReason(_ reason: String) -> some View {
-    VStack(alignment: .leading, spacing: 2) {
-      self.disabled(true)
-      Text(reason)
-        .font(.caption)
-        .foregroundStyle(.readableSecondary)
-    }
-  }
-}
-
 /// why there is nothing to choose: no pack, the wrong one, or one that
 /// cannot be read, with the download that fixes it
 private struct FilmDataStatus: View {

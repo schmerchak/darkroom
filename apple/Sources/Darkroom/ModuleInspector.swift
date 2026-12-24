@@ -914,14 +914,7 @@ struct ModuleSection: View {
       ) { model.set(module, field, value: $0) }
       Group {
         if let why = reason(row?.visibility, field.info), !why.isEmpty {
-          // shown in place, grayed out and saying why. disabled, which
-          // VoiceOver reads as dimmed
-          VStack(alignment: .leading, spacing: 2) {
-            control.disabled(true)
-            Text(why)
-              .font(.caption)
-              .foregroundStyle(.readableSecondary)
-          }
+          control.disabled(true).hiddenReason(why)
         } else {
           control
         }
@@ -1212,6 +1205,17 @@ extension View {
   /// for an inspector of many sliders (F85). notes keep their caption size
   func settingRowSize() -> some View {
     controlSize(.small).font(.subheadline)
+  }
+
+  /// why a setting is hidden, under it, while View > Show Hidden Settings
+  /// shows it. a control is disabled too, which VoiceOver reads as dimmed
+  func hiddenReason(_ reason: String) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      self
+      Text(reason)
+        .font(.caption)
+        .foregroundStyle(.readableSecondary)
+    }
   }
 }
 

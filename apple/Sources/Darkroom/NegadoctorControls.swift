@@ -91,14 +91,9 @@ struct NegadoctorControls: View {
           number(base, names[c]) { model.set(module, base, value: $0) }
             .help("The film base's transmission: the clear film's brightness in the scan.")
         } else if showHidden {
-          // grayed out, saying why, as ModuleSection shows a hidden setting
-          VStack(alignment: .leading, spacing: 2) {
-            number(base, ["Film base red", "Film base green", "Film base blue"][c]) { _ in }
-              .disabled(true)
-            Text("Black-and-white film reads one film base.")
-              .font(.caption)
-              .foregroundStyle(.readableSecondary)
-          }
+          number(base, ["Film base red", "Film base green", "Film base blue"][c]) { _ in }
+            .disabled(true)
+            .hiddenReason("Black-and-white film reads one film base.")
         }
       }
     }
