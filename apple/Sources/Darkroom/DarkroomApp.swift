@@ -156,10 +156,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   /// the test-only channel, when DARKROOM_AUTOMATION asks for it
   private var automation: Automation?
 
+  func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    // asked already
+    guard model.quitAlert == nil else { return .terminateCancel }
+    guard let question = QuitQuestion(isExporting: model.export.isInterruptible, card: model.copying.copyingFrom) else {
+      return quit(sender)
+    }
+    let alert = NSAlert()
+    alert.messageText = question.title
+    alert.informativeText = question.message
+    alert.addButton(withTitle: "Quit")
+    alert.addButton(withTitle: "Cancel")
+    model.quitAlert = alert
+    // closed, minimized or with a sheet, the window cannot show it
+    guard let window = model.window, window.isVisible, !window.isMiniaturized, window.attachedSheet == nil else {
+      let answer = alert.runModal()
+      model.quitAlert = nil
+      return answer == .alertFirstButtonReturn ? quit(sender) : .terminateCancel
+    }
+    alert.beginSheetModal(for: window) { [self] answer in
+      model.quitAlert = nil
+      guard answer == .alertFirstButtonReturn else { return sender.reply(toApplicationShouldTerminate: false) }
+      if quit(sender) == .terminateNow { sender.reply(toApplicationShouldTerminate: true) }
+    }
+    return .terminateLater
+  }
+
   // exiting while darktable starts would run its libraries' exit handlers
   // under it: put the window away, and quit once it has started. likewise
   // while the last image's session closes, which saves its edit
-  func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+  private func quit(_ sender: NSApplication) -> NSApplication.TerminateReply {
     model.finishCrop()
     guard model.starting || model.isBusyToQuit else { return .terminateNow }
     for window in sender.windows { window.orderOut(nil) }
@@ -912,8 +938,13 @@ final class EditorModel {
     }
   }
 
+  /// asks whether to quit (AppDelegate)
+  @ObservationIgnored var quitAlert: NSAlert?
+
   /// something of a photo is still to be saved, or to be opened
-  var isBusyToQuit: Bool { !closings.isEmpty || adding.isRunning || copying.isRunning || opening || (cropping && cropCommit != nil) }
+  var isBusyToQuit: Bool {
+    !closings.isEmpty || adding.isRunning || copying.isRunning || export.running || opening || (cropping && cropCommit != nil)
+  }
 
   /// what quitting waits for. a crop goes on as it stands, as with Done
   func finishToQuit() async {
@@ -921,6 +952,7 @@ final class EditorModel {
     // what was added or copied stays
     adding.cancel()
     copying.cancel()
+    export.cancel()
     // ends the one being made
     previews?.isCanvasBusy = true
     await cropCommit?.value
@@ -928,6 +960,7 @@ final class EditorModel {
     await closings.closed()
     await adding.finished()
     await copying.finished()
+    await export.finished()
   }
 
   /// the arrow keys move the crop's box ahead of the engine

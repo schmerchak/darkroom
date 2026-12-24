@@ -161,6 +161,8 @@ public final class CardCopying {
 
   public private(set) var phase = Phase.idle
   public var isRunning: Bool { if case .running = phase { true } else { false } }
+  /// the card being copied from; nil once the copy was asked to stop
+  public private(set) var copyingFrom: String?
 
   /// photos are in the library, some at a time
   @ObservationIgnored public var onAdded: (() -> Void)?
@@ -188,6 +190,7 @@ public final class CardCopying {
     let run = Run(), size = max(files.size, 1), count = files.files
     self.run = run
     phase = .running(done: 0, count: count, fraction: 0)
+    copyingFrom = card
     // the Mac does not fall asleep over it
     let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Copying photos")
     worker = Task {
@@ -198,6 +201,7 @@ public final class CardCopying {
       }
       ProcessInfo.processInfo.endActivity(activity)
       self.run = nil
+      copyingFrom = nil
       phase = .finished(report, card: card)
       onFinished?(report)
     }
@@ -205,7 +209,10 @@ public final class CardCopying {
   }
 
   /// what was copied stays
-  public func cancel() { run?.state.withLock { $0.isCanceled = true } }
+  public func cancel() {
+    run?.state.withLock { $0.isCanceled = true }
+    copyingFrom = nil
+  }
 
   /// once nothing is being copied
   public func finished() async { await worker?.value }

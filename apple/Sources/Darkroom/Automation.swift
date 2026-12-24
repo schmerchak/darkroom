@@ -140,7 +140,7 @@ final class Automation {
     case "strip": return await strip(r)
     case "grid": return await grid(r)
     case "bench": return await bench(r)
-    case "dismiss": return dismiss()
+    case "dismiss": return dismiss(r)
     case "export": return await export(r)
     case "quit":
       Task {
@@ -283,6 +283,8 @@ final class Automation {
   }
 
   /// the app's error alert, or any sheet or modal window, with its text
+  private var quitAlert: NSAlert? { model.quitAlert }
+
   private func alert() -> JSONValue? {
     if model.showingError, let error = model.error {
       return .object(["title": .string(error.title), "message": .string(error.message)])
@@ -290,6 +292,7 @@ final class Automation {
     if model.export.showingFailure, let failure = model.export.failure {
       return .object(["title": .string(failure.title), "message": .string(failure.message)])
     }
+    if let alert = quitAlert { return .object(["title": .string(alert.messageText), "message": .string(alert.informativeText)]) }
     if let sheet = model.window?.attachedSheet { return .object(["sheet": .string(sheet.title)]) }
     if let modal = NSApp.modalWindow { return .object(["modal": .string(modal.title)]) }
     return nil
@@ -1421,7 +1424,15 @@ final class Automation {
   }
 
   /// the alert, answered after the script has read it: its only button is OK
-  private func dismiss() -> AutomationResponse {
+  /// `button`: another than the one that changes nothing
+  private func dismiss(_ r: AutomationRequest) -> AutomationResponse {
+    if let alert = quitAlert {
+      let name = r.string("button") ?? "Cancel"
+      guard let button = alert.buttons.first(where: { $0.title == name }) else { return .failure("no button \(name)") }
+      // from the run loop, as a click comes (quit)
+      RunLoop.main.perform(inModes: [.common, .modalPanel]) { MainActor.assumeIsolated { button.performClick(nil) } }
+      return .success(["dismissed": .string(alert.messageText)])
+    }
     if model.export.showingFailure, let failure = model.export.failure {
       model.export.showingFailure = false
       return .success(["dismissed": .string(failure.title)])

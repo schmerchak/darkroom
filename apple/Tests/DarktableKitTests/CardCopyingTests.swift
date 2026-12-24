@@ -79,7 +79,10 @@ import Testing
   @Test func cancelKeepsWhatIsThere() async {
     let copying = CardCopying(disk: MacDisk()) { _ in .added(photo: 1, folder: 1) }
     copying.copy(CardFiles(in: [card], time: { _ in nil }), by: settings(), card: "CARD")
+    #expect(copying.copyingFrom == "CARD")
     copying.cancel()
+    // quitting need not ask any more
+    #expect(copying.isRunning && copying.copyingFrom == nil)
     await copying.finished()
     guard case .finished(let report, _) = copying.phase else { Issue.record("not finished"); return }
     #expect(report.stop == .canceled && report.copied + report.left == 6)
