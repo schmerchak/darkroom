@@ -301,9 +301,9 @@ try:
         channel("strip", scroll=6000)
         time.sleep(0.3)
 
-        def sight():
+        def places():
             return {c["name"]: round(c["x"]) for c in channel("strip")["cells"]}
-        was = sight()
+        was = places()
         at = channel("strip")["scrolled"]
         more, n = tree("more", 60)
         # taken at the same time as the others, and before them by name. whoever
@@ -315,7 +315,7 @@ try:
         run("set", "exposure", "exposure", "1.25")
         run("wait", "added", "--timeout", "30")
         until("more are listed", lambda: len(channel("library")["photos"]), len(before) + n)
-        now = sight()
+        now = places()
         expect("they came before those in sight", channel("strip")["scrolled"] > at, True)
         common = set(was) & set(now)
         expect("the strip holds still", (len(common) > 3, {k: (was[k], now[k]) for k in common if abs(was[k] - now[k]) > 1}), (True, {}))
