@@ -9,6 +9,8 @@ public struct DiskError: Error, Equatable, Sendable {
   var isFull: Bool { code == ENOSPC || code == EDQUOT }
   /// the device went, while the folder it was at may stay for a moment
   var isGone: Bool { code == ENXIO || code == ENODEV }
+  /// it has no such call, as a network share may not: nothing went wrong
+  var isUnsupported: Bool { [ENOTSUP, EOPNOTSUPP, EINVAL, ENOTTY, ENOSYS].contains(code) }
 }
 
 public struct FileFacts: Equatable, Sendable {

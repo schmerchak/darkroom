@@ -212,6 +212,8 @@ struct CardCopy {
         if hasGone(place) { throw DiskError(ENXIO) }
         try disk.flush(place.path(folder))
       } catch {
+        // the end then says that the disk did not confirm it (flushAll)
+        if error.isUnsupported { continue }
         if error.isGone || hasGone(place) { place.trouble = .gone }
         states[p] = states[p].map { $0 == .copied ? .failed(sentence(error)) : $0 }
       }

@@ -16,6 +16,7 @@ final class FailingDisk: CopyDisk {
     /// a byte that is written wrong, in files that go to this folder
     var garbles: String?
     var flushFails: String?
+    var flushError = EIO
     /// everything done but reading
     var changed: [String] = []
     /// before each write: which one it is
@@ -67,7 +68,8 @@ final class FailingDisk: CopyDisk {
   }
   func flush(_ folder: String) throws(DiskError) {
     try check(folder)
-    if let bad = state.withLock({ $0.flushFails }), folder.hasPrefix(bad) { throw DiskError(EIO) }
+    let (bad, code) = state.withLock { ($0.flushFails, $0.flushError) }
+    if let bad, folder.hasPrefix(bad) { throw DiskError(code) }
   }
   func flushAll(_ folder: String) throws(DiskError) { try flush(folder) }
 
@@ -337,6 +339,15 @@ struct CardCopyTests {
     disk.state.withLock { $0.flushFails = mac.path }
     let report = copy(backup: true)
     #expect(!report.isSafeToEject && report.copied == 0 && report.failures.count == 1 && report.backedUp == 1)
+  }
+
+  // a network share may have no call that says so: the copies are there, and
+  // read back right, but nothing vouches that they are on its disk
+  @Test(arguments: [ENOTSUP, EOPNOTSUPP, EINVAL, ENOTTY, ENOSYS]) func aDiskThatHasNoWayToConfirmHasTheCopies(code: Int32) {
+    put("A.ARW", 1)
+    disk.state.withLock { ($0.flushFails, $0.flushError) = (mac.path, code) }
+    let report = copy()
+    #expect(report.copied == 1 && report.failures.isEmpty && !report.isOnDisk && !report.isSafeToEject)
   }
 
   @Test(arguments: [0, 4, 8, 20, 33]) func cancelLeavesWholeFiles(after reads: Int) {
