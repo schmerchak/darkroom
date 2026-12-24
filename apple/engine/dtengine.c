@@ -1956,10 +1956,10 @@ int dte_session_follow_geometry(dte_session *b, dte_session *s)
       {
         // as dt_dev_read_history_ext() makes an instance
         const dt_iop_module_t *base = _module(b, h->op_name, 0);
-        m = calloc(1, sizeof(dt_iop_module_t));
-        if(!base || dt_iop_load_module(m, base->so, dev))
+        m = base ? calloc(1, sizeof(dt_iop_module_t)) : NULL;
+        // it frees a module it cannot load
+        if(!m || dt_iop_load_module(m, base->so, dev))
         {
-          free(m);
           dt_dev_free_history_item(h);
           continue;
         }
@@ -3880,13 +3880,30 @@ dte_frame *dte_session_render(dte_session *s)
   GArray *before_pass = _piece_rois(pipe);
   const uint64_t edit = _shown_edit(s);
   dt_pthread_mutex_unlock(&dev->history_mutex);
-  dt_dev_process_image_job(dev, port, pipe, -1, DT_DEVICE_NONE);
-  if(pipe == dev->full.pipe)
+  // the photo may have left memory, and its file its place: a pass would render
+  // an image without a size, or nothing
+  dt_mipmap_buffer_t raw;
+  const gboolean loaded = dte_hold_decoded(s->imgid, &raw);
+  dt_pthread_mutex_lock(&pipe->backbuf_mutex);
+  dt_frame_t *shown = dt_frame_ref(pipe->frame);
+  dt_pthread_mutex_unlock(&pipe->backbuf_mutex);
+  if(loaded) dt_dev_process_image_job(dev, port, pipe, -1, DT_DEVICE_NONE);
+  dte_release_decoded(&raw);
+  // the next pass tries again
+  if(!loaded) dte_drop_decoded(s->imgid);
+  if(loaded && pipe == dev->full.pipe)
     __atomic_store_n(&s->full_crop_bypass, s->crop_bypass, __ATOMIC_RELEASE);
 
   dt_pthread_mutex_lock(&pipe->backbuf_mutex);
   dt_frame_t *frame = dt_frame_ref(pipe->frame);
   dt_pthread_mutex_unlock(&pipe->backbuf_mutex);
+  // each pass makes one of its own: the last one's is of another edit
+  if(frame && frame == shown)
+  {
+    dt_frame_unref(frame);
+    frame = NULL;
+  }
+  dt_frame_unref(shown);
   dte_frame *out = NULL;
   if(frame)
   {
@@ -4067,8 +4084,7 @@ unsigned char *dte_session_raw_clipping(dte_session *s, int *width, int *height,
                                       (size_t)MIN(_CLIP_GRID_ROWS, gh - j) * gw);
 
   dt_mipmap_buffer_t buf;
-  dt_mipmap_cache_get(&buf, s->imgid, DT_MIPMAP_FULL, DT_MIPMAP_BLOCKING, 'r');
-  unsigned char *mask = buf.buf ? g_try_malloc0((size_t)w * h) : NULL;
+  unsigned char *mask = dte_hold_decoded(s->imgid, &buf) ? g_try_malloc0((size_t)w * h) : NULL;
   if(mask)
   {
     const uint16_t *const raw = (const uint16_t *)buf.buf;
@@ -4098,7 +4114,7 @@ unsigned char *dte_session_raw_clipping(dte_session *s, int *width, int *height,
       }
     }
   }
-  if(buf.buf) dt_mipmap_cache_release(&buf);
+  dte_release_decoded(&buf);
   dt_free_align(grid);
 
   // a pass that changed the geometry meanwhile leaves a mask of the old
@@ -4122,4 +4138,28 @@ void dte_frame_release(dte_frame *f)
   if(!f) return;
   dt_frame_unref(f->frame);
   g_free(f);
+}
+
+NO_THREAD_SAFETY_ANALYSIS void dte_test_hold_preview(dte_session *s, const int hold)
+{
+  if(hold)
+    dt_pthread_mutex_lock(&s->dev.preview_pipe->mutex);
+  else
+    dt_pthread_mutex_unlock(&s->dev.preview_pipe->mutex);
+}
+
+int dte_test_has_queued(dte_session *s)
+{
+  g_mutex_lock(&s->lock);
+  const gboolean has = s->pending != NULL;
+  g_mutex_unlock(&s->lock);
+  return has;
+}
+
+int dte_test_mask_count(dte_session *s)
+{
+  dt_pthread_mutex_lock(&s->dev.history_mutex);
+  const int count = g_list_length(s->dev.forms);
+  dt_pthread_mutex_unlock(&s->dev.history_mutex);
+  return count;
 }

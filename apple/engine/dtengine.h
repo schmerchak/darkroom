@@ -793,6 +793,16 @@ int dte_test_unlocked_writes(int count);
    lock held as darktable's own loading holds it. 1 if that loading could then
    go on, 0 if the two would wait for each other */
 int dte_test_loading_goes_on(int image, void (*start)(void *), void *data);
+/* with 1, hold the pipe that a histogram pass holds; with 0, on the same
+   thread, let it go. changes to modules wait for it (_apply_pending()) */
+void dte_test_hold_preview(dte_session *session, int hold);
+/* whether changes are queued that no thread has taken to apply */
+int dte_test_has_queued(dte_session *session);
+/* how many drawn masks the edit has */
+int dte_test_mask_count(dte_session *session);
+/* with 1, hold a decoded photo as a pass does; with 0, on the same thread, let
+   it go */
+void dte_test_hold_decoded(int image, int hold);
 
 #ifdef __cplusplus
 }

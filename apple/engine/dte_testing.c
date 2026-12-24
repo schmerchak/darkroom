@@ -38,6 +38,15 @@ int dte_test_loading_goes_on(const int image, void (*start)(void *), void *data)
   return free;
 }
 
+void dte_test_hold_decoded(const int image, const int hold)
+{
+  static dt_mipmap_buffer_t raw;
+  if(hold)
+    dte_hold_decoded(image, &raw);
+  else
+    dte_release_decoded(&raw);
+}
+
 static gint _unlocked_writes;
 
 // on the thread that writes. that the lock can be had says that thread does

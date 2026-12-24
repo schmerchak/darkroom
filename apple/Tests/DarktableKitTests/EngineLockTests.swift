@@ -31,4 +31,42 @@ import Testing
     #expect(dte_test_loading_goes_on(Int32(photo), Work.starting, work.pointer) != 0)
     #expect(work.ended())
   }
+
+  // the photo's file goes away while it is open, as when its disk is ejected
+  @Test func aPhotoThatIsGoneGivesNoPictureAndHangsNothing() throws {
+    let path = Fixture.raw
+    let s = try #require(engine.open(path: path)), photo = s.libraryID
+    s.setViewport(width: 300, height: 200)
+    let first = try #require(s.render())
+    engine.forget(photo: photo)
+    try FileManager.default.moveItem(atPath: path, toPath: path + ".away")
+    s.set(op: "exposure", field: "exposure", value: 2)
+    // not the one before, said to be of this edit
+    #expect(s.render() == nil)
+    #expect(s.rawClipping() == nil)
+    // the first finds that out, the second is told so
+    #expect(s.rawClipping() == nil)
+    let work = Work { _ = dte_image_decoded(Int32(photo), 1) }
+    work.start()
+    #expect(work.ended())
+    // and it goes on once it is back
+    try FileManager.default.moveItem(atPath: path + ".away", toPath: path)
+    s.set(op: "exposure", field: "exposure", value: 1)
+    let again = try #require(s.render())
+    #expect(again.generation == s.generation && again.generation != first.generation)
+  }
+
+  @Test func forgettingAPhotoInUseWaitsForNothing() throws {
+    let photo = try #require(engine.open(path: Fixture.raw)).libraryID
+    dte_test_hold_decoded(Int32(photo), 1)
+    let work = Work { _ = dte_image_decoded(Int32(photo), 1) }
+    work.start()
+    let ended = work.ended()
+    #expect(ended)
+    #expect(dte_image_decoded(Int32(photo), 0) == 1)
+    dte_test_hold_decoded(Int32(photo), 0)
+    if !ended { _ = work.ended() }
+    engine.forget(photo: photo)
+    #expect(dte_image_decoded(Int32(photo), 0) == 0)
+  }
 }

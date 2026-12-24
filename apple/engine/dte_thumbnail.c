@@ -108,7 +108,9 @@ void dte_preview_stop(const int stop)
 {
   g_mutex_lock(&_preview_lock);
   _preview_stopped = stop != 0;
-  if(stop && _preview_pipe) dt_dev_pixelpipe_set_shutdown(_preview_pipe, DT_DEV_PIXELPIPE_STOP_NODES);
+  // not dt_dev_pixelpipe_set_shutdown(), which passes over a pipe that is about
+  // to start. one that starts with it set stops at once
+  if(stop && _preview_pipe) dt_atomic_set_int(&_preview_pipe->shutdown, DT_DEV_PIXELPIPE_STOP_NODES);
   g_mutex_unlock(&_preview_lock);
 }
 
@@ -275,6 +277,6 @@ int dte_photo_prepare(const int image)
 
 int dte_image_decoded(const int image, const int forget)
 {
-  if(forget) dt_mipmap_cache_evict_at_size(image, DT_MIPMAP_FULL);
+  if(forget) dte_drop_decoded(image);
   return dte_has_decoded(image);
 }

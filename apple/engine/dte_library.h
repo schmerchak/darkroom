@@ -72,6 +72,8 @@ gchar *dte_edit_name(dt_imgid_t imgid);
    way. the write lock may be held */
 gboolean dte_hold_decoded(dt_imgid_t imgid, dt_mipmap_buffer_t *buf);
 void dte_release_decoded(dt_mipmap_buffer_t *buf);
+/* it goes from memory, unless it is in use */
+void dte_drop_decoded(dt_imgid_t imgid);
 /* it is decoded, or being decoded */
 gboolean dte_has_decoded(dt_imgid_t imgid);
 
