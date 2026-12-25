@@ -77,6 +77,9 @@ typedef enum _kind_t
   _KIND_RESTORE,    // go back to it
   _KIND_FORGET,     // release it
   _KIND_DISCARD,    // the history: dte_session_discard_history()
+  _KIND_COPY,       // gather it into data: dte_session_copy_edit()
+  _KIND_PASTE,      // data is a dte_paste: dte_session_queue_paste()
+  _KIND_RELOAD,     // the history the library has: dte_session_put_back()
 } _kind_t;
 
 typedef struct _pending_t
@@ -88,7 +91,17 @@ typedef struct _pending_t
   double value;
   gchar *text;
   uint64_t checkpoint;
+  gpointer data;
 } _pending_t;
+
+struct dte_paste
+{
+  dte_copied *copied;
+  unsigned parts;
+  dt_develop_t *start;
+  gboolean queued;
+  gboolean changed;
+};
 
 // it ends an undo step: values queued before and after it are two changes
 static gboolean _ends_step(const _kind_t kind)
@@ -99,7 +112,7 @@ static gboolean _ends_step(const _kind_t kind)
 // it can add, remove, rename or reorder modules
 static gboolean _is_structural(const _kind_t kind)
 {
-  return _ends_step(kind) && kind != _KIND_CHECKPOINT;
+  return _ends_step(kind) && kind != _KIND_CHECKPOINT && kind != _KIND_COPY;
 }
 
 // an instance as a checkpoint found it: its number is not in the history
@@ -715,6 +728,24 @@ static void _take_decoded_size(const dt_imgid_t imgid)
   g_mutex_unlock(&dte_library_write_lock);
 }
 
+// the photos with a session that saves, by how many. with the write lock held
+static GHashTable *_opened;
+
+gboolean dte_is_open(const dt_imgid_t imgid)
+{
+  return _opened && g_hash_table_contains(_opened, GINT_TO_POINTER(imgid));
+}
+
+static void _count_open(const dt_imgid_t imgid, const int more)
+{
+  if(!_opened) _opened = g_hash_table_new(NULL, NULL);
+  const int count = GPOINTER_TO_INT(g_hash_table_lookup(_opened, GINT_TO_POINTER(imgid))) + more;
+  if(count > 0)
+    g_hash_table_insert(_opened, GINT_TO_POINTER(imgid), GINT_TO_POINTER(count));
+  else
+    g_hash_table_remove(_opened, GINT_TO_POINTER(imgid));
+}
+
 // a session of a photo in the library that is decoded and held
 static dte_session *_open(const dt_imgid_t imgid)
 {
@@ -724,6 +755,7 @@ static dte_session *_open(const dt_imgid_t imgid)
   dt_develop_t *dev = &s->dev;
   dte_loading loading;
   dte_begin_loading(&loading, imgid);
+  _count_open(imgid, 1);
   dt_dev_load_image(dev, imgid);
   dte_end_loading(&loading);
   // dt_dev_load_image() reads the history without replaying it into the
@@ -838,6 +870,7 @@ dte_session *dte_session_open(const char *path)
 static void _pending_free(gpointer data)
 {
   _pending_t *p = data;
+  if(p->kind == _KIND_COPY) dte_copied_free(p->data);
   g_free(p->op);
   g_free(p->field);
   g_free(p->text);
@@ -862,7 +895,7 @@ static void _apply_queued(dte_session *s)
 
 // the library holds this history. darktable's writers do not say whether
 // they could write (a full disk)
-static gboolean _library_holds(const dt_imgid_t imgid, const dt_develop_t *dev)
+gboolean dte_library_holds(const dt_imgid_t imgid, const dt_develop_t *dev)
 {
   sqlite3_stmt *stmt;
   DT_DEBUG_SQLITE3_PREPARE_V2
@@ -1084,7 +1117,7 @@ static int _save(dte_session *s, const uint64_t checkpoint)
     {
       _note_library_ahead(s->imgid);
       dt_dev_write_history_ext(copy, s->imgid);
-      written = _library_holds(s->imgid, copy);
+      written = dte_library_holds(s->imgid, copy);
       if(!written) dte_rollback();
     }
     if(!written || !dte_commit())
@@ -1157,6 +1190,12 @@ void dte_session_close(dte_session *s)
   // a histogram pass ends first
   g_mutex_lock(&s->hist_lock);
   _save(s, 0);
+  if(!s->before)
+  {
+    g_mutex_lock(&dte_library_write_lock);
+    _count_open(s->imgid, -1);
+    g_mutex_unlock(&dte_library_write_lock);
+  }
   g_mutex_lock(&s->render_lock);
   // before the modules its nodes belong to are gone
   dt_dev_pixelpipe_cleanup(s->draft_port.pipe);
@@ -1921,9 +1960,10 @@ int dte_session_discard_history(dte_session *s)
 // apply again, and dt_dev_reload_history_items() reads back what the
 // image starts with, without its GUI. instances beyond each module's
 // first are retired, as a fresh open of the image would not make them,
-// and come back with a checkpoint's undo. call with the history mutex
-// held
-static void _discard_history(dte_session *s)
+// and come back with a checkpoint's undo. without `discard` the library keeps
+// its history, another one than the session's: that is read. call with the
+// history mutex held
+static void _read_history_again(dte_session *s, const gboolean discard)
 {
   dt_develop_t *dev = &s->dev;
   GList *before = g_list_copy(dev->iop);
@@ -1951,13 +1991,16 @@ static void _discard_history(dte_session *s)
     }
   }
 
-  _note_library_ahead(s->imgid);
-  dt_history_delete_on_image_ext(s->imgid, FALSE, FALSE);
+  if(discard)
+  {
+    _note_library_ahead(s->imgid);
+    dt_history_delete_on_image_ext(s->imgid, FALSE, FALSE);
+  }
   // its init_history step, _remove_preset_flag() (common/history.c:49),
   // without the reload that goes with it there
   dt_mipmap_buffer_t raw;
   dte_hold_decoded(s->imgid, &raw);
-  dt_image_t *image = dt_image_cache_get(s->imgid, 'w');
+  dt_image_t *image = discard ? dt_image_cache_get(s->imgid, 'w') : NULL;
   if(image)
   {
     image->flags &= ~DT_IMAGE_AUTO_PRESETS_APPLIED;
@@ -1977,7 +2020,111 @@ static void _discard_history(dte_session *s)
   dt_ioppr_resync_modules_order(dev);
 
   _modules_replaced(s, before);
-  _note_edit(s, TRUE);
+  if(discard) _note_edit(s, TRUE);
+}
+
+// with the history mutex held
+static void _paste(dte_session *s, dte_paste *p)
+{
+  p->changed = dte_paste_into(&s->dev, p->start, p->copied, p->parts);
+  if(!p->changed) return;
+  s->dev.full.pipe->changed |= DT_DEV_PIPE_REMOVE;
+  s->edited = NULL;
+  s->change = ++s->last_change;
+}
+
+static void _queue_data(dte_session *s, const _kind_t kind, gpointer data)
+{
+  g_mutex_lock(&s->lock);
+  _queue_mark(s, kind, 0);
+  ((_pending_t *)g_list_last(s->pending)->data)->data = data;
+  if(kind != _KIND_COPY) s->generation++;
+  g_mutex_unlock(&s->lock);
+}
+
+dte_copied *dte_session_copy_edit(dte_session *s)
+{
+  if(!s || s->before) return NULL;
+  dte_copied *c = dte_copied_new(s->imgid);
+  // one for the queue
+  dte_copied_use_again(c);
+  _queue_data(s, _KIND_COPY, c);
+  return c;
+}
+
+dte_paste *dte_session_prepare_paste(dte_session *s, dte_copied *c, const unsigned parts)
+{
+  dte_paste *p = g_new0(dte_paste, 1);
+  dte_copied_use_again(c);
+  p->copied = c;
+  p->parts = parts;
+  p->start = dte_start_for_paste(c, s->imgid);
+  return p;
+}
+
+void dte_session_queue_paste(dte_session *s, dte_paste *p)
+{
+  p->queued = TRUE;
+  _queue_data(s, _KIND_PASTE, p);
+}
+
+// the library has the edit of a checkpoint for a moment, to keep it as the
+// library has edits, and then the session's
+static int _keep(dte_session *s, const uint64_t checkpoint, int *kept)
+{
+  dte_session_sync(s);
+  const int saved = _save(s, checkpoint);
+  if(saved == 1 || saved == 3) return DTE_PASTE_NOT_SAVED;
+  g_mutex_lock(&dte_library_write_lock);
+  const int own = dte_keep_edit(s->imgid);
+  g_mutex_unlock(&dte_library_write_lock);
+  const int failed = own ? _save(s, 0) : 1;
+  if(failed == 1)
+  {
+    dte_forget_edit(own);
+    return DTE_PASTE_NOT_SAVED;
+  }
+  dte_forget_edit(*kept);
+  *kept = own;
+  return failed ? DTE_PASTE_NO_SIDECAR : DTE_PASTE_DONE;
+}
+
+int dte_session_finish_paste(dte_session *s, dte_paste *p, const uint64_t before, int *kept)
+{
+  *kept = 0;
+  int result = DTE_PASTE_IN_USE;
+  if(p->queued)
+  {
+    dte_session_sync(s);
+    result = p->changed ? _keep(s, before, kept) : DTE_PASTE_UNCHANGED;
+    if(result == DTE_PASTE_NOT_SAVED)
+    {
+      dte_session_restore(s, before);
+      dte_session_sync(s);
+    }
+  }
+  dte_free_develop(p->start);
+  dte_copied_free(p->copied);
+  g_free(p);
+  return result;
+}
+
+int dte_session_exchange_kept(dte_session *s, const uint64_t before, int *kept)
+{
+  return _keep(s, before, kept);
+}
+
+int dte_session_put_back(dte_session *s, int *kept)
+{
+  if(!s || s->before) return DTE_PASTE_GONE;
+  if(_save(s, 0) == 1) return DTE_PASTE_NOT_SAVED;
+  // queued before anybody else can save: the session has the other edit still
+  g_mutex_lock(&dte_library_write_lock);
+  const int result = dte_swap_kept_edit(s->imgid, kept);
+  if(result != DTE_PASTE_NOT_SAVED) _queue_data(s, _KIND_RELOAD, NULL);
+  g_mutex_unlock(&dte_library_write_lock);
+  dte_session_sync(s);
+  return result;
 }
 
 // the modules that say how a photo is cropped, turned and straightened
@@ -2735,6 +2882,35 @@ static void _add_doubles(JsonBuilder *b, const char *name, const double *v, cons
   json_builder_end_array(b);
 }
 
+gboolean dte_camera_matrices(const dt_image_t *img, double XYZ_to_CAM[4][3], double CAM_to_XYZ[3][4])
+{
+  // temperature.c _prepare_matrices(): the camera's matrix for a raw, sRGB
+  // for anything else. a monochrome image has none, and nothing to balance
+  memset(XYZ_to_CAM, 0, sizeof(double) * 12);
+  memset(CAM_to_XYZ, 0, sizeof(double) * 12);
+  gboolean matrix = !(dt_image_monochrome_flags(img) & DT_IMAGE_MONOCHROME);
+  if(matrix && !dt_image_is_raw(img))
+  {
+    const double rgb_to_xyz[3][4] = { { 0.4124564, 0.3575761, 0.1804375, 0 },
+                                      { 0.2126729, 0.7151522, 0.0721750, 0 },
+                                      { 0.0193339, 0.1191920, 0.9503041, 0 } };
+    const double xyz_to_rgb[4][3] = { { 3.2404542, -1.5371385, -0.4985314 },
+                                      { -0.9692660, 1.8760108, 0.0415560 },
+                                      { 0.0556434, -0.2040259, 1.0572252 },
+                                      { 0, 0, 0 } };
+    memcpy(XYZ_to_CAM, xyz_to_rgb, sizeof(xyz_to_rgb));
+    memcpy(CAM_to_XYZ, rgb_to_xyz, sizeof(rgb_to_xyz));
+  }
+  else if(matrix)
+  {
+    float d65_color_matrix[9];
+    memcpy(d65_color_matrix, img->d65_color_matrix, sizeof(d65_color_matrix));
+    matrix = dt_colorspaces_conversion_matrices_xyz(img->adobe_XYZ_to_CAM, d65_color_matrix,
+                                                    XYZ_to_CAM, CAM_to_XYZ);
+  }
+  return matrix;
+}
+
 char *dte_session_white_balance_json(dte_session *s)
 {
   if(!s) return NULL;
@@ -2747,29 +2923,8 @@ char *dte_session_white_balance_json(dte_session *s)
   _add_doubles(b, "as_shot", chr->as_shot, 4);
   _add_doubles(b, "daylight", chr->wb.D65coeffs, 4);
 
-  // temperature.c _prepare_matrices(): the camera's matrix for a raw, sRGB
-  // for anything else. a monochrome image has none, and nothing to balance
-  double XYZ_to_CAM[4][3] = { { 0 } }, CAM_to_XYZ[3][4] = { { 0 } };
-  gboolean matrix = !(dt_image_monochrome_flags(img) & DT_IMAGE_MONOCHROME);
-  if(matrix && !dt_image_is_raw(img))
-  {
-    const double rgb_to_xyz[3][4] = { { 0.4124564, 0.3575761, 0.1804375, 0 },
-                                      { 0.2126729, 0.7151522, 0.0721750, 0 },
-                                      { 0.0193339, 0.1191920, 0.9503041, 0 } };
-    const double xyz_to_rgb[4][3] = { { 3.2404542, -1.5371385, -0.4985314 },
-                                      { -0.9692660, 1.8760108, 0.0415560 },
-                                      { 0.0556434, -0.2040259, 1.0572252 },
-                                      { 0, 0, 0 } };
-    memcpy(XYZ_to_CAM, xyz_to_rgb, sizeof(XYZ_to_CAM));
-    memcpy(CAM_to_XYZ, rgb_to_xyz, sizeof(CAM_to_XYZ));
-  }
-  else if(matrix)
-  {
-    float d65_color_matrix[9];
-    memcpy(d65_color_matrix, img->d65_color_matrix, sizeof(d65_color_matrix));
-    matrix = dt_colorspaces_conversion_matrices_xyz(img->adobe_XYZ_to_CAM, d65_color_matrix,
-                                                    XYZ_to_CAM, CAM_to_XYZ);
-  }
+  double XYZ_to_CAM[4][3], CAM_to_XYZ[3][4];
+  const gboolean matrix = dte_camera_matrices(img, XYZ_to_CAM, CAM_to_XYZ);
   dte_json_bool(b, "matrix", matrix);
   _add_doubles(b, "xyz_to_cam", &XYZ_to_CAM[0][0], 12);
   _add_doubles(b, "cam_to_xyz", &CAM_to_XYZ[0][0], 12);
@@ -3536,8 +3691,16 @@ static void _write_pending(dte_session *s, GList *pending, const dte_film_stamp 
       case _KIND_DISCARD:
         // it writes the library too: not beside a save, which it waits for
         g_mutex_lock(&dte_library_write_lock);
-        _discard_history(s);
+        _read_history_again(s, TRUE);
         s->saved = _UNSAVED;
+        g_mutex_unlock(&dte_library_write_lock);
+        s->change = ++s->last_change;
+        break;
+      case _KIND_COPY: dte_copy_from(&s->dev, p->data); break;
+      case _KIND_PASTE: _paste(s, p->data); break;
+      case _KIND_RELOAD:
+        g_mutex_lock(&dte_library_write_lock);
+        _read_history_again(s, FALSE);
         g_mutex_unlock(&dte_library_write_lock);
         s->change = ++s->last_change;
         break;

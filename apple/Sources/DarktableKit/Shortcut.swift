@@ -41,6 +41,9 @@ extension Shortcut {
   public static let selectAll = Shortcut("a", .command)
   /// Lightroom's
   public static let deselectAll = Shortcut("d", .command)
+  /// Lightroom's, for both
+  public static let copySettings = Shortcut("c", [.shift, .command])
+  public static let pasteSettings = Shortcut("v", [.shift, .command])
   /// Finder's. the key as SwiftUI's KeyEquivalent.delete has it
   public static let trash = Shortcut("\u{8}", .command)
   // the canvas

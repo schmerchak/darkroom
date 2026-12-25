@@ -11,12 +11,14 @@ import Foundation
 /// app's own `State`, the values its controls show. undo restores both at
 /// once, and only queues: it never waits for a render
 @MainActor
-public final class EditUndo<State> {
+public final class EditUndo<State>: OpenEdit {
   /// the window's; nil records nothing
   public weak var undoManager: UndoManager?
-  private let session: EditSession
+  public let session: EditSession
   private let capture: () -> State
   private let apply: (State) -> Void
+  /// the same for a step of several photos (go(to:)); nil: as any other
+  public var applyPlace: ((State) -> Void)?
 
   fileprivate struct Step {
     let checkpoint: EditSession.Checkpoint
@@ -157,6 +159,24 @@ public final class EditUndo<State> {
     undoManager?.forget(self)
   }
 
+  public func place() -> EditPlace {
+    endGesture()
+    let now = now()
+    return EditPlace(checkpoint: now.checkpoint, state: now.state)
+  }
+
+  public func go(to place: EditPlace) -> EditPlace {
+    endGesture()
+    let current = session.batch {
+      let current = self.place()
+      session.restore(place.checkpoint)
+      return current
+    }
+    if let state = place.state as? State { (applyPlace ?? apply)(state) }
+    restartTask(unless: self)
+    return current
+  }
+
   /// whom a step is registered with now: a task's own steps go apart
   private var owner: AnyObject { task?.owner ?? self }
 
@@ -182,6 +202,10 @@ public final class EditUndo<State> {
     apply(step.state)
     if let task, target === task.owner, undoManager?.isUndoing == true { self.task?.depth -= 1 }
     register(current, name, target)
+    restartTask(unless: target)
+  }
+
+  private func restartTask(unless target: AnyObject) {
     // a step from before the task, undone or redone during it: its own
     // steps are all undone by then (they lie above it), so the task starts
     // again from here, or its step would bring the undone change back
@@ -190,6 +214,22 @@ public final class EditUndo<State> {
       self.task = (now(), task.owner, 0, false)
     }
   }
+}
+
+/// an open photo's edit at one moment, and what the app showed of it
+public struct EditPlace {
+  let checkpoint: EditSession.Checkpoint
+  fileprivate let state: Any
+}
+
+/// the open photo's edit, for steps of undo that are not its alone. both only
+/// queue, in line with its own steps
+@MainActor
+public protocol OpenEdit: AnyObject {
+  var session: EditSession { get }
+  func place() -> EditPlace
+  /// answers where it was
+  func go(to place: EditPlace) -> EditPlace
 }
 
 extension UndoManager {

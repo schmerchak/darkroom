@@ -821,6 +821,58 @@ int dte_photo_prepare(int image);
    dropped first, unless it is in use */
 int dte_image_decoded(int image, int forget);
 
+/* edit settings copied from one photo, to paste into others. the copy keeps
+   them itself: what becomes of the photo later does not change it */
+typedef struct dte_copied dte_copied;
+/* which of them: as the Adjust panel names its groups */
+enum { DTE_PART_LIGHT = 1, DTE_PART_WHITE_BALANCE = 2, DTE_PART_COLOR = 4, DTE_PART_FILM = 8, DTE_PART_CROP = 16,
+       DTE_PART_OTHER = 32 };
+/* a session's edit with all queued so far. it does not wait: the copy is made
+   in line with the changes, and dte_copied_ready() tells when */
+dte_copied *dte_session_copy_edit(dte_session *session);
+/* of a photo that is not open, from the library. from a worker: it decodes the
+   photo. NULL if it cannot */
+dte_copied *dte_photo_copy_edit(int image);
+/* completes a copy, once its session was synced. from a worker. 0: there is
+   nothing in it */
+int dte_copied_ready(dte_copied *copied);
+void dte_copied_free(dte_copied *copied);
+int dte_copied_image(const dte_copied *copied);
+/* the modules among these parts that are on but not pasted, as their mask or
+   their strokes are drawn on that photo: a JSON array of names. dte_free() it */
+char *dte_copied_left_out_json(const dte_copied *copied, unsigned parts);
+
+enum { DTE_PASTE_DONE = 0,
+       DTE_PASTE_UNCHANGED = 1,  /* it had these settings */
+       DTE_PASTE_GONE = 2,       /* the library does not have the photo */
+       DTE_PASTE_UNREADABLE = 3, /* it cannot be decoded */
+       DTE_PASTE_IN_USE = 4,     /* a session has it, or it was changed meanwhile: try again */
+       DTE_PASTE_NOT_SAVED = 5,  /* the library could not be written */
+       DTE_PASTE_NO_SIDECAR = 6 }; /* done, but for the sidecar */
+/* give a photo the copied settings of these parts, and what it had otherwise.
+   `kept`: names the edit it had, for dte_photo_put_back_edit(), until the app
+   ends or dte_forget_edit(); 0 where nothing was done. each is whole or
+   nothing. for a photo that is not open, from a worker */
+int dte_photo_paste(int image, const dte_copied *copied, unsigned parts, int *kept);
+/* the same into a session: prepared on a worker, queued right after a
+   checkpoint, in line with the changes, and finished on a worker, which saves it
+   and lets go of it. it has to be finished, also if it was not queued. where it
+   could not be saved, the session is back at the checkpoint */
+typedef struct dte_paste dte_paste;
+dte_paste *dte_session_prepare_paste(dte_session *session, dte_copied *copied, unsigned parts);
+void dte_session_queue_paste(dte_session *session, dte_paste *paste);
+int dte_session_finish_paste(dte_session *session, dte_paste *paste, uint64_t before, int *kept);
+/* the session went back to before the paste by dte_session_restore(), or to
+   after it: save that, and keep the edit it had at the checkpoint instead of
+   `kept`. from a worker */
+int dte_session_exchange_kept(dte_session *session, uint64_t before, int *kept);
+/* give a photo a kept edit back. `kept` then names the one it had now, so that
+   the next call undoes this one. where it fails, `kept` stays. the second for
+   a session opened since */
+int dte_photo_put_back_edit(int image, int *kept);
+int dte_session_put_back(dte_session *session, int *kept);
+void dte_forget_edit(int kept);
+
 /* for tests (dte_testing.c) */
 /* with 1, count the writes of photos' edits to the library that are made
    without the library's write lock; with 0, stop. how many there were */

@@ -214,3 +214,30 @@ int dte_image_write(dt_imgid_t imgid, dte_write write, gconstpointer data);
 /* the same for a session's image, taking the lock itself. a sidecar that
    could not be written is written by the session's next save */
 int dte_session_write(dte_session *session, dte_write write, gconstpointer data);
+
+/* a session that saves has the photo open. call it with the write lock held */
+gboolean dte_is_open(dt_imgid_t imgid);
+/* the library holds this develop's history. darktable's writers do not say
+   whether they could write */
+gboolean dte_library_holds(dt_imgid_t imgid, const struct dt_develop_t *dev);
+/* temperature.c _prepare_matrices(). FALSE: there are none */
+gboolean dte_camera_matrices(const struct dt_image_t *img, double XYZ_to_CAM[4][3], double CAM_to_XYZ[3][4]);
+
+/* copied edit settings (dte_copy.c), for a session's part of it. a copy is
+   counted, and dte_copied_free() lets go of one */
+dte_copied *dte_copied_new(dt_imgid_t imgid);
+void dte_copied_use_again(dte_copied *copied);
+/* gather a develop's edit. call it with its history mutex held */
+void dte_copy_from(struct dt_develop_t *dev, dte_copied *copied);
+/* what a photo starts with, where the copy is of another kind of file, raw or
+   not: it gets that for what the copy has as it started. NULL: not needed.
+   dte_free_develop() it. hold no lock */
+struct dt_develop_t *dte_start_for_paste(const dte_copied *copied, dt_imgid_t imgid);
+void dte_free_develop(struct dt_develop_t *dev);
+/* whether that changed anything. call it with the history mutex held */
+gboolean dte_paste_into(struct dt_develop_t *dev, const struct dt_develop_t *start, const dte_copied *copied, unsigned parts);
+/* keep the edit the library has, by a number; 0: it could not. and exchange
+   one kept for the one it has now, as dte_photo_put_back_edit(). call them with
+   the write lock held */
+int dte_keep_edit(dt_imgid_t imgid);
+int dte_swap_kept_edit(dt_imgid_t imgid, int *kept);
