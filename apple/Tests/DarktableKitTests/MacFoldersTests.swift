@@ -25,6 +25,8 @@ struct MacFoldersTests {
     _ = home.folder("Volumes").folder("Card")
     #expect(roots().drives().map(\.name) == ["Card"])
     #expect(MacRoots.of([:], home: home.path).drivesIn == nil)
+    // the user's own, whichever the library's is
+    #expect(MacRoots.of([:], home: home.path).home == PhotoFiles.realPath("/Users/" + NSUserName()))
     let macs = MacFolders(roots())
     await macs.readDrives()
     #expect(macs.roots.map(\.kind) == [.home, .pictures, .drive])

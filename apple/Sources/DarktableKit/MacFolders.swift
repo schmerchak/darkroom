@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Observation
 
@@ -8,9 +9,11 @@ public struct MacRoots: Sendable {
   /// nil: the drives macOS has mounted
   let drivesIn: String?
 
-  /// `home`: the one the process has, a test's with TestHome
+  /// the user's home, also where the app was given another one for its library.
+  /// a test's is the one it was given (TestHome)
   public static func of(_ environment: [String: String], home: String = NSHomeDirectory()) -> MacRoots {
-    let home = PhotoFiles.realPath(home) ?? home
+    let user = TestHome.isTest(environment) ? nil : getpwuid(getuid()).map { String(cString: $0.pointee.pw_dir) }
+    let home = PhotoFiles.realPath(user ?? home) ?? user ?? home
     return MacRoots(home: home, drivesIn: TestHome.isTest(environment) ? (home as NSString).appendingPathComponent(TestHome.drives) : nil)
   }
 
