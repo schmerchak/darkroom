@@ -48,6 +48,11 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleIconFile</key><string>Darkroom</string>
   <key>LSMinimumSystemVersion</key><string>27.3</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSDesktopFolderUsageDescription</key><string>You chose a folder there. Darkroom shows its photos, and writes nothing unless you edit, rate or label one, put it in an album, or move it to the Trash.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>You chose a folder there. Darkroom shows its photos, and writes nothing unless you edit, rate or label one, put it in an album, or move it to the Trash.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>You chose a folder there. Darkroom shows its photos, and writes nothing unless you edit, rate or label one, put it in an album, or move it to the Trash.</string>
+  <key>NSRemovableVolumesUsageDescription</key><string>You chose a folder there. Darkroom shows its photos, and writes nothing unless you edit, rate or label one, put it in an album, or move it to the Trash.</string>
+  <key>NSNetworkVolumesUsageDescription</key><string>You chose a folder there. Darkroom shows its photos, and writes nothing unless you edit, rate or label one, put it in an album, or move it to the Trash.</string>
   <key>NSPhotoLibraryUsageDescription</key><string>Darkroom copies the originals of the photos you choose. It doesn’t change or delete anything in Photos.</string>
   <key>NSPhotoLibraryAddUsageDescription</key><string>Darkroom adds the photos you export to Photos as new photos.</string>
 </dict></plist>

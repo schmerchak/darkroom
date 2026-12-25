@@ -84,7 +84,7 @@ struct PastingNote: View {
 extension EditorModel {
   /// not in crop mode, whose box is not the photo's yet
   private var hasSettings: Bool { gridShown ? hasSelection : photo != nil && !cropping }
-  var canCopySettings: Bool { hasSettings && !pasting.groups.isEmpty }
+  var canCopySettings: Bool { hasSettings && !pasting.groups.isEmpty && !(gridShown && currentIsOutside) }
   var canPasteSettings: Bool { hasSettings && pasting.hasCopy }
 
   func copySettings() {
@@ -102,6 +102,9 @@ extension EditorModel {
       if ($0 == current) != ($1 == current) { return $0 == current }
       return (places.place(of: $0) ?? .max, $0) < (places.place(of: $1) ?? .max, $1)
     }
-    pasting.paste(into: photos, names: Dictionary(uniqueKeysWithValues: photos.map { ($0, name(of: $0)) }))
+    admission(photos) { [weak self] photos in
+      guard let self else { return }
+      pasting.paste(into: photos, names: Dictionary(uniqueKeysWithValues: photos.map { ($0, self.name(of: $0)) }))
+    }
   }
 }

@@ -31,6 +31,8 @@ private struct GridMessage: View {
     if !library.isLoaded {
       // the window is up before darktable
       if model.starting { Text("Starting…").foregroundStyle(.readableSecondary) }
+    } else if case .mac = library.selection {
+      if library.list.photos.isEmpty { BrowsedMessage(browsed: model.browsed) }
     } else if library.folders.isEmpty {
       if !model.adding.isRunning, !model.copying.isRunning {
         ContentUnavailableView {
@@ -286,7 +288,9 @@ final class GridView: NSView, NSCollectionViewDataSource {
       // selected there
       let isTop = scroll.contentView.bounds.minY <= 0
       holdStaying(in: next)
-      arrange(next, sorts && isTop && held?.photo != model.selection.current ? .toTop : .held)
+      // those of a folder that is being read come in at any place
+      let isComing = model.browsed.isReading && model.selection.isEmpty
+      arrange(next, isTop && (isComing || sorts && held?.photo != model.selection.current) ? .toTop : .held)
     case .marks(let photos):
       if pending == nil { list = next } else { pending!.list = next }
       // of thousands, few are in sight

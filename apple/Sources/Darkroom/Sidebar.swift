@@ -35,6 +35,9 @@ struct Sidebar: View {
           }
         }
       }
+      Section("This Mac") {
+        ForEach(model.macs.roots) { MacFolderRow(model: model, folder: $0) }
+      }
     }
     .listStyle(.sidebar)
   }
@@ -92,6 +95,7 @@ extension PhotoSource {
     case .rejected: "Rejected"
     case .recentlyAdded: "Recently Added"
     case .folder, .album: ""
+    case .mac(let path, _): (path as NSString).lastPathComponent
     case .added: "Last Import"
     }
   }
@@ -101,7 +105,7 @@ extension PhotoSource {
     case .picked: "flag"
     case .rejected: "flag.slash"
     case .recentlyAdded: "clock"
-    case .folder: "folder"
+    case .folder, .mac: "folder"
     case .album: "rectangle.stack"
     case .added: "square.and.arrow.down"
     }

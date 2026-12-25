@@ -45,6 +45,9 @@ public enum PhotoSource: Hashable, Codable, Sendable {
   /// added from one moment to another, those of `photos` (runs of ids, in
   /// order; nil for all): the last import
   case added(from: Date, to: Date, photos: [ClosedRange<Int>]? = nil)
+  /// a folder of this Mac, only looked at (BrowsedFolder), under a row at the
+  /// top of This Mac
+  case mac(path: String, root: String)
 
   static let recentDays = 30.0
 }
@@ -152,7 +155,7 @@ public enum PhotoLibrary {
         case .picked: Int(counts.picked)
         case .rejected: Int(counts.rejected)
         case .recentlyAdded: Int(counts.added_since)
-        case .folder, .album, .added: read(source, PhotoOrder(), now).count
+        case .folder, .album, .added, .mac: read(source, PhotoOrder(), now).count
         }
       }
       return Dictionary(uniqueKeysWithValues: sources.map { ($0, count($0)) })
@@ -167,6 +170,8 @@ public enum PhotoLibrary {
     case .recentlyAdded: (Int32(DTE_PHOTOS_ADDED_SINCE), Int64(now.timeIntervalSince1970 - PhotoSource.recentDays * 86400))
     case .folder(let id): (Int32(DTE_PHOTOS_FOLDER), Int64(id))
     case .album(let id): (Int32(DTE_PHOTOS_ALBUM), Int64(id))
+    // read() finds the folder
+    case .mac: (Int32(DTE_PHOTOS_FOLDER), 0)
     // whole seconds: read() has the rest
     case .added(let from, _, _): (Int32(DTE_PHOTOS_ADDED_SINCE), Int64(from.timeIntervalSince1970.rounded(.down)))
     }
@@ -178,6 +183,9 @@ public enum PhotoLibrary {
   }
 
   private static func read(_ source: PhotoSource, _ order: PhotoOrder, _ now: Date) -> [LibraryPhoto] {
+    if case .mac(let path, _) = source {
+      return BrowsedFiles.shared.photos(in: path, library: folder(at: path).map { read(.folder($0), order, now) } ?? [], by: order)
+    }
     let (kind, value) = query(source, now)
     let sort = switch order.key {
     case .captured: DTE_SORT_CAPTURED
@@ -201,6 +209,13 @@ public enum PhotoLibrary {
     guard case .added(let from, let to, let runs) = source else { return photos }
     let ids = runs.map { $0.reduce(into: IndexSet()) { $0.insert(integersIn: $1) } }
     return photos.filter { photo in photo.added.map { $0 >= from && $0 <= to } ?? false && ids?.contains(photo.id) ?? true }
+  }
+
+  private static func folder(at path: String) -> Int? {
+    var count: Int32 = 0
+    guard let list = dte_library_folders(&count) else { return nil }
+    defer { dte_folders_free(list, count) }
+    return UnsafeBufferPointer(start: list, count: Int(count)).first { String(cString: $0.path) == path }.map { Int($0.id) }
   }
 
   /// adds a photo where it is, with what a sidecar beside it says, and writes

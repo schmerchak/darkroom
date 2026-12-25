@@ -112,6 +112,7 @@ struct FolderNamesTests {
           case .rejected: p.marks.flag == .reject
           case .folder(let id): p.folder == id
           case .album(let id): c.albums[id]?.contains(p.id) == true
+          case .mac: false
           case .added(let from, _, _): p.id > Int(from.timeIntervalSince1970)
           }
         }

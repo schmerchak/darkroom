@@ -117,6 +117,7 @@ final class Automation {
     case "marks": return await marks(r)
     case "settings": return settings(r)
     case "albums": return albums(r)
+    case "mac": return await mac(r)
     case "before": return before(r)
     case "choices": return choices(r)
     case "click": return click(r)
@@ -264,6 +265,29 @@ final class Automation {
     default: return .failure("do: new, name, or rename, delete or add with an album")
     }
     return .success(["albums": albumsState()])
+  }
+
+  /// This Mac in the sidebar: its rows, and the folder that is looked at.
+  /// "open" and "close": a triangle, by its folder's path; "drives": as macOS
+  /// tells of one that came or went. a click on a row is library's "choose"
+  private func mac(_ r: AutomationRequest) async -> AutomationResponse {
+    if let path = r.string("open") ?? r.string("close") {
+      guard let folder = model.macs.rows.first(where: { $0.path == path }) else { return .failure("no row \(path)") }
+      if r.string("open") != nil { await model.macs.open(folder) } else { model.macs.close(folder) }
+    }
+    if r.bool("drives") == true { await model.drivesChanged() }
+    let browsed = model.browsed
+    return .success([
+      "rows": .array(model.macs.rows.map {
+        .object(["path": .string($0.path), "name": .string($0.name), "open": .bool($0.isOpen),
+                 "trouble": $0.trouble.map { .string(String(describing: $0)) } ?? .null])
+      }),
+      "path": browsed.path.map { .string($0) } ?? .null,
+      "reading": .bool(browsed.isReading),
+      "trouble": browsed.trouble.map { .string(String(describing: $0)) } ?? .null,
+      "adding": .bool(model.admission.isRunning),
+      "canCopy": .bool(model.canCopySettings),
+    ])
   }
 
   private func pastingState() -> JSONValue {
@@ -667,6 +691,7 @@ final class Automation {
     let row = lists.firstIndex(of: source).map { $0 + 1 }
       ?? library.albums.firstIndex { .album($0.id) == source }.map { $0 + lists.count + 2 }
       ?? library.folders.firstIndex { .folder($0.id) == source }.map { $0 + lists.count + library.albums.count + (model.naming.map { $0.album == nil ? 1 : 0 } ?? 0) + 3 }
+      ?? macRow(source, in: list)
     guard let row, row < list.numberOfRows else { return "no such row" }
     list.scrollRowToVisible(row)
     let r = list.rect(ofRow: row), at = list.convert(NSPoint(x: r.midX, y: r.midY), to: nil)
@@ -675,6 +700,17 @@ final class Automation {
     list.window?.makeFirstResponder(list)
     if list.selectedRow != row { list.selectRowIndexes([row], byExtendingSelection: false) }
     return nil
+  }
+
+  /// counted from the end, where This Mac is: a folder with trouble has a row
+  /// for it
+  private func macRow(_ source: PhotoSource, in list: NSTableView) -> Int? {
+    var rows: [PhotoSource?] = []
+    for folder in model.macs.rows {
+      rows.append(folder.source)
+      if folder.isOpen, folder.trouble != nil || folder.isSlow { rows.append(nil) }
+    }
+    return rows.firstIndex(of: source).map { list.numberOfRows - rows.count + $0 }
   }
 
   private func sidebar() -> NSTableView? {
@@ -691,7 +727,7 @@ final class Automation {
     let library = model.library
     let names: [(String, PhotoSource)] = [("all", .all), ("picked", .picked), ("rejected", .rejected), ("recentlyAdded", .recentlyAdded)]
       + (library.lastImport.map { [("lastImport", $0)] } ?? []) + library.folders.map { ($0.path, .folder($0.id)) }
-      + library.albums.map { ("album:\($0.name)", .album($0.id)) }
+      + library.albums.map { ("album:\($0.name)", .album($0.id)) } + model.macs.rows.map { ("mac:\($0.path)", $0.source) }
     if let name = r.string("choose") ?? r.string("show") {
       guard let row = names.first(where: { $0.0 == name }) ?? names.first(where: { $0.0.hasPrefix("/") && $0.0.hasSuffix(name) }) else {
         return .failure("no row \(name)")
@@ -701,7 +737,7 @@ final class Automation {
     return .success([
       "loaded": .bool(library.isLoaded),
       "selection": .string(names.first { $0.1 == library.selection }?.0 ?? "-"),
-      "counts": .object(Dictionary(uniqueKeysWithValues: names.filter { !$0.0.hasPrefix("/") && !$0.0.hasPrefix("album:") }.map { ($0.0, .number(Double(library.counts[$0.1] ?? -1))) })),
+      "counts": .object(Dictionary(uniqueKeysWithValues: names.filter { !$0.0.hasPrefix("/") && !$0.0.hasPrefix("album:") && !$0.0.hasPrefix("mac:") }.map { ($0.0, .number(Double(library.counts[$0.1] ?? -1))) })),
       "folders": .array(library.folders.map {
         .object(["path": .string($0.path), "count": .number(Double($0.count)), "detail": .string(library.details[$0.path] ?? ""),
                  "state": .string(library.states[$0.id].map { String(describing: $0) } ?? "-")])

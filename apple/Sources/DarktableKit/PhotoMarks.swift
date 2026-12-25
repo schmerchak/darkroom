@@ -158,6 +158,9 @@ public final class CurrentMarks {
   @ObservationIgnored public var goToAll: (([Int]) -> Void)?
   @ObservationIgnored private let writer: LibraryWriter<MarksChange>
   @ObservationIgnored private let read: @Sendable (Int) -> PhotoMarks?
+  /// photos of a folder that is only looked at are added to the library before
+  /// they are given marks (PhotoAdmission)
+  @ObservationIgnored public var admit: (([Int], @escaping ([Int]) -> Void) -> Void)?
   /// photos whose marks are being read, and what was changed meanwhile
   @ObservationIgnored private var reading: [Int: [Step]] = [:]
   /// of the photos shown so far, as they were last
@@ -328,10 +331,23 @@ public final class CurrentMarks {
 
   private func change(_ name: String, _ told: Badge.Content, _ change: @escaping (inout PhotoMarks) -> Void) {
     guard let image else { return }
-    let first = Step(image, name, told, change)
-    let beside = others.subtracting([image]).sorted()
-    if beside.isEmpty { return make(first) }
-    make([first] + beside.map { Step($0, name, told, change) })
+    let photos = [image] + others.subtracting([image]).sorted()
+    guard photos.contains(where: { !LibraryPhoto.isInLibrary($0) }) else {
+      if photos.count == 1 { return make(Step(image, name, told, change)) }
+      return make(photos.map { Step($0, name, told, change) })
+    }
+    // others may be selected by the time they are in it
+    admit?(photos) { [weak self] photos in self?.make(photos.map { Step($0, name, told, change) }) }
+  }
+
+  /// photos were added to the library: they have these ids and marks now
+  public func admitted(_ photos: [Int: PhotoAdmission.Admitted]) {
+    for now in photos.values where known[now.photo] == nil { known[now.photo] = now.marks }
+    if let last = image, let now = photos[last] {
+      image = now.photo
+      marks = known[now.photo] ?? now.marks
+    }
+    others = Set(others.map { photos[$0]?.photo ?? $0 })
   }
 
   /// of several photos, as one step of undo

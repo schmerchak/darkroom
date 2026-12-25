@@ -100,5 +100,14 @@ public struct PhotoList: Equatable, Sendable {
     }
   }
 
+  /// photos were added to the library: the same ones, by their ids there
+  func with(_ admitted: [Int: PhotoAdmission.Admitted]) -> PhotoList {
+    PhotoList(photos.map { photo in
+      guard let now = admitted[photo.id] else { return photo }
+      return LibraryPhoto(id: now.photo, folder: now.folder, name: photo.name, version: photo.version, marks: now.marks, isEdited: photo.isEdited,
+                          captured: photo.captured, added: photo.added, aspect: photo.aspect)
+    }, after: self)
+  }
+
   public var unmeasured: [Int] { photos.filter { !$0.isMeasured }.map(\.id) }
 }

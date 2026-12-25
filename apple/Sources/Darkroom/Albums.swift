@@ -207,12 +207,12 @@ extension EditorModel {
     guard let naming else { return }
     self.naming = nil
     guard let name else { return }
-    if let album = naming.album { albums.rename(album, to: name) } else { albums.make(name, with: naming.photos) }
+    if let album = naming.album { albums.rename(album, to: name) } else { admission(naming.photos) { [albums] in albums.make(name, with: $0) } }
   }
 
   func add(to album: PhotoAlbum) {
     guard canRemove, window?.attachedSheet == nil else { return }
-    albums.add(selectedPhotos, to: album)
+    admission(selectedPhotos) { [albums] in albums.add($0, to: album) }
   }
 
   /// not from the library

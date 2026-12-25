@@ -115,6 +115,8 @@ public final class LibraryBrowser {
     case .folder(let id): folders.first { $0.id == id }.map { "folder:\($0.path)" } ?? "all"
     case .album(let id): albums.first { $0.id == id }.map { "album:\($0.name)" } ?? "all"
     case .added: "lastImport"
+    // a launch reads no folder of this Mac: macOS might ask about it
+    case .mac: "all"
     }
   }
 
@@ -203,6 +205,18 @@ public final class LibraryBrowser {
     unmeasured.removeAll { aspects[$0] != nil }
     if !changed.isEmpty { onChange?(.shapes(changed)) }
   }
+
+  /// photos of the folder looked at are in the library now. a list on its way
+  /// is from before: load() follows
+  public func admitted(_ photos: [Int: PhotoAdmission.Admitted]) {
+    asked += 1
+    guard list.photos.contains(where: { photos[$0.id] != nil }) else { return }
+    list = list.with(photos)
+    onChange?(.photos)
+  }
+
+  /// the folder looked at has other files
+  public func filesChanged() async { await readPhotos() }
 
   /// photos are to go: they leave the list at once. load() follows as they did
   public func hide(_ photos: [Int]) {

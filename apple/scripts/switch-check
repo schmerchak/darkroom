@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3 -B
-"""switch-check <image> [modules] [modes] [marks] [before] [steady] [library] [culling] [arrows] [select] [paste] [trash] [albums] [panel] [opening] [tooltips]: all of it, or the parts
+"""switch-check <image> [modules] [modes] [marks] [before] [steady] [library] [culling] [arrows] [select] [paste] [trash] [albums] [mac] [panel] [opening] [tooltips]: all of it, or the parts
 named, each under a minute and from a start of its own, through the app's
 automation channel, in the background.
 modules: what a module header's switch does to the inspector. On opens the
@@ -45,6 +45,10 @@ the disk are compared each time.
 albums: made, named, renamed and deleted in the sidebar, with the photos
 selected; Delete takes photos out wherever the focus is, and Command-Delete to
 the Trash; undo among marks; an empty one; a kill while 300 sidecars follow.
+mac: This Mac in the sidebar, with a home and drives of the test's own: opened
+level by level, a folder looked at without a file or a row written, its photos
+added as they are opened, rated, put in an album, pasted into or moved to the
+Trash, one and several; undo; a folder that cannot be read; a drive that goes.
 panel: the inspector shows whole: each pane, at a launch, opened the first time
 and again, goes from the skeleton to all its rows, and from the last photo's to
 the next one's, with nothing in between; photos flipped through leave it alone.
@@ -57,7 +61,7 @@ import json, os, random, re, shutil, subprocess, tempfile, time
 import checks
 from checks import appstate, attempt, channel, counted, failures, prefer, run, until
 
-photo, parts = checks.begin(["modules", "modes", "marks", "before", "steady", "library", "culling", "arrows", "select", "paste", "trash", "albums", "panel", "opening", "tooltips"], apart=True)
+photo, parts = checks.begin(["modules", "modes", "marks", "before", "steady", "library", "culling", "arrows", "select", "paste", "trash", "albums", "mac", "panel", "opening", "tooltips"], apart=True)
 work = tempfile.mkdtemp(prefix="switch-check-")
 # a library of its own
 home = os.environ["DARKROOM_HOME"] = os.path.join(work, "home")
@@ -691,7 +695,7 @@ with checks.checked(work):
         prefer(librarySelection="folder:/not/there")
         run("launch", copy)
         listed("a folder the library has no more", "all", "".join(p["name"][0] for p in channel("library")["photos"]))
-    if {"culling", "arrows", "select", "paste", "trash", "albums"} & set(parts):
+    if {"culling", "arrows", "select", "paste", "trash", "albums", "mac"} & set(parts):
 
         def shoot(folder, names):
             os.makedirs(os.path.join(work, folder))
@@ -1219,6 +1223,144 @@ with checks.checked(work):
         checks.expect("quitting waits for it", (files(many), len([n for n in files(bin) if n.endswith(".jpg")])), ([], 1000))
         run("launch", copy)
         checks.expect("and the library knows", any(f["path"].endswith("t2") for f in channel("library")["folders"]), False)
+    if "mac" in parts:
+        base = os.path.realpath(home)
+        def mac(**more):
+            return channel("mac", **more)
+        def make(folder, names):
+            os.makedirs(folder, exist_ok=True)
+            for name in names:
+                shutil.copy(copy, os.path.join(folder, name + kind))
+        shots, card = os.path.join(base, "Pictures", "trip"), os.path.join(base, "Volumes", "Card")
+        make(shots, "abcdefgh")
+        make(os.path.join(shots, "below"), "x")
+        make(card, "k")
+        closed = os.path.join(base, "Pictures", "closed")
+        os.makedirs(closed, exist_ok=True)
+        os.makedirs(os.path.join(base, "Pictures", "Photos Library.photoslibrary"), exist_ok=True)
+        os.chmod(closed, 0)
+        written = lambda: sorted(n for n in os.listdir(shots) if n != ".DS_Store")
+        untouched = written()
+
+        def listed():
+            return {p["name"][0]: p for p in channel("library")["photos"]}
+
+        def inside():
+            """of the photos listed, those the library has"""
+            return "".join(sorted(n for n, p in listed().items() if p["id"] > 0))
+
+        def look(path, names):
+            channel("library", choose="mac:" + path)
+            until(f"the photos of {path}", lambda: ("".join(listed()), mac()["reading"]), (names, False), 15)
+            run("wait", "grid", "--timeout", "30")
+
+        def press(name, **held):
+            until(f"a click on {name}", lambda: attempt("json", json.dumps({"cmd": "grid", "click": listed()[name]["id"], **held})), True, 5)
+
+        def key(name, held=None):
+            answer = channel("key", key=name, real=True, **({held: True} if held else {}))
+            checks.expect(f"{held} {name}: alert sounds", answer["beeps"], 0)
+
+        def added(what, names):
+            until(what, lambda: (inside(), mac()["adding"]), (names, False), 15)
+            checks.trouble(what)
+
+        def items(menu):
+            return {i["title"]: i["enabled"] for i in channel("menu", path=menu)["items"]}
+
+        run("chrome", "sidebar")
+        channel("window", frame=[100, 100, 1500, 900])
+        mac(drives=True)
+        top = [r["path"] for r in mac()["rows"]]
+        checks.expect("the top rows", top, [base, os.path.join(base, "Pictures"), card])
+        mac(open=os.path.join(base, "Pictures"))
+        checks.expect("Pictures opened", [r["name"] for r in mac()["rows"]], [os.path.basename(base), "Pictures", "closed", "trip", "Card"])
+        mac(open=closed)
+        checks.expect("a closed one", [r["trouble"] for r in mac()["rows"] if r["name"] == "closed"], ["noPermission"])
+        until("its row", lambda: attempt("json", json.dumps({"cmd": "library", "choose": "mac:" + closed})), True, 5)
+        until("chosen, it says so", lambda: mac()["trouble"], "noPermission", 5)
+        checks.trouble("a closed folder")
+        mac(close=closed)
+
+        count = channel("library")["counts"]["all"]
+        look(shots, "abcdefgh")
+        s = channel("grid", cells=True)
+        checks.expect("in the grid", (s["shown"], s["title"], sorted(c["name"][0] for c in s["cells"])), (True, "trip", list("abcdefgh")))
+        checks.expect("each has a picture", [c["name"] for c in s["cells"] if c["problem"]], [])
+        time.sleep(1)
+        checks.expect("nothing written by looking", (written(), channel("library")["counts"]["all"], inside()), (untouched, count, ""))
+        press("a")
+        time.sleep(0.5)
+        checks.expect("nor by selecting", (written(), inside(), mac()["canCopy"]), (untouched, "", False))
+        menu = items(["Image"])
+        checks.expect("Remove from Library is off, the Trash is not", (menu["Remove from Library"], menu["Move to Trash"]), (False, True))
+
+        key("3")
+        added("rated, it is in the library", "a")
+        until("with its stars", lambda: (listed()["a"]["stars"], listed()["b"]["stars"]), (3, 0), 5)
+        checks.expect("and selected still", channel("grid")["current"], listed()["a"]["id"])
+        until("its sidecar", lambda: written(), sorted(untouched + ["a" + kind + ".xmp"]), 10)
+        run("undo")
+        until("undone", lambda: listed()["a"]["stars"], 0, 5)
+        added("it stays in the library", "a")
+        press("b")
+        press("c", command=True)
+        press("a", command=True)
+        key("z")
+        added("three flagged, two of them new", "abc")
+        until("all have it", lambda: [listed()[n]["flag"] for n in "abcd"], ["pick"] * 3 + ["none"], 5)
+        press("d")
+        channel("albums", do="new")
+        until("a name is typed", lambda: channel("state")["albums"]["naming"], "Untitled Album", 5)
+        channel("albums", do="name", name="Trip")
+        until("made", lambda: channel("state")["albums"]["albums"], {"Trip": 0}, 10)
+        run("menu", "Image", "Add to Album", "Trip")
+        until("put in an album", lambda: channel("state")["albums"]["albums"], {"Trip": 1}, 10)
+        added("in an album", "abcd")
+        press("a")
+        channel("settings", do="copy") if channel("marks")["marks"]["bar"] and mac()["canCopy"] else failures.append("nothing to copy from")
+        until("copied", lambda: channel("state")["pasting"]["hasCopy"], True, 10)
+        press("e")
+        channel("settings", do="paste")
+        added("pasted into", "abcde")
+        run("wait", "pasted", "--timeout", "60")
+
+        press("f")
+        run("menu", "Image", "Move to Trash")
+        until("to the Trash", lambda: ("".join(listed()), os.path.exists(os.path.join(shots, "f" + kind)), channel("state")["undo"]["undoName"]), ("abcdegh", False, "Move to Trash"), 15)
+        run("wait", "removed", "--timeout", "30")
+        run("undo")
+        until("and back", lambda: ("".join(listed()), os.path.exists(os.path.join(shots, "f" + kind))), ("abcdefgh", True), 15)
+        press("a")
+        run("menu", "Image", "Remove from Library")
+        until("removed, it is one that is only looked at", lambda: ("".join(listed()), inside()), ("abcdefgh", "bcdef"), 15)
+        checks.trouble("the Trash and the library")
+
+        press("g")
+        channel("grid", click=listed()["g"]["id"], count=2)
+        until("g in the window", lambda: channel("state")["title"], "g" + kind, 15)
+        run("wait", "open", "--timeout", "30")
+        added("opened", "bcdefg")
+        channel("photo", by=1)
+        until("h in the window", lambda: channel("state")["title"], "h" + kind, 15)
+        run("wait", "open", "--timeout", "30")
+        added("stepped to", "bcdefgh")
+        checks.expect("nothing below", [n for n in os.listdir(os.path.join(shots, "below")) if n.endswith(".xmp")], [])
+
+        look(card, "k")
+        shutil.rmtree(card)
+        mac(drives=True)
+        until("the drive is gone", lambda: ([r["name"] for r in mac()["rows"]][-1], mac()["trouble"], "".join(listed())), ("trip", "offline", ""), 5)
+        make(card, "km")
+        mac(drives=True)
+        until("and back again", lambda: "".join(listed()), "km", 10)
+        checks.trouble("the drive")
+        # a launch reads no folder of this Mac
+        run("kill")
+        run("launch")
+        run("wait", "started", "--timeout", "30")
+        until("All Photos after a launch", lambda: (channel("library")["selection"], mac()["path"]), ("all", None), 10)
+
     if "albums" in parts:
         shoot("l1", "abcdef")
         run("chrome", "sidebar")
