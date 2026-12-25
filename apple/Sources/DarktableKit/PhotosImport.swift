@@ -247,29 +247,37 @@ public final class PhotosExport: ExportWork {
 
   public var count: Int { job.count }
   public var done: Int { job.done }
+  public var at: Int? { job.at }
   public func cancel() {
     isCanceled.withLock { $0 = true }
     job.cancel()
   }
 
-  public func run() -> ExportResult {
-    let made = job.run()
-    var wasCanceled = made.canceled
-    let images = made.images.map { image -> ExportResult.Image in
-      guard image.status == .exported else { return image }
-      if isCanceled.withLock({ $0 }) {
-        wasCanceled = true
-        return .init(source: image.source, status: .canceled, files: [], error: nil)
-      }
-      do {
-        for file in image.files { try gate.add(URL(filePath: file)) }
-        // where they were is no place to show
-        return .init(source: image.source, status: .exported, files: [], error: nil)
-      } catch {
-        let reason = (error as? PhotosProblem)?.reason ?? error.localizedDescription
-        return .init(source: image.source, status: .failed, files: [], error: reason)
-      }
+  /// each is added as it is made: what is done when it is stopped is there,
+  /// and the disk needs no room for all of them
+  public func run(each: (Int, ExportResult.Image) -> Void) -> ExportResult {
+    var images: [Int: ExportResult.Image] = [:]
+    let made = job.run { i, image in
+      let image = add(image)
+      images[i] = image
+      each(i, image)
     }
-    return ExportResult(canceled: wasCanceled, images: images)
+    return ExportResult(canceled: made.canceled || isCanceled.withLock { $0 },
+                        images: made.images.enumerated().map { images[$0] ?? $1 })
+  }
+
+  private func add(_ image: ExportResult.Image) -> ExportResult.Image {
+    guard image.status == .exported else { return image }
+    let files = image.files.map { URL(filePath: $0) }
+    defer { for file in files { try? FileManager.default.removeItem(at: file) } }
+    if isCanceled.withLock({ $0 }) { return .init(source: image.source, status: .canceled, files: [], error: nil) }
+    do {
+      for file in files { try gate.add(file) }
+      // where they were is no place to show
+      return .init(source: image.source, status: .exported, files: [], error: nil, changed: image.changed)
+    } catch {
+      let reason = (error as? PhotosProblem)?.reason ?? error.localizedDescription
+      return .init(source: image.source, status: .failed, files: [], error: reason)
+    }
   }
 }

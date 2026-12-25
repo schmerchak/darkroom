@@ -312,6 +312,140 @@ struct ExportTests {
     #expect(result.images.first?.error?.contains("could not be created") == true)
   }
 
+  // MARK: many
+
+  /// copies of the raw, each alone in a folder of its own, added to the library
+  func photos(_ names: String...) throws -> [(id: Int, path: String)] {
+    try names.map { name in
+      let path = try folder().appending(path: name).path
+      try FileManager.default.copyItem(atPath: Fixture.raw, toPath: path)
+      return (try #require(Fixture.engine.open(path: path)).libraryID, path)
+    }
+  }
+  func small(_ out: URL, _ conflict: ExportSettings.Conflict = .uniqueName) -> ExportSettings {
+    var s = settings(out)
+    (s.longEdge, s.conflict) = (120, conflict)
+    return s
+  }
+  func names(_ folder: URL) throws -> [String] { try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() }
+
+  @Test(arguments: ExportSettings.Conflict.allCases) func twoOfOneNameBothArrive(_ conflict: ExportSettings.Conflict) throws {
+    let two = try photos("a.cr2", "A.cr2"), out = try folder(), s = small(out, conflict), ids = two.map { String($0.id) }
+    let expected = Fixture.engine.exportNames(s, paths: ids)
+    let result = try #require(Fixture.engine.export(s, paths: ids)).run()
+    #expect(result.images.map(\.status) == [.exported, .exported] && result.images.map(\.files) == expected)
+    #expect(try names(out) == ["A_01.jpg", "a.jpg"])
+    // and once more
+    let again = try #require(Fixture.engine.export(s, paths: ids)).run()
+    #expect(again.images.map(\.status) == (conflict == .skip ? [.skipped, .skipped] : [.exported, .exported]))
+    #expect(try names(out).count == (conflict == .uniqueName ? 4 : 2))
+  }
+
+  @Test func noOtherPhotoIsReplaced() throws {
+    let path = try jpeg(), before = try #require(data(path)), here = URL(filePath: path).deletingLastPathComponent()
+    let two = try photos("a.cr2", "b.cr2")
+    let s = small(here, .overwrite)
+    // the export has yet to read it, and the library does not have it
+    let unread = try #require(Fixture.engine.export(s, paths: [two[0].path, path])).run()
+    #expect(unread.images.map(\.status) == [.failed, .exported] && data(path) == before)
+    #expect(unread.failures.first?.error?.contains("is a photo itself") == true)
+    // the library has it. the rest goes on
+    #expect(Fixture.engine.exportNames(s, paths: ["\(two[0].id)"]) == [[]])
+    let result = try #require(Fixture.engine.export(s, paths: two.map { String($0.id) })).run()
+    #expect(result.images.map(\.status) == [.failed, .exported] && data(path) == before)
+    #expect(try names(here) == ["a.jpg", "a_01.jpg", "b.jpg"])
+  }
+
+  // each has the edit of its turn, and it is told where that is another one
+  // than at the start. what is out of the library by then is told too
+  @Test func editsAndRemovalsWhileTheyWait() throws {
+    let all = try photos("a.cr2", "b.cr2", "c.cr2", "d.cr2"), out = try folder()
+    let job = try #require(Fixture.engine.export(small(out), paths: all.map { String($0.id) }, first: 1))
+    var order: [Int] = []
+    let result = job.run { i, _ in
+      order.append(i)
+      guard order.count == 1 else { return }
+      do {
+        let s = try #require(Fixture.engine.open(photo: all[0].id))
+        #expect(s.set(op: "exposure", field: "exposure", value: 3) && s.save())
+        // only looked at
+        _ = try #require(Fixture.engine.open(photo: all[3].id))
+        #expect(try PhotoRemoval.takeOut(all[2].id, to: nil, anyway: true) != nil)
+      } catch { Issue.record(error) }
+    }
+    #expect(order == [1, 0, 2, 3])
+    #expect(result.images.map(\.status) == [.exported, .exported, .failed, .exported])
+    #expect(result.images.map(\.changed) == [true, nil, nil, nil])
+    #expect(result.images[2].source == all[2].path && result.images[2].error?.contains("taken out of the library") == true)
+    #expect(try meanGray(result.images[0].files[0]) > meanGray(result.images[1].files[0]) + 0.1)
+    #expect(try names(out) == ["a.jpg", "b.jpg", "d.jpg"])
+  }
+
+  @Test func aFileOrAFolderThatGoes() throws {
+    let all = try photos("a.cr2", "b.cr2", "c.cr2"), out = try folder(), ids = all.map { String($0.id) }
+    try FileManager.default.moveItem(atPath: all[0].path, toPath: all[0].path + ".away")
+    let result = try #require(Fixture.engine.export(small(out), paths: ids)).run { i, _ in
+      if i == 1 { try? FileManager.default.removeItem(at: out) }
+    }
+    #expect(result.images.map(\.status) == [.failed, .exported, .failed])
+    #expect(result.images[0].error?.contains("its file is not there") == true)
+    #expect(result.images[2].error?.contains("the folder") == true && !FileManager.default.fileExists(atPath: out.path))
+  }
+
+  // darktable takes a photo that was set up and has no history for an old
+  // edit, and puts the workflow back to a string it has freed
+  // (develop.c:2242-2247): the photos after it came out with other settings
+  @Test func anOldEditLeavesTheNextPhotosAlone() throws {
+    let all = try photos("a.cr2", "b.cr2", "c.cr2"), s = small(try folder(), .overwrite)
+    let last = "\(all[2].id)", alone = try #require(Fixture.engine.export(s, paths: [last])?.run().files.first)
+    let want = try meanGray(alone)
+    for old in all[0...1] {
+      #expect(dte_library_exec("DELETE FROM main.history WHERE imgid = \(old.id); UPDATE main.images SET history_end = 0, change_timestamp = -1 WHERE id = \(old.id)") == 0)
+    }
+    let result = try #require(Fixture.engine.export(s, paths: all.map { String($0.id) })).run()
+    #expect(result.failures.isEmpty && result.files.count == 3)
+    #expect(try abs(meanGray(alone) - want) < 0.001)
+    // and one the library has never opened
+    let new = try folder().appending(path: "n.cr2").path
+    try FileManager.default.copyItem(atPath: Fixture.raw, toPath: new)
+    let fresh = try #require(Fixture.engine.export(s, paths: [new])?.run().files.first)
+    #expect(try abs(meanGray(fresh) - want) < 0.001)
+  }
+
+  // a hundred raws are not to pile up; the open photo's is not to be taken
+  @Test func decodedPhotosAreLetGo() throws {
+    let all = try photos("a.cr2", "b.cr2"), open = try #require(Fixture.engine.open(photo: all[0].id))
+    for photo in all { _ = dte_image_decoded(Int32(photo.id), photo.id == all[0].id ? 0 : 1) }
+    #expect(try #require(Fixture.engine.export(small(try folder()), paths: all.map { String($0.id) })).run().files.count == 2)
+    #expect(all.map { dte_image_decoded(Int32($0.id), 0) } == [1, 0])
+    withExtendedLifetime(open) {}
+  }
+
+  // darktable does not say so of every format
+  @Test func aFullDiskIsTold() throws {
+    let image = Fixture.scratch.appending(path: "full-\(UUID()).dmg").path, disk = try folder()
+    func hdiutil(_ arguments: String...) throws {
+      let tool = Process()
+      (tool.executableURL, tool.arguments, tool.standardOutput) = (URL(filePath: "/usr/bin/hdiutil"), arguments, Pipe())
+      try tool.run()
+      tool.waitUntilExit()
+      #expect(tool.terminationStatus == 0)
+    }
+    try hdiutil("create", "-size", "6m", "-fs", "HFS+", "-volname", "FULL", image)
+    try hdiutil("attach", "-nobrowse", "-mountpoint", disk.path, image)
+    defer { try? hdiutil("detach", "-force", disk.path) }
+    let before = try names(disk)
+    for format in Fixture.engine.exportFormats() {
+      var s = settings(disk)
+      (s.format, s.sizeMode, s.quality, s.bitDepth) = (format.name, .original, 100, 16)
+      let result = try #require(Fixture.engine.export(s, paths: [Fixture.raw])).run()
+      #expect(result.images.first?.error == "there is not enough room on the disk", "\(format.name)")
+      #expect(try names(disk).filter { !$0.hasPrefix(".") || $0.hasSuffix(".part") } == before.filter { !$0.hasPrefix(".") }, "\(format.name)")
+    }
+    // one that fits
+    #expect(try #require(Fixture.engine.export(small(disk), paths: [Fixture.raw])).run().files.count == 1)
+  }
+
   @Test func refusesBadSettings() {
     var s = ExportSettings()
     s.format = "nonesuch"

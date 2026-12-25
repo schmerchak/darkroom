@@ -6,10 +6,17 @@ public protocol ExportWork: Sendable {
   var count: Int { get }
   /// images done. any thread
   var done: Int { get }
-  /// blocking: on a worker, once only
-  func run() -> ExportResult
+  /// the one being exported, by its place in the list. any thread
+  var at: Int? { get }
+  /// blocking: on a worker, once only. `each` gets an image that is done, with
+  /// its place
+  func run(each: (Int, ExportResult.Image) -> Void) -> ExportResult
   /// any thread
   func cancel()
+}
+
+extension ExportWork {
+  public func run() -> ExportResult { run { _, _ in } }
 }
 
 extension ExportJob: ExportWork {}
@@ -22,18 +29,21 @@ public enum ExportProblem: Error, Equatable {
   case notSaved
   /// Photos is not to get new photos from the app
   case noPhotos
+  /// photos of a folder on this Mac did not get into the library
+  case notAdded
 
   public var title: String {
     switch self {
     case .refused: "The export could not start."
-    case .notSaved: "The photo was not exported."
+    case .notSaved, .notAdded: "Nothing was exported."
     case .noPhotos: "Darkroom isn’t allowed to add to Photos."
     }
   }
   public var message: String {
     switch self {
     case .refused: "Check the settings and try again."
-    case .notSaved: "Its latest changes could not be saved, so the export would lack them. Make sure that the startup disk isn’t full, then try again."
+    case .notAdded: "The photos could not be added to the library, which an export reads."
+    case .notSaved: "The latest changes could not be saved, so the export would lack them. Make sure that the startup disk isn’t full, then try again."
     case .noPhotos: "Open System Settings > Privacy & Security > Photos, and allow Darkroom to add photos."
     }
   }
@@ -59,11 +69,11 @@ public final class Exporting {
 
   /// `prepare` saves what is to be exported and makes the job. `finished` is
   /// not called for one that did not start: `failed` is
-  public func start(_ prepare: @escaping @MainActor () async throws -> any ExportWork,
+  public func start(count: Int = 1, _ prepare: @escaping @MainActor () async throws -> any ExportWork,
                     finished: @escaping @MainActor (ExportResult) -> Void, failed: @escaping @MainActor (ExportProblem) -> Void) {
     guard !isRunning else { return }
     isStopping = false
-    phase = .running(done: 0, count: 1)
+    phase = .running(done: 0, count: count)
     worker = Task {
       let result: ExportResult
       do {
@@ -99,6 +109,9 @@ public final class Exporting {
     watch.cancel()
     return result
   }
+
+  /// the image being exported now, by its place in the list
+  public var at: Int? { job?.at }
 
   /// stop before the next image; the one being rendered is not kept
   public func cancel() {

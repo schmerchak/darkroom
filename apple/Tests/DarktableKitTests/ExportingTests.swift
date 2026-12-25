@@ -12,7 +12,8 @@ import Testing
     let state = Mutex((ran: false, canceled: false, ends: false))
     var count: Int { 3 }
     var done: Int { state.withLock { $0.ran ? 1 : 0 } }
-    func run() -> ExportResult {
+    var at: Int? { nil }
+    func run(each: (Int, ExportResult.Image) -> Void) -> ExportResult {
       state.withLock { $0.ran = true }
       while state.withLock({ !$0.canceled && !$0.ends }) { usleep(1000) }
       return ExportResult(canceled: state.withLock { $0.canceled }, images: [])

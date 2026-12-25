@@ -150,6 +150,12 @@ public struct ExportResult: Decodable, Sendable, Equatable {
     public let status: Status
     public let files: [String]
     public let error: String?
+    /// it was edited after the export began and before its turn, and has that
+    public let changed: Bool?
+
+    init(source: String, status: Status, files: [String], error: String?, changed: Bool? = nil) {
+      (self.source, self.status, self.files, self.error, self.changed) = (source, status, files, error, changed)
+    }
   }
   public let canceled: Bool
   public let images: [Image]
@@ -175,8 +181,8 @@ public final class ExportJob: @unchecked Sendable {
   private let paths: [String]
   public var count: Int { paths.count }
 
-  init?(settings: ExportSettings, paths: [String]) {
-    guard let handle = withCStrings(paths, { dte_export_new(settings.engineJSON, $0, Int32(paths.count)) })
+  init?(settings: ExportSettings, paths: [String], first: Int) {
+    guard let handle = withCStrings(paths, { dte_export_new(settings.engineJSON, $0, Int32(paths.count), Int32(first)) })
     else { return nil }
     self.handle = handle
     self.paths = paths
@@ -184,9 +190,22 @@ public final class ExportJob: @unchecked Sendable {
   deinit { dte_export_free(handle) }
 
   /// export, blocking: on a worker. once only
-  public func run() -> ExportResult {
-    dte_export_run(handle)
+  public func run(each: (Int, ExportResult.Image) -> Void) -> ExportResult {
+    withoutActuallyEscaping(each) { each in
+      let after = After { [handle] in
+        guard let image: ExportResult.Image = decoded(dte_export_image_json(handle, Int32($0))) else { return }
+        each($0, image)
+      }
+      dte_export_run(handle, { Unmanaged<After>.fromOpaque($1!).takeUnretainedValue().call(Int($0)) },
+                     Unmanaged.passUnretained(after).toOpaque())
+      withExtendedLifetime(after) {}
+    }
     return ExportResult(json: engineData(dte_export_result_json(handle)), of: paths)
+  }
+
+  private final class After {
+    let call: (Int) -> Void
+    init(_ call: @escaping (Int) -> Void) { self.call = call }
   }
 
   /// stop before the next image; an image being rendered is finished, but
@@ -195,6 +214,12 @@ public final class ExportJob: @unchecked Sendable {
 
   /// images done, exported or not. any thread
   public var done: Int { Int(dte_export_done(handle)) }
+
+  /// the one being exported, by its place in the list. any thread
+  public var at: Int? {
+    let at = Int(dte_export_at(handle))
+    return at < 0 ? nil : at
+  }
 }
 
 extension Engine {
@@ -211,9 +236,10 @@ extension Engine {
   }
 
   /// an export of these images, each from its history as saved: save an
-  /// open session first. nil for settings the engine refuses
-  public func export(_ settings: ExportSettings, paths: [String]) -> ExportJob? {
-    ExportJob(settings: settings, paths: paths)
+  /// open session first. `first` is the place of the one that goes ahead. it
+  /// reads the library: off the main thread. nil for settings the engine refuses
+  public func export(_ settings: ExportSettings, paths: [String], first: Int = 0) -> ExportJob? {
+    ExportJob(settings: settings, paths: paths, first: first)
   }
 }
 

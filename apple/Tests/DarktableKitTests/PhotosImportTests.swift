@@ -205,9 +205,13 @@ struct PhotosExportTests {
     init(_ folder: URL, _ count: Int) { (self.folder, self.count) = (folder, count) }
     var done: Int { 0 }
     func cancel() {}
-    func run() -> ExportResult {
+    var at: Int? { nil }
+    func run(each: (Int, ExportResult.Image) -> Void) -> ExportResult {
       ExportResult(canceled: false, images: (0..<count).map {
-        .init(source: "/\($0).cr2", status: .exported, files: [makeFile(folder.appending(path: "\($0).jpg")).path], error: nil)
+        let image = ExportResult.Image(source: "/\($0).cr2", status: .exported,
+                                       files: [makeFile(folder.appending(path: "\($0).jpg")).path], error: nil)
+        each($0, image)
+        return image
       })
     }
   }

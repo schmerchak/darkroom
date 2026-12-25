@@ -14,6 +14,7 @@
 
 #include "common/colorspaces.h"
 #include "common/darktable.h"
+#include "common/debug.h"
 #include "common/image.h"
 #include "common/image_cache.h"
 #include "common/mipmap_cache.h"
@@ -28,6 +29,7 @@
 #include <json-glib/json-glib.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/mount.h>
 #include <unistd.h>
 
 // disk.c, dt_disk_onconflict_actions_t
@@ -145,6 +147,7 @@ typedef struct _settings_t
   dt_colorspaces_color_profile_type_t profile_type;
   gchar *profile_filename;
   gboolean metadata, location;
+  gchar *folder;
   // folder/template
   gchar *pattern;
   int on_conflict;
@@ -153,6 +156,7 @@ typedef struct _settings_t
 static void _settings_clear(_settings_t *s)
 {
   g_free(s->profile_filename);
+  g_free(s->folder);
   g_free(s->pattern);
   memset(s, 0, sizeof(*s));
 }
@@ -191,6 +195,7 @@ static gboolean _parse(const char *json, _settings_t *s)
   s->profile_filename = g_strdup(json_object_get_string_member_with_default(o, "profile_filename", ""));
   s->metadata = json_object_get_boolean_member_with_default(o, "metadata", TRUE);
   s->location = json_object_get_boolean_member_with_default(o, "location", TRUE);
+  s->folder = g_strdup(folder);
   s->pattern = g_build_filename(folder, template, NULL);
   const char *conflict = json_object_get_string_member_with_default(o, "on_conflict", "unique");
   s->on_conflict = !g_strcmp0(conflict, "overwrite") ? _CONFLICT_OVERWRITE
@@ -249,14 +254,60 @@ static gboolean _is_same_file(const char *a, const char *b)
   return !g_stat(a, &one) && !g_stat(b, &other) && one.st_dev == other.st_dev && one.st_ino == other.st_ino;
 }
 
+// the files an export has written or, for the sheet, would have: by name, as
+// most disks tell names apart, and by the file, which has other ways to it
+static gchar *_key_of_name(const char *filename)
+{
+  gchar *folded = g_utf8_casefold(filename, -1), *key = g_utf8_normalize(folded, -1, G_NORMALIZE_ALL);
+  g_free(folded);
+  return key ? key : g_strdup(filename);
+}
+
+static gchar *_key_of_file(const char *filename)
+{
+  GStatBuf there;
+  return g_stat(filename, &there) ? NULL : g_strdup_printf("%d:%llu", there.st_dev, (unsigned long long)there.st_ino);
+}
+
+static void _take(GHashTable *taken, const char *filename)
+{
+  g_hash_table_add(taken, _key_of_name(filename));
+  gchar *file = _key_of_file(filename);
+  if(file) g_hash_table_add(taken, file);
+}
+
+static gboolean _is_taken(GHashTable *taken, const char *filename)
+{
+  gchar *name = _key_of_name(filename), *file = _key_of_file(filename);
+  const gboolean is = g_hash_table_contains(taken, name) || (file && g_hash_table_contains(taken, file));
+  g_free(name);
+  g_free(file);
+  return is;
+}
+
+// a file that is not to be replaced, whatever was asked for: a photo of the
+// library, or one the export has yet to read. sidecars need no look: a name
+// ends with the format's extension, and none is a sidecar's
+static gboolean _is_photo(const char *filename, const char *const *paths, const int count)
+{
+  if(!g_file_test(filename, G_FILE_TEST_EXISTS)) return FALSE;
+  if(dt_is_valid_imgid(dte_photo_at(filename))) return TRUE;
+  for(int i = 0; i < count; i++)
+    if(!g_ascii_isdigit(paths[i][0]) && _is_same_file(filename, paths[i])) return TRUE;
+  return FALSE;
+}
+
 // the files an image goes to, as disk.c store() names them: the pattern
 // expanded, the extension added, and the conflict policy applied. NULL
 // with *error set when it cannot be; an empty list when skipped. unlike
 // there, overwriting never means the photo itself, which is kept: the
-// export gets the name with a number that a second one gets too
+// export gets the name with a number that a second one gets too. nor does it
+// mean a file of the same export, as two photos of one name in two folders
+// would have, or another photo
 static GList *_names(const _settings_t *s, dt_variables_params_t *vp, const dt_imgid_t imgid,
                      const char *extension, const int max_width, const int max_height,
-                     const int num, const int total, gchar **error)
+                     const int num, const char *const *paths, const int total,
+                     GHashTable *taken, gchar **error)
 {
   char input[PATH_MAX] = { 0 };
   dt_image_full_path(imgid, input, sizeof(input), NULL);
@@ -300,20 +351,24 @@ static GList *_names(const _settings_t *s, dt_variables_params_t *vp, const dt_i
     if(!dt_util_strcase_ends_with_extension(filename, extension))
       snprintf(c, free_space, ".%s", extension);
 
-    if(s->on_conflict == _CONFLICT_UNIQUE)
+    const gboolean is_unique = s->on_conflict == _CONFLICT_UNIQUE;
+    const gboolean replaces = s->on_conflict == _CONFLICT_OVERWRITE;
+    // a name taken by an earlier file of this image counts too
+    for(int seq = 1;
+        (is_unique && g_file_test(filename, G_FILE_TEST_EXISTS))
+          || (replaces && _is_same_file(filename, input))
+          || g_list_find_custom(names, filename, (GCompareFunc)g_strcmp0)
+          || _is_taken(taken, filename);
+        seq++)
+      snprintf(c, free_space, "_%.2d.%s", seq, extension);
+    if(s->on_conflict == _CONFLICT_SKIP && g_file_test(filename, G_FILE_TEST_EXISTS)) continue;
+    if(replaces && _is_photo(filename, paths, total))
     {
-      // a name taken by an earlier file of this image counts too
-      for(int seq = 1;
-          g_file_test(filename, G_FILE_TEST_EXISTS)
-            || g_list_find_custom(names, filename, (GCompareFunc)g_strcmp0);
-          seq++)
-        snprintf(c, free_space, "_%.2d.%s", seq, extension);
+      *error = g_strdup_printf(_("`%s' is a photo itself, and was not replaced"), filename);
+      g_list_free_full(names, g_free);
+      names = NULL;
+      break;
     }
-    else if(s->on_conflict == _CONFLICT_SKIP && g_file_test(filename, G_FILE_TEST_EXISTS))
-      continue;
-    else
-      for(int seq = 1; _is_same_file(filename, input); seq++)
-        snprintf(c, free_space, "_%.2d.%s", seq, extension);
     names = g_list_append(names, g_strdup(filename));
   }
   g_list_free_full(expanded, g_free);
@@ -336,16 +391,37 @@ struct dte_export
 {
   _settings_t settings;
   gchar **paths;
-  int count;
+  int count, first;
   gint done, canceled;
-  gboolean ran;
-  // per image: status, files, error
+  // the image being exported, -1 for none
+  gint at;
+  gboolean ran, has_folder;
+  // what it has written
+  GHashTable *taken;
+  // per image: its file, its edit as the export was made, whether it had
+  // another one by its turn, status, files, error
+  gchar **sources, **edits;
+  gboolean *changed;
   const char **status;
   GList **files;
   gchar **errors;
 };
 
-dte_export *dte_export_new(const char *settings, const char *const *paths, const int count)
+// names a photo's edit of the user's: NULL for none, so that a photo that was
+// only opened, and got darktable's presets, has none still
+static gchar *_edit_of(const dt_imgid_t imgid)
+{
+  sqlite3_stmt *stmt;
+  DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db),
+                              "SELECT HEX(h.current_hash) FROM main.history_hash AS h WHERE h.imgid = ?1 AND " DTE_IS_EDITED_SQL,
+                              -1, &stmt, NULL);
+  DT_DEBUG_SQLITE3_BIND_INT(stmt, 1, imgid);
+  gchar *edit = sqlite3_step(stmt) == SQLITE_ROW ? g_strdup((const char *)sqlite3_column_text(stmt, 0)) : NULL;
+  sqlite3_finalize(stmt);
+  return edit;
+}
+
+dte_export *dte_export_new(const char *settings, const char *const *paths, const int count, const int first)
 {
   if(!darktable.imageio || count < 0 || (count && !paths)) return NULL;
   dte_export *e = calloc(1, sizeof(dte_export));
@@ -355,8 +431,23 @@ dte_export *dte_export_new(const char *settings, const char *const *paths, const
     return NULL;
   }
   e->count = count;
+  e->first = CLAMP(first, 0, MAX(count - 1, 0));
+  e->at = -1;
+  e->taken = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
   e->paths = g_new0(gchar *, count + 1);
-  for(int i = 0; i < count; i++) e->paths[i] = g_strdup(paths[i]);
+  e->sources = g_new0(gchar *, count + 1);
+  e->edits = g_new0(gchar *, count);
+  e->changed = g_new0(gboolean, count);
+  for(int i = 0; i < count; i++)
+  {
+    e->paths[i] = g_strdup(paths[i]);
+    // it may be gone by its turn, and nothing would tell its name
+    e->sources[i] = _source(paths[i]);
+    if(!g_ascii_isdigit(paths[i][0])) continue;
+    g_mutex_lock(&dte_library_write_lock);
+    e->edits[i] = _edit_of(atoi(paths[i]));
+    g_mutex_unlock(&dte_library_write_lock);
+  }
   e->status = g_new0(const char *, count);
   e->files = g_new0(GList *, count);
   e->errors = g_new0(gchar *, count);
@@ -370,7 +461,12 @@ void dte_export_free(dte_export *e)
   {
     g_list_free_full(e->files[i], g_free);
     g_free(e->errors[i]);
+    g_free(e->edits[i]);
   }
+  g_hash_table_destroy(e->taken);
+  g_strfreev(e->sources);
+  g_free(e->edits);
+  g_free(e->changed);
   g_free(e->files);
   g_free(e->errors);
   g_free(e->status);
@@ -389,6 +485,11 @@ int dte_export_done(const dte_export *e)
   return e ? g_atomic_int_get(&((dte_export *)e)->done) : 0;
 }
 
+int dte_export_at(const dte_export *e)
+{
+  return e ? g_atomic_int_get(&((dte_export *)e)->at) : -1;
+}
+
 char *dte_export_names_json(const char *settings, const char *const *paths, const int count)
 {
   _settings_t s;
@@ -405,6 +506,7 @@ char *dte_export_names_json(const char *settings, const char *const *paths, cons
   dt_variables_params_t *vp = NULL;
   dt_variables_params_init(&vp);
 
+  GHashTable *taken = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
   JsonBuilder *b = json_builder_new();
   json_builder_begin_array(b);
   for(int i = 0; i < count; i++)
@@ -416,9 +518,13 @@ char *dte_export_names_json(const char *settings, const char *const *paths, cons
       gchar *error = NULL;
       dt_pthread_mutex_lock(&darktable.plugin_threadsafe);
       GList *names = _names(&s, vp, imgid, format->extension(fdata), max_width, max_height,
-                            i + 1, count, &error);
+                            i + 1, paths, count, taken, &error);
       dt_pthread_mutex_unlock(&darktable.plugin_threadsafe);
-      for(GList *l = names; l; l = g_list_next(l)) json_builder_add_string_value(b, l->data);
+      for(GList *l = names; l; l = g_list_next(l))
+      {
+        json_builder_add_string_value(b, l->data);
+        _take(taken, l->data);
+      }
       g_list_free_full(names, g_free);
       g_free(error);
       dte_end_use(imgid);
@@ -427,6 +533,7 @@ char *dte_export_names_json(const char *settings, const char *const *paths, cons
   }
   json_builder_end_array(b);
 
+  g_hash_table_destroy(taken);
   dt_variables_params_destroy(vp);
   format->free_params(format, fdata);
   _settings_clear(&s);
@@ -446,6 +553,48 @@ static gchar *_folder_error(const char *filename)
   return error;
 }
 
+// how much room the disk has, or -1
+static gint64 _room_at(const char *filename)
+{
+  gchar *folder = g_path_get_dirname(filename);
+  struct statfs disk;
+  const gint64 room = statfs(folder, &disk) ? -1 : (gint64)disk.f_bavail * disk.f_bsize;
+  g_free(folder);
+  return room;
+}
+
+static gboolean _has_room(const char *filename, const gint64 size)
+{
+  const gint64 room = _room_at(filename);
+  return room < 0 || room >= size + 1024 * 1024;
+}
+
+// darktable does not tell a write that did not fit from others, nor always
+// that there was one: with the metadata a file is written twice. so one that
+// leaves no room for another of its size does not count as whole
+static gboolean _is_disk_full(const char *part)
+{
+  GStatBuf file;
+  return !_has_room(part, g_stat(part, &file) ? 0 : file.st_size);
+}
+
+// what has to be free before an image is rendered. on a full disk OpenEXR
+// throws, and nothing in darktable catches it (exr.cc, write_image): it would
+// end the app. so its files need room for all of their pixels, four floats
+static gint64 _room_for(const _settings_t *s, const dt_imgid_t imgid)
+{
+  if(strcmp(s->format->name, "exr")) return 0;
+  const dt_image_t *img = dt_image_cache_get(imgid, 'r');
+  gint64 pixels = img ? (gint64)img->width * img->height : 0;
+  if(img) dt_image_cache_read_release(img);
+  if(s->max_size && s->scale <= 0.0)
+  {
+    const gint64 most = (gint64)s->max_size * s->max_size;
+    pixels = s->upscale ? most : MIN(pixels, most);
+  }
+  return pixels * 4 * sizeof(float);
+}
+
 // where a file is written until it is whole: beside its place, which a rename
 // then gives it
 static gchar *_part_of(const char *filename)
@@ -455,6 +604,14 @@ static gchar *_part_of(const char *filename)
   g_free(name);
   g_free(folder);
   return part;
+}
+
+// emptied first: where a JPEG does not fit, darktable leaves it open (jpeg.c,
+// write_image), and the disk would stay full until the app ends
+static void _drop_part(const char *part)
+{
+  truncate(part, 0);
+  g_unlink(part);
 }
 
 // darktable's TIFFs tell the path they are written to (tiff.c,
@@ -487,9 +644,10 @@ static void _name_tiff(const char *part, const char *filename)
 
 // give a whole file its place. one that came there since its name was chosen
 // stays, unless files are to be replaced
-static gboolean _take_place(const char *part, const char *filename, const char *input, const gboolean replace)
+static gboolean _take_place(const char *part, const char *filename, const char *input, const gboolean replace,
+                            const dte_export *e)
 {
-  if(_is_same_file(filename, input)) return FALSE;
+  if(_is_same_file(filename, input) || _is_photo(filename, (const char *const *)e->paths, e->count)) return FALSE;
   if(!replace)
   {
     if(!renamex_np(part, filename, RENAME_EXCL)) return TRUE;
@@ -535,32 +693,46 @@ typedef struct _writer_t
   dt_export_metadata_t metadata;
 } _writer_t;
 
+static gboolean _fail(dte_export *e, const int i, gchar *error)
+{
+  e->status[i] = "failed";
+  e->errors[i] = error;
+  return FALSE;
+}
+
 // FALSE if it failed; its status, files and error are set
 static gboolean _export_image(dte_export *e, const int i, _writer_t *w)
 {
   const _settings_t *s = &e->settings;
+  // it was made as the export began: a disk that was taken out, or a folder
+  // thrown away, does not come back empty
+  if(!g_file_test(s->folder, G_FILE_TEST_IS_DIR))
+    return _fail(e, i, g_strdup_printf(e->has_folder ? _("the folder `%s' is not there any more")
+                                                     : _("the folder `%s' could not be created"), s->folder));
   const dt_imgid_t imgid = _image(e->paths[i]);
-  // decoded before its edit is read, which holds up the library
-  dt_mipmap_buffer_t raw;
-  const gboolean valid = dt_is_valid_imgid(imgid), loaded = valid && dte_hold_decoded(imgid, &raw);
-  if(!loaded)
+  if(!dt_is_valid_imgid(imgid))
+    return _fail(e, i, g_ascii_isdigit(e->paths[i][0])
+                         ? g_strdup(_("it was taken out of the library before its turn"))
+                         : g_strdup_printf(_("`%s' could not be opened"), e->sources[i]));
+  if(!g_file_test(e->sources[i], G_FILE_TEST_EXISTS))
   {
-    if(valid)
-    {
-      dte_release_failed(imgid, &raw);
-      dte_end_use(imgid);
-    }
-    e->status[i] = "failed";
-    gchar *source = _source(e->paths[i]);
-    e->errors[i] = g_strdup_printf(_("`%s' could not be opened"), source);
-    g_free(source);
-    return FALSE;
+    dte_end_use(imgid);
+    return _fail(e, i, g_strdup(_("its file is not there. if it is on another disk, connect it")));
+  }
+  // decoded before its edit is read, which holds up the library
+  const gboolean had = dte_has_decoded(imgid);
+  dt_mipmap_buffer_t raw;
+  if(!dte_hold_decoded(imgid, &raw))
+  {
+    dte_release_failed(imgid, &raw);
+    dte_end_use(imgid);
+    return _fail(e, i, g_strdup_printf(_("`%s' could not be opened"), e->sources[i]));
   }
   gchar *error = NULL;
   // disk.c: names are decided under the lock, exported after it
   dt_pthread_mutex_lock(&darktable.plugin_threadsafe);
   GList *names = _names(s, w->vp, imgid, w->format->extension(w->fdata), w->max_width, w->max_height,
-                        i + 1, e->count, &error);
+                        i + 1, (const char *const *)e->paths, e->count, e->taken, &error);
   for(GList *l = names; l && !error; l = g_list_next(l)) error = _folder_error(l->data);
   dt_pthread_mutex_unlock(&darktable.plugin_threadsafe);
 
@@ -571,21 +743,37 @@ static gboolean _export_image(dte_export *e, const int i, _writer_t *w)
   // all of them are rendered before any takes its place: one that fails or
   // is canceled leaves what was there
   int written = 0;
+  const gint64 room = _room_for(s, imgid);
   for(GList *l = names; l && !error && !g_atomic_int_get(&e->canceled); l = g_list_next(l))
   {
+    if(!_has_room(l->data, room))
+    {
+      error = g_strdup(_("there is not enough room on the disk"));
+      break;
+    }
     gchar *part = _part_of(l->data);
     // left by a crash
     g_unlink(part);
     written++;
     dte_begin_loading(&_reading.loading, imgid);
     _reading.is_loading = TRUE;
+    if(g_ascii_isdigit(e->paths[i][0]))
+    {
+      gchar *edit = _edit_of(imgid);
+      if(g_strcmp0(edit, e->edits[i])) e->changed[i] = TRUE;
+      g_free(edit);
+    }
     // not in high quality: darktable's default (darktableconfig.xml.in,
     // high_quality_processing)
     if(dt_imageio_export(imgid, part, w->format, w->fdata, FALSE, w->upscale,
                          is_scaling, is_scaling ? s->scale : 1.0, TRUE, FALSE,
                          s->profile_type, s->profile_filename, (dt_iop_color_intent_t)-1,
                          w->storage, w->sdata, i + 1, e->count, &w->metadata))
-      error = g_strdup_printf(_("`%s' could not be written"), (const char *)l->data);
+      // some formats leave nothing of a file that did not fit
+      error = !_has_room(part, 100 * 1024 * 1024) ? g_strdup(_("there is not enough room on the disk"))
+                                  : g_strdup_printf(_("`%s' could not be written"), (const char *)l->data);
+    else if(_is_disk_full(part))
+      error = g_strdup(_("there is not enough room on the disk"));
     else if(!strcmp(s->format->name, "tiff"))
       _name_tiff(part, l->data);
     // it failed before it made a pipe
@@ -598,14 +786,17 @@ static gboolean _export_image(dte_export *e, const int i, _writer_t *w)
     const char *filename = l->data;
     gchar *part = _part_of(filename);
     if(error || canceled)
-      g_unlink(part);
-    else if(!_take_place(part, filename, input, s->on_conflict == _CONFLICT_OVERWRITE))
+      _drop_part(part);
+    else if(!_take_place(part, filename, input, s->on_conflict == _CONFLICT_OVERWRITE, e))
     {
       error = g_strdup_printf(_("`%s' could not be written"), filename);
-      g_unlink(part);
+      _drop_part(part);
     }
     else
+    {
       e->files[i] = g_list_append(e->files[i], g_strdup(filename));
+      _take(e->taken, filename);
+    }
     g_free(part);
   }
   g_list_free_full(names, g_free);
@@ -617,13 +808,13 @@ static gboolean _export_image(dte_export *e, const int i, _writer_t *w)
   e->errors[i] = error;
   dte_release_decoded(&raw);
   // darktable-cli: a batch never comes back to an image, so its decoded
-  // raw would only keep memory from the next ones
-  if(e->count > 1) dt_mipmap_cache_evict_at_size(imgid, DT_MIPMAP_FULL);
+  // raw would only keep memory from the next ones. but the window may have it
+  if(e->count > 1 && !had) dte_drop_decoded(imgid);
   dte_end_use(imgid);
   return !error;
 }
 
-int dte_export_run(dte_export *e)
+int dte_export_run(dte_export *e, const dte_exported exported, void *data)
 {
   if(!e || e->ran) return 1;
   e->ran = TRUE;
@@ -665,15 +856,20 @@ int dte_export_run(dte_export *e)
   if(s->location) w.metadata.flags |= DT_META_GEOTAG;
   dt_variables_params_init(&w.vp);
 
+  e->has_folder = !g_mkdir_with_parents(s->folder, 0755);
   int failed = 0;
-  for(int i = 0; i < e->count; i++)
+  for(int turn = 0; turn < e->count; turn++)
   {
+    const int i = turn == 0 ? e->first : turn <= e->first ? turn - 1 : turn;
     if(g_atomic_int_get(&e->canceled))
     {
       e->status[i] = "canceled";
       continue;
     }
+    g_atomic_int_set(&e->at, i);
     if(!_export_image(e, i, &w)) failed++;
+    g_atomic_int_set(&e->at, -1);
+    if(exported) exported(i, data);
     g_atomic_int_inc(&e->done);
   }
 
@@ -681,6 +877,28 @@ int dte_export_run(dte_export *e)
   storage->free_params(storage, sdata);
   format->free_params(format, fdata);
   return failed ? 1 : 0;
+}
+
+static void _add_image(JsonBuilder *b, const dte_export *e, const int i)
+{
+  json_builder_begin_object(b);
+  dte_json_string(b, "source", e->sources[i]);
+  dte_json_string(b, "status", e->status[i] ? e->status[i] : "canceled");
+  json_builder_set_member_name(b, "files");
+  json_builder_begin_array(b);
+  for(GList *l = e->files[i]; l; l = g_list_next(l)) json_builder_add_string_value(b, l->data);
+  json_builder_end_array(b);
+  if(e->changed[i]) dte_json_bool(b, "changed", TRUE);
+  if(e->errors[i]) dte_json_string(b, "error", e->errors[i]);
+  json_builder_end_object(b);
+}
+
+char *dte_export_image_json(const dte_export *e, const int i)
+{
+  if(!e || i < 0 || i >= e->count) return NULL;
+  JsonBuilder *b = json_builder_new();
+  _add_image(b, e, i);
+  return dte_json_finish(b);
 }
 
 char *dte_export_result_json(const dte_export *e)
@@ -691,23 +909,7 @@ char *dte_export_result_json(const dte_export *e)
   dte_json_bool(b, "canceled", g_atomic_int_get(&((dte_export *)e)->canceled));
   json_builder_set_member_name(b, "images");
   json_builder_begin_array(b);
-  for(int i = 0; i < e->count; i++)
-  {
-    json_builder_begin_object(b);
-    gchar *source = _source(e->paths[i]);
-    dte_json_string(b, "source", source);
-    g_free(source);
-    dte_json_string(b, "status", e->status[i] ? e->status[i] : "canceled");
-    json_builder_set_member_name(b, "files");
-    json_builder_begin_array(b);
-    for(GList *l = e->files[i]; l; l = g_list_next(l)) json_builder_add_string_value(b, l->data);
-    json_builder_end_array(b);
-    if(e->errors[i])
-    {
-      dte_json_string(b, "error", e->errors[i]);
-    }
-    json_builder_end_object(b);
-  }
+  for(int i = 0; i < e->count; i++) _add_image(b, e, i);
   json_builder_end_array(b);
   json_builder_end_object(b);
   return dte_json_finish(b);

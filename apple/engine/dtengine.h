@@ -283,8 +283,11 @@ int dte_wb_temperature(const double cam_to_xyz[12], const double coeffs[4],
          darktable's variables ($(FILE_NAME), see common/variables.c),
          without an extension: the format adds its own,
        on_conflict: "unique" (a name with _01 and up), "overwrite" or
-         "skip". overwriting never replaces the photo itself: the file
-         then gets a number too }
+         "skip". two photos of one export never share a name: the second
+         gets a number, whichever it is. overwriting never replaces the
+         photo itself: the file then gets a number too. where it would
+         replace another photo of the library or of the export, that image
+         fails }
    what is left out takes darktable's defaults. images are paths: an image
    not in the library yet is added to it. nothing is written beside a photo,
    and a file is there only once it is whole. or a photo's id in the library in
@@ -301,16 +304,22 @@ char *dte_export_formats_json(void);
 /* the files each image would be written to now, as a JSON array (one
    per image) of arrays of paths, an empty one where it would be skipped:
    the template expanded for it and the conflict policy applied to what
-   is on disk. a file of the same export does not count. NULL on bad
-   settings. release with dte_free() */
+   is on disk, and to the images before it. NULL on bad settings. release with dte_free() */
 char *dte_export_names_json(const char *settings, const char *const *paths, int count);
 
 typedef struct dte_export dte_export;
-/* an export of count images with settings; NULL on bad settings */
-dte_export *dte_export_new(const char *settings, const char *const *paths, int count);
-/* run it, blocking: call it from a worker. images go one at a time, in
-   order. 0 if each was exported or skipped */
-int dte_export_run(dte_export *e);
+/* an export of count images with settings; NULL on bad settings. they are
+   numbered in this order, but `first` is exported first: the one the user may
+   go on editing. it reads the library: off the main thread */
+dte_export *dte_export_new(const char *settings, const char *const *paths, int count, int first);
+/* run it, blocking: call it from a worker. images go one at a time, each with
+   the edit the library has at its turn. one that is gone by then fails.
+   `exported`, or NULL, is called after each. 0 if each was exported or
+   skipped */
+typedef void (*dte_exported)(int index, void *data);
+int dte_export_run(dte_export *e, dte_exported exported, void *data);
+/* the one being exported, by its place in the list; -1 for none. any thread */
+int dte_export_at(const dte_export *e);
 /* stop before the next image. darktable cannot stop an image's render
    once started: it is finished, and what was there stays. any thread */
 void dte_export_cancel(dte_export *e);
@@ -318,9 +327,13 @@ void dte_export_cancel(dte_export *e);
 int dte_export_done(const dte_export *e);
 /* once it ran, a JSON object
      { canceled, images: [{ source, status: exported|skipped|failed|canceled,
-                            files: [paths], error? }] }
+                            files: [paths], error?,
+                            changed?: it had another edit at its turn than as
+                              the export was made }] }
    release with dte_free() */
 char *dte_export_result_json(const dte_export *e);
+/* one of the images, in `exported`. release with dte_free() */
+char *dte_export_image_json(const dte_export *e, int index);
 void dte_export_free(dte_export *e);
 
 /* the profile types the frontend names; dtengine.c checks them against
