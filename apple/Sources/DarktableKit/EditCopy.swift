@@ -57,8 +57,6 @@ public final class CopiedEdit: @unchecked Sendable {
     return dte_copied_ready(handle) != 0
   }
 
-  public var photo: Int { Int(dte_copied_image(handle)) }
-
   /// modules that are on there and stay there: with a mask, or strokes, drawn on
   /// that photo
   public func leftOut(of groups: SettingsGroups) -> [String] {

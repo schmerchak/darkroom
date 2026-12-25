@@ -151,7 +151,7 @@ struct SettingsPastingTests {
     #expect(zip(before, after).allSatisfy { $0 != $1 })
     for photo in photos { #expect(FileManager.default.fileExists(atPath: try #require(PhotoLibrary.path(of: photo)) + ".xmp")) }
     #expect(PhotoMarks.read(image: photos[0]) == marks && flags == photos.map { PhotoLibrary.path(of: $0) })
-    #expect(undo.undoActionName == "Paste Edit Settings (4 Photos)")
+    #expect(undo.undoActionName == "Paste Edit Settings (3 Photos)")
     undo.undo()
     await p.finished()
     #expect(photos.map { rows($0) } == before && !undo.canUndo)

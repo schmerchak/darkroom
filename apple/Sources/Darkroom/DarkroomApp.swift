@@ -50,7 +50,11 @@ struct DarkroomApp: App {
       }
       ChromeCommands(model: model)
       // under the system's Select All (AppDelegate.aimSelectAll)
-      CommandGroup(after: .pasteboard) { DeselectItem(model: model) }
+      CommandGroup(after: .pasteboard) {
+        DeselectItem(model: model)
+        Divider()
+        SettingsCommandItems(model: model)
+      }
       CommandGroup(after: .textEditing) {
         Button("Find…") { model.find() }
           .keyboardShortcut(.find)
@@ -478,6 +482,7 @@ final class EditorModel {
   /// files and folders on their way into the library
   let adding = PhotoAdding()
   /// photos on their way to the Trash, out of the library, or back
+  let pasting = SettingsPasting()
   let removing = PhotoRemoving(trash: .of(ProcessInfo.processInfo.environment, home: NSHomeDirectory()))
   /// photos on a card, that the sheet asks about
   var card: CardOffer?
@@ -697,6 +702,7 @@ final class EditorModel {
       details.undoManager = undoManager
       marks.undoManager = undoManager
       removing.undoManager = undoManager
+      pasting.undoManager = undoManager
     }
   }
   /// each edit of the open image as a step of undo
@@ -1030,6 +1036,7 @@ final class EditorModel {
     closings.add(photo) { [weak self] in
       await crop?.value
       await autosave?.stop()
+      await self?.pasting.settled(photo)
       await Task.detached(priority: .userInitiated) { retired.release() }.value
       if edited {
         await self?.measured(photo)
@@ -1047,7 +1054,7 @@ final class EditorModel {
 
   /// something of a photo is still to be saved, or to be opened
   var isBusyToQuit: Bool {
-    !closings.isEmpty || marks.isWriting || removing.isRunning || adding.isRunning || copying.isRunning || photosImport.isRunning || export.running || opening || (cropping && cropCommit != nil)
+    !closings.isEmpty || marks.isWriting || removing.isRunning || pasting.isRunning || adding.isRunning || copying.isRunning || photosImport.isRunning || export.running || opening || (cropping && cropCommit != nil)
   }
 
   /// what quitting waits for. a crop goes on as it stands, as with Done
@@ -1067,6 +1074,7 @@ final class EditorModel {
     await marks.flushed()
     // all that was asked for: each is whole by itself
     await removing.finished()
+    await pasting.finished()
     await adding.finished()
     await copying.finished()
     await photosImport.finished()
@@ -1192,6 +1200,10 @@ final class EditorModel {
     removing.onReturning = { [weak self] in self?.spotAtUndo = self?.spot }
     removing.onOut = { [weak self] in await self?.left($0, stayed: $1) }
     removing.onBack = { [weak self] in await self?.cameBack($0, stayed: $1) }
+    pasting.open = { [weak self] in self?.openEdit($0) }
+    pasting.prepare = { [weak self] in await self?.closings.closed($0) }
+    pasting.onChange = { [weak self] in await self?.pasted($0) }
+    pasting.onReturning = { [weak self] in self?.goBack(toAll: $0) }
     // a folder's disk
     for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
       NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -1880,6 +1892,7 @@ final class EditorModel {
     // the marks' stay
     undo?.forget()
     undo = nil
+    if let photo { pasting.left(photo) }
     if cropping {
       cropping = false
       straightening = false
@@ -2210,6 +2223,8 @@ final class EditorModel {
       self?.changeChrome { $0.showPhoto() }
       self?.show($0)
     })
+    // a step of several photos leaves the grid where it is
+    undo.applyPlace = { [weak self] in self?.show($0) }
     undo.undoManager = undoManager
     self.undo = undo
     if let film = opened.film {
@@ -3500,6 +3515,37 @@ final class EditorModel {
     }
   }
 
+  func openEdit(_ photo: Int) -> (any OpenEdit)? { photo == self.photo ? undo : nil }
+
+  /// a photo got the copied settings, or its own back
+  private func pasted(_ photo: Int) async {
+    if photo == self.photo, let session {
+      var generation: UInt64, infos: [ModuleInfo], replaced: [String]
+      repeat {
+        generation = session.generation
+        (infos, replaced) = await Task.detached(priority: .userInitiated) {
+          session.sync()
+          return (session.modules(), ViewTransforms.replaced(in: session.history))
+        }.value
+        // the next undo has shown what is newer than this
+      } while session === self.session && session.generation != generation
+      if session === self.session {
+        showInstances(infos, renumbered: false)
+        showValues(infos)
+        replacedTransforms[photo] = replaced
+        overtakeCropBox()
+        edited()
+        previews?.changed(photo)
+        settle(photo, session)
+      }
+    } else {
+      previews?.saved(photo, frame: nil)
+    }
+    thumbnails.changed(photo)
+    // it is decoded for it: the next photo does not wait
+    Task { await measured(photo) }
+  }
+
   /// each instance's label, from the module list
   private func nameInstances() {
     let labels = InstanceNames.labels(of: modules.map(\.info))
@@ -3811,6 +3857,7 @@ struct CanvasArea: View {
         if !model.interfaceHidden {
           VStack(alignment: .trailing, spacing: 8) {
             RemovingNote(removing: model.removing)
+            PastingNote(pasting: model.pasting)
             AddingNote(model: model)
             CardNote(model: model)
             PhotosNote(model: model)

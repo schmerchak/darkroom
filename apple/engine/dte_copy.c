@@ -177,7 +177,6 @@ void dte_copied_free(dte_copied *c)
   g_free(c);
 }
 
-int dte_copied_image(const dte_copied *c) { return c->imgid; }
 
 // temperature.c _params_mode()
 static int _wb_mode(const _wb_t *wb, const dt_dev_chroma_t *chr)

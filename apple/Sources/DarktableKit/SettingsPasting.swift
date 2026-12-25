@@ -46,7 +46,7 @@ public final class SettingsPasting {
   @ObservationIgnored public var onReturning: (([Int]) -> Void)?
 
   private typealias Copy = (edit: CopiedEdit, leftOut: [String])
-  @ObservationIgnored private var copy: (task: Task<Copy?, Never>, groups: SettingsGroups)?
+  @ObservationIgnored private var copy: (photo: Int, task: Task<Copy?, Never>, groups: SettingsGroups)?
 
   private final class Step {
     let photos: [Int]
@@ -94,7 +94,7 @@ public final class SettingsPasting {
         return (edit, edit.leftOut(of: groups))
       }
     }
-    copy = (task, groups)
+    copy = (photo, task, groups)
     hasCopy = true
     trouble = nil
     isCopying = true
@@ -107,7 +107,9 @@ public final class SettingsPasting {
   /// into the photos by their ids, the current one first. not into the one it
   /// was copied from
   public func paste(into photos: [Int], names: [Int: String]) {
-    guard let copy, !photos.isEmpty else { return }
+    guard let copy else { return }
+    let photos = photos.filter { $0 != copy.photo }
+    guard !photos.isEmpty else { return }
     let step = Step(photos, names)
     steps.append(step)
     register(step) { $0.takeBack(step) }
@@ -117,10 +119,10 @@ public final class SettingsPasting {
         trouble = Trouble(isBack: false, total: 1, failures: [FileFailure(path: "", reason: "The copied photo could not be read.")], leftOut: [])
         return drop(step)
       }
-      let edit = copied.edit, groups = copy.groups, targets = photos.filter { $0 != edit.photo }
-      let failures = await work(step, targets, isBack: nil) { await self.paste(edit, groups, into: $0, step) }
-      if !failures.isEmpty || !copied.leftOut.isEmpty && !targets.isEmpty {
-        trouble = Trouble(isBack: false, total: targets.count, failures: failures, leftOut: copied.leftOut)
+      let edit = copied.edit, groups = copy.groups
+      let failures = await work(step, photos, isBack: nil) { await self.paste(edit, groups, into: $0, step) }
+      if !failures.isEmpty || !copied.leftOut.isEmpty {
+        trouble = Trouble(isBack: false, total: photos.count, failures: failures, leftOut: copied.leftOut)
       }
       if step.kept.isEmpty { drop(step) }
     }

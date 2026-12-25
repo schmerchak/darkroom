@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3 -B
-"""switch-check <image> [modules] [modes] [marks] [before] [steady] [library] [culling] [arrows] [select] [trash] [panel] [opening] [tooltips]: all of it, or the parts
+"""switch-check <image> [modules] [modes] [marks] [before] [steady] [library] [culling] [arrows] [select] [paste] [trash] [panel] [opening] [tooltips]: all of it, or the parts
 named, each under a minute and from a start of its own, through the app's
 automation channel, in the background.
 modules: what a module header's switch does to the inspector. On opens the
@@ -33,6 +33,10 @@ in what uses them itself.
 select: several photos of the filmstrip, by clicks and keys wherever the focus
 is; their marks and undo; what the bar says; the grid has the same ones; a list
 that changes; an edit is saved as the selection opens another photo.
+paste: edit settings by the keys, the menu and the bar's button, from an edit not
+saved yet into the open photo and closed ones, in the filmstrip and the grid;
+one undo for all, among the open photo's own steps and after leaving it; which
+groups; the inspector and the library are compared.
 trash: photos to the Trash, which is a folder of the test's own, and out of the
 library, by the keys wherever the focus is and the menu; undo and redo, after
 stepping on and among marks; an unsaved edit; the last photo; one whose file is
@@ -50,7 +54,7 @@ import json, os, random, re, shutil, subprocess, tempfile, time
 import checks
 from checks import appstate, attempt, channel, counted, failures, prefer, run, until
 
-photo, parts = checks.begin(["modules", "modes", "marks", "before", "steady", "library", "culling", "arrows", "select", "trash", "panel", "opening", "tooltips"], apart=True)
+photo, parts = checks.begin(["modules", "modes", "marks", "before", "steady", "library", "culling", "arrows", "select", "paste", "trash", "panel", "opening", "tooltips"], apart=True)
 work = tempfile.mkdtemp(prefix="switch-check-")
 # a library of its own
 home = os.environ["DARKROOM_HOME"] = os.path.join(work, "home")
@@ -684,7 +688,7 @@ with checks.checked(work):
         prefer(librarySelection="folder:/not/there")
         run("launch", copy)
         listed("a folder the library has no more", "all", "".join(p["name"][0] for p in channel("library")["photos"]))
-    if {"culling", "arrows", "select", "trash"} & set(parts):
+    if {"culling", "arrows", "select", "paste", "trash"} & set(parts):
 
         def shoot(folder, names):
             os.makedirs(os.path.join(work, folder))
@@ -1404,6 +1408,99 @@ with checks.checked(work):
         until("none in an empty grid", lambda: (channel("grid")["shown"], channel("grid")["count"]), (True, 0))
         run("undo")
         until("back in the grid", lambda: channel("grid")["count"], 4)
+    if "paste" in parts:
+        shoot("s1", "abcdef")
+        run("chrome", "sidebar")
+        row("s1", 6)
+        channel("window", frame=[100, 100, 1500, 900])
+        ids = {p["name"][0]: p["id"] for p in channel("library")["photos"]}
+
+        def press(name, view="strip", **held):
+            until(f"a click on {name}", lambda: attempt("json", json.dumps({"cmd": view, "click": ids[name], **held})), True, 5)
+
+        def go(name):
+            press(name)
+            until(f"{name} opens", lambda: channel("state")["title"][0], name, 10)
+            run("wait", "settled", "--timeout", "30")
+
+        def value(module, field):
+            return round(channel("get", module=module, field=field)["fields"][field], 3)
+
+        def key(name):
+            channel("key", key=name, shift=True, command=True)
+
+        def pasted(what, trouble=None):
+            run("wait", "pasted", "--timeout", "60")
+            checks.expect(f"{what}: the note", channel("state")["pasting"]["trouble"], trouble)
+
+        def exposures(what, **want):
+            """each photo's, in the inspector"""
+            for name, v in want.items():
+                go(name)
+                checks.expect(f"{what}: exposure of {name}", value("exposure", "exposure"), v)
+
+        go("a")
+        start = value("exposure", "exposure")
+        checks.expect("the groups at first", channel("state")["pasting"]["groups"], ["Light", "White Balance", "Color", "Film", "Other Modules"])
+        checks.expect("nothing to paste", attempt("json", '{"cmd":"settings","do":"paste"}'), False)
+        channel("set", module="exposure#0", field="exposure", value=2)
+        channel("set", module="crop#0", field="cx", value=0.1)
+        key("c")
+        # changed after it
+        channel("set", module="exposure#0", field="exposure", value=-1)
+        go("b")
+        channel("set", module="exposure#0", field="exposure", value=0.25)
+        press("c", command=True)
+        press("d", command=True)
+        key("v")
+        pasted("into three")
+        checks.expect("its undo", channel("state")["undo"]["undoName"], "Paste Edit Settings (3 Photos)")
+        checks.expect("the open one, at once", (value("exposure", "exposure"), value("crop", "cx")), (2, 0))
+        channel("set", module="exposure#0", field="exposure", value=1)
+        for _ in range(3):
+            run("undo")
+        pasted("three steps undone")
+        checks.expect("before all of them", value("exposure", "exposure"), start)
+        for _ in range(2):
+            run("redo")
+        pasted("two redone")
+        checks.expect("pasted again", value("exposure", "exposure"), 2)
+        exposures("pasted", c=2, e=start)
+        # from another photo
+        run("undo")
+        pasted("undone from another photo")
+        exposures("undone", b=0.25, d=start)
+
+        # the grid, the bar's button, and the crop alone
+        go("a")
+        channel("settings", groups=["Crop"], do="copy")
+        run("key", "g")
+        run("wait", "grid")
+        press("e", "grid")
+        press("f", "grid", command=True)
+        run("menu", "Edit", "Paste Edit Settings")
+        pasted("in the grid")
+        for name in "f":
+            press(name, "grid")
+            run("key", "d")
+            until(f"{name} opens", lambda: channel("state")["title"][0], name, 10)
+            run("wait", "settled", "--timeout", "30")
+            checks.expect(f"the crop alone into {name}", (value("crop", "cx"), value("exposure", "exposure")), (0.1, start))
+            run("key", "g")
+        channel("settings", groups=["Light"])
+        press("a", "grid")
+        channel("settings", do="copy")
+        checks.trouble("pasting")
+        # a quit right after a paste waits for it
+        press("b", "grid")
+        press("c", "grid", command=True)
+        channel("settings", do="paste")
+        checks.quit_app()
+        run("launch", copy)
+        run("chrome", "sidebar")
+        row("s1", 6)
+        exposures("after a quit", c=-1)
+
     if "panel" in parts or "opening" in parts:
         folder = os.path.join(work, "p")
         os.makedirs(folder)

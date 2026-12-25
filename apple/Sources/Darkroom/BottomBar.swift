@@ -4,12 +4,17 @@ import SwiftUI
 
 /// the bar under the photo or the grid: at the left which of them is shown and
 /// the photos' order, in the middle the photo's stars, color label and flags, as
-/// Lightroom's, and at the right the zoom and the photo before the edit, or
+/// Lightroom's, with its settings to copy, and at the right the zoom and the photo before the edit, or
 /// the size of the grid's photos. a view of its own, not a toolbar: a change in
 /// the window's toolbar stalled the main thread 15-25 ms (F85). all gray but the label:
 /// color beside the photo misleads the eye
 struct BottomBar: View {
   let model: EditorModel
+  @State private var hasRoom = false
+
+  /// the two buttons of the copied settings leave the sides as much as they have
+  /// in the narrowest bar. without them there is the Edit menu
+  private static let roomy = 460 + ModuleHeader.slotWidth * 2 + 16
 
   var body: some View {
     VStack(spacing: 0) {
@@ -18,7 +23,7 @@ struct BottomBar: View {
         // each side as wide as the other, so that the marks stay in the middle
         // it all fits a photo area of 460 points, the least there is
         BarStart(model: model).frame(maxWidth: .infinity, alignment: .leading)
-        MarkControls(model: model)
+        MarkControls(model: model, copies: hasRoom)
         ZStack {
           if model.gridShown {
             SizeSlider(model: model)
@@ -33,6 +38,7 @@ struct BottomBar: View {
       .padding(.horizontal, 16)
       .frame(maxWidth: .infinity)
     }
+    .onGeometryChange(for: Bool.self) { $0.size.width >= Self.roomy } action: { hasRoom = $0 }
     .background(Color(nsColor: .windowBackgroundColor))
   }
 }
@@ -108,6 +114,7 @@ private struct SelectedCount: View {
 /// is not laid out again
 private struct MarkControls: View {
   let model: EditorModel
+  let copies: Bool
 
   var body: some View {
     let canMark = model.canMark
@@ -115,6 +122,7 @@ private struct MarkControls: View {
       StarsControl(current: model.marks)
       LabelControl(current: model.marks)
       FlagsControl(model: model)
+      if copies { CopySettingsControls(model: model) }
     }
     .fixedSize()
     .opacity(canMark ? 1 : 0)

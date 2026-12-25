@@ -115,6 +115,7 @@ final class Automation {
     case "histogram": return histogram(r)
     case "info": return info(r)
     case "marks": return await marks(r)
+    case "settings": return settings(r)
     case "before": return before(r)
     case "choices": return choices(r)
     case "click": return click(r)
@@ -213,6 +214,7 @@ final class Automation {
     s["crop"] = cropState()
     s["marks"] = marksState()
     s["removing"] = removingState()
+    s["pasting"] = pastingState()
     if let u = model.undoManager {
       s["undo"] = .object(["canUndo": .bool(u.canUndo), "undoName": .string(u.undoActionName),
                            "canRedo": .bool(u.canRedo), "redoName": .string(u.redoActionName)])
@@ -230,6 +232,39 @@ final class Automation {
       "trouble": removing.trouble.map { .string($0.summary) } ?? .null,
       "failures": .array((removing.trouble?.failures ?? []).map { .object(["name": .string($0.name), "reason": .string($0.reason)]) }),
     ])
+  }
+
+  private func pastingState() -> JSONValue {
+    let pasting = model.pasting
+    return .object([
+      "groups": .array(SettingsGroups.each.filter { pasting.groups.contains($0.group) }.map { .string($0.title) }),
+      "hasCopy": .bool(pasting.hasCopy),
+      "running": .bool(pasting.isRunning),
+      "progress": pasting.progress.map { .string($0.summary) } ?? .null,
+      "trouble": pasting.trouble.map { .string($0.summary) } ?? .null,
+    ])
+  }
+
+  /// "groups": the titles checked in the bar's gear menu. "do": copy, its
+  /// button; paste, its menu item; stop, the corner note's button
+  private func settings(_ r: AutomationRequest) -> AutomationResponse {
+    if case .array(let titles)? = r.arguments["groups"] {
+      let named = titles.compactMap { title in SettingsGroups.each.first { .string($0.title) == title }?.group }
+      guard named.count == titles.count else { return .failure("groups: \(SettingsGroups.each.map(\.title))") }
+      model.pasting.groups = SettingsGroups(named)
+    }
+    switch r.string("do") {
+    case nil: break
+    case "copy":
+      guard model.barShown, model.canCopySettings else { return .failure("the button is not there, or off") }
+      model.copySettings()
+    case "paste":
+      guard model.canPasteSettings else { return .failure("the menu item is off") }
+      model.pasteSettings()
+    case "stop": model.pasting.stop()
+    default: return .failure("do: copy, paste or stop")
+    }
+    return .success(["pasting": pastingState()])
   }
 
   /// a click in the bottom bar: "star" 1 to 5, "flag" pick or reject, or
@@ -1732,8 +1767,9 @@ final class Automation {
       case "copied": done = !model.copying.isRunning && model.copying.phase != .idle
       case "grid": done = model.gridShown && model.grid?.isLaidOut == true && model.grid?.cells.allSatisfy { $0.cell.drawn?.image != nil || $0.cell.drawn?.hasProblem == true } == true
       case "added": done = !model.adding.isRunning && model.adding.phase != .idle
+      case "pasted": done = !model.pasting.isRunning && !model.pasting.isCopying
       case "removed": done = !model.removing.isRunning
-      default: return .failure("wait for started, open, added, copied, removed, rendered, settled, drafted, grid or alert")
+      default: return .failure("wait for started, open, added, copied, pasted, removed, rendered, settled, drafted, grid or alert")
       }
       if done {
         var answer = state()
@@ -2240,7 +2276,7 @@ final class Automation {
   private weak var heldCurve: CurveGraphView?
 
   /// a key typed, within this app: esc, return, tab, delete, or text (one
-  /// key per character). "command" adds ⌘, "option" ⌥. it goes where AppKit takes it:
+  /// key per character). "command" adds ⌘, "option" ⌥, "shift" ⇧. it goes where AppKit takes it:
   /// the menu bar's item with that key, or the window's first responder.
   /// one that nothing would take is refused, not sent: AppKit plays the
   /// alert sound for it
@@ -2254,11 +2290,21 @@ final class Automation {
       "left": (123, "\u{F702}"), "right": (124, "\u{F703}"), "up": (126, "\u{F700}"), "down": (125, "\u{F701}"),
       "space": (49, " "),
     ]
-    let keys: [(UInt16, String)] = named[name].map { [$0] } ?? name.map { (0, String($0)) }
-    let flags: NSEvent.ModifierFlags = r.bool("command") == true ? .command : r.bool("option") == true ? .option : r.bool("shift") == true ? .shift : []
+    let codes: [Character: UInt16] = ["c": 8, "v": 9]
+    let keys: [(UInt16, String)] = named[name].map { [$0] } ?? name.map { (codes[$0] ?? 0, String($0)) }
+    let held: [(String, NSEvent.ModifierFlags)] = [("command", .command), ("option", .option), ("shift", .shift)]
+    let flags = held.reduce(into: NSEvent.ModifierFlags()) { if r.bool($1.0) == true { $0.formUnion($1.1) } }
     if r.bool("real") == true || flags.isEmpty && [123, 124].contains(keys[0].0) { return await press(keys, flags, in: window) }
     for (code, chars) in keys {
-      guard let press = window.key(.keyDown, code, chars, flags) else { return .failure("could not make the event") }
+      guard var press = window.key(.keyDown, code, chars, flags) else { return .failure("could not make the event") }
+      if flags == [.shift, .command] {
+        // one made of characters finds the item with Command alone. this is
+        // made, not posted
+        let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)
+        e?.flags = [.maskShift, .maskCommand]
+        guard codes[Character(chars)] == code, let e, let made = NSEvent(cgEvent: e) else { return .failure("Shift-Command goes with \(codes.keys.sorted())") }
+        press = made
+      }
       if AppDelegate.takes(press, model) { continue }
       let text = window.firstResponder as? NSText
       if code == 48, text == nil {

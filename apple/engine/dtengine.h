@@ -837,7 +837,6 @@ dte_copied *dte_photo_copy_edit(int image);
    nothing in it */
 int dte_copied_ready(dte_copied *copied);
 void dte_copied_free(dte_copied *copied);
-int dte_copied_image(const dte_copied *copied);
 /* the modules among these parts that are on but not pasted, as their mask or
    their strokes are drawn on that photo: a JSON array of names. dte_free() it */
 char *dte_copied_left_out_json(const dte_copied *copied, unsigned parts);
