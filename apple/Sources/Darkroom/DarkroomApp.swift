@@ -333,6 +333,12 @@ enum Paths {
     try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     return url
   }()
+  /// darktable's modules and data: in the app itself where scripts/release put
+  /// them, or else as they were built
+  static let engine: URL = {
+    let own = Bundle.main.bundleURL.appending(path: "Contents/Resources/engine")
+    return FileManager.default.fileExists(atPath: own.path) ? own : repo.appending(path: "build")
+  }()
 }
 
 /// the film data and table an edit names; zeros before the module is used
@@ -672,7 +678,7 @@ final class EditorModel {
       // dt_init then runs on a worker. OpenCL, the slow part on a first
       // launch, starts after
       let engine = try? await Engine.start(
-        root: Paths.repo.appending(path: "build").path,
+        root: Paths.engine.path,
         configDirectory: Paths.support.path,
         library: Paths.support.appending(path: "library.db").path)
       starting = false
@@ -680,7 +686,7 @@ final class EditorModel {
       if engine == nil || !openRequested { launch.finish() }
       if engine == nil {
         fail("darktable could not start.",
-             "Check that darktable is built in \(Paths.repo.appending(path: "build").path).")
+             "Check that darktable is built in \(Paths.engine.path).")
       }
       if let engine {
         openLibrary()

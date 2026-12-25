@@ -1,0 +1,43 @@
+#!/bin/bash
+# release <folder>: Darkroom.app for this Mac, with darktable's modules and data
+# in it, so that it needs neither this checkout nor its build. it does need
+# Homebrew's libraries, where they are. DARKROOM_APP_NAME names it otherwise
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[ -d "${1:-}" ] || { echo "usage: $0 <folder>"; exit 2; }
+to="$(cd "$1" && pwd)/${DARKROOM_APP_NAME:-Darkroom}.app"
+build="$(cd ../build && pwd -P)"
+if pgrep -f "^$to/Contents/MacOS/Darkroom" >/dev/null; then echo "quit $to first"; exit 1; fi
+if [ -e "$to" ] && [ "$(plutil -extract CFBundleIdentifier raw "$to/Contents/Info.plist")" != local.darktable.darkroom ]; then
+  echo "$to is another app"; exit 1
+fi
+swift build -c release 2>&1 | tail -1
+bin=.build/release
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+app="$work/Darkroom.app" c="$work/Darkroom.app/Contents"
+mkdir -p "$c/MacOS" "$c/Frameworks" "$c/Resources/engine/lib"
+cp "$bin/Darkroom" "$c/MacOS/"
+cp "$build/bin/libdtengine.dylib" "$build/bin/libdarktable.dylib" "$bin/libAlertMute.dylib" "$c/Frameworks/"
+cp -R "$build/lib/darktable" "$c/Resources/engine/lib/"
+cp -R "$build/share" "$c/Resources/engine/"
+xcrun actool "$PWD/Darkroom.icon" --compile "$c/Resources" --platform macosx --minimum-deployment-target 27.3 \
+  --app-icon Darkroom --output-partial-info-plist "$work/icon.plist" >/dev/null
+# the Info.plist of run.sh
+read -r version number < <(scripts/build-number .build/release-number "$c/MacOS/Darkroom")
+export version build="$number"
+sed -n '/^<?xml/,/^<\/dict><\/plist>/p' run.sh | sed -e "s/\$version/$version/" -e "s/\$build/$number/" > "$c/Info.plist"
+plutil -lint -s "$c/Info.plist"
+# they find each other in the app, and nowhere else but in Homebrew
+while read -r file; do
+  otool -l "$file" | awk '/LC_RPATH/ { r = 1 } r && $1 == "path" { print $2; r = 0 }' | sort -u | while read -r path; do
+    case "$path" in /opt/homebrew/*) ;; *) install_name_tool -delete_rpath "$path" "$file" 2>/dev/null ;; esac
+  done
+  install_name_tool -add_rpath @executable_path/../Frameworks "$file" 2>/dev/null
+  codesign --force --sign - "$file" 2>/dev/null
+done < <(find "$c/Frameworks" "$c/Resources/engine/lib" "$c/MacOS" -type f \( -name '*.dylib' -o -name '*.so' -o -name Darkroom \))
+codesign --force --sign - "$app" 2>/dev/null
+codesign --verify --strict "$app"
+rm -rf "$to"
+ditto "$app" "$to"
+echo "$to $version ($number)"
