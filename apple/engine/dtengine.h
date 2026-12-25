@@ -674,10 +674,10 @@ dte_folder *dte_library_folders(int *count);
 void dte_folders_free(dte_folder *folders, int count);
 
 /* which photos: all, those picked, those rejected, those added since a time
-   (seconds since 1970), or those of a folder, by its id. rejected photos are
+   (seconds since 1970), or those of a folder or an album, by its id. rejected photos are
    in all of them but the picked */
 enum { DTE_PHOTOS_ALL = 0, DTE_PHOTOS_PICKED = 1, DTE_PHOTOS_REJECTED = 2, DTE_PHOTOS_ADDED_SINCE = 3,
-       DTE_PHOTOS_FOLDER = 4 };
+       DTE_PHOTOS_FOLDER = 4, DTE_PHOTOS_ALBUM = 5 };
 /* by time of capture, file name, time added, or stars, a rejected photo
    below one without any. as darktable sorts: those that are equal by name,
    in the same direction, then a photo's duplicates in their order */
@@ -719,6 +719,33 @@ typedef struct dte_counts
   int all, picked, rejected, added_since;
 } dte_counts;
 dte_counts dte_library_counts(int64_t since);
+
+/* an album: a tag of darktable's, "darktable|album|Name". `count`: its photos */
+typedef struct dte_album
+{
+  int id;
+  char *name;
+  int count;
+} dte_album;
+/* in no order. dte_albums_free() them */
+dte_album *dte_library_albums(int *count);
+void dte_albums_free(dte_album *albums, int count);
+enum { DTE_ALBUM_FAILED = 0,  /* the library could not be written, or not the name */
+       DTE_ALBUM_DONE = 1,
+       DTE_ALBUM_GONE = 2,    /* there is no such album */
+       DTE_ALBUM_TAKEN = 3 }; /* another one has the name */
+/* each is one change of the library, whole or not at all, and leaves the
+   sidecars to dte_photo_write_sidecar(). from a worker. photos the library does
+   not have are passed over; the ones that changed are dte_free()d.
+   `number`: the one it had, for an album that was deleted; or 0 */
+int dte_album_make(const char *name, int number, const int *photos, int count, int *album);
+int dte_album_rename(int album, const char *name, int **photos, int *count);
+/* `photos`: those that were in it */
+int dte_album_delete(int album, int **photos, int *count);
+/* photos put in, or taken out */
+int dte_album_change(int album, const int *photos, int count, int in, int **changed, int *changed_count);
+/* the photo's sidecar, if the library has more. 0 on success. from a worker */
+int dte_photo_write_sidecar(int image);
 
 /* adding a photo to the library where it is: what became of it */
 enum { DTE_ADD_FAILED = 0,   /* the library could not be written */

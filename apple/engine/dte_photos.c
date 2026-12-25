@@ -59,6 +59,7 @@ static const char *const _wheres[] = {
   [DTE_PHOTOS_REJECTED] = "flags & 8 = 8 AND ?1 = ?1",
   [DTE_PHOTOS_ADDED_SINCE] = "import_timestamp >= ?1",
   [DTE_PHOTOS_FOLDER] = "film_id = ?1",
+  [DTE_PHOTOS_ALBUM] = "i.id IN (SELECT imgid FROM main.tagged_images WHERE tagid = ?1)",
 };
 
 #define _PICKED_TAG "(SELECT id FROM data.tags WHERE name = '" DTE_PICKED "')"

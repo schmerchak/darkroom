@@ -401,9 +401,11 @@ int dte_init(const char *root, const char *configdir, const char *library)
 
   // darktable keeps the rollback journal in memory (database.c), where a
   // process killed while it commits can leave the library corrupt. with
-  // saves while editing, one can be: keep it on disk. main only, the
-  // edits' database
+  // saves while editing, one can be: keep it on disk
   sqlite3_exec(dt_database_get(darktable.db), "PRAGMA main.journal_mode = TRUNCATE", NULL, NULL, NULL);
+  // and the tags': an album goes from both databases in one transaction, which
+  // SQLite keeps whole through a crash only if both journals are on the disk
+  sqlite3_exec(dt_database_get(darktable.db), "PRAGMA data.journal_mode = TRUNCATE", NULL, NULL, NULL);
 
   // a new photo has no stars, where darktable gives it one
   dt_conf_set_int("ui_last/import_initial_rating", 0);
@@ -561,8 +563,7 @@ static void _take_texts(const dt_imgid_t imgid, const char *sidecar)
   g_hash_table_destroy(fields);
 }
 
-// before the library is written
-static void _note_library_ahead(const dt_imgid_t imgid)
+void dte_note_library_ahead(const dt_imgid_t imgid)
 {
   gchar *sidecar = dte_sidecar_of(imgid);
   const int64_t time = _sidecar_time(sidecar);
@@ -1115,7 +1116,7 @@ static int _save(dte_session *s, const uint64_t checkpoint)
     gboolean written = dte_begin();
     if(written)
     {
-      _note_library_ahead(s->imgid);
+      dte_note_library_ahead(s->imgid);
       dt_dev_write_history_ext(copy, s->imgid);
       written = dte_library_holds(s->imgid, copy);
       if(!written) dte_rollback();
@@ -1152,7 +1153,7 @@ int dte_image_write(const dt_imgid_t imgid, const dte_write write, gconstpointer
   gboolean written = dte_begin();
   if(written)
   {
-    _note_library_ahead(imgid);
+    dte_note_library_ahead(imgid);
     written = write(imgid, data);
     if(!written) dte_rollback();
   }
@@ -1993,7 +1994,7 @@ static void _read_history_again(dte_session *s, const gboolean discard)
 
   if(discard)
   {
-    _note_library_ahead(s->imgid);
+    dte_note_library_ahead(s->imgid);
     dt_history_delete_on_image_ext(s->imgid, FALSE, FALSE);
   }
   // its init_history step, _remove_preset_flag() (common/history.c:49),

@@ -12,22 +12,24 @@ public final class LibraryBrowser {
     var states: @Sendable ([LibraryFolder]) async -> [LibraryFolder.ID: FileState]
     var photos: @Sendable (PhotoSource, PhotoOrder) async -> [LibraryPhoto]
     var counts: @Sendable ([PhotoSource]) async -> [PhotoSource: Int]
+    var albums: @Sendable () async -> [PhotoAlbum] = { [] }
 
     static let library = Reader(folders: { await PhotoLibrary.folders() }, states: { await PhotoLibrary.states(of: $0) },
                                 photos: { await PhotoLibrary.photos(in: $0, by: $1) },
-                                counts: { await PhotoLibrary.counts(of: $0) })
+                                counts: { await PhotoLibrary.counts(of: $0) }, albums: { await PhotoLibrary.albums() })
   }
 
-  /// the sidebar's row, by name in the user's defaults: a folder by its path,
-  /// as another library has other ids
+  /// the sidebar's row, by name in the user's defaults: a folder by its path
+  /// and an album by its name, as another library has other ids
   public static let selectionKey = "librarySelection"
 
   public private(set) var folders: [LibraryFolder] = []
+  public private(set) var albums: [PhotoAlbum] = []
   /// of folders with the same name, by path (FolderNames)
   public private(set) var details: [String: String] = [:]
   /// whether a folder can be read now, once its disk has told
   public private(set) var states: [LibraryFolder.ID: FileState] = [:]
-  /// of the sources that are no folder
+  /// of the sources that are no folder and no album
   public private(set) var counts: [PhotoSource: Int] = [:]
   public private(set) var selection = PhotoSource.all
   /// the photos added last, once some were
@@ -70,8 +72,8 @@ public final class LibraryBrowser {
   @ObservationIgnored private var shapes: [Int: (aspect: Double, serial: Int)] = [:]
   /// photos on their way out of the library, or gone: no list has them
   @ObservationIgnored private var hidden: Set<Int> = []
-  /// the folder that was chosen, by its path, as its last photo went. until
-  /// another row is chosen
+  /// the folder that was chosen as its last photo went, or the album that was
+  /// deleted, as it is stored. until another row is chosen
   @ObservationIgnored private var left: String?
 
   public convenience init() { self.init(reader: .library) }
@@ -102,26 +104,31 @@ public final class LibraryBrowser {
     await readPhotos()
   }
 
-  private func store() {
-    let name = switch selection {
+  private func store() { defaults.set(name(of: selection), forKey: Self.selectionKey) }
+
+  private func name(of source: PhotoSource) -> String {
+    switch source {
     case .all: "all"
     case .picked: "picked"
     case .rejected: "rejected"
     case .recentlyAdded: "recentlyAdded"
     case .folder(let id): folders.first { $0.id == id }.map { "folder:\($0.path)" } ?? "all"
+    case .album(let id): albums.first { $0.id == id }.map { "album:\($0.name)" } ?? "all"
     case .added: "lastImport"
     }
-    defaults.set(name, forKey: Self.selectionKey)
   }
 
-  private func stored(_ folders: [LibraryFolder]) -> PhotoSource {
-    switch defaults.string(forKey: Self.selectionKey) {
+  /// nil: a folder or an album the library does not have
+  private func named(_ name: String?) -> PhotoSource? {
+    switch name {
     case "picked": .picked
     case "rejected": .rejected
     case "recentlyAdded": .recentlyAdded
     case "lastImport": lastImport ?? .all
     case let name? where name.hasPrefix("folder:"):
-      folders.first { $0.path == name.dropFirst(7) }.map { .folder($0.id) } ?? .all
+      folders.first { $0.path == name.dropFirst(7) }.map { .folder($0.id) }
+    case let name? where name.hasPrefix("album:"):
+      albums.first { $0.name == name.dropFirst(6) }.map { .album($0.id) }
     default: .all
     }
   }
@@ -136,25 +143,40 @@ public final class LibraryBrowser {
   /// reads the library, at a launch and when something was added to it
   public func load() async {
     let (folders, details) = await Self.named(reader.folders)
-    if !isLoaded {
-      selection = stored(folders)
-      isLoaded = true
-    } else if case .folder(let id) = selection, !folders.contains(where: { $0.id == id }) {
-      // it is gone from the library
-      left = self.folders.first { $0.id == id }?.path
-      selection = .all
-      store()
-    } else if let left, let back = folders.first(where: { $0.path == left }) {
-      // its photos were brought back
-      self.left = nil
-      selection = .folder(back.id)
-      store()
-    }
+    let albums = await reader.albums()
+    // as it was called until now
+    let last = name(of: selection)
     if self.folders != folders { self.folders = folders }
     if self.details != details { self.details = details }
+    if self.albums != albums { self.albums = albums }
+    if !isLoaded {
+      selection = named(defaults.string(forKey: Self.selectionKey)) ?? .all
+      isLoaded = true
+    } else if !hasSelected {
+      // it is gone from the library
+      left = last
+      selection = .all
+      store()
+    } else if let left, let back = named(left) {
+      // its photos were brought back, or the album was
+      self.left = nil
+      selection = back
+      store()
+    } else if case .album = selection, last != name(of: selection) {
+      store()
+    }
     await readPhotos()
     await count()
     await readStates()
+  }
+
+  /// the library has the row that is chosen
+  private var hasSelected: Bool {
+    switch selection {
+    case .folder(let id): folders.contains { $0.id == id }
+    case .album(let id): albums.contains { $0.id == id }
+    default: true
+    }
   }
 
   private nonisolated static func named(_ read: @Sendable () async -> [LibraryFolder]) async -> ([LibraryFolder], [String: String]) {

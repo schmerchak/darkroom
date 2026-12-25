@@ -79,7 +79,7 @@ extension PhotoSource {
     case .picked: "Picked"
     case .rejected: "Rejected"
     case .recentlyAdded: "Recently Added"
-    case .folder: ""
+    case .folder, .album: ""
     case .added: "Last Import"
     }
   }
@@ -90,6 +90,7 @@ extension PhotoSource {
     case .rejected: "flag.slash"
     case .recentlyAdded: "clock"
     case .folder: "folder"
+    case .album: "rectangle.stack"
     case .added: "square.and.arrow.down"
     }
   }

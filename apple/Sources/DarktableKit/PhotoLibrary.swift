@@ -40,6 +40,8 @@ public enum PhotoSource: Hashable, Codable, Sendable {
   case recentlyAdded
   /// a LibraryFolder's id
   case folder(Int)
+  /// a PhotoAlbum's id
+  case album(Int)
   /// added from one moment to another, those of `photos` (runs of ids, in
   /// order; nil for all): the last import
   case added(from: Date, to: Date, photos: [ClosedRange<Int>]? = nil)
@@ -114,6 +116,21 @@ public enum PhotoLibrary {
     }
   }
 
+  /// by name, as the folders
+  public static func albums() async -> [PhotoAlbum] {
+    await queue.run {
+      var count: Int32 = 0
+      guard let list = dte_library_albums(&count) else { return [] }
+      defer { dte_albums_free(list, count) }
+      return UnsafeBufferPointer(start: list, count: Int(count)).map {
+        PhotoAlbum(id: Int($0.id), name: String(cString: $0.name), count: Int($0.count))
+      }.sorted {
+        let order = $0.name.localizedStandardCompare($1.name)
+        return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+      }
+    }
+  }
+
   /// the pictures saved for photos that have left the library. undo needs them
   /// no more once the app has ended, so this is for a launch. a library that
   /// tells of no photo at all may not have been read
@@ -135,7 +152,7 @@ public enum PhotoLibrary {
         case .picked: Int(counts.picked)
         case .rejected: Int(counts.rejected)
         case .recentlyAdded: Int(counts.added_since)
-        case .folder, .added: read(source, PhotoOrder(), now).count
+        case .folder, .album, .added: read(source, PhotoOrder(), now).count
         }
       }
       return Dictionary(uniqueKeysWithValues: sources.map { ($0, count($0)) })
@@ -149,6 +166,7 @@ public enum PhotoLibrary {
     case .rejected: (Int32(DTE_PHOTOS_REJECTED), 0)
     case .recentlyAdded: (Int32(DTE_PHOTOS_ADDED_SINCE), Int64(now.timeIntervalSince1970 - PhotoSource.recentDays * 86400))
     case .folder(let id): (Int32(DTE_PHOTOS_FOLDER), Int64(id))
+    case .album(let id): (Int32(DTE_PHOTOS_ALBUM), Int64(id))
     // whole seconds: read() has the rest
     case .added(let from, _, _): (Int32(DTE_PHOTOS_ADDED_SINCE), Int64(from.timeIntervalSince1970.rounded(.down)))
     }

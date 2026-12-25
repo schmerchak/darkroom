@@ -92,6 +92,7 @@ struct FolderNamesTests {
     struct Content {
       var folders = [LibraryFolder(id: 1, path: "/p/one", count: 3), LibraryFolder(id: 2, path: "/p/two", count: 2)]
       var photos = (1...5).map { made($0, folder: $0 < 4 ? 1 : 2) }
+      var albums: [Int: Set<Int>] = [:], albumNames: [Int: String] = [:]
       /// a list is read, and then waits this long
       var delay: [PhotoSource: Duration] = [:]
       /// once the photos are read, before the list has them
@@ -103,13 +104,14 @@ struct FolderNamesTests {
       content.withLock { $0.photos[$0.photos.firstIndex { $0.id == id }!].marks.set(flag) }
     }
     func list(_ source: PhotoSource) -> [LibraryPhoto] {
-      content.withLock {
-        $0.photos.filter { p in
+      content.withLock { c in
+        c.photos.filter { p in
           switch source {
           case .all, .recentlyAdded: true
           case .picked: p.marks.flag == .pick
           case .rejected: p.marks.flag == .reject
           case .folder(let id): p.folder == id
+          case .album(let id): c.albums[id]?.contains(p.id) == true
           case .added(let from, _, _): p.id > Int(from.timeIntervalSince1970)
           }
         }
@@ -124,7 +126,8 @@ struct FolderNamesTests {
               await self.content.withLock(\.onRead)?()
               return list
             },
-            counts: { Dictionary(uniqueKeysWithValues: $0.map { ($0, self.list($0).count) }) })
+            counts: { Dictionary(uniqueKeysWithValues: $0.map { ($0, self.list($0).count) }) },
+            albums: { self.content.withLock { c in c.albumNames.sorted { $0.key < $1.key }.map { PhotoAlbum(id: $0.key, name: $0.value, count: c.albums[$0.key]?.count ?? 0) } } })
     }
   }
 
@@ -366,6 +369,29 @@ struct FolderNamesTests {
     b.unhide([ids[1]])
     await b.load()
     #expect(b.list.photos.map(\.id) == ids && changes == [.photos, .photos])
+  }
+
+  @Test func anAlbumIsKeptByItsNameAndComesBack() async {
+    library.content.withLock { ($0.albums, $0.albumNames) = ([7: [2, 4], 8: []], [7: "Trip", 8: "Empty"]) }
+    let b = browser()
+    await b.load()
+    await b.choose(.album(7))
+    #expect(ids(b) == [2, 4] && b.albums.map(\.count) == [2, 0])
+    library.content.withLock { $0.albumNames[7] = "Journey" }
+    await b.load()
+    #expect(b.selection == .album(7) && defaults.string(forKey: LibraryBrowser.selectionKey) == "album:Journey")
+    // another library, with other numbers
+    library.content.withLock { ($0.albums, $0.albumNames) = ([3: [1]], [3: "Journey"]) }
+    let next = browser()
+    await next.load()
+    #expect(next.selection == .album(3) && ids(next) == [1])
+    // deleted, and undone
+    library.content.withLock { $0.albumNames = [:] }
+    await next.load()
+    #expect(next.selection == .all && ids(next).count == 5)
+    library.content.withLock { $0.albumNames = [3: "Journey"] }
+    await next.load()
+    #expect(next.selection == .album(3) && ids(next) == [1])
   }
 
   @Test func aFolderThatComesBackIsChosenAgain() async throws {

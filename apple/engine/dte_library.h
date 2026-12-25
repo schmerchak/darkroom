@@ -87,6 +87,11 @@ void dte_spektrafilm_take_stamp(dt_iop_module_t *m, dte_film_stamp stamp);
 
 /* the tag that stands for a pick (dte_marks) */
 #define DTE_PICKED "darktable|picked"
+/* an album's tag is this and its name (dte_albums.c) */
+#define DTE_ALBUM "darktable|album|"
+/* a tag gets another name: photos in the Trash that have it do too. FALSE: not
+   written. call it in a transaction, before the tag has the name */
+gboolean dte_trash_rename_tag(int tag, const char *name);
 
 /* a transaction of the facade's: darktable's own do not say whether they were
    written, and a full disk is met no sooner than at the end. FALSE: none was
@@ -183,6 +188,9 @@ dt_imgid_t dte_photo_at(const char *path);
 
 typedef gboolean (*dte_write)(dt_imgid_t imgid, gconstpointer data);
 
+/* before the library is written: it will hold more than the sidecar. it reads
+   that. call it in a transaction, with the write lock held */
+void dte_note_library_ahead(dt_imgid_t imgid);
 /* write an image's sidecar from what the library holds of it. TRUE on failure.
    call it with the write lock held */
 gboolean dte_write_sidecar(dt_imgid_t imgid);

@@ -15,6 +15,7 @@
 #include "common/image.h"
 #include "common/image_cache.h"
 #include "common/mipmap_cache.h"
+#include "common/tags.h"
 #include "control/conf.h"
 #include "imageio/imageio_jpeg.h"
 // dt_supported_extensions
@@ -180,7 +181,11 @@ dt_imgid_t dte_library_import(const dt_filmid_t folder, const char *path)
   gchar *sql = g_strdup_printf("UPDATE main.film_rolls SET access_timestamp = access_timestamp WHERE id = %d", folder);
   const gboolean can_write = sqlite3_exec(dt_database_get(darktable.db), sql, NULL, NULL, NULL) == SQLITE_OK;
   g_free(sql);
-  return can_write ? dt_image_import(folder, path, TRUE, FALSE) : NO_IMGID;
+  const dt_imgid_t imgid = can_write ? dt_image_import(folder, path, TRUE, FALSE) : NO_IMGID;
+  // an album that came with the sidecar: exports leave out the tags darktable
+  // lists as its own, and it lists none that it reads
+  if(dt_is_valid_imgid(imgid)) dt_set_darktable_tags();
+  return imgid;
 }
 
 void dte_library_take_back(const dt_imgid_t imgid, const gboolean folder)

@@ -46,6 +46,8 @@ extension Shortcut {
   public static let pasteSettings = Shortcut("v", [.shift, .command])
   /// Finder's. the key as SwiftUI's KeyEquivalent.delete has it
   public static let trash = Shortcut("\u{8}", .command)
+  /// Photos'
+  public static let removeFromAlbum = Shortcut("\u{8}")
   // the canvas
   public static let zoomIn = Shortcut("+", .command)
   public static let zoomOut = Shortcut("-", .command)

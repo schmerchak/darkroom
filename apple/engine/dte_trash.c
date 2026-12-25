@@ -147,6 +147,9 @@ static gboolean _prepare(void)
                      "CREATE TABLE IF NOT EXISTS memory.kept_folders (id INTEGER PRIMARY KEY, folder VARCHAR);"
                      // the photos a group was left with: the one that led them, and leads now
                      "CREATE TABLE IF NOT EXISTS memory.kept_groups (id INTEGER, led INTEGER, leads INTEGER);"
+                     // its tags by name: an album can be deleted meanwhile, and its
+                     // number be another tag's
+                     "CREATE TABLE IF NOT EXISTS memory.kept_tag_names (imgid INTEGER, tagid INTEGER, name VARCHAR);"
                      // the sidecars set aside (_set_aside()), in that order
                      "CREATE TABLE IF NOT EXISTS memory.kept_aside"
                      " (n INTEGER PRIMARY KEY, id INTEGER, sidecar VARCHAR, aside VARCHAR, ours INTEGER)");
@@ -163,6 +166,7 @@ static gboolean _forget_kept(void)
 {
   gboolean ok = _run("DELETE FROM memory.kept_images WHERE id IN " _LEAVING
                      "; DELETE FROM memory.kept_groups WHERE led IN " _LEAVING
+                     "; DELETE FROM memory.kept_tag_names WHERE imgid IN " _LEAVING
                      "; DELETE FROM memory.kept_aside WHERE id IN " _LEAVING);
   for(size_t i = 0; ok && i < G_N_ELEMENTS(_tables); i++)
     ok = _run("DELETE FROM memory.kept_%s WHERE %s IN " _LEAVING, _tables[i].name, _tables[i].photo);
@@ -345,7 +349,8 @@ static _lack_t _lack(const int image, const char *sidecar)
     " OR EXISTS (SELECT 1 FROM main.color_labels WHERE imgid = i.id)"
     " OR EXISTS (SELECT 1 FROM main.meta_data WHERE id = i.id)"
     " OR EXISTS (SELECT 1 FROM main.tagged_images AS t JOIN data.tags AS n ON n.id = t.tagid"
-    "            WHERE t.imgid = i.id AND (n.name NOT LIKE 'darktable|%' OR n.name = '" DTE_PICKED "'))"
+    "            WHERE t.imgid = i.id AND (n.name NOT LIKE 'darktable|%' OR n.name = '" DTE_PICKED "'"
+    "                                  OR n.name LIKE '" DTE_ALBUM "%'))"
     " FROM main.images AS i LEFT JOIN main.history_hash AS h ON h.imgid = i.id WHERE i.id = ?1",
     -1, &stmt, NULL);
   DT_DEBUG_SQLITE3_BIND_INT(stmt, 1, image);
@@ -581,7 +586,9 @@ static gboolean _keep(void)
                         " WHERE id IN (SELECT film_id FROM main.images WHERE id IN " _LEAVING ")"
                         "; INSERT INTO memory.kept_groups SELECT id, group_id,"
                         "  (SELECT MIN(o.id) FROM main.images AS o WHERE o.group_id = i.group_id AND o.id NOT IN " _LEAVING ")"
-                        " FROM main.images AS i WHERE group_id IN " _LEAVING " AND id NOT IN " _LEAVING);
+                        " FROM main.images AS i WHERE group_id IN " _LEAVING " AND id NOT IN " _LEAVING
+                        "; INSERT INTO memory.kept_tag_names SELECT t.imgid, t.tagid, n.name"
+                        " FROM main.tagged_images AS t JOIN data.tags AS n ON n.id = t.tagid WHERE t.imgid IN " _LEAVING);
   for(size_t i = 0; ok && i < G_N_ELEMENTS(_tables); i++)
     ok = _run("INSERT INTO memory.kept_%s SELECT * FROM main.%s WHERE %s IN " _LEAVING, _tables[i].name, _tables[i].name,
               _tables[i].photo);
@@ -602,6 +609,43 @@ static gboolean _delete(void)
   for(size_t i = 0; ok && i < G_N_ELEMENTS(_tables); i++)
     ok = _run("DELETE FROM main.%s WHERE %s IN " _LEAVING, _tables[i].name, _tables[i].photo);
   return ok && _run("DELETE FROM main.images WHERE id IN " _LEAVING);
+}
+
+gboolean dte_trash_rename_tag(const int tag, const char *name)
+{
+  // none was in the Trash yet
+  if(!_number("SELECT 1 FROM memory.sqlite_master WHERE name = 'kept_tag_names'")) return TRUE;
+  sqlite3 *db = dt_database_get(darktable.db);
+  static const char *const steps[] = {
+    // their sidecars have the old one
+    "UPDATE memory.kept_images SET write_timestamp = -write_timestamp WHERE write_timestamp > 0"
+    " AND id IN (SELECT k.imgid FROM memory.kept_tag_names AS k JOIN data.tags AS t ON t.id = k.tagid AND t.name = k.name"
+    "            WHERE t.id = ?1 AND ?2 <> '')",
+    "UPDATE memory.kept_tag_names SET name = ?2 WHERE tagid = ?1 AND name = (SELECT name FROM data.tags WHERE id = ?1)",
+  };
+  gboolean ok = TRUE;
+  for(size_t i = 0; ok && i < G_N_ELEMENTS(steps); i++)
+  {
+    sqlite3_stmt *stmt;
+    DT_DEBUG_SQLITE3_PREPARE_V2(db, steps[i], -1, &stmt, NULL);
+    DT_DEBUG_SQLITE3_BIND_INT(stmt, 1, tag);
+    DT_DEBUG_SQLITE3_BIND_TEXT(stmt, 2, name, -1, SQLITE_TRANSIENT);
+    ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+  }
+  return ok;
+}
+
+// the tags that are still there, whichever number they have now. without one of
+// them the sidecar says too much, and is written anew
+static gboolean _insert_tags(void)
+{
+  return _run("INSERT OR REPLACE INTO main.tagged_images (imgid, tagid, position)"
+              " SELECT k.imgid, t.id, k.position FROM memory.kept_tagged_images AS k"
+              " JOIN memory.kept_tag_names AS n ON n.imgid = k.imgid AND n.tagid = k.tagid"
+              " JOIN data.tags AS t ON t.name = n.name WHERE k.imgid IN " _LEAVING
+              "; UPDATE main.images SET write_timestamp = -write_timestamp WHERE write_timestamp > 0 AND id IN " _LEAVING
+              " AND id IN (SELECT imgid FROM memory.kept_tag_names WHERE name NOT IN (SELECT name FROM data.tags))");
 }
 
 // the rows as they were, in a folder that has this number now
@@ -630,9 +674,10 @@ static gboolean _insert(const int film)
                " WHERE EXISTS (SELECT 1 FROM memory.kept_groups AS g"
                "   WHERE g.id = images.id AND g.leads = images.group_id AND g.led IN " _LEAVING ")");
   for(size_t i = 0; ok && i < G_N_ELEMENTS(_tables); i++)
-    ok = _run("INSERT OR REPLACE INTO main.%s SELECT * FROM memory.kept_%s WHERE %s IN " _LEAVING, _tables[i].name,
-              _tables[i].name, _tables[i].photo);
-  return ok;
+    if(strcmp(_tables[i].name, "tagged_images"))
+      ok = _run("INSERT OR REPLACE INTO main.%s SELECT * FROM memory.kept_%s WHERE %s IN " _LEAVING, _tables[i].name,
+                _tables[i].name, _tables[i].photo);
+  return ok && _insert_tags();
 }
 
 // what darktable remembers of them, and of the photos that were or are in a
