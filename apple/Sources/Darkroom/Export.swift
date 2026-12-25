@@ -3,8 +3,7 @@ import DarktableKit
 import SwiftUI
 
 /// File > Export: the sheet's settings, and an export running behind the
-/// window once the sheet is gone. it takes a list of images; today that is
-/// the open one
+/// window once the sheet is gone. it takes the selected photos
 @MainActor @Observable
 final class ExportModel {
   /// what this build can write, read once darktable is up
@@ -27,14 +26,21 @@ final class ExportModel {
 
   /// the export of `phase` goes to Photos
   private(set) var isToPhotos = false
-  @ObservationIgnored var photos: (any PhotosGate)?
+  @ObservationIgnored var gate: (any PhotosGate)?
 
   /// the editor's: darktable, once it has started, and what is exported
   @ObservationIgnored var engine: (() async -> Engine?)?
-  @ObservationIgnored var paths: () -> [String] = { [] }
-  /// what the window shows of `paths` now is in the library, which an export
-  /// reads: false if it could not be written
-  @ObservationIgnored var save: (() async -> Bool)?
+  /// the selected photos as they are listed, and the one that goes first
+  @ObservationIgnored var selected: () -> (photos: [Int], first: Int?) = { ([], nil) }
+  /// photos the library does not have yet are added to it: their ids there
+  @ObservationIgnored var admit: (([Int]) async -> [Int])?
+  /// what the window shows of these now, and what is being done with them, is
+  /// in the library, which an export reads: false if it could not be written
+  @ObservationIgnored var save: (([Int]) async -> Bool)?
+  /// what the sheet is for: selected as it came up
+  private(set) var chosen: [Int] = []
+  /// what is being exported, in the job's order
+  @ObservationIgnored private var exported: [Int] = []
   @ObservationIgnored private var naming: Task<Void, Never>?
   @ObservationIgnored private var dismissing: Task<Void, Never>?
 
@@ -45,6 +51,7 @@ final class ExportModel {
   /// File > Export…: the sheet, with the settings used last
   func present() {
     guard !running else { return }
+    chosen = selected().photos
     settings = ExportSettings.load()
     presets = ExportPresets.load()
     presetID = presets.lastUsedID
@@ -131,11 +138,13 @@ final class ExportModel {
   /// without the sheet
   func exportWithLastPreset() {
     guard !running, !showingSheet else { return }
+    // those selected now, not once the formats are read
+    let photos = selected().photos
     Task {
       await loadFormats()
-      guard let preset = quickPreset else { return }
+      guard let preset = quickPreset, !running, !showingSheet else { return }
       presetID = preset.id
-      start(preset.settings)
+      start(preset.settings, photos)
     }
   }
 
@@ -145,7 +154,9 @@ final class ExportModel {
   /// main thread since they look at the library and the disk
   func settingsChanged() {
     naming?.cancel()
-    let settings = settings, paths = paths()
+    // the others are added once it is their export. a name shows the template
+    // as well for two hundred as for all, and typing is not to wait
+    let settings = settings, paths = chosen.filter(LibraryPhoto.isInLibrary).prefix(200).map(String.init)
     naming = Task {
       try? await Task.sleep(for: .milliseconds(80))
       guard !Task.isCancelled, !paths.isEmpty, let engine = await engine?() else { return }
@@ -156,11 +167,11 @@ final class ExportModel {
     }
   }
 
-  /// export with these settings: the sheet's Export button, and the
-  /// automation channel's export command. the sheet goes away at once and
+  /// export with these settings: the sheet's Export button. the sheet goes away at once and
   /// the export goes on behind the window
-  func start(_ settings: ExportSettings) {
-    guard !running else { return }
+  func start(_ settings: ExportSettings, _ photos: [Int]? = nil) {
+    let photos = photos ?? chosen
+    guard !running, !photos.isEmpty else { return }
     settings.save()
     self.settings = settings
     // the sheet opens next time on this preset, edited or not
@@ -169,39 +180,50 @@ final class ExportModel {
     showingSheet = false
     dismissing?.cancel()
     isToPhotos = settings.toPhotos
-    exporting.start { [self] in
-      let paths = paths()
-      guard await save?() == true else { throw ExportProblem.notSaved }
-      guard !paths.isEmpty else { throw ExportProblem.refused }
-      guard settings.toPhotos else {
-        guard let job = await engine?()?.export(settings, paths: paths) else { throw ExportProblem.refused }
+    exported = []
+    let first = selected().first
+    exporting.start(count: photos.count) { [self] in
+      let ids = await admit?(photos) ?? []
+      guard !ids.isEmpty else { throw ExportProblem.notAdded }
+      guard await save?(ids) == true else { throw ExportProblem.notSaved }
+      guard let engine = await engine?() else { throw ExportProblem.refused }
+      @MainActor func job(_ settings: ExportSettings) async throws -> ExportJob {
+        let at = ids.firstIndex { $0 == first } ?? 0
+        let job = await Task.detached(priority: .userInitiated) { engine.export(settings, paths: ids.map(String.init), first: at) }.value
+        guard let job else { throw ExportProblem.refused }
+        exported = ids
         return job
       }
-      guard let photos, await photos.mayAdd() else { throw ExportProblem.noPhotos }
+      guard settings.toPhotos else { return try await job(settings) }
+      guard let gate, await gate.mayAdd() else { throw ExportProblem.noPhotos }
       let folder = try PhotosExport.newFolder()
       var own = settings
       (own.folder, own.conflict) = (folder.path, .uniqueName)
-      guard let job = await engine?()?.export(own, paths: paths) else {
+      do { return PhotosExport(try await job(own), to: gate, by: folder) } catch {
         try? FileManager.default.removeItem(at: folder)
-        throw ExportProblem.refused
+        throw error
       }
-      return PhotosExport(job, to: photos, by: folder)
     } finished: { [self] in finish($0) } failed: { [self] in fail($0.title, $0.message) }
   }
 
   /// stop before the next image; the one being rendered is not kept
   func cancel() { exporting.cancel() }
   func finished() async { await exporting.finished() }
-
-  /// the result is in. failures get an alert; the rest a quiet note that
-  /// goes away by itself
-  private func finish(_ result: ExportResult) {
-    if let failed = result.failures.first {
-      let name = URL(filePath: failed.source).lastPathComponent
-      fail(result.images.count == 1 ? "“\(name)” could not be exported."
-                                    : "\(result.failures.count) of \(result.images.count) images could not be exported.",
-           failed.error.map(Self.sentence) ?? "darktable could not write the file.")
+  /// once none of these is being exported. those that wait their turn do not
+  /// keep anyone
+  func letsGo(of photos: [Int]) async {
+    while let at = exporting.at, exported.indices.contains(at), photos.contains(exported[at]) {
+      try? await Task.sleep(for: .milliseconds(20))
     }
+  }
+
+  /// the result is in. the only photo gets an alert if it failed; the rest a
+  /// quiet note, which goes away by itself unless it has problems to tell
+  private func finish(_ result: ExportResult) {
+    if result.images.count == 1, let failed = result.problems.first {
+      return fail("“\(failed.name)” could not be exported.", failed.reason)
+    }
+    guard result.problems.isEmpty else { return }
     dismissing = Task {
       try? await Task.sleep(for: .seconds(8))
       if !Task.isCancelled { exporting.dismiss() }
@@ -213,22 +235,16 @@ final class ExportModel {
     exporting.dismiss()
   }
 
-  /// the engine's reason as a sentence: darktable's own messages start
-  /// lowercase and quote `so'
-  static func sentence(_ reason: String) -> String {
-    var s = reason.replacingOccurrences(of: #"`([^']*)'"#, with: "“$1”", options: .regularExpression)
-    if let first = s.first { s.replaceSubrange(s.startIndex...s.startIndex, with: first.uppercased()) }
-    return s.hasSuffix(".") ? s : s + "."
-  }
-
   private func fail(_ title: String, _ message: String) {
     failure = (title, message)
     showingFailure = true
   }
 
-  /// Show in Finder: the files written, selected
+  /// Show in Finder: the files written, selected. a template may spread them
+  /// over many folders, each a window of its own: the first one's then
   func reveal(_ result: ExportResult) {
-    NSWorkspace.shared.activateFileViewerSelecting(result.files.map { URL(filePath: $0) })
+    let files = result.files.map { URL(filePath: $0) }, folder = files.first?.deletingLastPathComponent()
+    NSWorkspace.shared.activateFileViewerSelecting(files.filter { $0.deletingLastPathComponent() == folder })
   }
 }
 
@@ -327,7 +343,8 @@ struct ExportSheet: View {
           }
         } footer: {
           if export.settings.toPhotos {
-            Footnote(text: "Added as a new photo. The original in Photos stays as it is.")
+            Footnote(text: imageCount == 1 ? "Added as a new photo. The original in Photos stays as it is."
+                                            : "Added as new photos. The originals in Photos stay as they are.")
           } else if let note = nameNote { Footnote(text: note).textSelection(.enabled) }
         }
       }
@@ -338,7 +355,7 @@ struct ExportSheet: View {
         Spacer()
         Button("Cancel", role: .cancel) { export.showingSheet = false }
           .keyboardShortcut(.cancelAction)
-        Button("Export") { export.start(export.settings) }
+        Button(imageCount == 1 ? "Export" : "Export \(imageCount.formatted()) Photos") { export.start(export.settings) }
           .keyboardShortcut(.defaultAction)
           .disabled(export.format == nil || export.settings.template.trimmingCharacters(in: .whitespaces).isEmpty)
       }
@@ -347,7 +364,7 @@ struct ExportSheet: View {
     }
     .frame(width: 440)
     .fixedSize(horizontal: false, vertical: true)
-    .navigationTitle(imageCount == 1 ? "Export Image" : "Export \(imageCount) Images")
+    .navigationTitle(imageCount == 1 ? "Export Photo" : "Export \(imageCount.formatted()) Photos")
     .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder]) { result in
       if case .success(let url) = result { export.settings.folder = url.path }
     }
@@ -424,13 +441,22 @@ struct ExportSheet: View {
 
   /// the file one image goes to, or what happens to a batch
   private var nameNote: String? {
-    guard let names = export.names else { return nil }
+    guard let names = export.names, !names.isEmpty else { return nil }
+    // Replace leaves one out where the file is another photo
+    let replaces = export.settings.conflict == .overwrite, left = names.count(where: \.isEmpty)
     if imageCount == 1, let files = names.first {
-      if files.isEmpty { return "A file of that name exists, so the image will be skipped." }
+      if files.isEmpty { return replaces ? "The file of that name is a photo itself, and won’t be replaced." : "A file of that name exists, so the photo will be skipped." }
       return files.map { URL(filePath: $0).lastPathComponent }.joined(separator: ", ")
     }
-    let skipped = names.filter(\.isEmpty).count
-    return skipped > 0 ? "\(skipped) of \(imageCount) images will be skipped: their files exist." : nil
+    var lines: [String] = []
+    if let example = names.first(where: { !$0.isEmpty })?.first {
+      lines.append("\(URL(filePath: example).lastPathComponent) and \((imageCount - 1).formatted()) more")
+    }
+    // it is known only if all were asked for
+    if left > 0, names.count == imageCount {
+      lines.append("\(left.formatted()) of \(imageCount.formatted()) photos won’t be exported: \(replaces ? "the files to replace are photos themselves" : "their files exist").")
+    }
+    return lines.isEmpty ? nil : lines.joined(separator: "\n")
   }
 
   private func quality(_ q: ExportFormat.Quality) -> Binding<Double> {
@@ -560,38 +586,30 @@ struct ExportProgress: View {
         CornerNote {
           if count > 1 {
             ProgressView(value: Double(done), total: Double(count)) {
-              Text("Exporting \(min(done + 1, count)) of \(count)…")
+              Text("Exporting \(min(done + 1, count).formatted()) of \(count.formatted())…").monospacedDigit()
             }
-            .frame(width: 180)
+            .frame(width: 240)
           } else {
             ProgressView().controlSize(.small)
             Text("Exporting…")
           }
-          StopButton(title: "Stop Export", help: "Stop the export") { export.cancel() }
+          StopButton(title: "Stop Export", help: "Stop. Photos already exported stay.") { export.cancel() }
         }
-      case .finished(let result):
-        if result.failures.isEmpty {
-          CornerNote {
-            Text(summary(result))
-            if !result.files.isEmpty {
-              Button("Show in Finder") { export.reveal(result) }
-            }
-            CloseButton { export.dismissNote() }
+      // the only one has its alert
+      case .finished(let result) where result.images.count > 1 || result.problems.isEmpty:
+        CornerNote {
+          Text(result.summary(toPhotos: export.isToPhotos))
+            .frame(maxWidth: 360, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+          if result.problems.count > 1 { FailuresButton(failures: result.problems) }
+          if !result.files.isEmpty {
+            Button("Show in Finder") { export.reveal(result) }
           }
+          CloseButton { export.dismissNote() }
         }
+      case .finished: EmptyView()
       }
     }
     .animation(.default, value: export.phase)
-  }
-
-  private func summary(_ result: ExportResult) -> String {
-    let written = result.images.filter { $0.status == .exported }.count
-    let skipped = result.images.filter { $0.status == .skipped }.count
-    if result.canceled && written == 0 { return "Export stopped." }
-    if written == 0 && skipped > 0 { return skipped == 1 ? "Skipped: the file exists." : "Skipped \(skipped) images: their files exist." }
-    if export.isToPhotos { return written == 1 ? "Added to Photos." : "\(written) images added to Photos." }
-    let folder = result.files.first.map { URL(filePath: $0).deletingLastPathComponent().lastPathComponent } ?? ""
-    return written == 1 ? "Exported to \(folder)." : "Exported \(written) images to \(folder)."
   }
 }
 

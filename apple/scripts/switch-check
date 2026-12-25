@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3 -B
-"""switch-check <image> [modules] [modes] [marks] [before] [steady] [library] [culling] [arrows] [select] [paste] [trash] [albums] [mac] [panel] [opening] [tooltips]: all of it, or the parts
+"""switch-check <image> [modules] [modes] [marks] [before] [steady] [library] [culling] [arrows] [select] [paste] [trash] [albums] [mac] [export] [panel] [opening] [tooltips]: all of it, or the parts
 named, each under a minute and from a start of its own, through the app's
 automation channel, in the background.
 modules: what a module header's switch does to the inspector. On opens the
@@ -49,6 +49,10 @@ mac: This Mac in the sidebar, with a home and drives of the test's own: opened
 level by level, a folder looked at without a file or a row written, its photos
 added as they are opened, rated, put in an album, pasted into or moved to the
 Trash, one and several; undo; a folder that cannot be read; a drive that goes.
+export: the selected photos from the grid and the filmstrip, by the menu, the
+sheet and the last preset; an edit not saved yet; edits, the Trash and a Stop
+while others wait; two of one name; photos the library does not have; to Photos,
+which is a folder of the test's own.
 panel: the inspector shows whole: each pane, at a launch, opened the first time
 and again, goes from the skeleton to all its rows, and from the last photo's to
 the next one's, with nothing in between; photos flipped through leave it alone.
@@ -61,7 +65,7 @@ import json, os, random, re, shutil, subprocess, tempfile, time
 import checks
 from checks import appstate, attempt, channel, counted, failures, prefer, run, until
 
-photo, parts = checks.begin(["modules", "modes", "marks", "before", "steady", "library", "culling", "arrows", "select", "paste", "trash", "albums", "mac", "panel", "opening", "tooltips"], apart=True)
+photo, parts = checks.begin(["modules", "modes", "marks", "before", "steady", "library", "culling", "arrows", "select", "paste", "trash", "albums", "mac", "export", "panel", "opening", "tooltips"], apart=True)
 work = tempfile.mkdtemp(prefix="switch-check-")
 # a library of its own
 home = os.environ["DARKROOM_HOME"] = os.path.join(work, "home")
@@ -695,7 +699,7 @@ with checks.checked(work):
         prefer(librarySelection="folder:/not/there")
         run("launch", copy)
         listed("a folder the library has no more", "all", "".join(p["name"][0] for p in channel("library")["photos"]))
-    if {"culling", "arrows", "select", "paste", "trash", "albums", "mac"} & set(parts):
+    if {"culling", "arrows", "select", "paste", "trash", "albums", "mac", "export"} & set(parts):
 
         def shoot(folder, names):
             os.makedirs(os.path.join(work, folder))
@@ -1360,6 +1364,145 @@ with checks.checked(work):
         run("launch")
         run("wait", "started", "--timeout", "30")
         until("All Photos after a launch", lambda: (channel("library")["selection"], mac()["path"]), ("all", None), 10)
+
+    if "export" in parts:
+        shoot("s1", "abcdef")
+        shoot("s2", "a")
+        run("chrome", "sidebar")
+        channel("window", frame=[100, 100, 1500, 900])
+        row("s1", 6)
+        ids = {p["name"][0]: p["id"] for p in channel("library")["photos"]}
+        small = {"sizeMode": "longEdge", "longEdge": 300, "toPhotos": False, "conflict": "uniqueName", "template": "$(FILE_NAME)"}
+        made = os.path.join(work, "exported")
+
+        def press(name, view="strip", **held):
+            until(f"a click on {name}", lambda: attempt("json", json.dumps({"cmd": view, "click": ids[name], **held})), True, 5)
+
+        def items():
+            return [i["title"] for i in channel("menu", path=["File"])["items"] if i["title"].startswith("Export")]
+
+        def there(folder):
+            at = os.path.join(made, folder)
+            return "".join(sorted(n.split(".")[0] for n in os.listdir(at) if not n.startswith("."))) if os.path.isdir(at) else ""
+
+        def export(folder, **more):
+            return channel("export", settings={**small, "folder": os.path.join(made, folder), **more})
+
+        def ended(what, files, folder, summary):
+            run("wait", "exported", "--timeout", "90")
+            s = channel("state")["export"]
+            checks.expect(what, (there(folder), s.get("summary")), (files, summary))
+            hidden = [n for n in os.listdir(os.path.join(made, folder)) if n.endswith(".part")] if there(folder) else []
+            checks.expect(f"{what}: half written", hidden, [])
+            checks.trouble(what)
+            return s["result"]["images"]
+
+        def size(folder, name):
+            return os.path.getsize(os.path.join(made, folder, name + ".jpg"))
+
+        # the sheet, over the grid
+        run("key", "g")
+        run("wait", "grid")
+        press("b", "grid")
+        checks.expect("one in the grid", items()[0], "Export…")
+        for n in "ce":
+            press(n, "grid", command=True)
+        checks.expect("three in the grid", items()[0], "Export 3 Photos…")
+        run("menu", "File", "Export 3 Photos…")
+        until("the sheet", lambda: channel("state")["export"].get("photos"), 3, 10)
+        channel("export", sheet="set", settings={**small, "folder": os.path.join(made, "sheet")})
+        until("its names", lambda: [os.path.basename(n[0]) for n in channel("state")["export"].get("names", []) if n], ["b.jpg", "c.jpg", "e.jpg"], 10)
+        channel("export", sheet="export")
+        ended("from the sheet", "bce", "sheet", "Exported 3 photos to sheet.")
+
+        # from the photo view, with the open photo's edit not saved yet
+        press("a", "grid")
+        run("key", "d")
+        until("a opens", lambda: channel("state")["title"][0], "a", 10)
+        run("wait", "settled", "--timeout", "30")
+        export("plain")
+        ended("one", "a", "plain", "Exported to plain.")
+        for n in "bcdef":
+            press(n, command=True)
+        checks.expect("six in the filmstrip", items()[0], "Export 6 Photos…")
+        channel("set", module="exposure#0", field="exposure", value=3)
+        export("edited")
+        # the user goes on, with others and with this one
+        ended("six", "abcdef", "edited", "Exported 6 photos to edited.")
+        checks.expect("with the edit", abs(size("edited", "a") - size("plain", "a")) > 200, True)
+        export("again", conflict="overwrite")
+        ended("once more", "abcdef", "again", "Exported 6 photos to again.")
+        checks.expect("the same edit", abs(size("edited", "a") - size("again", "a")) < 50, True)
+
+        # while the others wait: one is edited, one goes to the Trash at once
+        export("busy", sizeMode="original", format="png", bitDepth=16)
+        press("f")
+        until("f opens", lambda: channel("state")["title"][0], "f", 10)
+        channel("set", module="exposure#0", field="exposure", value=2)
+        run("wait", "settled", "--timeout", "30")
+        press("e")
+        until("e opens", lambda: channel("state")["title"][0], "e", 10)
+        channel("key", key="delete", real=True, command=True)
+        run("wait", "removed", "--timeout", "30")
+        checks.expect("the Trash does not wait for the export", (channel("state")["export"]["phase"], os.path.exists(os.path.join(work, "s1", "e" + kind))), ("running", False))
+        run("wait", "exported", "--timeout", "90")
+        got = {os.path.basename(i["source"])[0]: (i["status"], i.get("changed", False)) for i in channel("state")["export"]["result"]["images"]}
+        checks.expect("edited and taken out meanwhile", got, {**{n: ("exported", False) for n in "abcd"}, "e": ("failed", False), "f": ("exported", True)})
+
+        # Stop
+        run("key", "g")
+        run("wait", "grid")
+        press("a", "grid")
+        for n in "bcdf":
+            press(n, "grid", command=True)
+        export("stopped", longEdge=6000)
+        until("the first is there", lambda: there("stopped")[:1], "a", 30)
+        channel("export", cancel=True)
+        run("wait", "exported", "--timeout", "30")
+        got = channel("state")["export"]["result"]
+        done = "".join(os.path.basename(i["source"])[0] for i in got["images"] if i["status"] == "exported")
+        checks.expect("stopped", (got["canceled"], there("stopped"), 0 < len(done) < 5, [n for n in os.listdir(os.path.join(made, "stopped")) if n.endswith(".part")]), (True, done, True, []))
+
+        # two of one name, by the last preset
+        channel("library", show="s2")
+        until("the folder with one", lambda: len(channel("library")["photos"]), 1, 5)
+        channel("library", choose="all")
+        until("all photos", lambda: len(channel("library")["photos"]) > 5, True, 5)
+        twins = [p["id"] for p in channel("library")["photos"] if p["name"] == "a" + kind]
+        checks.expect("two of one name", len(twins), 2)
+        channel("grid", click=twins[0])
+        channel("grid", click=twins[1], command=True)
+        export("twins", conflict="overwrite")
+        ended("both arrive", "aa_01", "twins", "Exported 2 photos to twins.")
+
+        # to Photos
+        export("none", toPhotos=True)
+        ended("to Photos", "", "none", "Added 2 photos to Photos.")
+        added = os.path.join(home, "test-photos", "added")
+        checks.expect("two new ones", len(os.listdir(added)), 2)
+
+        # a folder that is only looked at, with the last settings
+        shots = os.path.join(os.path.realpath(home), "Pictures", "trip")
+        os.makedirs(shots)
+        for n in "xy":
+            shutil.copy(copy, os.path.join(shots, n + kind))
+        channel("mac", open=os.path.dirname(shots))
+        until("its row", lambda: attempt("json", json.dumps({"cmd": "library", "choose": "mac:" + shots})), True, 5)
+        until("its photos", lambda: len(channel("library")["photos"]), 2, 15)
+        run("wait", "grid", "--timeout", "30")
+        ids = {p["name"][0]: p["id"] for p in channel("library")["photos"]}
+        press("x", "grid")
+        press("y", "grid", command=True)
+        run("menu", "File", "Export 2 Photos…")
+        until("the sheet for them", lambda: channel("state")["export"].get("photos"), 2, 10)
+        channel("export", sheet="set", settings={**small, "folder": os.path.join(made, "outside")})
+        time.sleep(0.5)
+        channel("export", sheet="cancel")
+        checks.expect("canceled, none is in the library", [p["id"] < 0 for p in channel("library")["photos"]], [True, True])
+        export("outside")
+        ended("not in the library", "xy", "outside", "Exported 2 photos to outside.")
+        checks.expect("now they are", [p["id"] > 0 for p in channel("library")["photos"]], [True, True])
+        checks.expect("without sidecars", sorted(os.listdir(shots)), ["x" + kind, "y" + kind])
 
     if "albums" in parts:
         shoot("l1", "abcdef")

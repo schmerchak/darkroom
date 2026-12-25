@@ -39,11 +39,11 @@ struct DarkroomApp: App {
       }
       // ⇧⌘E, as Photos exports
       CommandGroup(replacing: .importExport) {
-        Button("Export…") { model.export.present() }
+        Button(model.severalSelected.map { "Export \($0.formatted()) Photos…" } ?? "Export…") { model.export.present() }
           .keyboardShortcut(.export)
           .disabled(!model.canExport)
         // the last used preset as it is, without the sheet
-        Button(model.export.quickPreset.map { "Export with “\($0.name)”" } ?? "Export with Preset") {
+        Button("Export \(model.severalSelected.map { "\($0.formatted()) Photos " } ?? "")with \(model.export.quickPreset.map { "“\($0.name)”" } ?? "Preset")") {
           model.export.exportWithLastPreset()
         }
         .keyboardShortcut(.exportWithPreset)
@@ -595,7 +595,9 @@ final class EditorModel {
   /// File > Export, and an export running
   let export = ExportModel()
   /// File > Export and the item after it, which needs a preset too
-  var canExport: Bool { photoShown && !export.running && !export.showingSheet }
+  var canExport: Bool {
+    (gridShown ? hasSelection : photoShown || severalSelected != nil) && !export.running && !export.showingSheet
+  }
   /// darktable is starting on a worker. the window is up meanwhile, and
   /// an image asked for opens once it has started
   private(set) var starting = true
@@ -649,14 +651,22 @@ final class EditorModel {
     guard engine == nil else { return }
     _ = adjustLayout
     _ = moduleCandidates
-    export.photos = photosGate
+    export.gate = photosGate
     export.engine = { [weak self] in await self?.engine?.value }
-    export.paths = { [weak self] in
-      guard let self, let photo else { return [] }
-      exported = photo
-      return [String(photo)]
+    export.selected = { [weak self] in
+      guard let self else { return ([], nil) }
+      let places = library.list
+      let photos = selection.photos.sorted { (places.place(of: $0) ?? .max, $0) < (places.place(of: $1) ?? .max, $1) }
+      return (photos, gridShown ? selection.current : photo)
     }
-    export.save = { [weak self] in await self?.saveForExport() ?? false }
+    export.admit = { [weak self] photos in
+      guard let self else { return [] }
+      var ids: [Int] = []
+      admission(photos, isWanted: { [weak self] in self?.export.isInterruptible == true }) { ids = $0 }
+      if ids.isEmpty { await admission.finished() }
+      return ids
+    }
+    export.save = { [weak self] in await self?.saveForExport($0) ?? false }
     engine = Task {
       // the environment and locale are set here, on the main thread;
       // dt_init then runs on a worker. OpenCL, the slow part on a first
@@ -1056,9 +1066,6 @@ final class EditorModel {
       self?.previews?.saved(photo, frame: frame)
     }
   }
-
-  /// the photo an export was last asked for
-  @ObservationIgnored private var exported: Int?
 
   /// asks whether to quit (AppDelegate)
   @ObservationIgnored var quitAlert: NSAlert?
@@ -1671,7 +1678,7 @@ final class EditorModel {
 
   /// what may still write beside them ends first
   private func readyToRemove(_ photos: [Int]) async {
-    if export.running, let exported, photos.contains(exported) { await export.finished() }
+    await export.letsGo(of: photos)
     for photo in photos { await closings.closed(photo) }
     await marks.flushed()
   }
@@ -3309,15 +3316,15 @@ final class EditorModel {
     }
   }
 
-  /// all that the window shows of the photo is in the library: false if it
-  /// could not be written. what is being typed is done, and the crop, as with
-  /// Done. on a worker: a save waits for a render pass
-  private func saveForExport() async -> Bool {
-    guard let photo else { return false }
-    let session = session
+  /// all that was done with these photos is in the library: false if it could
+  /// not be written. what is being typed is done, and the crop, as with Done. on
+  /// a worker: a save waits for a render pass
+  private func saveForExport(_ photos: [Int]) async -> Bool {
+    // the one in the window, beneath the grid too
+    let session = photo.map(photos.contains) == true ? session : nil
     endTyping()
     let areDetailsIn = await details.finished()
-    if cropping, session === self.session {
+    if cropping, let session, session === self.session {
       finishCrop()
       endCrop(done: true)
       // it ends once its box is there (leaveCrop)
@@ -3328,11 +3335,10 @@ final class EditorModel {
     }
     let areMarksIn = await marks.flushed()
     guard areDetailsIn, areMarksIn else { return false }
-    // not open yet: its edit may still be on its way there from last time
-    guard let session else {
-      await closings.closed(photo)
-      return true
-    }
+    await pasting.finished()
+    // their edits may still be on the way there
+    for photo in photos { await closings.closed(photo) }
+    guard let session else { return true }
     return await Task.detached(priority: .userInitiated) { session.saveToLibrary() }.value
   }
 
@@ -4063,7 +4069,7 @@ struct ContentView: View {
         Text(model.error?.message ?? "")
       }
       .sheet(isPresented: Bindable(model.export).showingSheet) {
-        ExportSheet(export: model.export, profiles: model.outputProfiles, imageCount: 1)
+        ExportSheet(export: model.export, profiles: model.outputProfiles, imageCount: model.export.chosen.count)
       }
       .sheet(item: $model.card) { CardSheet(model: model, offer: $0) }
       .sheet(item: $model.photosOffer) { PhotosSheet(model: model, offer: $0) }

@@ -67,6 +67,26 @@ import Testing
     #expect(problems == [.notSaved] && exporting.phase == .idle)
   }
 
+  @Test func whatItDidIsOneNote() {
+    func image(_ name: String, _ status: ExportResult.Image.Status = .exported, _ error: String? = nil, changed: Bool? = nil) -> ExportResult.Image {
+      .init(source: "/in/\(name).cr2", status: status, files: status == .exported ? ["/out/Web/\(name).jpg"] : [], error: error, changed: changed)
+    }
+    func note(_ images: [ExportResult.Image], canceled: Bool = false, toPhotos: Bool = false) -> String {
+      ExportResult(canceled: canceled, images: images).summary(toPhotos: toPhotos)
+    }
+    let two = [image("a"), image("b")], bad = image("c", .failed, "`x' could not be written")
+    #expect(note([image("a")]) == "Exported to Web." && note(two) == "Exported 2 photos to Web.")
+    #expect(note([image("a")], toPhotos: true) == "Added to Photos." && note(two, toPhotos: true) == "Added 2 photos to Photos.")
+    #expect(note(two + [bad]) == "Exported 2 of 3 photos to Web. “c.cr2”: “x” could not be written.")
+    #expect(note(two + [bad, bad]) == "Exported 2 of 4 photos to Web. There were problems with 2 photos.")
+    #expect(note([bad, bad]) == "There were problems with 2 photos.")
+    #expect(note([image("a"), image("b", .skipped)]) == "Exported 1 of 2 photos to Web. 1 was skipped: its file exists.")
+    #expect(note([image("b", .skipped)]) == "Skipped: the file exists.")
+    #expect(note([image("a"), image("b", .canceled)], canceled: true) == "Export stopped. Exported 1 of 2 photos to Web.")
+    #expect(note([image("b", .canceled)], canceled: true) == "Export stopped.")
+    #expect(note([image("a"), image("b", changed: true)]).hasSuffix("Web. 1 was edited during the export, and has the changes made by its turn."))
+  }
+
   @Test func aSizeCountsAsItIsTyped() {
     func typed(_ text: String, _ range: ClosedRange<Int>) -> [String] {
       ExportSettings.typed(text, in: range).map { ["\($0.value)", $0.text] } ?? []

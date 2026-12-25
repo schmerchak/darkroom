@@ -1589,6 +1589,7 @@ final class Automation {
     case .finished(let result):
       s["phase"] = "finished"
       s["result"] = describe(result)
+      s["summary"] = .string(result.summary(toPhotos: export.isToPhotos))
     }
     s["presets"] = .array(export.presets.all.map { preset in
       var o: [String: JSONValue] = ["id": .string(preset.id), "name": .string(preset.name),
@@ -1599,6 +1600,7 @@ final class Automation {
     if let last = export.presets.lastUsedID { s["lastPreset"] = .string(last) }
     if let quick = export.quickPreset { s["quickPreset"] = .string(quick.name) }
     if export.showingSheet {
+      s["photos"] = .number(Double(export.chosen.count))
       s["preset"] = .string(export.presetTitle)
       s["edited"] = .bool(export.presetEdited)
       s["settings"] = settingsValue(export.settings)
@@ -1613,6 +1615,7 @@ final class Automation {
       "images": .array(result.images.map { image in
         var o: [String: JSONValue] = ["source": .string(image.source), "status": .string(image.status.rawValue),
                                       "files": .array(image.files.map { .string($0) })]
+        if image.changed == true { o["changed"] = true }
         if let error = image.error { o["error"] = .string(error) }
         return .object(o)
       }),
@@ -1631,7 +1634,7 @@ final class Automation {
     (try? JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(settings))) ?? .null
   }
 
-  /// export the open image as the sheet's Export button does, with the
+  /// export the selected photos as the sheet's Export button does, with the
   /// last used settings changed by `settings` (ExportSettings' keys:
   /// format, quality, bitDepth, sizeMode, longEdge, folder, template,
   /// conflict...). `wait` returns once it is done, with what it did
@@ -1688,10 +1691,10 @@ final class Automation {
       export.cancel()
       return .success(["canceled": true])
     }
-    guard model.imageOpen else { return .failure("no image is open") }
+    guard model.gridShown ? model.hasSelection : model.imageOpen else { return .failure("no image is open") }
     guard !export.running else { return .failure("an export is running") }
     guard let settings = merged(ExportSettings.load(), r) else { return .failure("bad export settings") }
-    export.start(settings)
+    export.start(settings, export.selected().photos)
     guard r.bool("wait") == true else { return .success(["started": true]) }
     let deadline = ContinuousClock.now + .seconds(r.seconds("timeout", default: 120))
     while ContinuousClock.now < deadline {
@@ -1838,9 +1841,10 @@ final class Automation {
       case "grid": done = model.gridShown && model.grid?.isLaidOut == true && model.grid?.cells.allSatisfy { $0.cell.drawn?.image != nil || $0.cell.drawn?.hasProblem == true } == true
       case "added": done = !model.adding.isRunning && model.adding.phase != .idle
       case "pasted": done = !model.pasting.isRunning && !model.pasting.isCopying
+      case "exported": done = !model.export.running
       case "removed": done = !model.removing.isRunning
       case "albums": done = !model.albums.isRunning
-      default: return .failure("wait for started, open, added, copied, pasted, removed, albums, rendered, settled, drafted, grid or alert")
+      default: return .failure("wait for started, open, added, copied, pasted, exported, removed, albums, rendered, settled, drafted, grid or alert")
       }
       if done {
         var answer = state()
