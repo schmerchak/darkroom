@@ -1,7 +1,8 @@
 #!/bin/bash
-# release <folder>: Darkroom.app for this Mac, with darktable's modules and data
-# in it, so that it needs neither this checkout nor its build. it does need
-# Homebrew's libraries, where they are. DARKROOM_APP_NAME names it otherwise
+# release <folder>: Darkroom.app with all it needs in it: darktable's modules and
+# data, and Homebrew's libraries. DARKROOM_APP_NAME names it otherwise.
+# signed with this Mac's Developer ID if it has one, or the DARKROOM_IDENTITY
+# given; else for this Mac alone. other Macs want it notarized too: distribute
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [ -d "${1:-}" ] || { echo "usage: $0 <folder>"; exit 2; }
@@ -11,6 +12,7 @@ if pgrep -f "^$to/Contents/MacOS/Darkroom" >/dev/null; then echo "quit $to first
 if [ -e "$to" ] && [ "$(plutil -extract CFBundleIdentifier raw "$to/Contents/Info.plist")" != local.darktable.darkroom ]; then
   echo "$to is another app"; exit 1
 fi
+identity="${DARKROOM_IDENTITY:-$(security find-identity -v -p codesigning | awk '/"Developer ID Application: / && !/REVOKED|EXPIRED/ { print $2; exit }')}"
 swift build -c release 2>&1 | tail -1
 bin=.build/release
 work="$(mktemp -d)"
@@ -19,7 +21,9 @@ app="$work/Darkroom.app" c="$work/Darkroom.app/Contents"
 mkdir -p "$c/MacOS" "$c/Frameworks" "$c/Resources/engine/lib"
 cp "$bin/Darkroom" "$c/MacOS/"
 cp "$build/bin/libdtengine.dylib" "$build/bin/libdarktable.dylib" "$bin/libAlertMute.dylib" "$c/Frameworks/"
-cp -R "$build/lib/darktable" "$c/Resources/engine/lib/"
+# the modules, without what the build leaves beside them
+rsync -a --prune-empty-dirs --include='*/' --include='*.so' --include='*.dylib' --exclude='*' \
+  "$build/lib/darktable" "$c/Resources/engine/lib/"
 cp -R "$build/share" "$c/Resources/engine/"
 xcrun actool "$PWD/Darkroom.icon" --compile "$c/Resources" --platform macosx --minimum-deployment-target 27.3 \
   --app-icon Darkroom --output-partial-info-plist "$work/icon.plist" >/dev/null
@@ -28,16 +32,25 @@ read -r version number < <(scripts/build-number .build/release-number "$c/MacOS/
 export version build="$number"
 sed -n '/^<?xml/,/^<\/dict><\/plist>/p' run.sh | sed -e "s/\$version/$version/" -e "s/\$build/$number/" > "$c/Info.plist"
 plutil -lint -s "$c/Info.plist"
-# they find each other in the app, and nowhere else but in Homebrew
-while read -r file; do
-  otool -l "$file" | awk '/LC_RPATH/ { r = 1 } r && $1 == "path" { print $2; r = 0 }' | sort -u | while read -r path; do
-    case "$path" in /opt/homebrew/*) ;; *) install_name_tool -delete_rpath "$path" "$file" 2>/dev/null ;; esac
-  done
-  install_name_tool -add_rpath @executable_path/../Frameworks "$file" 2>/dev/null
-  codesign --force --sign - "$file" 2>/dev/null
-done < <(find "$c/Frameworks" "$c/Resources/engine/lib" "$c/MacOS" -type f \( -name '*.dylib' -o -name '*.so' -o -name Darkroom \))
-codesign --force --sign - "$app" 2>/dev/null
-codesign --verify --strict "$app"
+# what the libraries read from Homebrew as they run. dte_prepare() points
+# ImageMagick here, and darktable looks for lensfun's lenses beside its own data
+brew=/opt/homebrew/opt
+cp -RL "$brew/lensfun/share/lensfun" "$c/Resources/engine/share/"
+cp -RL "$brew/imagemagick/lib/ImageMagick" "$c/Resources/engine/lib/"
+mkdir -p "$c/Resources/engine/etc"
+cp -RL "$brew/imagemagick/etc/ImageMagick-7" "$c/Resources/engine/etc/ImageMagick"
+# libtool would try the folder named here before the module's own
+find "$c/Resources/engine/lib/ImageMagick" -name '*.la' -exec sed -i '' "s/^libdir=.*/libdir=''/" {} +
+chmod -R u+w "$app"
+scripts/bundle-libraries "$app"
+# the hardened runtime is for notarizing. it loads only libraries of the same
+# team, which a signature for this Mac alone does not have
+sign=(codesign --force --sign "${identity:--}")
+[ -z "$identity" ] || sign+=(--options runtime --timestamp)
+find "$c/Frameworks" "$c/Resources/engine/lib" -type f \( -name '*.dylib' -o -name '*.so' \) -print0 |
+  xargs -0 -n 8 -P 8 "${sign[@]}" 2>"$work/sign.log" || { cat "$work/sign.log"; exit 1; }
+"${sign[@]}" --entitlements Darkroom.entitlements "$app" 2>"$work/sign.log" || { cat "$work/sign.log"; exit 1; }
+codesign --verify --deep --strict "$app"
 rm -rf "$to"
 ditto "$app" "$to"
-echo "$to $version ($number)"
+echo "$to $version ($number), signed $([ -n "$identity" ] && codesign -dvv "$to" 2>&1 | sed -n 's/^Authority=/by /p' | head -1 || echo "for this Mac alone")"

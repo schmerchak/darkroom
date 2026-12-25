@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""bundle-libraries <app>: copies the Homebrew libraries that the app's own
+files need, and those that they need, into its Frameworks, and has all of them
+find each other there. stops if a file would still look outside the app"""
+import os, shutil, subprocess, sys
+
+app = os.path.realpath(sys.argv[1])
+frameworks = app + "/Contents/Frameworks"
+SYSTEM = ("/usr/lib/", "/System/")
+RPATH = "@executable_path/../Frameworks"
+
+def run(*command):
+    return subprocess.run(command, check=True, capture_output=True, text=True).stdout
+
+def is_code(path):
+    with open(path, "rb") as file:
+        return file.read(4) in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe")
+
+def load_commands(path):
+    """the libraries a file loads, and its rpaths"""
+    libraries, rpaths, command = [], [], ""
+    for line in run("otool", "-l", path).splitlines():
+        words = line.split()
+        if words[:1] == ["cmd"]: command = words[1]
+        elif words[:1] == ["name"] and command in ("LC_LOAD_DYLIB", "LC_LOAD_WEAK_DYLIB", "LC_REEXPORT_DYLIB"):
+            libraries.append(line.split("name ", 1)[1].rsplit(" (offset", 1)[0])
+        elif words[:1] == ["path"] and command == "LC_RPATH":
+            rpaths.append(line.split("path ", 1)[1].rsplit(" (offset", 1)[0])
+    return libraries, rpaths
+
+def find(library, origin, rpaths):
+    """the file a load command means. origin is where the file was built for"""
+    here = os.path.dirname(origin)
+    if library.startswith("@rpath/"):
+        name = library[len("@rpath/"):]
+        tries = [frameworks + "/" + name] + [r.replace("@loader_path", here) + "/" + name for r in rpaths] \
+            + ["/opt/homebrew/lib/" + name]
+    else:
+        tries = [library.replace("@loader_path", here)]
+    for path in tries:
+        if os.path.exists(path): return os.path.realpath(path)
+    sys.exit(f"{origin} needs {library}, which is not there")
+
+# each file in the app, and the one it was copied from
+todo = [(p, p) for d, _, names in os.walk(app) for p in (d + "/" + n for n in names)
+        if not os.path.islink(p) and is_code(p)]
+bundled = {os.path.basename(p): p for p, _ in todo if os.path.dirname(p) == frameworks}
+
+def bundle(source, name=None):
+    name = name or os.path.basename(source)
+    to = frameworks + "/" + name
+    if os.path.dirname(source) == frameworks: return name
+    if bundled.setdefault(name, source) != source:
+        sys.exit(f"two libraries are named {name}: {bundled[name]} and {source}")
+    if not os.path.exists(to):
+        shutil.copyfile(source, to)
+        os.chmod(to, 0o755)
+        todo.append((to, source))
+    return name
+
+# sdl2-compat loads SDL3 by this name, from beside itself, and ends the
+# process if it cannot
+bundle(os.path.realpath("/opt/homebrew/opt/sdl3/lib/libSDL3.dylib"), "libSDL3.dylib")
+
+files = []
+while todo:
+    path, origin = todo.pop()
+    files.append(path)
+    libraries, rpaths = load_commands(path)
+    edits = []
+    for library in dict.fromkeys(libraries):
+        if library.startswith(SYSTEM): continue
+        source = find(library, origin, rpaths)
+        edits += ["-change", library, "@rpath/" + bundle(source)]
+    for rpath in dict.fromkeys(rpaths): edits += ["-delete_rpath", rpath]
+    edits += ["-add_rpath", RPATH]
+    if os.path.dirname(path) == frameworks: edits += ["-id", "@rpath/" + os.path.basename(path)]
+    # it warns that the signature no longer holds: they are signed after this
+    run("install_name_tool", *edits, path)
+
+for path in files:
+    libraries, rpaths = load_commands(path)
+    for library in libraries:
+        inside = library.startswith("@rpath/") and os.path.exists(frameworks + "/" + library[len("@rpath/"):])
+        if not inside and not library.startswith(SYSTEM): sys.exit(f"{path} still loads {library}")
+    if rpaths != [RPATH]: sys.exit(f"{path} still looks in {rpaths}")

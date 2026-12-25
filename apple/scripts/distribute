@@ -1,0 +1,32 @@
+#!/bin/bash
+# distribute <folder>: Darkroom-<version>.zip there, which opens on any Apple
+# silicon Mac with the macOS it is built for: released, signed with the Developer
+# ID, notarized by Apple (the app is uploaded to them) and stapled. once before:
+#   Xcode > Settings > Accounts > Manage Certificates > + > Developer ID Application
+#   xcrun notarytool store-credentials darkroom
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[ -d "${1:-}" ] || { echo "usage: $0 <folder>"; exit 2; }
+folder="$(cd "$1" && pwd)"
+profile="${DARKROOM_NOTARY_PROFILE:-darkroom}"
+security find-identity -v -p codesigning | grep '"Developer ID Application: ' | grep -qvE 'REVOKED|EXPIRED' ||
+  { echo "this Mac has no Developer ID Application certificate: Xcode > Settings > Accounts > Manage Certificates"; exit 1; }
+xcrun notarytool history --keychain-profile "$profile" >/dev/null 2>&1 ||
+  { echo "Apple's notary does not take the credentials \"$profile\", or cannot be reached: xcrun notarytool store-credentials $profile"; exit 1; }
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+env -u DARKROOM_APP_NAME -u DARKROOM_IDENTITY scripts/release "$work"
+app="$work/Darkroom.app"
+ditto -c -k --keepParent "$app" "$work/upload.zip"
+xcrun notarytool submit "$work/upload.zip" --keychain-profile "$profile" --wait | tee "$work/notary.log"
+if ! grep -q '^ *status: Accepted' "$work/notary.log"; then
+  id="$(awk '$1 == "id:" { print $2; exit }' "$work/notary.log")"
+  [ -z "$id" ] || xcrun notarytool log "$id" --keychain-profile "$profile"
+  exit 1
+fi
+xcrun stapler staple -q "$app"
+spctl --assess --type execute "$app"
+info="$app/Contents/Info.plist"
+zip="$folder/Darkroom-$(plutil -extract CFBundleShortVersionString raw "$info")-$(plutil -extract CFBundleVersion raw "$info").zip"
+ditto -c -k --keepParent "$app" "$zip"
+echo "$zip"

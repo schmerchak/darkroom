@@ -290,6 +290,25 @@ void dte_prepare(const char *configdir)
     wai_getExecutablePath(appdir, length, &dirname_length);
     appdir[dirname_length] = '\0';
     dt_loc_init_sharedir(appdir);
+    // a packaged app has ImageMagick's modules and settings in it
+    // (apple/scripts/release), which would look for them in Homebrew
+    gchar *engine = g_build_filename(appdir, "..", "Resources", "engine", NULL);
+    gchar *magick = g_build_filename(engine, "lib", "ImageMagick", NULL);
+    if(g_file_test(magick, G_FILE_TEST_IS_DIR))
+    {
+      gchar *coders = g_build_filename(magick, "modules-Q16HDRI", "coders", NULL);
+      gchar *filters = g_build_filename(magick, "modules-Q16HDRI", "filters", NULL);
+      gchar *settings = g_strdup_printf("%s/etc/ImageMagick" G_SEARCHPATH_SEPARATOR_S "%s/config-Q16HDRI",
+                                        engine, magick);
+      g_setenv("MAGICK_CODER_MODULE_PATH", coders, TRUE);
+      g_setenv("MAGICK_CODER_FILTER_PATH", filters, TRUE);
+      g_setenv("MAGICK_CONFIGURE_PATH", settings, TRUE);
+      g_free(coders);
+      g_free(filters);
+      g_free(settings);
+    }
+    g_free(magick);
+    g_free(engine);
     g_free(appdir);
     const char *sharedir = darktable.sharedir;
     const char *dirs = g_getenv("XDG_DATA_DIRS");
