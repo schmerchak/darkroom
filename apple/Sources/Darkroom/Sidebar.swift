@@ -22,7 +22,9 @@ struct Sidebar: View {
         HStack {
           Text("Albums")
           Spacer()
-          NewAlbumButton(model: model)
+          // where the rows' counts end: the list insets those, but no header,
+          // whose standard padding is 0
+          NewAlbumButton(model: model).padding(.trailing, 16)
         }
       }
       if !library.folders.isEmpty {

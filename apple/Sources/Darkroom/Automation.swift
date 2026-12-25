@@ -2602,11 +2602,11 @@ final class Automation {
     if let canvas = window.firstResponder as? MetalImageView, canvas.takes(code, chars) { return true }
     // space presses a focused button, switch or pop-up
     // the ones nothing in the window takes end at the canvas's LeftoverKeys
-    if (123...126).contains(code) { return true }
+    if (123...126).contains(code) || code == 53 { return true }
     if code == 49, let control = window.firstResponder as? NSControl { return control.isEnabled }
-    // Return and Esc: Done and Cancel, or a sheet's buttons
-    if model.gridShown, [36, 53].contains(code) { return true }
-    guard code == 36 || code == 53 else { return false }
+    // Return: Done, or a sheet's button
+    if model.gridShown, code == 36 { return true }
+    guard code == 36 else { return false }
     return views(under: window.contentView).contains {
       guard let button = $0 as? NSButton else { return false }
       return button.isEnabled && !button.isHiddenOrHasHiddenAncestor && button.keyEquivalent == chars

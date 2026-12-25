@@ -1276,6 +1276,11 @@ with checks.checked(work):
         key("esc")
         # and the next one, as the field of the last goes
         until("Esc ends it", lambda: channel("state")["albums"]["naming"], None, 5)
+        for focus in ["photo", "sidebar", "filmstrip"]:
+            channel("focus", on=focus)
+            key("esc")
+        tree = run("--interactive", "tree")
+        checks.expect("for VoiceOver a heading and a button", ('AXHeading "Albums" ' in tree, 'AXButton "New Album with 3 Photos" ' in tree), (True, True))
         press("a")
         album("new")
         album("name", name="Empty")

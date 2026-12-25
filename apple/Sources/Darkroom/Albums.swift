@@ -1,3 +1,4 @@
+import AppKit
 import DarktableKit
 import SwiftUI
 
@@ -72,7 +73,57 @@ struct NewAlbumButton: View {
       .buttonStyle(.borderless)
       .disabled(!model.library.isLoaded)
       .help(title)
-      .accessibilityLabel(title)
+      .accessibilityHidden(true)
+      .background(HeaderButton(title: title, isEnabled: model.library.isLoaded) { model.newAlbum() })
+  }
+}
+
+/// a button in a section's header, for VoiceOver: the list makes one heading of
+/// all the SwiftUI views in there, so it is told of beside that
+private struct HeaderButton: NSViewRepresentable {
+  let title: String
+  let isEnabled: Bool
+  let press: () -> Void
+
+  func makeNSView(context: Context) -> Place { Place() }
+  func updateNSView(_ view: Place, context: Context) {
+    view.button.setAccessibilityLabel(title)
+    view.button.setAccessibilityEnabled(isEnabled)
+    view.button.press = press
+  }
+
+  final class Place: NSView {
+    let button = Button()
+
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      button.view = self
+      // once the row is whole: before, the list leaves it out
+      if window != nil { DispatchQueue.main.async { [weak self] in self?.tell() } }
+    }
+
+    private func tell() {
+      var cell = superview
+      while let view = cell, !(view is NSTableCellView) { cell = view.superview }
+      guard let cell else { return }
+      button.setAccessibilityParent(cell)
+      cell.setAccessibilityChildren(cell.subviews + [button])
+    }
+  }
+
+  final class Button: NSAccessibilityElement {
+    weak var view: NSView?
+    var press: () -> Void = {}
+
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityFrame() -> NSRect {
+      guard let view, let window = view.window else { return .zero }
+      return window.convertToScreen(view.convert(view.bounds, to: nil))
+    }
+    override func accessibilityPerformPress() -> Bool {
+      press()
+      return true
+    }
   }
 }
 
