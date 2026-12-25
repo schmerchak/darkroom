@@ -57,7 +57,35 @@ set(CMAKE_CXX_INCLUDE_WHAT_YOU_USE_SAVE "${CMAKE_CXX_INCLUDE_WHAT_YOU_USE}")
 unset(CMAKE_CXX_CLANG_TIDY)
 unset(CMAKE_CXX_INCLUDE_WHAT_YOU_USE)
 
-add_subdirectory(rawspeed ${DARKTABLE_LIBDIR}/rawspeed)
+# rawspeed cannot read JPEG XL yet, which Apple ProRAW uses. patch a copy in the
+# build tree: the submodule stays clean, and CMake 4 refuses to write there
+set(RAWSPEED_PATCH "${CMAKE_SOURCE_DIR}/apple/patches/rawspeed-jpegxl.patch")
+set(RAWSPEED_PATCHED "${CMAKE_BINARY_DIR}/rawspeed-patched")
+find_program(PATCH_EXECUTABLE patch REQUIRED)
+execute_process(COMMAND git rev-parse HEAD --absolute-git-dir
+  WORKING_DIRECTORY "${RAWSPEED_PATH}"
+  OUTPUT_VARIABLE RAWSPEED_REVISION OUTPUT_STRIP_TRAILING_WHITESPACE
+  COMMAND_ERROR_IS_FATAL ANY)
+string(REGEX REPLACE "^.*\n" "" RAWSPEED_GIT_DIR "${RAWSPEED_REVISION}")
+# a submodule update or a new patch makes a new copy
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${RAWSPEED_PATCH}" "${RAWSPEED_GIT_DIR}/HEAD")
+file(SHA256 "${RAWSPEED_PATCH}" RAWSPEED_STAMP)
+string(APPEND RAWSPEED_STAMP " ${RAWSPEED_REVISION}")
+set(RAWSPEED_STAMP_OLD "")
+if(EXISTS "${RAWSPEED_PATCHED}/.stamp")
+  file(READ "${RAWSPEED_PATCHED}/.stamp" RAWSPEED_STAMP_OLD)
+endif()
+if(NOT RAWSPEED_STAMP STREQUAL RAWSPEED_STAMP_OLD)
+  file(REMOVE_RECURSE "${RAWSPEED_PATCHED}")
+  file(COPY "${RAWSPEED_PATH}/" DESTINATION "${RAWSPEED_PATCHED}" PATTERN ".git" EXCLUDE)
+  execute_process(COMMAND "${PATCH_EXECUTABLE}" -p1 -s -i "${RAWSPEED_PATCH}"
+    WORKING_DIRECTORY "${RAWSPEED_PATCHED}"
+    COMMAND_ERROR_IS_FATAL ANY)
+  file(WRITE "${RAWSPEED_PATCHED}/.stamp" "${RAWSPEED_STAMP}")
+endif()
+
+add_subdirectory("${RAWSPEED_PATCHED}" ${DARKTABLE_LIBDIR}/rawspeed)
 # Copying rawspeed resources to where dt expects them
 add_custom_target("deploy" ALL)
 SET(RAWSPEED_DATADIR "${CMAKE_CURRENT_SOURCE_DIR}/rawspeed/data")
