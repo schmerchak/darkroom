@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3 -B
-"""switch-check <image> [modules] [modes] [marks] [before] [steady] [library] [culling] [arrows] [select] [paste] [trash] [panel] [opening] [tooltips]: all of it, or the parts
+"""switch-check <image> [modules] [modes] [marks] [before] [steady] [library] [culling] [arrows] [select] [paste] [trash] [albums] [panel] [opening] [tooltips]: all of it, or the parts
 named, each under a minute and from a start of its own, through the app's
 automation channel, in the background.
 modules: what a module header's switch does to the inspector. On opens the
@@ -42,6 +42,9 @@ library, by the keys wherever the focus is and the menu; undo and redo, after
 stepping on and among marks; an unsaved edit; the last photo; one whose file is
 gone; a kill after it, during it and after undo; 1,000 at once. the library and
 the disk are compared each time.
+albums: made, named, renamed and deleted in the sidebar, with the photos
+selected; Delete takes photos out wherever the focus is, and Command-Delete to
+the Trash; undo among marks; an empty one; a kill while 300 sidecars follow.
 panel: the inspector shows whole: each pane, at a launch, opened the first time
 and again, goes from the skeleton to all its rows, and from the last photo's to
 the next one's, with nothing in between; photos flipped through leave it alone.
@@ -54,7 +57,7 @@ import json, os, random, re, shutil, subprocess, tempfile, time
 import checks
 from checks import appstate, attempt, channel, counted, failures, prefer, run, until
 
-photo, parts = checks.begin(["modules", "modes", "marks", "before", "steady", "library", "culling", "arrows", "select", "paste", "trash", "panel", "opening", "tooltips"], apart=True)
+photo, parts = checks.begin(["modules", "modes", "marks", "before", "steady", "library", "culling", "arrows", "select", "paste", "trash", "albums", "panel", "opening", "tooltips"], apart=True)
 work = tempfile.mkdtemp(prefix="switch-check-")
 # a library of its own
 home = os.environ["DARKROOM_HOME"] = os.path.join(work, "home")
@@ -688,7 +691,7 @@ with checks.checked(work):
         prefer(librarySelection="folder:/not/there")
         run("launch", copy)
         listed("a folder the library has no more", "all", "".join(p["name"][0] for p in channel("library")["photos"]))
-    if {"culling", "arrows", "select", "paste", "trash"} & set(parts):
+    if {"culling", "arrows", "select", "paste", "trash", "albums"} & set(parts):
 
         def shoot(folder, names):
             os.makedirs(os.path.join(work, folder))
@@ -1216,6 +1219,155 @@ with checks.checked(work):
         checks.expect("quitting waits for it", (files(many), len([n for n in files(bin) if n.endswith(".jpg")])), ([], 1000))
         run("launch", copy)
         checks.expect("and the library knows", any(f["path"].endswith("t2") for f in channel("library")["folders"]), False)
+    if "albums" in parts:
+        shoot("l1", "abcdef")
+        run("chrome", "sidebar")
+        row("l1", 6)
+        channel("window", frame=[100, 100, 1500, 900])
+        folder = os.path.join(work, "l1")
+        ids = {p["name"][0]: p["id"] for p in channel("library")["photos"]}
+        letters = {i: n for n, i in ids.items()}
+
+        def album(do, **more):
+            channel("albums", do=do, **more)
+            run("wait", "albums", "--timeout", "60")
+
+        def there(what, counts, names=None, current=None):
+            """the albums, the photos listed and the one in the window"""
+            run("wait", "albums", "--timeout", "60")
+            def now():
+                s, listed = channel("state"), channel("library")["photos"]
+                return ({k: int(v) for k, v in s["albums"]["albums"].items()}, "".join(p["name"][0] for p in listed) if names is not None else None,
+                        s["title"][:1] if current else None)
+            until(what, now, (counts, names, current), 10)
+            if t := channel("state")["albums"]["trouble"]:
+                failures.append(f"{what}: {t}")
+
+        def press(name, view="strip", **held):
+            until(f"a click on {name}", lambda: attempt("json", json.dumps({"cmd": view, "click": ids[name], **held})), True, 5)
+
+        def key(name, held=None):
+            answer = channel("key", key=name, real=True, **({held: True} if held else {}))
+            checks.expect(f"{held} {name}: alert sounds", answer["beeps"], 0)
+
+        def items(menu):
+            return [i["title"] for i in channel("menu", path=menu)["items"]]
+
+        def sidecar(name):
+            path = os.path.join(folder, name + kind + ".xmp")
+            return open(path).read() if os.path.exists(path) else ""
+
+        # with the photos selected
+        press("b")
+        press("d", command=True)
+        press("e", command=True)
+        checks.expect("File says so", "New Album with 3 Photos" in items(["File"]), True)
+        checks.expect("no album shown, nothing to remove from", [t for t in items(["Image"]) if "from Album" in t], [])
+        run("menu", "File", "New Album with 3 Photos")
+        until("its name is typed", lambda: channel("state")["albums"]["naming"], "Untitled Album", 5)
+        time.sleep(0.5)
+        key("Trip, one")
+        key("return")
+        there("made with three", {"Trip, one": 3})
+        checks.expect("one step", channel("state")["undo"]["undoName"], "New Album")
+        checks.expect("the sidecar has it", "darktable|album|Trip" in sidecar("d"), True)
+        channel("albums", do="new")
+        time.sleep(0.5)
+        key("esc")
+        # and the next one, as the field of the last goes
+        until("Esc ends it", lambda: channel("state")["albums"]["naming"], None, 5)
+        press("a")
+        album("new")
+        album("name", name="Empty")
+        there("one photo is not taken along", {"Trip, one": 3, "Empty": 0}, "abcdef", "a")
+        run("menu", "Image", "Add to Album", "Trip, one")
+        there("added by the menu", {"Trip, one": 4, "Empty": 0})
+        run("menu", "Image", "Add to Album", "Trip, one")
+        there("twice", {"Trip, one": 4, "Empty": 0})
+        run("undo")
+        there("the second time was no step", {"Trip, one": 3, "Empty": 0})
+        run("redo")
+
+        # Delete, wherever the focus is
+        channel("library", choose="album:Trip, one")
+        there("its photos in the grid", {"Trip, one": 4, "Empty": 0}, "abde")
+        checks.expect("the grid shows", (channel("grid")["shown"], "Remove from Album" in items(["Image"])), (True, True))
+        press("b", "grid")
+        press("d", "grid", command=True)
+        key("delete")
+        there("two out, in the grid", {"Trip, one": 2, "Empty": 0}, "ae")
+        until("the next is selected", lambda: letters.get(channel("grid")["current"]), "e", 5)
+        checks.expect("the undo of two", channel("state")["undo"]["undoName"], "Remove from Album (2 Photos)")
+        checks.expect("the files stay", (sorted(n[0] for n in os.listdir(folder) if n.endswith(kind)), "album" in sidecar("b")), (list("abcdef"), False))
+        run("undo")
+        there("and back", {"Trip, one": 4, "Empty": 0}, "abde")
+        until("selected again", lambda: sorted(letters[i] for i in channel("grid")["selected"]), ["b", "d"], 5)
+        press("b", "grid")
+        key("d")
+        for on in ("photo", "sidebar", "filmstrip"):
+            press("b")
+            channel("focus", on=on)
+            key("delete")
+            there(f"one, the focus on the {on}", {"Trip, one": 3, "Empty": 0}, "ade", "d")
+            run("undo")
+            there(f"undone, the focus on the {on}", {"Trip, one": 4, "Empty": 0}, "abde", "b")
+        run("wait", "settled", "--timeout", "30")
+        run("mode", "info")
+        time.sleep(1)
+        channel("info", focus="title")
+        run("key", "abc")
+        key("delete")
+        checks.expect("Delete in a field", channel("info").get("editing"), "ab")
+        channel("key", key="delete", command=True)
+        run("key", "esc")
+        run("mode", "preview")
+        there("is the field's", {"Trip, one": 4, "Empty": 0}, "abde", "b")
+
+        # the Trash, a mark, a name and a deletion, and all of it back
+        press("b")
+        real("4")
+        press("b")
+        key("delete", "command")
+        run("wait", "removed", "--timeout", "60")
+        there("Command-Delete is for the Trash", {"Trip, one": 3, "Empty": 0}, "ade", "d")
+        album("rename", album="Trip, one")
+        album("name", name="Rome")
+        there("renamed", {"Rome": 3, "Empty": 0}, "ade")
+        until("the sidecar too", lambda: "darktable|album|Rome" in sidecar("d"), True, 10)
+        album("delete", album="Rome")
+        there("deleted: all photos", {"Empty": 0}, None)
+        until("no album is chosen", lambda: channel("library")["selection"], "all", 5)
+        for name in ("deletion", "name", "Trash"):
+            run("undo")
+            run("wait", "removed", "--timeout", "60")
+            run("wait", "albums", "--timeout", "60")
+        there("all undone, in the album again", {"Trip, one": 4, "Empty": 0}, "abde")
+        checks.expect("with its mark", {p["name"][0]: p["stars"] for p in channel("library")["photos"]}["b"], 4)
+        channel("library", choose="album:Empty")
+        there("an empty one", {"Trip, one": 4, "Empty": 0}, "")
+
+        # killed as the sidecars of 300 follow
+        many, small = os.path.join(work, "l2"), os.path.join(work, "small.jpg")
+        os.makedirs(many)
+        subprocess.run(["sips", "-s", "format", "jpeg", "-Z", "64", copy, "--out", small], check=True, capture_output=True)
+        for i in range(300):
+            shutil.copy(small, os.path.join(many, f"p{i:04}.jpg"))
+        channel("add", paths=[many])
+        run("wait", "added", "--timeout", "120")
+        channel("library", choose="l2")
+        until("300 are listed", lambda: len(channel("library")["photos"]), 300)
+        until("in the grid", lambda: channel("grid")["shown"], True, 5)
+        key("a", "command")
+        channel("albums", do="add", album="Empty")
+        there("300 at once", {"Trip, one": 4, "Empty": 300})
+        channel("albums", do="rename", album="Empty")
+        channel("albums", do="name", name="Many")
+        time.sleep(chance.random() * 0.3)
+        checks.kill_app()
+        run("launch", copy)
+        until("killed on the way, the album is whole", lambda: sorted(channel("state")["albums"]["albums"].values()), [4, 300], 10)
+        names = {m for n in os.listdir(many) if n.endswith(".xmp") for m in re.findall(r"darktable\|album\|(\w+)", open(os.path.join(many, n)).read())}
+        checks.expect("each sidecar has the one name or the other", (names <= {"Empty", "Many"}, len([n for n in os.listdir(many) if n.endswith(".xmp")])), (True, 300))
     if "select" in parts:
         shoot("s1", "abcdef")
         run("chrome", "sidebar")
