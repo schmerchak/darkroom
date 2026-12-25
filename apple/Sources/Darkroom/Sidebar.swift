@@ -15,6 +15,16 @@ struct Sidebar: View {
           Label(source.title, systemImage: source.symbol).badge(library.counts[source] ?? 0)
         }
       }
+      Section {
+        ForEach(library.albums) { AlbumRow(model: model, album: $0) }
+        if let naming = model.naming, naming.album == nil { AlbumNameField(model: model, naming: naming.id, name: naming.name).id(naming.id) }
+      } header: {
+        HStack {
+          Text("Albums")
+          Spacer()
+          NewAlbumButton(model: model)
+        }
+      }
       if !library.folders.isEmpty {
         Section("Folders") {
           ForEach(library.folders) { folder in

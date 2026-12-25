@@ -1,0 +1,175 @@
+import DarktableKit
+import SwiftUI
+
+/// the name of an album that is typed in its row: of a new one, or another name
+struct AlbumNaming: Equatable {
+  /// a field that goes tells late that it lost the focus: the next one may be
+  /// there by then
+  let id = UUID()
+  /// nil: a new one, with these photos
+  let album: PhotoAlbum?
+  var photos: [Int] = []
+  /// what the field starts with
+  let name: String
+}
+
+struct AlbumRow: View {
+  let model: EditorModel
+  let album: PhotoAlbum
+
+  var body: some View {
+    Group {
+      if let naming = model.naming, naming.album?.id == album.id {
+        AlbumNameField(model: model, naming: naming.id, name: naming.name).id(naming.id)
+      } else {
+        Label(album.name, systemImage: PhotoSource.album(album.id).symbol)
+          .lineLimit(1)
+          .badge(album.count)
+          .contextMenu {
+            Button("Rename Album") { model.rename(album) }
+            Button("Delete Album") { model.albums.delete(album) }
+          }
+      }
+    }
+    .tag(PhotoSource.album(album.id))
+  }
+}
+
+/// Return or a click elsewhere takes the name, as in the Finder, and Esc leaves
+/// all as it was
+struct AlbumNameField: View {
+  let model: EditorModel
+  let naming: UUID
+  @State var name: String
+  @FocusState private var isFocused: Bool
+
+  var body: some View {
+    Label {
+      TextField("Album Name", text: $name)
+        .labelsHidden()
+        .focused($isFocused)
+        .onSubmit { end(name) }
+        .onExitCommand { end(nil) }
+        .onChange(of: isFocused) { if !isFocused { end(name) } }
+    } icon: {
+      Image(systemName: PhotoSource.album(0).symbol)
+    }
+    .onAppear { isFocused = true }
+  }
+
+  private func end(_ name: String?) {
+    if model.naming?.id == naming { model.endNaming(name) }
+  }
+}
+
+/// at the sidebar's section
+struct NewAlbumButton: View {
+  let model: EditorModel
+
+  var body: some View {
+    let title = PhotoAlbums.newTitle(model.severalSelected ?? 0)
+    Button { model.newAlbum() } label: { Image(systemName: "plus") }
+      .buttonStyle(.borderless)
+      .disabled(!model.library.isLoaded)
+      .help(title)
+      .accessibilityLabel(title)
+  }
+}
+
+/// in the File menu. a view of its own, as DeselectItem
+struct NewAlbumItem: View {
+  let model: EditorModel
+
+  var body: some View {
+    Button(PhotoAlbums.newTitle(model.severalSelected ?? 0)) { model.newAlbum() }
+      .disabled(!model.library.isLoaded)
+  }
+}
+
+/// in the Image menu, for what is selected
+struct AlbumCommandItems: View {
+  let model: EditorModel
+
+  var body: some View {
+    Menu("Add to Album") {
+      Button("New Album…") { model.newAlbum(withOne: true) }
+      if !model.library.albums.isEmpty { Divider() }
+      ForEach(model.library.albums) { album in
+        Button(album.name) { model.add(to: album) }
+      }
+    }
+    .disabled(!model.canRemove)
+    if model.shownAlbum != nil {
+      Button(PhotoAlbums.removeTitle(model.severalSelected ?? 1)) { model.removeFromAlbum() }
+        .keyboardShortcut(.removeFromAlbum)
+        .disabled(!model.canRemove)
+    }
+  }
+}
+
+/// sidecars that take a while, and what did not go as asked, as RemovingNote
+struct AlbumsNote: View {
+  let albums: PhotoAlbums
+
+  var body: some View {
+    Group {
+      if let progress = albums.progress {
+        CornerNote {
+          ProgressView(value: Double(progress.done), total: Double(progress.total)) {
+            Text(progress.summary).monospacedDigit()
+          }
+          .frame(width: 240)
+        }
+      } else if let trouble = albums.trouble {
+        CornerNote {
+          Text(trouble).frame(maxWidth: 360, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+          CloseButton { albums.dismissTrouble() }
+        }
+      }
+    }
+    .animation(.default, value: albums.progress == nil)
+    .animation(.default, value: albums.trouble)
+  }
+}
+
+extension EditorModel {
+  /// the one whose photos are listed
+  var shownAlbum: PhotoAlbum? {
+    guard case .album(let id) = library.selection else { return nil }
+    return library.albums.first { $0.id == id }
+  }
+
+  /// its name is typed in the sidebar, and then it is made. with the photos
+  /// selected if they are several, or `withOne` too: a single one is selected
+  /// most of the time, and says nothing
+  func newAlbum(withOne: Bool = false) {
+    guard library.isLoaded, window?.attachedSheet == nil else { return }
+    if !chrome.sidebarPresented { toggleSidebar() }
+    let photos = canRemove && (withOne || severalSelected != nil) ? selectedPhotos : []
+    naming = AlbumNaming(album: nil, photos: photos, name: PhotoAlbum.newName(beside: library.albums))
+  }
+
+  func rename(_ album: PhotoAlbum) { naming = AlbumNaming(album: album, name: album.name) }
+
+  /// nil: it stays as it was
+  func endNaming(_ name: String?) {
+    guard let naming else { return }
+    self.naming = nil
+    guard let name else { return }
+    if let album = naming.album { albums.rename(album, to: name) } else { albums.make(name, with: naming.photos) }
+  }
+
+  func add(to album: PhotoAlbum) {
+    guard canRemove, window?.attachedSheet == nil else { return }
+    albums.add(selectedPhotos, to: album)
+  }
+
+  /// not from the library
+  func removeFromAlbum() {
+    guard let shownAlbum, canRemove, window?.attachedSheet == nil else { return }
+    // the item's key, from a control that had no use for it
+    if NSApp.currentEvent?.type == .keyDown, AppDelegate.usesArrows(window?.firstResponder) { return }
+    endTyping()
+    albums.remove(selectedPhotos, from: shownAlbum)
+  }
+}

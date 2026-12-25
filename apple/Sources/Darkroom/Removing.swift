@@ -55,7 +55,8 @@ struct RemovingNote: View {
 
 extension AppDelegate {
   /// Command-Delete from wherever the focus is, but text, and Delete alone,
-  /// which has no use for photos: they are in no album. true: that is all it does
+  /// which is for an album's photos and does nothing elsewhere. true: that is
+  /// all it does
   static func takesDelete(_ event: NSEvent, _ model: EditorModel) -> Bool {
     let flags = event.modifierFlags.intersection([.command, .control, .option, .shift]), focus = event.window?.firstResponder
     guard event.keyCode == 51 || event.keyCode == 117 else { return false }
@@ -70,7 +71,9 @@ extension AppDelegate {
       return true
     }
     // a curve removes its point with it
-    return flags.isEmpty && event.window === model.window && !(focus is NSText) && !usesArrows(focus)
+    guard flags.isEmpty, event.window === model.window, !(focus is NSText), !usesArrows(focus) else { return false }
+    if !event.isARepeat { model.removeFromAlbum() }
+    return true
   }
 }
 
@@ -78,15 +81,20 @@ extension EditorModel {
   /// not in crop mode, whose keys are the crop's, nor behind a sheet
   var canRemove: Bool { gridShown ? hasSelection : photo != nil && !cropping }
 
+  /// the current one first, and the others as they are listed
+  var selectedPhotos: [Int] {
+    let current = selection.current, places = library.list
+    return selection.photos.sorted {
+      if ($0 == current) != ($1 == current) { return $0 == current }
+      return (places.place(of: $0) ?? .max, $0) < (places.place(of: $1) ?? .max, $1)
+    }
+  }
+
   func remove(_ kind: PhotoRemoving.Kind) {
     guard canRemove, window?.attachedSheet == nil else { return }
     // typed for the photo: a step of its own, before this one
     endTyping()
-    let current = selection.current, places = library.list
-    let photos = selection.photos.sorted {
-      if ($0 == current) != ($1 == current) { return $0 == current }
-      return (places.place(of: $0) ?? .max, $0) < (places.place(of: $1) ?? .max, $1)
-    }
+    let photos = selectedPhotos
     removing.remove(photos, kind, names: Dictionary(uniqueKeysWithValues: photos.map { ($0, name(of: $0)) }))
   }
 }

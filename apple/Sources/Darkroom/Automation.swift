@@ -116,6 +116,7 @@ final class Automation {
     case "info": return info(r)
     case "marks": return await marks(r)
     case "settings": return settings(r)
+    case "albums": return albums(r)
     case "before": return before(r)
     case "choices": return choices(r)
     case "click": return click(r)
@@ -215,6 +216,7 @@ final class Automation {
     s["marks"] = marksState()
     s["removing"] = removingState()
     s["pasting"] = pastingState()
+    s["albums"] = albumsState()
     if let u = model.undoManager {
       s["undo"] = .object(["canUndo": .bool(u.canUndo), "undoName": .string(u.undoActionName),
                            "canRedo": .bool(u.canRedo), "redoName": .string(u.redoActionName)])
@@ -232,6 +234,36 @@ final class Automation {
       "trouble": removing.trouble.map { .string($0.summary) } ?? .null,
       "failures": .array((removing.trouble?.failures ?? []).map { .object(["name": .string($0.name), "reason": .string($0.reason)]) }),
     ])
+  }
+
+  private func albumsState() -> JSONValue {
+    .object([
+      "albums": .object(Dictionary(uniqueKeysWithValues: model.library.albums.map { ($0.name, .number(Double($0.count))) })),
+      "naming": model.naming.map { .string($0.name) } ?? .null,
+      "running": .bool(model.albums.isRunning),
+      "trouble": model.albums.trouble.map { .string($0) } ?? .null,
+    ])
+  }
+
+  /// "do": new, the button at the section; rename and delete, the context
+  /// menu of `album`; add, its item in Image > Add to Album; name, what was
+  /// typed in the field, with Return
+  private func albums(_ r: AutomationRequest) -> AutomationResponse {
+    let album = model.library.albums.first { $0.name == r.string("album") }
+    switch (r.string("do"), album) {
+    case (nil, _): break
+    case ("new", _): model.newAlbum()
+    case ("name", _):
+      guard model.naming != nil, let name = r.string("name") else { return .failure("nothing is being named, or no name") }
+      model.endNaming(name)
+    case ("rename", let album?): model.rename(album)
+    case ("delete", let album?): model.albums.delete(album)
+    case ("add", let album?):
+      guard model.canRemove else { return .failure("the menu item is off") }
+      model.add(to: album)
+    default: return .failure("do: new, name, or rename, delete or add with an album")
+    }
+    return .success(["albums": albumsState()])
   }
 
   private func pastingState() -> JSONValue {
@@ -633,7 +665,8 @@ final class Automation {
     // a section's header is a row too
     let lists = [PhotoSource.all, .picked, .rejected, .recentlyAdded] + (library.lastImport.map { [$0] } ?? [])
     let row = lists.firstIndex(of: source).map { $0 + 1 }
-      ?? library.folders.firstIndex { .folder($0.id) == source }.map { $0 + lists.count + 2 }
+      ?? library.albums.firstIndex { .album($0.id) == source }.map { $0 + lists.count + 2 }
+      ?? library.folders.firstIndex { .folder($0.id) == source }.map { $0 + lists.count + library.albums.count + (model.naming.map { $0.album == nil ? 1 : 0 } ?? 0) + 3 }
     guard let row, row < list.numberOfRows else { return "no such row" }
     list.scrollRowToVisible(row)
     let r = list.rect(ofRow: row), at = list.convert(NSPoint(x: r.midX, y: r.midY), to: nil)
@@ -652,12 +685,13 @@ final class Automation {
 
   /// the sidebar: its rows and which is chosen, and the photos listed.
   /// "choose": a click on a row (`click`): all, picked, rejected,
-  /// recentlyAdded, lastImport or the end of a folder's path. "show": the same by a note's Show, with which the
+  /// recentlyAdded, lastImport, the end of a folder's path or "album:" and its name. "show": the same by a note's Show, with which the
   /// photo in the window stays. it answers at once
   private func library(_ r: AutomationRequest) -> AutomationResponse {
     let library = model.library
     let names: [(String, PhotoSource)] = [("all", .all), ("picked", .picked), ("rejected", .rejected), ("recentlyAdded", .recentlyAdded)]
       + (library.lastImport.map { [("lastImport", $0)] } ?? []) + library.folders.map { ($0.path, .folder($0.id)) }
+      + library.albums.map { ("album:\($0.name)", .album($0.id)) }
     if let name = r.string("choose") ?? r.string("show") {
       guard let row = names.first(where: { $0.0 == name }) ?? names.first(where: { $0.0.hasPrefix("/") && $0.0.hasSuffix(name) }) else {
         return .failure("no row \(name)")
@@ -667,7 +701,7 @@ final class Automation {
     return .success([
       "loaded": .bool(library.isLoaded),
       "selection": .string(names.first { $0.1 == library.selection }?.0 ?? "-"),
-      "counts": .object(Dictionary(uniqueKeysWithValues: names.filter { !$0.0.hasPrefix("/") }.map { ($0.0, .number(Double(library.counts[$0.1] ?? -1))) })),
+      "counts": .object(Dictionary(uniqueKeysWithValues: names.filter { !$0.0.hasPrefix("/") && !$0.0.hasPrefix("album:") }.map { ($0.0, .number(Double(library.counts[$0.1] ?? -1))) })),
       "folders": .array(library.folders.map {
         .object(["path": .string($0.path), "count": .number(Double($0.count)), "detail": .string(library.details[$0.path] ?? ""),
                  "state": .string(library.states[$0.id].map { String(describing: $0) } ?? "-")])
@@ -1769,7 +1803,8 @@ final class Automation {
       case "added": done = !model.adding.isRunning && model.adding.phase != .idle
       case "pasted": done = !model.pasting.isRunning && !model.pasting.isCopying
       case "removed": done = !model.removing.isRunning
-      default: return .failure("wait for started, open, added, copied, pasted, removed, rendered, settled, drafted, grid or alert")
+      case "albums": done = !model.albums.isRunning
+      default: return .failure("wait for started, open, added, copied, pasted, removed, albums, rendered, settled, drafted, grid or alert")
       }
       if done {
         var answer = state()

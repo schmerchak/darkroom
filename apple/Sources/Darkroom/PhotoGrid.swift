@@ -41,6 +41,12 @@ private struct GridMessage: View {
           Button("Add Folder…") { model.choose(.folder) }
         }
       }
+    } else if library.list.photos.isEmpty, case .album = library.selection {
+      ContentUnavailableView {
+        Label("No Photos in This Album", systemImage: "rectangle.stack")
+      } description: {
+        Text("Select photos elsewhere, then choose Image > Add to Album.").foregroundStyle(.readableSecondary)
+      }
     } else if library.list.photos.isEmpty {
       Text("No Photos").foregroundStyle(.readableSecondary)
     }

@@ -32,6 +32,7 @@ struct DarkroomApp: App {
       CommandGroup(replacing: .newItem) {
         Button("Open…") { model.choose(.files) }
           .keyboardShortcut(.open)
+        NewAlbumItem(model: model)
         Button("Add Folder to Library…") { model.choose(.folder) }
         Button("Import from Photos…") { model.importFromPhotos() }
           .disabled(!model.canImportPhotos)
@@ -484,6 +485,9 @@ final class EditorModel {
   /// photos on their way to the Trash, out of the library, or back
   let pasting = SettingsPasting()
   let removing = PhotoRemoving(trash: .of(ProcessInfo.processInfo.environment, home: NSHomeDirectory()))
+  let albums = PhotoAlbums()
+  /// an album is being given a name in the sidebar
+  var naming: AlbumNaming?
   /// photos on a card, that the sheet asks about
   var card: CardOffer?
   /// a card on its way to the Mac
@@ -703,6 +707,7 @@ final class EditorModel {
       marks.undoManager = undoManager
       removing.undoManager = undoManager
       pasting.undoManager = undoManager
+      albums.undoManager = undoManager
     }
   }
   /// each edit of the open image as a step of undo
@@ -1054,7 +1059,7 @@ final class EditorModel {
 
   /// something of a photo is still to be saved, or to be opened
   var isBusyToQuit: Bool {
-    !closings.isEmpty || marks.isWriting || removing.isRunning || pasting.isRunning || adding.isRunning || copying.isRunning || photosImport.isRunning || export.running || opening || (cropping && cropCommit != nil)
+    !closings.isEmpty || marks.isWriting || removing.isRunning || pasting.isRunning || albums.isRunning || adding.isRunning || copying.isRunning || photosImport.isRunning || export.running || opening || (cropping && cropCommit != nil)
   }
 
   /// what quitting waits for. a crop goes on as it stands, as with Done
@@ -1075,6 +1080,7 @@ final class EditorModel {
     // all that was asked for: each is whole by itself
     await removing.finished()
     await pasting.finished()
+    await albums.finished()
     await adding.finished()
     await copying.finished()
     await photosImport.finished()
@@ -1200,6 +1206,9 @@ final class EditorModel {
     removing.onReturning = { [weak self] in self?.spotAtUndo = self?.spot }
     removing.onOut = { [weak self] in await self?.left($0, stayed: $1) }
     removing.onBack = { [weak self] in await self?.cameBack($0, stayed: $1) }
+    albums.onLeaving = { [weak self] in self?.leavesAlbum($0, $1) == true }
+    albums.onReturning = { [weak self] in self?.spotAtUndo = self?.spot }
+    albums.onChange = { [weak self] in await self?.albumChanged($0, left: $1, isBack: $2) }
     pasting.open = { [weak self] in self?.openEdit($0) }
     pasting.prepare = { [weak self] in await self?.closings.closed($0) }
     pasting.onChange = { [weak self] in await self?.pasted($0) }
@@ -1365,8 +1374,11 @@ final class EditorModel {
 
   /// the window's title over the grid
   var sourceTitle: String {
-    guard case .folder(let id) = library.selection else { return library.selection.title }
-    return library.folders.first { $0.id == id }?.name ?? ""
+    switch library.selection {
+    case .folder(let id): library.folders.first { $0.id == id }?.name ?? ""
+    case .album(let id): library.albums.first { $0.id == id }?.name ?? ""
+    default: library.selection.title
+    }
   }
 
   /// `isReturning`: photos that undo went back to may still come into the list
@@ -1637,6 +1649,22 @@ final class EditorModel {
     goBack(toAll: back)
     // the next undo may have been asked for before this
     spotAtUndo = spot
+  }
+
+  /// true if they are listed, and go as those to the Trash do
+  private func leavesAlbum(_ photos: [Int], _ album: Int) -> Bool {
+    guard library.selection == .album(album) else { return false }
+    leaves(photos)
+    return true
+  }
+
+  private func albumChanged(_ photos: [Int], left: Bool, isBack: Bool) async {
+    if left { library.unhide(photos) }
+    await library.load()
+    // whoever has gone on to something else stays there
+    guard isBack, !photos.isEmpty, case .album = library.selection, spot == (left ? spotAfterLeaving : spotAtUndo) else { return }
+    goBack(toAll: photos)
+    if !left { spotAtUndo = spot }
   }
 
   /// undo or redo of a mark given to another photo. it may have left the list
@@ -3858,6 +3886,7 @@ struct CanvasArea: View {
           VStack(alignment: .trailing, spacing: 8) {
             RemovingNote(removing: model.removing)
             PastingNote(pasting: model.pasting)
+            AlbumsNote(albums: model.albums)
             AddingNote(model: model)
             CardNote(model: model)
             PhotosNote(model: model)
