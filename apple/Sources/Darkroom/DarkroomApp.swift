@@ -109,6 +109,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
   }
 
+  /// the sidebar's own list, not one of the inspector
+  static func isSidebar(_ list: NSTableView) -> Bool {
+    let chain = sequence(first: list as NSResponder, next: \.nextResponder)
+    guard let split = chain.lazy.compactMap({ $0 as? NSSplitViewController }).first else { return false }
+    return split.splitViewItems.contains { $0.behavior == .sidebar && list.isDescendant(of: $0.viewController.view) }
+  }
+
   /// the sidebar's row that is chosen, clicked again: its list tells only of
   /// another row, and a photo may be in the window
   static func pressed(_ event: NSEvent, _ model: EditorModel) {
@@ -494,6 +501,8 @@ final class EditorModel {
   let pasting = SettingsPasting()
   let removing = PhotoRemoving(trash: .of(ProcessInfo.processInfo.environment, home: NSHomeDirectory()))
   let albums = PhotoAlbums()
+  /// the sections of the sidebar that are not collapsed
+  var openSections = SidebarSection.open()
   /// This Mac in the sidebar, and the folder of it that is looked at
   let macs = MacFolders(.of(ProcessInfo.processInfo.environment))
   let browsed = BrowsedFolder()

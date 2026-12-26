@@ -56,6 +56,8 @@ struct AlbumNameField: View {
       Image(systemName: PhotoSource.album(0).symbol)
     }
     .onAppear { isFocused = true }
+    // its section was collapsed
+    .onDisappear { end(name) }
   }
 
   private func end(_ name: String?) {
@@ -196,6 +198,7 @@ extension EditorModel {
   func newAlbum(withOne: Bool = false) {
     guard library.isLoaded, window?.attachedSheet == nil else { return }
     if !chrome.sidebarPresented { toggleSidebar() }
+    setOpen(.albums, true)
     let photos = canRemove && (withOne || severalSelected != nil) ? selectedPhotos : []
     naming = AlbumNaming(album: nil, photos: photos, name: PhotoAlbum.newName(beside: library.albums))
   }

@@ -686,12 +686,13 @@ final class Automation {
   private func click(_ source: PhotoSource) -> String? {
     guard let list = sidebar() else { return "no sidebar" }
     let library = model.library
-    // a section's header is a row too
-    let lists = [PhotoSource.all, .picked, .rejected, .recentlyAdded] + (library.lastImport.map { [$0] } ?? [])
-    let row = lists.firstIndex(of: source).map { $0 + 1 }
-      ?? library.albums.firstIndex { .album($0.id) == source }.map { $0 + lists.count + 2 }
-      ?? library.folders.firstIndex { .folder($0.id) == source }.map { $0 + lists.count + library.albums.count + (model.naming.map { $0.album == nil ? 1 : 0 } ?? 0) + 3 }
-      ?? macRow(source, in: list)
+    // a section's header is a row too, and all there is of a collapsed one
+    let open = model.openSections
+    func section(_ section: SidebarSection, _ sources: [PhotoSource?]) -> [PhotoSource?] { [nil] + (open.contains(section) ? sources : []) }
+    let rows = section(.library, [.all, .picked, .rejected, .recentlyAdded] + (library.lastImport.map { [$0] } ?? []))
+      + section(.albums, library.albums.map { .album($0.id) } + (model.naming.map { $0.album == nil ? [nil] : [] } ?? []))
+      + (library.folders.isEmpty ? [] : section(.folders, library.folders.map { .folder($0.id) }))
+    let row = rows.firstIndex(of: source) ?? (open.contains(.mac) ? macRow(source, in: list) : nil)
     guard let row, row < list.numberOfRows else { return "no such row" }
     list.scrollRowToVisible(row)
     let r = list.rect(ofRow: row), at = list.convert(NSPoint(x: r.midX, y: r.midY), to: nil)
@@ -714,15 +715,15 @@ final class Automation {
   }
 
   private func sidebar() -> NSTableView? {
-    guard model.sidebarPresented, let window = model.window, let canvas = model.view else { return nil }
-    let left = canvas.convert(canvas.bounds, to: nil).minX
-    return views(under: window.contentView).lazy.compactMap { $0 as? NSTableView }.first { $0.convert($0.bounds, to: nil).minX < left }
+    guard model.sidebarPresented, let window = model.window else { return nil }
+    return views(under: window.contentView).lazy.compactMap { $0 as? NSTableView }.first(where: AppDelegate.isSidebar)
   }
 
   /// the sidebar: its rows and which is chosen, and the photos listed.
   /// "choose": a click on a row (`click`): all, picked, rejected,
   /// recentlyAdded, lastImport, the end of a folder's path or "album:" and its name. "show": the same by a note's Show, with which the
-  /// photo in the window stays. it answers at once
+  /// photo in the window stays. "collapse" and "expand": a section, whose open
+  /// ones are "sections". it answers at once
   private func library(_ r: AutomationRequest) -> AutomationResponse {
     let library = model.library
     let names: [(String, PhotoSource)] = [("all", .all), ("picked", .picked), ("rejected", .rejected), ("recentlyAdded", .recentlyAdded)]
@@ -734,8 +735,16 @@ final class Automation {
       }
       if r.string("show") != nil { model.show(row.1) } else if !model.sidebarPresented { model.choose(row.1) } else if let failure = click(row.1) { return .failure(failure) }
     }
+    if let name = r.string("collapse") ?? r.string("expand") {
+      guard let section = SidebarSection(rawValue: name) else { return .failure("sections: \(SidebarSection.allCases.map(\.rawValue))") }
+      model.setOpen(section, r.string("expand") != nil)
+    }
     return .success([
       "loaded": .bool(library.isLoaded),
+      "sections": .array(SidebarSection.allCases.filter(model.openSections.contains).map { .string($0.rawValue) }),
+      // as drawn: the row that is marked as chosen, of how many
+      "row": .number(Double(sidebar()?.selectedRow ?? -1)),
+      "rowCount": .number(Double(sidebar()?.numberOfRows ?? 0)),
       "selection": .string(names.first { $0.1 == library.selection }?.0 ?? "-"),
       "counts": .object(Dictionary(uniqueKeysWithValues: names.filter { !$0.0.hasPrefix("/") && !$0.0.hasPrefix("album:") && !$0.0.hasPrefix("mac:") }.map { ($0.0, .number(Double(library.counts[$0.1] ?? -1))) })),
       "folders": .array(library.folders.map {

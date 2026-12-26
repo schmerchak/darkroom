@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3 -B
-"""switch-check <image> [modules] [modes] [marks] [before] [steady] [library] [culling] [arrows] [select] [paste] [trash] [albums] [mac] [export] [panel] [opening] [tooltips]: all of it, or the parts
+"""switch-check <image> [modules] [modes] [marks] [before] [steady] [library] [culling] [arrows] [select] [paste] [trash] [albums] [mac] [sidebar] [export] [panel] [opening] [tooltips]: all of it, or the parts
 named, each under a minute and from a start of its own, through the app's
 automation channel, in the background.
 modules: what a module header's switch does to the inspector. On opens the
@@ -49,6 +49,8 @@ mac: This Mac in the sidebar, with a home and drives of the test's own: opened
 level by level, a folder looked at without a file or a row written, its photos
 added as they are opened, rated, put in an album, pasted into or moved to the
 Trash, one and several; undo; a folder that cannot be read; a drive that goes.
+sidebar: its sections collapsed and opened, the chosen row's too, with an album
+being named, and as they were after a launch.
 export: the selected photos from the grid and the filmstrip, by the menu, the
 sheet and the last preset; an edit not saved yet; edits, the Trash and a Stop
 while others wait; two of one name; photos the library does not have; to Photos,
@@ -65,7 +67,7 @@ import json, os, random, re, shutil, subprocess, tempfile, time
 import checks
 from checks import appstate, attempt, channel, counted, failures, prefer, run, until
 
-photo, parts = checks.begin(["modules", "modes", "marks", "before", "steady", "library", "culling", "arrows", "select", "paste", "trash", "albums", "mac", "export", "panel", "opening", "tooltips"], apart=True)
+photo, parts = checks.begin(["modules", "modes", "marks", "before", "steady", "library", "culling", "arrows", "select", "paste", "trash", "albums", "mac", "sidebar", "export", "panel", "opening", "tooltips"], apart=True)
 work = tempfile.mkdtemp(prefix="switch-check-")
 # a library of its own
 home = os.environ["DARKROOM_HOME"] = os.path.join(work, "home")
@@ -97,7 +99,7 @@ def check(what, on, opened, focus, undo=None):
 # a module in a closed group is not listed, and has no focus: the groups
 # start open, and the canvas is as wide as the window. inspectorPanel changes
 # with the modes. by capture time, the default
-prefer(photoOrder=None, favoritesOpen=True, modulesOpen=True, autoAdvance=True, showSidebar=False, showFilmstrip=False)
+prefer(photoOrder=None, favoritesOpen=True, modulesOpen=True, autoAdvance=True, showSidebar=False, showFilmstrip=False, **checks.sections_open)
 with checks.checked(work):
     run("launch", copy)
     if "modules" in parts:
@@ -699,7 +701,7 @@ with checks.checked(work):
         prefer(librarySelection="folder:/not/there")
         run("launch", copy)
         listed("a folder the library has no more", "all", "".join(p["name"][0] for p in channel("library")["photos"]))
-    if {"culling", "arrows", "select", "paste", "trash", "albums", "mac", "export"} & set(parts):
+    if {"culling", "arrows", "select", "paste", "trash", "albums", "mac", "sidebar", "export"} & set(parts):
 
         def shoot(folder, names):
             os.makedirs(os.path.join(work, folder))
@@ -1364,6 +1366,33 @@ with checks.checked(work):
         run("launch")
         run("wait", "started", "--timeout", "30")
         until("All Photos after a launch", lambda: (channel("library")["selection"], mac()["path"]), ("all", None), 10)
+
+    if "sidebar" in parts:
+        def bar(**more):
+            answer = channel("library", **more)
+            return answer["selection"], answer["row"], answer["rowCount"]
+
+        run("chrome", "sidebar")
+        channel("window", frame=[100, 100, 1500, 900])
+        until("the rows", bar, ("all", 1, 11), 10)
+        bar(choose="picked")
+        until("chosen", bar, ("picked", 2, 11), 5)
+        bar(collapse="library")
+        until("the chosen row's section collapsed", bar, ("picked", -1, 7), 5)
+        bar(expand="library")
+        until("and open again", bar, ("picked", 2, 11), 5)
+        bar(collapse="albums")
+        channel("albums", do="new")
+        until("a new album opens its section", lambda: (channel("library")["sections"], bar()[2]), (["library", "albums", "folders", "mac"], 12), 5)
+        run("key", "Trip")
+        bar(collapse="albums")
+        until("collapsed, it takes the name typed", lambda: (channel("albums")["albums"], bar()[2]),
+              ({"albums": {"Trip": 0}, "naming": None, "running": False, "trouble": None}, 11), 5)
+        checks.trouble("the sections")
+        run("kill")
+        run("launch")
+        run("wait", "started", "--timeout", "30")
+        until("as it was after a launch", lambda: (channel("library")["sections"], bar()[2]), (["library", "folders", "mac"], 11), 10)
 
     if "export" in parts:
         shoot("s1", "abcdef")

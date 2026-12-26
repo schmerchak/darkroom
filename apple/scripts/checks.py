@@ -121,6 +121,10 @@ def prefer(**values):
             subprocess.run(["defaults", "write", DOMAIN, key, kind, str(value).lower() if kind == "-bool" else value], check=True)
 
 
+# every section of the sidebar, for `prefer`: the user may have collapsed some
+sections_open = {f"sidebarOpen.{name}": True for name in ["library", "albums", "folders", "mac"]}
+
+
 def ends(act):
     """does what ends the app, and waits until its process is gone"""
     pid = int(channel("state")["pid"])

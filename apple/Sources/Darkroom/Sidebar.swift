@@ -10,36 +10,46 @@ struct Sidebar: View {
   var body: some View {
     let library = model.library
     List(selection: Binding(get: { library.isLoaded ? library.selection : nil }, set: { if let source = $0 { model.choose(source) } })) {
-      Section("Library") {
+      Section(isExpanded: isOpen(.library)) {
         ForEach([PhotoSource.all, .picked, .rejected, .recentlyAdded] + (library.lastImport.map { [$0] } ?? []), id: \.self) { source in
           Label(source.title, systemImage: source.symbol).badge(library.counts[source] ?? 0)
         }
+      } header: {
+        Text("Library")
       }
-      Section {
+      Section(isExpanded: isOpen(.albums)) {
         ForEach(library.albums) { AlbumRow(model: model, album: $0) }
         if let naming = model.naming, naming.album == nil { AlbumNameField(model: model, naming: naming.id, name: naming.name).id(naming.id) }
       } header: {
         HStack {
           Text("Albums")
           Spacer()
-          // where the rows' counts end: the list insets those, but no header,
-          // whose standard padding is 0
-          NewAlbumButton(model: model).padding(.trailing, 16)
+          // the system's button that collapses the section is the last 23
+          // points of the header, while the pointer is in it
+          NewAlbumButton(model: model).padding(.trailing, 28)
         }
       }
       if !library.folders.isEmpty {
-        Section("Folders") {
+        Section(isExpanded: isOpen(.folders)) {
           ForEach(library.folders) { folder in
             FolderRow(folder: folder, detail: library.details[folder.path], state: library.states[folder.id] ?? .present)
               .tag(PhotoSource.folder(folder.id))
           }
+        } header: {
+          Text("Folders")
         }
       }
-      Section("This Mac") {
+      Section(isExpanded: isOpen(.mac)) {
         ForEach(model.macs.roots) { MacFolderRow(model: model, folder: $0) }
+      } header: {
+        Text("This Mac")
       }
     }
     .listStyle(.sidebar)
+  }
+
+  private func isOpen(_ section: SidebarSection) -> Binding<Bool> {
+    Binding { model.openSections.contains(section) } set: { model.setOpen(section, $0) }
   }
 }
 
@@ -84,6 +94,14 @@ private extension FileState {
     case .missing: "The folder was moved, renamed or deleted."
     case .offline: "Its disk isn’t connected."
     }
+  }
+}
+
+extension EditorModel {
+  func setOpen(_ section: SidebarSection, _ open: Bool) {
+    guard openSections.contains(section) != open else { return }
+    if open { openSections.insert(section) } else { openSections.remove(section) }
+    section.save(open: open)
   }
 }
 

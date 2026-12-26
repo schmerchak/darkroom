@@ -129,7 +129,8 @@
 #   appstate json '{"cmd":"library"}'   the sidebar: its rows, the one chosen
 #                                and its photos; "choose": a click on a row:
 #                                all, picked, rejected, recentlyAdded or the
-#                                end of a folder's path
+#                                end of a folder's path; "collapse" or
+#                                "expand": library, albums, folders or mac
 #   appstate json '{"cmd":"mac"}'   This Mac in the sidebar: its rows and the
 #                                folder looked at; "open" or "close": the
 #                                triangle of a folder, by its path; "drives":

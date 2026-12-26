@@ -128,7 +128,7 @@ def shapes(count, name, to, side=640):
         shutil.copy(made[shape], os.path.join(to, f"{name}-{i:04}.jpg"))
 
 
-prefer(showFilmstrip=True, showSidebar=True, autoAdvance=True, librarySelection="all", gridStyle=None, gridRowHeight=None, photoOrder=None)
+prefer(showFilmstrip=True, showSidebar=True, autoAdvance=True, librarySelection="all", gridStyle=None, gridRowHeight=None, photoOrder=None, **checks.sections_open)
 
 
 def add(path, wait=True):
