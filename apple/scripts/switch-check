@@ -50,7 +50,9 @@ level by level, a folder looked at without a file or a row written, its photos
 added as they are opened, rated, put in an album, pasted into or moved to the
 Trash, one and several; undo; a folder that cannot be read; a drive that goes.
 sidebar: its sections collapsed and opened, the chosen row's too, with an album
-being named, and as they were after a launch.
+being named, and as they were after a launch; left and right through the folders
+of This Mac: closed, open, empty, one that cannot be read, at both ends, with a
+photo open, and for the photos outside of them.
 export: the selected photos from the grid and the filmstrip, by the menu, the
 sheet and the last preset; an edit not saved yet; edits, the Trash and a Stop
 while others wait; two of one name; photos the library does not have; to Photos,
@@ -1389,6 +1391,55 @@ with checks.checked(work):
         until("collapsed, it takes the name typed", lambda: (channel("albums")["albums"], bar()[2]),
               ({"albums": {"Trip": 0}, "naming": None, "running": False, "trouble": None}, 11), 5)
         checks.trouble("the sections")
+        bar(expand="albums")
+        base = os.path.realpath(home)
+        pictures = os.path.join(base, "Pictures")
+        for name in ["bare", "closed", "deep/one"] + [f"p{i:02}" for i in range(40)]:
+            os.makedirs(os.path.join(pictures, name))
+        for name in "ab":
+            shutil.copy(copy, os.path.join(pictures, name + kind))
+        os.chmod(os.path.join(pictures, "closed"), 0)
+
+        def tree():
+            rows = {r["path"]: r["open"] for r in channel("mac")["rows"]}
+            chosen = channel("library")["selection"].removeprefix("mac:")
+            return os.path.relpath(chosen, pictures), rows.get(chosen), len(rows), channel("library")["rowInSight"]
+
+        def arrow(name, what, want):
+            answer = channel("key", key=name, real=True)
+            until(what, tree, want, 5)
+            checks.expect(f"{what}: alert sounds, photo steps, the photo selected",
+                          (answer["beeps"], answer["steps"], channel("grid")["selected"]), (0, 0, []))
+
+        bar(choose="mac:" + pictures)
+        until("Pictures", tree, (".", False, 2, True), 5)
+        run("wait", "grid", "--timeout", "30")
+        arrow("right", "right opens", (".", True, 45, True))
+        arrow("right", "and goes in", ("bare", False, 45, True))
+        arrow("right", "one with nothing in it", ("bare", True, 45, True))
+        arrow("right", "there is no further", ("bare", True, 45, True))
+        arrow("left", "out of it", (".", True, 45, True))
+        bar(choose="mac:" + os.path.join(pictures, "closed"))
+        arrow("right", "one that cannot be read", ("closed", True, 45, True))
+        arrow("right", "right again", ("closed", True, 45, True))
+        arrow("left", "closes it", ("closed", False, 45, True))
+        bar(choose="mac:" + os.path.join(pictures, "p39"))
+        until("the last one", tree, ("p39", False, 45, True), 5)
+        arrow("left", "to the parent, scrolled out of sight", (".", True, 45, True))
+        arrow("left", "left closes", (".", False, 2, True))
+        arrow("left", "at the top", (".", False, 2, True))
+        # for the photos, as before: a row in no tree, and one out of sight
+        selected = lambda: len(channel("grid")["selected"])
+        bar(collapse="mac")
+        channel("key", key="right", real=True)
+        until("collapsed, right is for the photos", lambda: (selected(), tree()[:2]), (1, (".", False)), 5)
+        bar(expand="mac")
+        bar(choose="all")
+        until("All Photos", lambda: channel("library")["selection"], "all", 5)
+        channel("key", key="right", real=True)
+        until("of a list, right is for the photos", selected, 1, 5)
+        checks.trouble("the arrow keys")
+        bar(collapse="albums")
         run("kill")
         run("launch")
         run("wait", "started", "--timeout", "30")

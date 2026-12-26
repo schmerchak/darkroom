@@ -8,8 +8,7 @@ struct MacFolderRow: View {
   let folder: MacFolder
 
   var body: some View {
-    // that it has no folders is known once it was opened
-    if folder.folders?.isEmpty == true, folder.trouble == nil { label } else {
+    if !folder.canOpen { label } else {
       DisclosureGroup(isExpanded: Binding(get: { folder.isOpen }, set: { model.setOpen(folder, $0) })) {
         if let trouble = folder.trouble {
           // a row has one line: the rest is in its tooltip, and in the grid once
@@ -90,6 +89,24 @@ extension EditorModel {
       // the one trouble the user can put right, and where
       if folder.trouble == .refused { fail("“\(folder.name)” can’t be opened.", FolderTrouble.refused.message(for: folder.name)) }
     }
+  }
+
+  /// the left or right arrow key in the sidebar's list. false: the chosen row is
+  /// in no tree, or out of sight, and the key is for the photos
+  func moveInTree(_ arrow: TreeRow<PhotoSource>.Arrow, in list: NSTableView) -> Bool {
+    guard openSections.contains(.mac), let row = macs.row(of: library.selection) else { return false }
+    switch row.tree.move(arrow) {
+    case .open: setOpen(row.folder, true)
+    case .close: setOpen(row.folder, false)
+    case .choose(let source):
+      // the list scrolls to a row chosen by its own keys only
+      if let list = list as? NSOutlineView, let item = list.item(atRow: list.selectedRow) {
+        list.scrollRowToVisible(arrow == .left ? list.row(forItem: list.parent(forItem: item)) : list.selectedRow + 1)
+      }
+      choose(source)
+    case .stay: break
+    }
+    return true
   }
 
   /// the files of the source are read, if it is a folder that is only looked at

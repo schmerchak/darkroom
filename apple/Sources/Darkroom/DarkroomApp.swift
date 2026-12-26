@@ -146,14 +146,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       // leaves
       let arrows: ClosedRange<UInt16> = focus is NSTableView ? 123...124 : 123...126
       if arrows.contains(event.keyCode), !usesArrows(focus), model.extendSelection(event) { return true }
+      if flags.isEmpty, let arrow = [123: TreeRow<PhotoSource>.Arrow.left, 124: .right][event.keyCode], let list = focus as? NSTableView,
+         isSidebar(list), model.moveInTree(arrow, in: list) { return true }
       if model.gridShown, focus is NSTableView, [123, 124, 36, 76].contains(event.keyCode), model.grid?.take(event) == true { return true }
     }
     if let list = focus as? NSTableView {
       // Z, X and 3 are the menus': with a folder just clicked they chose the
       // one whose name they begin
       if list.allowsTypeSelect { list.allowsTypeSelect = false }
-      // an outline swallows left and right, which fold its rows, though none
-      // of the sidebar's or the inspector's do: they step through the photos.
+      // an outline swallows left and right, which fold its rows: outside a tree
+      // (moveInTree) they step through the photos.
       // not in the list's onKeyPress, which got them before a field in it
       // nor of a list in a popover
       if event.window === model.window, let step = [123: -1, 124: 1][event.keyCode],

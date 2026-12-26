@@ -745,6 +745,7 @@ final class Automation {
       // as drawn: the row that is marked as chosen, of how many
       "row": .number(Double(sidebar()?.selectedRow ?? -1)),
       "rowCount": .number(Double(sidebar()?.numberOfRows ?? 0)),
+      "rowInSight": .bool(sidebar().map { $0.selectedRow >= 0 && $0.visibleRect.contains($0.rect(ofRow: $0.selectedRow)) } ?? false),
       "selection": .string(names.first { $0.1 == library.selection }?.0 ?? "-"),
       "counts": .object(Dictionary(uniqueKeysWithValues: names.filter { !$0.0.hasPrefix("/") && !$0.0.hasPrefix("album:") && !$0.0.hasPrefix("mac:") }.map { ($0.0, .number(Double(library.counts[$0.1] ?? -1))) })),
       "folders": .array(library.folders.map {

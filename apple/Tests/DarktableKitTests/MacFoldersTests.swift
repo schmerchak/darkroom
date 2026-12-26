@@ -53,6 +53,29 @@ struct MacFoldersTests {
     #expect(macs.roots[0].folders![0] === a && macs.rows.count == 6)
   }
 
+  @Test func theRowOfASource() async {
+    let refused = home.real + "/b"
+    let macs = MacFolders(roots()) { path throws(FolderTrouble) in
+      if path == refused { throw .refused }
+      return path.hasSuffix("/a") ? [] : [path + "/a", path + "/b"]
+    }
+    func row(_ folder: MacFolder) -> TreeRow<PhotoSource>? { macs.row(of: folder.source)?.tree }
+    let top = macs.roots[0]
+    #expect(row(top) == TreeRow(canOpen: true, isOpen: false, parent: nil, first: nil))
+    await macs.open(top)
+    let a = top.folders![0], b = top.folders![1]
+    #expect(row(top) == TreeRow(canOpen: true, isOpen: true, parent: nil, first: a.source))
+    await macs.open(a)
+    await macs.open(b)
+    // an empty one has no triangle, one that cannot be read keeps it
+    #expect(row(a) == TreeRow(canOpen: false, isOpen: true, parent: top.source, first: nil))
+    #expect(row(b) == TreeRow(canOpen: true, isOpen: true, parent: top.source, first: nil))
+    #expect(macs.row(of: b.source)?.folder === b)
+    macs.close(top)
+    // not in sight, and no folder
+    #expect(row(a) == nil && macs.row(of: .all) == nil)
+  }
+
   @Test func noHiddenFoldersAndNoPackages() throws {
     for name in ["b", "A", ".hidden", "Photos Library.photoslibrary", "Some.app", "2024.12.24"] { _ = home.folder(name) }
     try Data().write(to: home.appending(path: "file"))

@@ -48,6 +48,9 @@ public final class MacFolder: Identifiable {
 
   public nonisolated var source: PhotoSource { .mac(path: path, root: root) }
 
+  /// it has a triangle: that it has no folders is known once it was opened
+  public var canOpen: Bool { folders?.isEmpty != true || trouble != nil }
+
   init(path: String, name: String? = nil, kind: Kind = .folder, root: String? = nil) {
     self.path = path
     self.name = name ?? (path as NSString).lastPathComponent
@@ -127,5 +130,20 @@ public final class MacFolders {
   public var rows: [MacFolder] {
     func rows(_ folder: MacFolder) -> [MacFolder] { [folder] + (folder.isOpen ? (folder.folders ?? []).flatMap(rows) : []) }
     return roots.flatMap(rows)
+  }
+
+  /// nil: no folder of This Mac, or one in a closed folder
+  public func row(of source: PhotoSource) -> (folder: MacFolder, tree: TreeRow<PhotoSource>)? {
+    func find(_ folders: [MacFolder], in parent: MacFolder?) -> (MacFolder, TreeRow<PhotoSource>)? {
+      for folder in folders {
+        if folder.source == source {
+          return (folder, TreeRow(canOpen: folder.canOpen, isOpen: folder.isOpen, parent: parent?.source, first: folder.folders?.first?.source))
+        }
+        if folder.isOpen, let found = find(folder.folders ?? [], in: folder) { return found }
+      }
+      return nil
+    }
+    guard case .mac = source else { return nil }
+    return find(roots, in: nil)
   }
 }
