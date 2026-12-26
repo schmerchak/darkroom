@@ -26,13 +26,7 @@ struct Sidebar: View {
         ForEach(library.albums) { AlbumRow(model: model, album: $0) }
         if let naming = model.naming, naming.album == nil { AlbumNameField(model: model, naming: naming.id, name: naming.name).id(naming.id) }
       } header: {
-        HStack {
-          Text("Albums")
-          Spacer()
-          // the system's button that collapses the section is the last 23
-          // points of the header, while the pointer is in it
-          NewAlbumButton(model: model).padding(.trailing, 28)
-        }
+        AlbumsHeader(model: model)
       }
       if !library.folders.isEmpty {
         Section(isExpanded: isOpen(.folders)) {

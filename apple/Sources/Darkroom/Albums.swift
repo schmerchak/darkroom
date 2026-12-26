@@ -65,18 +65,44 @@ struct AlbumNameField: View {
   }
 }
 
-/// at the sidebar's section
-struct NewAlbumButton: View {
+/// the section's name, and a + beside the system's button that collapses it.
+/// while that shows, with the pointer there, the list makes the header 23
+/// points narrower: the header goes by the row, which stays as wide, so that
+/// the + does not move
+struct AlbumsHeader: View {
+  /// from the row's end: the system's button is there from 10 points to 25
+  private static let end = 28.5
+  /// what it has as long as the button does not show
+  private static let usualEnd = 2.0
   let model: EditorModel
+  /// from the header's start to the row's end, once it is in the list
+  @State private var room: CGFloat?
+
+  var body: some View {
+    HStack {
+      Text("Albums")
+      Spacer()
+      NewAlbumButton(model: model) { room = $0 }
+    }
+    .padding(.trailing, room == nil ? Self.end - Self.usualEnd : 0)
+    .frame(width: room.map { max(0, $0 - Self.end) }, alignment: .leading)
+  }
+}
+
+private struct NewAlbumButton: View {
+  let model: EditorModel
+  let onRoom: (CGFloat) -> Void
 
   var body: some View {
     let title = PhotoAlbums.newTitle(model.severalSelected ?? 0)
-    Button { model.newAlbum() } label: { Image(systemName: "plus") }
+    Button { model.newAlbum() } label: {
+      Image(systemName: "plus").frame(width: 22, height: 16).contentShape(.rect)
+    }
       .buttonStyle(.borderless)
       .disabled(!model.library.isLoaded)
       .help(title)
       .accessibilityHidden(true)
-      .background(HeaderButton(title: title, isEnabled: model.library.isLoaded) { model.newAlbum() })
+      .background(HeaderButton(title: title, isEnabled: model.library.isLoaded, onRoom: onRoom) { model.newAlbum() })
   }
 }
 
@@ -85,6 +111,8 @@ struct NewAlbumButton: View {
 private struct HeaderButton: NSViewRepresentable {
   let title: String
   let isEnabled: Bool
+  /// from the header's start to the end of its row, now and as that changes
+  let onRoom: (CGFloat) -> Void
   let press: () -> Void
 
   func makeNSView(context: Context) -> Place { Place() }
@@ -92,10 +120,13 @@ private struct HeaderButton: NSViewRepresentable {
     view.button.setAccessibilityLabel(title)
     view.button.setAccessibilityEnabled(isEnabled)
     view.button.press = press
+    view.onRoom = onRoom
   }
 
   final class Place: NSView {
     let button = Button()
+    var onRoom: (CGFloat) -> Void = { _ in }
+    private weak var row: NSTableRowView?
 
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
@@ -110,6 +141,24 @@ private struct HeaderButton: NSViewRepresentable {
       guard let cell else { return }
       button.setAccessibilityParent(cell)
       cell.setAccessibilityChildren(cell.subviews + [button])
+      follow(cell)
+    }
+
+    private func follow(_ cell: NSView) {
+      guard let next = cell.superview as? NSTableRowView else { return }
+      if next !== row {
+        NotificationCenter.default.removeObserver(self)
+        row = next
+        next.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(measure), name: NSView.frameDidChangeNotification, object: next)
+      }
+      measure()
+    }
+
+    @objc private func measure() {
+      var cell = superview
+      while let view = cell, view.superview !== row { cell = view.superview }
+      if let cell, let row { onRoom(row.bounds.maxX - cell.frame.minX) }
     }
   }
 
