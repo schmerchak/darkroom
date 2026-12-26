@@ -103,6 +103,9 @@ struct FolderNamesTests {
     func give(_ flag: PhotoFlag, to id: Int) {
       content.withLock { $0.photos[$0.photos.firstIndex { $0.id == id }!].marks.set(flag) }
     }
+    func rate(_ stars: Int, _ id: Int) {
+      content.withLock { $0.photos[$0.photos.firstIndex { $0.id == id }!].marks.rate(stars) }
+    }
     func list(_ source: PhotoSource) -> [LibraryPhoto] {
       content.withLock { c in
         c.photos.filter { p in
@@ -110,6 +113,7 @@ struct FolderNamesTests {
           case .all, .recentlyAdded: true
           case .picked: p.marks.flag == .pick
           case .rejected: p.marks.flag == .reject
+          case .rated(let stars): p.marks.flag != .reject && p.marks.stars >= stars
           case .folder(let id): p.folder == id
           case .album(let id): c.albums[id]?.contains(p.id) == true
           case .mac: false
@@ -142,11 +146,12 @@ struct FolderNamesTests {
     let b = browser()
     await b.load()
     #expect(b.isLoaded && b.selection == .all && ids(b) == [1, 2, 3, 4, 5])
-    #expect(b.counts == [.all: 5, .picked: 0, .rejected: 0, .recentlyAdded: 5])
+    #expect(b.counts.filter { $0.value > 0 } == [.all: 5, .recentlyAdded: 5])
+    #expect(PhotoSource.ratings.allSatisfy { b.counts[$0] == 0 })
     #expect(b.states == [1: .present, 2: .missing])
   }
 
-  @Test(arguments: [PhotoSource.picked, .rejected, .recentlyAdded, .folder(2), .all])
+  @Test(arguments: [PhotoSource.picked, .rejected, .recentlyAdded, .rated(1), .rated(5), .folder(2), .all])
   func theSelectionIsKeptOverALaunch(source: PhotoSource) async {
     let before = browser()
     await before.load()
@@ -231,6 +236,22 @@ struct FolderNamesTests {
     #expect(ids(b) == [1, 3] && changes.last == .photos)
     // the photo in the window has its place still
     #expect(b.list.photo(from: 2, by: 1)?.id == 3 && b.list.photo(from: 2, by: -1)?.id == 1)
+  }
+
+  @Test func aPhotoLeavesItsRatingAndTheCountsFollow() async {
+    for id in 1...3 { library.rate(4, id) }
+    let b = browser()
+    b.marksWritten = { [library] in library.rate(3, 2) }
+    await b.load()
+    await b.choose(.rated(4))
+    #expect(ids(b) == [1, 2, 3] && b.counts[.rated(4)] == 3 && b.counts[.rated(5)] == 0)
+    var marks = PhotoMarks()
+    marks.rate(3)
+    b.gave(marks, to: 2)
+    #expect(ids(b) == [1, 2, 3])
+    await until { b.counts[.rated(4)] == 2 }
+    #expect(ids(b) == [1, 3] && b.counts[.rated(3)] == 3)
+    #expect(b.list.photo(from: 2, by: 1)?.id == 3)
   }
 
   // the list was read before the mark was written

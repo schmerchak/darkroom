@@ -112,6 +112,7 @@ public final class LibraryBrowser {
     case .picked: "picked"
     case .rejected: "rejected"
     case .recentlyAdded: "recentlyAdded"
+    case .rated(let stars): "rated:\(stars)"
     case .folder(let id): folders.first { $0.id == id }.map { "folder:\($0.path)" } ?? "all"
     case .album(let id): albums.first { $0.id == id }.map { "album:\($0.name)" } ?? "all"
     case .added: "lastImport"
@@ -127,6 +128,7 @@ public final class LibraryBrowser {
     case "rejected": .rejected
     case "recentlyAdded": .recentlyAdded
     case "lastImport": lastImport ?? .all
+    case let name? where name.hasPrefix("rated:"): PhotoSource.ratings.first { self.name(of: $0) == name }
     case let name? where name.hasPrefix("folder:"):
       folders.first { $0.path == name.dropFirst(7) }.map { .folder($0.id) }
     case let name? where name.hasPrefix("album:"):
@@ -231,7 +233,7 @@ public final class LibraryBrowser {
   public func hides(_ photo: Int) -> Bool { hidden.contains(photo) }
 
   private func count() async {
-    let counts = await reader.counts([.all, .picked, .rejected, .recentlyAdded] + (lastImport.map { [$0] } ?? []))
+    let counts = await reader.counts([.all, .picked, .rejected, .recentlyAdded] + PhotoSource.ratings + (lastImport.map { [$0] } ?? []))
     if self.counts != counts { self.counts = counts }
   }
 

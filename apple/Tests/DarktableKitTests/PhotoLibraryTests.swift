@@ -56,7 +56,7 @@ struct PhotoLibraryTests {
   }
 
   @Test func countsAreTheListsLengths() async {
-    let sources = [PhotoSource.all, .picked, .rejected, .recentlyAdded, .folder(Self.first)]
+    let sources = [PhotoSource.all, .picked, .rejected, .recentlyAdded, .folder(Self.first)] + PhotoSource.ratings
     // other tests add photos to the library meanwhile
     var counted: [PhotoSource: Int] = [:], listed = counted
     for _ in 0..<1000 where counted.isEmpty || counted != listed {
@@ -78,6 +78,15 @@ struct PhotoLibraryTests {
     #expect(Set((await photos(.recentlyAdded)).map(n)) == Set((0..<Self.count).filter { $0 / 100 <= 30 }
                                                                + [Self.count + 1, Self.count + 2]))
     #expect(await photos(.folder(Self.first + 3)).isEmpty)
+  }
+
+  // a rejected photo keeps its stars, and is in no rating
+  @Test(arguments: 1...5) func rated(stars: Int) async {
+    #expect(Set(await photos(.rated(stars)).map(n)) == Set((0..<Self.count).filter { $0 % 6 >= stars && $0 % 7 != 0 }))
+  }
+
+  @Test func ratingsBestFirstAndInWords() {
+    #expect(PhotoSource.ratings.map(\.title) == ["5 Stars", "4 Stars or More", "3 Stars or More", "2 Stars or More", "1 Star or More"])
   }
 
   @Test func whatAPhotoIsListedWith() async throws {

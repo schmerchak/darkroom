@@ -60,6 +60,8 @@ static const char *const _wheres[] = {
   [DTE_PHOTOS_ADDED_SINCE] = "import_timestamp >= ?1",
   [DTE_PHOTOS_FOLDER] = "film_id = ?1",
   [DTE_PHOTOS_ALBUM] = "i.id IN (SELECT imgid FROM main.tagged_images WHERE tagid = ?1)",
+  // the same as DTE_SORT_STARS has it: a rejected photo keeps its stars
+  [DTE_PHOTOS_RATED] = "flags & 8 = 0 AND flags & 7 >= ?1",
 };
 
 #define _PICKED_TAG "(SELECT id FROM data.tags WHERE name = '" DTE_PICKED "')"
@@ -100,12 +102,18 @@ dte_counts dte_library_counts(const int64_t since)
                               "SELECT COUNT(*),"
                               "       (SELECT COUNT(*) FROM main.tagged_images AS t JOIN main.images AS p ON p.id = t.imgid"
                               "        WHERE t.tagid = " _PICKED_TAG " AND p.flags & 8 = 0),"
-                              "       SUM(flags & 8 = 8), SUM(import_timestamp >= ?1)"
+                              "       SUM(flags & 8 = 8), SUM(import_timestamp >= ?1),"
+                              "       SUM(flags & 8 = 0 AND flags & 7 >= 1), SUM(flags & 8 = 0 AND flags & 7 >= 2),"
+                              "       SUM(flags & 8 = 0 AND flags & 7 >= 3), SUM(flags & 8 = 0 AND flags & 7 >= 4),"
+                              "       SUM(flags & 8 = 0 AND flags & 7 >= 5)"
                               " FROM main.images", -1, &stmt, NULL);
   DT_DEBUG_SQLITE3_BIND_INT64(stmt, 1, _library_time(since));
   if(sqlite3_step(stmt) == SQLITE_ROW)
+  {
     counts = (dte_counts){ .all = sqlite3_column_int(stmt, 0), .picked = sqlite3_column_int(stmt, 1),
                            .rejected = sqlite3_column_int(stmt, 2), .added_since = sqlite3_column_int(stmt, 3) };
+    for(int i = 0; i < 5; i++) counts.rated[i] = sqlite3_column_int(stmt, 4 + i);
+  }
   sqlite3_finalize(stmt);
   g_mutex_unlock(&dte_library_write_lock);
   return counts;

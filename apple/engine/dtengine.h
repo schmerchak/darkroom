@@ -690,10 +690,11 @@ dte_folder *dte_library_folders(int *count);
 void dte_folders_free(dte_folder *folders, int count);
 
 /* which photos: all, those picked, those rejected, those added since a time
-   (seconds since 1970), or those of a folder or an album, by its id. rejected photos are
-   in all of them but the picked */
+   (seconds since 1970), those of a folder or an album, by its id, or those with so
+   many stars or more. rejected photos are in all of them but the picked and the
+   rated */
 enum { DTE_PHOTOS_ALL = 0, DTE_PHOTOS_PICKED = 1, DTE_PHOTOS_REJECTED = 2, DTE_PHOTOS_ADDED_SINCE = 3,
-       DTE_PHOTOS_FOLDER = 4, DTE_PHOTOS_ALBUM = 5 };
+       DTE_PHOTOS_FOLDER = 4, DTE_PHOTOS_ALBUM = 5, DTE_PHOTOS_RATED = 6 };
 /* by time of capture, file name, time added, or stars, a rejected photo
    below one without any. as darktable sorts: those that are equal by name,
    in the same direction, then a photo's duplicates in their order */
@@ -724,15 +725,16 @@ typedef struct dte_photo
   char *name;
 } dte_photo;
 
-/* the photos of a source, sorted. `value` is the source's time or folder.
+/* the photos of a source, sorted. `value` is the source's time, id or stars.
    NULL for no such source or sort. release with dte_photos_free() */
 dte_photo *dte_library_photos(int source, int64_t value, int sort, int descending, int *count);
 void dte_photos_free(dte_photo *photos, int count);
 /* how many photos the sources have that are no folder; `added_since` those
-   added since a time */
+   added since a time, `rated` those with 1 star or more, with 2, to 5 */
 typedef struct dte_counts
 {
   int all, picked, rejected, added_since;
+  int rated[5];
 } dte_counts;
 dte_counts dte_library_counts(int64_t since);
 

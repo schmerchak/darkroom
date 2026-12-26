@@ -38,6 +38,8 @@ public enum PhotoSource: Hashable, Codable, Sendable {
   case all, picked, rejected
   /// in the last 30 days
   case recentlyAdded
+  /// with so many stars or more, and not rejected
+  case rated(Int)
   /// a LibraryFolder's id
   case folder(Int)
   /// a PhotoAlbum's id
@@ -50,6 +52,24 @@ public enum PhotoSource: Hashable, Codable, Sendable {
   case mac(path: String, root: String)
 
   static let recentDays = 30.0
+  /// as the sidebar lists them
+  public static let ratings = (1...PhotoMarks.ratings.upperBound).reversed().map(PhotoSource.rated)
+}
+
+extension PhotoSource {
+  /// what it is called; empty for one that the library names
+  public var title: String {
+    switch self {
+    case .all: "All Photos"
+    case .picked: "Picked"
+    case .rejected: "Rejected"
+    case .recentlyAdded: "Recently Added"
+    case .rated(let stars): "\(stars) \(stars == 1 ? "Star" : "Stars")\(stars < PhotoMarks.ratings.upperBound ? " or More" : "")"
+    case .folder, .album: ""
+    case .mac(let path, _): (path as NSString).lastPathComponent
+    case .added: "Last Import"
+    }
+  }
 }
 
 public struct PhotoOrder: Hashable, Codable, Sendable {
@@ -155,6 +175,7 @@ public enum PhotoLibrary {
         case .picked: Int(counts.picked)
         case .rejected: Int(counts.rejected)
         case .recentlyAdded: Int(counts.added_since)
+        case .rated(let stars): withUnsafeBytes(of: counts.rated) { Int($0.bindMemory(to: Int32.self)[stars - 1]) }
         case .folder, .album, .added, .mac: read(source, PhotoOrder(), now).count
         }
       }
@@ -168,6 +189,7 @@ public enum PhotoLibrary {
     case .picked: (Int32(DTE_PHOTOS_PICKED), 0)
     case .rejected: (Int32(DTE_PHOTOS_REJECTED), 0)
     case .recentlyAdded: (Int32(DTE_PHOTOS_ADDED_SINCE), Int64(now.timeIntervalSince1970 - PhotoSource.recentDays * 86400))
+    case .rated(let stars): (Int32(DTE_PHOTOS_RATED), Int64(stars))
     case .folder(let id): (Int32(DTE_PHOTOS_FOLDER), Int64(id))
     case .album(let id): (Int32(DTE_PHOTOS_ALBUM), Int64(id))
     // read() finds the folder

@@ -17,6 +17,11 @@ struct Sidebar: View {
       } header: {
         Text("Library")
       }
+      Section(isExpanded: isOpen(.ratings)) {
+        ForEach(PhotoSource.ratings, id: \.self) { RatingRow(source: $0).badge(library.counts[$0] ?? 0) }
+      } header: {
+        Text("Ratings")
+      }
       Section(isExpanded: isOpen(.albums)) {
         ForEach(library.albums) { AlbumRow(model: model, album: $0) }
         if let naming = model.naming, naming.album == nil { AlbumNameField(model: model, naming: naming.id, name: naming.name).id(naming.id) }
@@ -50,6 +55,21 @@ struct Sidebar: View {
 
   private func isOpen(_ section: SidebarSection) -> Binding<Bool> {
     Binding { model.openSections.contains(section) } set: { model.setOpen(section, $0) }
+  }
+}
+
+/// as many stars, and "or more" where there are more
+private struct RatingRow: View {
+  let source: PhotoSource
+
+  var body: some View {
+    if case .rated(let stars) = source {
+      let most = PhotoMarks.ratings.upperBound
+      let row = (0..<stars).reduce(Text("")) { text, _ in Text("\(text)\(Image(systemName: "star.fill"))") }
+      Text("\(row)\(Text(stars < most ? "  or more" : "").foregroundStyle(.secondary))")
+        .lineLimit(1)
+        .accessibilityLabel(source.title)
+    }
   }
 }
 
@@ -106,23 +126,13 @@ extension EditorModel {
 }
 
 extension PhotoSource {
-  var title: String {
-    switch self {
-    case .all: "All Photos"
-    case .picked: "Picked"
-    case .rejected: "Rejected"
-    case .recentlyAdded: "Recently Added"
-    case .folder, .album: ""
-    case .mac(let path, _): (path as NSString).lastPathComponent
-    case .added: "Last Import"
-    }
-  }
   var symbol: String {
     switch self {
     case .all: "photo.on.rectangle"
     case .picked: "flag"
     case .rejected: "flag.slash"
     case .recentlyAdded: "clock"
+    case .rated: "star"
     case .folder, .mac: "folder"
     case .album: "rectangle.stack"
     case .added: "square.and.arrow.down"

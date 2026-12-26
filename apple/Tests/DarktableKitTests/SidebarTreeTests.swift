@@ -9,9 +9,9 @@ struct SidebarSectionTests {
     #expect(SidebarSection.open(in: defaults) == Set(SidebarSection.allCases))
     SidebarSection.albums.save(open: false, to: defaults)
     SidebarSection.mac.save(open: false, to: defaults)
-    #expect(SidebarSection.open(in: defaults) == [.library, .folders])
+    #expect(SidebarSection.open(in: defaults) == Set(SidebarSection.allCases).subtracting([.albums, .mac]))
     SidebarSection.albums.save(open: true, to: defaults)
-    #expect(SidebarSection.open(in: defaults) == [.library, .albums, .folders])
+    #expect(SidebarSection.open(in: defaults) == Set(SidebarSection.allCases).subtracting([.mac]))
   }
 }
 

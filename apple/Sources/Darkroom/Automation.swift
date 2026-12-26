@@ -690,6 +690,7 @@ final class Automation {
     let open = model.openSections
     func section(_ section: SidebarSection, _ sources: [PhotoSource?]) -> [PhotoSource?] { [nil] + (open.contains(section) ? sources : []) }
     let rows = section(.library, [.all, .picked, .rejected, .recentlyAdded] + (library.lastImport.map { [$0] } ?? []))
+      + section(.ratings, PhotoSource.ratings)
       + section(.albums, library.albums.map { .album($0.id) } + (model.naming.map { $0.album == nil ? [nil] : [] } ?? []))
       + (library.folders.isEmpty ? [] : section(.folders, library.folders.map { .folder($0.id) }))
     let row = rows.firstIndex(of: source) ?? (open.contains(.mac) ? macRow(source, in: list) : nil)
@@ -721,12 +722,13 @@ final class Automation {
 
   /// the sidebar: its rows and which is chosen, and the photos listed.
   /// "choose": a click on a row (`click`): all, picked, rejected,
-  /// recentlyAdded, lastImport, the end of a folder's path or "album:" and its name. "show": the same by a note's Show, with which the
+  /// recentlyAdded, lastImport, "rated:" and the stars, the end of a folder's path or "album:" and its name. "show": the same by a note's Show, with which the
   /// photo in the window stays. "collapse" and "expand": a section, whose open
   /// ones are "sections". it answers at once
   private func library(_ r: AutomationRequest) -> AutomationResponse {
     let library = model.library
     let names: [(String, PhotoSource)] = [("all", .all), ("picked", .picked), ("rejected", .rejected), ("recentlyAdded", .recentlyAdded)]
+      + PhotoSource.ratings.enumerated().map { ("rated:\(5 - $0.offset)", $0.element) }
       + (library.lastImport.map { [("lastImport", $0)] } ?? []) + library.folders.map { ($0.path, .folder($0.id)) }
       + library.albums.map { ("album:\($0.name)", .album($0.id)) } + model.macs.rows.map { ("mac:\($0.path)", $0.source) }
     if let name = r.string("choose") ?? r.string("show") {
