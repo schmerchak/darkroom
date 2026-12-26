@@ -87,7 +87,7 @@ public final class PhotoAlbums {
   /// what could not be done, as a sentence. it stays until it is dismissed, or
   /// the next one
   public private(set) var trouble: String?
-  @ObservationIgnored public var isRunning: Bool { waiting > 0 || !behind.isEmpty }
+  @ObservationIgnored public var isRunning: Bool { waiting > 0 || saving != nil }
 
   /// the window's
   @ObservationIgnored public weak var undoManager: UndoManager?
@@ -285,6 +285,8 @@ public final class PhotoAlbums {
       while !behind.isEmpty {
         // a few at a time, as PhotoRemoving
         let some = behind.prefix(200).map(\.self)
+        // taken out first: one changed while it is written is written again
+        behind.removeFirst(some.count)
         let (written, bad) = await Self.sidecars.run {
           let began = ContinuousClock.now
           var written = 0, bad = 0
@@ -294,7 +296,7 @@ public final class PhotoAlbums {
           }
           return (written, bad)
         }
-        behind.removeFirst(written)
+        behind.insert(contentsOf: some.dropFirst(written), at: 0)
         done += written
         failed += bad
         if .now - start > patience, !behind.isEmpty { progress = Progress(done: done, total: done + behind.count) }

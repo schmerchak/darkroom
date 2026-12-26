@@ -242,6 +242,28 @@ struct PhotoAlbumsTests {
     #expect(await albums() == ["Other": [b]])
   }
 
+  /// its sidecar is written again, or it would have the old name until the
+  /// photo's next change
+  @Test func aChangeWhileTheSidecarIsWrittenIsWrittenToo() async throws {
+    let a = try files.shot("A.jpg"), wrote = Mutex(0), goesOn = DispatchSemaphore(value: 0), real = store
+    var slow = store
+    slow.writeSidecar = { photo in
+      let isWritten = real.writeSidecar(photo)
+      if wrote.withLock({ $0 += 1; return $0 }) == 1 { goesOn.wait() }
+      return isWritten
+    }
+    let m = model(slow)
+    var changes = 0
+    m.onChange = { _, _, _ in changes += 1 }
+    m.make(name("Trip"), with: [a])
+    while wrote.withLock({ $0 }) == 0 || changes < 1 { try await Task.sleep(for: .milliseconds(5)) }
+    m.rename(try await album("Trip"), to: name("Rome"))
+    while changes < 2 { try await Task.sleep(for: .milliseconds(5)) }
+    goesOn.signal()
+    await m.finished()
+    #expect(sidecar("A.jpg").contains("Rome") && !sidecar("A.jpg").contains("Trip"))
+  }
+
   @Test func whatFailedIsToldAndNoStep() async throws {
     let a = try files.shot("A.jpg")
     final class Bad: Sendable { let isBad = Mutex(true) }
