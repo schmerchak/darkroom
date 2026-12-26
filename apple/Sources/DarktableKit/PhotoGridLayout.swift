@@ -35,7 +35,7 @@ public struct PhotoGridLayout: Sendable {
   public static let heights = 100.0...400.0
   public static let standard = 200.0
   /// between photos, and around them all
-  public static let gap = 8.0
+  public static let gap = 4.0
   /// of a photo the library cannot tell the proportions of
   public static let unknown = 1.5
   /// a thinner strip could not be seen, nor clicked: the picture is fitted into it

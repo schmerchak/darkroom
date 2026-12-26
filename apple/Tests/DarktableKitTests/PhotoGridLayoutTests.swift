@@ -67,14 +67,14 @@ struct PhotoGridLayoutTests {
 
   @Test func onePhotoIsNotStretched() {
     let l = layout([1.5])
-    #expect(l.frame(of: 0) == CGRect(x: 8, y: 8, width: 300, height: 200) && l.height == 216)
+    #expect(l.frame(of: 0) == CGRect(x: 4, y: 4, width: 300, height: 200) && l.height == 208)
   }
 
   @Test func onePhotoWiderThanTheRowIsLimitedToIt() {
-    #expect(layout([10]).frame(of: 0) == CGRect(x: 8, y: 8, width: 984, height: 98.5))
+    #expect(layout([10]).frame(of: 0) == CGRect(x: 4, y: 4, width: 992, height: 99))
     // in the middle too
     let l = layout([1.5, 1.5, 1.5, 30, 1.5, 1.5, 1.5])
-    #expect((0..<7).allSatisfy { l.frame(of: $0).maxX <= 992.25 && l.frame(of: $0).height >= 20 })
+    #expect((0..<7).allSatisfy { l.frame(of: $0).maxX <= 996.25 && l.frame(of: $0).height >= 20 })
   }
 
   @Test func noPhotosAndNoRoom() {
@@ -106,7 +106,7 @@ struct PhotoGridLayoutTests {
       #expect(l.place(at: CGPoint(x: f.midX, y: f.midY)) == i)
       #expect(l.places(in: f.insetBy(dx: f.width / 3, dy: f.height / 3)) == [i])
     }
-    #expect(l.place(at: CGPoint(x: 4, y: 4)) == nil)
+    #expect(l.place(at: CGPoint(x: 2, y: 2)) == nil)
     let box = CGRect(x: 200, y: 150, width: 400, height: 500)
     #expect(l.places(in: box) == (0..<200).filter { l.frame(of: $0).intersects(box) })
     // no wider than a line, as a drag straight down
@@ -177,7 +177,7 @@ struct PhotoGridLayoutTests {
     #expect(sizes.allSatisfy { abs($0.width - $0.height) <= 0.5 && abs($0.width - sizes[0].width) <= 0.5 && $0.width >= 180 })
     // the last row's lie under the others
     #expect(l.rows.last!.count == 52 % l.rows[0].count && l.frame(of: 51).minX == l.frame(of: 51 % l.rows[0].count).minX)
-    #expect(l.frame(of: l.rows[0].count - 1).maxX == 992)
+    #expect(l.frame(of: l.rows[0].count - 1).maxX == 996)
     var same = l
     same.set([4: 9])
     #expect(same.rows == l.rows)
@@ -189,8 +189,8 @@ struct PhotoGridLayoutTests {
     let place = l.rows[5].first, f = l.frame(of: place)
     let top = Double(f.minY), bottom = Double(f.maxY), middle = Double(f.midY)
     #expect(l.offset(showing: place, from: top - 100, visible: 600) == top - 100)
-    #expect(l.offset(showing: place, from: top + 10, visible: 600) == top - 8)
-    #expect(l.offset(showing: place, from: bottom - 620, visible: 600) == bottom + 8 - 600)
+    #expect(l.offset(showing: place, from: top + 10, visible: 600) == top - Self.gap)
+    #expect(l.offset(showing: place, from: bottom - 620, visible: 600) == bottom + Self.gap - 600)
     #expect(l.offset(showing: place, from: 5000, visible: 600) == middle - 300)
     #expect(l.offset(showing: 0, from: 900, visible: 600) == 0)
     #expect(l.offset(showing: 199, from: 0, visible: 600) == l.height - 600)

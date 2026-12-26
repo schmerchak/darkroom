@@ -83,7 +83,7 @@ def uneven(g):
     wrong = []
     for y, row in lines.items():
         right = max(c["frame"][0] + c["frame"][2] for c in row)
-        whole = row[0]["frame"][0] == 8 and (y + row[0]["frame"][3] + 9 >= g["height"] or abs(right - (g["visible"][0] - 8)) <= 0.5)
+        whole = row[0]["frame"][0] == 4 and (y + row[0]["frame"][3] + 5 >= g["height"] or abs(right - (g["visible"][0] - 4)) <= 0.5)
         if not whole or len({c["frame"][3] for c in row}) > 1:
             wrong.append((y, [c["frame"] for c in row]))
         for c in row:
@@ -173,7 +173,7 @@ with checks.checked(work):
         now = selected()[1]
         a, b = cells[p[2]], frames(grid(cells=True))[now]
         x = a[0] + a[2] / 2
-        expect("down is the photo below", (b[1] > a[1], b[0] - 8 <= x <= b[0] + b[2] + 8), (True, True))
+        expect("down is the photo below", (b[1] > a[1], b[0] - 4 <= x <= b[0] + b[2] + 4), (True, True))
         key("up")
         expect("up is back", selected()[1], p[2])
         key("a", command=True)
@@ -273,11 +273,11 @@ with checks.checked(work):
         for x, y, factor, size in ((300, 90, 1.7, 340), (500, 400, 0.4, 136), (300, 250, 1.5, 204)):
             g = grid(pinch=factor, x=x, y=y, events=60)
             until(f"{what} by {factor}: the size", lambda: (abs(grid()["rowHeight"] - size) <= 1, grid()["laidOut"]), (True, True))
-            expect(f"{what} by {factor}: the photo stays under the pointer", g["strayed"] <= 9 or g["strayed"], True)
+            expect(f"{what} by {factor}: the photo stays under the pointer", g["strayed"] <= 5 or g["strayed"], True)
             expect(f"{what} by {factor}: sizes on the way", g["sizes"] > 10 or g["sizes"], True)
             now = grid(cells=True)
             f = next((c["frame"] for c in now["cells"] if c["id"] == g["under"]), None)
-            expect(f"{what} by {factor}: and at the end", f and f[1] - 9 <= y + now["scrolled"] <= f[1] + f[3] + 9, True)
+            expect(f"{what} by {factor}: and at the end", f and f[1] - 5 <= y + now["scrolled"] <= f[1] + f[3] + 5, True)
         # past the limits, and at once back
         grid(pinch=20, events=30)
         expect(f"{what}: the largest", grid()["rowHeight"], 400)
@@ -311,7 +311,7 @@ with checks.checked(work):
         # at the top the first ones make way
         grid(scroll=0)
         g = grid(pinch=2, x=300, y=400)
-        until("a pinch at the top", lambda: (g["strayed"] <= 9 or g["strayed"], grid()["scrolled"] > 100, grid()["laidOut"]), (True, True, True))
+        until("a pinch at the top", lambda: (g["strayed"] <= 5 or g["strayed"], grid()["scrolled"] > 100, grid()["laidOut"]), (True, True, True))
         grid(size=200, scroll=1200)
         drawn()
         click(some) if in_sight(some) else grid(scroll=1200)

@@ -664,7 +664,7 @@ private final class GridCellView: ThumbnailCellView {
 
   init() {
     super.init(problem: .title1)
-    // the ring is around the photo
+    // the ring reaches out of it
     layer?.masksToBounds = false
     picture.masksToBounds = true
     line.borderWidth = 1
@@ -687,7 +687,9 @@ private final class GridCellView: ThumbnailCellView {
   override func layout() {
     super.layout()
     picture.frame = bounds
-    ring.frame = bounds.insetBy(dx: -3, dy: -3)
+    // most of it in the gap, but for a pixel to the neighbor's
+    let out = PhotoGridLayout.gap / 2 - 1 / (window?.backingScaleFactor ?? 2)
+    ring.frame = bounds.insetBy(dx: -out, dy: -out)
     line.frame = ring.frame.insetBy(dx: ring.borderWidth, dy: ring.borderWidth)
     problem.frame = bounds
     fit()
