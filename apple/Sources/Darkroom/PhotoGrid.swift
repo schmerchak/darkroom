@@ -601,6 +601,8 @@ final class GridCell: NSCollectionViewItem {
 }
 
 private final class GridCellView: ThumbnailCellView {
+  /// between the ring and the photo, which may be of the accent color itself
+  private let line = CALayer()
   var drawn: (marks: PhotoMarks, image: CGImage?, selected: Selected, isDimmed: Bool, hasProblem: Bool) {
     (marks, image, selected, isDimmed, problem.image != nil)
   }
@@ -610,7 +612,8 @@ private final class GridCellView: ThumbnailCellView {
     // the ring is around the photo
     layer?.masksToBounds = false
     picture.masksToBounds = true
-    ring.borderWidth = 3
+    line.borderWidth = 1
+    addStill(line)
   }
 
   required init?(coder: NSCoder) { fatalError("not from a nib") }
@@ -629,7 +632,8 @@ private final class GridCellView: ThumbnailCellView {
   override func layout() {
     super.layout()
     picture.frame = bounds
-    ring.frame = bounds.insetBy(dx: -ring.borderWidth, dy: -ring.borderWidth)
+    ring.frame = bounds.insetBy(dx: -3, dy: -3)
+    line.frame = ring.frame.insetBy(dx: ring.borderWidth, dy: ring.borderWidth)
     problem.frame = bounds
     fit()
     placeMarks(side: bounds.height)
@@ -637,6 +641,11 @@ private final class GridCellView: ThumbnailCellView {
 
   override func updateLayer() {
     super.updateLayer()
+    // the others' is thinner too: the accent color may be a gray
+    ring.borderWidth = selected == .current ? 3 : 2
+    line.frame = ring.frame.insetBy(dx: ring.borderWidth, dy: ring.borderWidth)
+    line.borderColor = NSColor.windowBackgroundColor.cgColor
+    line.isHidden = selected == .no
     picture.backgroundColor = NSColor.quaternaryLabelColor.cgColor
   }
 }

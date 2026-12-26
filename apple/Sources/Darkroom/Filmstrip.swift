@@ -385,6 +385,6 @@ private final class PhotoCellView: ThumbnailCellView {
     super.updateLayer()
     // the ground tells the others apart from the rest. in the grid a photo has none
     ring.isHidden = selected != .current
-    layer?.backgroundColor = selected != .no ? NSColor.unemphasizedSelectedContentBackgroundColor.cgColor : .clear
+    layer?.backgroundColor = selected != .no ? NSColor.weakerAccent(ground: true).cgColor : .clear
   }
 }

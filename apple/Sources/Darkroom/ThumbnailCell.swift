@@ -31,7 +31,11 @@ class ThumbnailCellView: NSView {
     for mark in [label, flag, stars] { addStill(mark) }
     setAccessibilityElement(true)
     setAccessibilityRole(.button)
+    // another accent color
+    NotificationCenter.default.addObserver(self, selector: #selector(colorsChanged), name: NSColor.systemColorsDidChangeNotification, object: nil)
   }
+
+  @objc private func colorsChanged() { needsDisplay = true }
 
   required init?(coder: NSCoder) { fatalError("not from a nib") }
 
@@ -47,8 +51,8 @@ class ThumbnailCellView: NSView {
   }
 
   override func updateLayer() {
-    // neutral: the accent color beside a photo misleads the eye
-    ring.borderColor = (selected == .current ? NSColor.labelColor : .secondaryLabelColor).cgColor
+    // the user's choice, over the neutral grays of all else beside a photo
+    ring.borderColor = (selected == .current ? NSColor.controlAccentColor : .weakerAccent()).cgColor
     ring.isHidden = selected == .no
   }
 
@@ -93,6 +97,16 @@ class ThumbnailCellView: NSView {
   override func viewDidChangeBackingProperties() {
     super.viewDidChangeBackingProperties()
     needsLayout = true
+  }
+}
+
+extension NSColor {
+  /// of a selected photo that is not the current one. opaque: over a photo it
+  /// would take on its color. for the current appearance, as a layer has it.
+  /// `ground`: a whole cell's, which would drown the current one's ring
+  static func weakerAccent(ground: Bool = false) -> NSColor {
+    let less = (ground ? 0.6 : 0.4) - (NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast ? 0.15 : 0)
+    return controlAccentColor.usingColorSpace(.sRGB)?.blended(withFraction: less, of: .windowBackgroundColor) ?? controlAccentColor
   }
 }
 
