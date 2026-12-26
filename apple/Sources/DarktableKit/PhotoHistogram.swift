@@ -31,8 +31,7 @@ public struct PhotoHistogram: Equatable, Sendable {
   /// the ends where the photo clips by clippedShare or more. Show Clipping
   /// marks every pixel that does, however few
   public var clipping: ClippingEnds {
-    // each pixel is in one bin of a channel
-    let pixels = Double(channels[0].reduce(0) { $0 + Int($1) })
+    let pixels = pixels
     func clips(_ n: UInt32) -> Bool { n > 0 && Double(n) / pixels >= Self.clippedShare }
     var ends: ClippingEnds = []
     if clips(highlights) { ends.insert(.highlights) }
@@ -40,13 +39,15 @@ public struct PhotoHistogram: Equatable, Sendable {
     return ends
   }
 
-  /// each channel's height by code, 0-1, all on one linear scale, as
-  /// Lightroom draws them (a logarithm, as behind the curves, fills the
-  /// graph with the few pixels far from the bulk). the scale is not set by
-  /// the tallest bin: a blown sky or a border would flatten the rest. it is
-  /// 1.5 times the 12th tallest away from the ends, or the tallest where
-  /// that is lower; what is higher is cut off at the top
-  public var heights: [[Double]] {
+  // each pixel is in one bin of a channel
+  private var pixels: Double { Double(channels[0].reduce(0) { $0 + Int($1) }) }
+
+  /// what reaches the graph's top, as a share of the pixels, so that a
+  /// draft can be drawn at a full frame's. it is not set by the tallest
+  /// bin: a blown sky or a border would flatten the rest. it is 1.5 times
+  /// the 12th tallest away from the ends, or the tallest where that is
+  /// lower. 0 without pixels
+  public var scale: Double {
     let smooth = channels.map(Self.smoothed)
     let last = Self.binCount - 1
     let tallest = (1..<last).map { k in smooth.map { $0[k] }.max() ?? 0 }.sorted(by: >)
@@ -55,9 +56,22 @@ public struct PhotoHistogram: Equatable, Sendable {
     if top <= 0 { top = tallest[0] }
     // nothing but black and white
     if top <= 0 { top = smooth.map { max($0[0], $0[last]) }.max() ?? 0 }
-    guard top > 0 else { return smooth }
+    return top > 0 ? top / pixels : 0
+  }
+
+  /// each channel's height by code, 0-1, all on one linear scale, as
+  /// Lightroom draws them (a logarithm, as behind the curves, fills the
+  /// graph with the few pixels far from the bulk). what is higher than
+  /// `scale` is cut off at the top
+  public func heights(at scale: Double) -> [[Double]] {
+    let smooth = channels.map(Self.smoothed)
+    let top = scale * pixels
+    guard top > 0 else { return smooth.map { $0.map { min(1, $0) } } }
     return smooth.map { $0.map { min(1, $0 / top) } }
   }
+
+  /// at its own scale
+  public var heights: [[Double]] { heights(at: scale) }
 
   /// a draft has a sixteenth of the pixels, and more noise from bin to
   /// bin: evened out a little, the shape does not shiver during a drag. the
@@ -125,8 +139,9 @@ public struct HistogramDrawing: @unchecked Sendable {
   /// shape
   public let neutral: Bool
 
-  public init(_ histogram: PhotoHistogram, size: CGSize) {
-    let heights = histogram.heights
+  /// `scale`: the histogram's own if nil
+  public init(_ histogram: PhotoHistogram, scale: Double? = nil, size: CGSize) {
+    let heights = histogram.heights(at: scale ?? histogram.scale)
     let n = PhotoHistogram.binCount
     // black-and-white film and print profiles are not neutral to the last
     // code: within a hundredth of the shape's area

@@ -53,7 +53,7 @@ final class HistogramModel {
 extension UploadedFrame {
   /// crop mode's frames show the image uncropped, which is not the photo
   func count(in live: LiveHistogram) {
-    if crop == nil { live.frame(texture, edit: edit, whole: region.isWhole) }
+    if crop == nil { live.frame(texture, edit: edit, draft: isDraft, whole: region.isWhole) }
   }
 }
 

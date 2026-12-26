@@ -584,6 +584,9 @@ uint64_t dte_frame_generation(const dte_frame *frame);
    session's frames with the same number show the same edit. an undo
    brings the number back */
 uint64_t dte_frame_edit(const dte_frame *frame);
+/* 1 for a frame rendered at a fraction of the resolution
+   (dte_session_set_draft()). the first pass of an image never is */
+int dte_frame_is_draft(const dte_frame *frame);
 /* the geometry the frame was rendered with: darktable's hash of the
    settings of every module that moves pixels (crop, rotation, lens
    correction...). frames, and a raw clipping mask, with the same

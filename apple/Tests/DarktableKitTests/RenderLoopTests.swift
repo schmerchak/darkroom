@@ -6,7 +6,7 @@ import Testing
 /// which passes the render loop makes, in the orders the window asks
 @Suite(.serialized) @MainActor struct RenderLoopTests {
   final class Log: Sendable {
-    struct Entries { var widths: [Int] = [], collected = 0 }
+    struct Entries { var widths: [Int] = [], drafts: [Bool] = [], collected = 0 }
     let entries = Mutex(Entries())
     var widths: [Int] { entries.withLock { $0.widths } }
     var collected: Int { entries.withLock { $0.collected } }
@@ -17,7 +17,12 @@ import Testing
   init() throws {
     session = try #require(Fixture.engine.open(path: Fixture.raw))
     session.setViewport(width: 600, height: 400)
-    loop = RenderLoop(session: session) { [log] frame, _ in log.entries.withLock { $0.widths.append(frame.width) } }
+    loop = RenderLoop(session: session) { [log] frame, _ in
+      log.entries.withLock {
+        $0.widths.append(frame.width)
+        $0.drafts.append(frame.isDraft)
+      }
+    }
       collect: { [log] in log.entries.withLock { $0.collected += 1 } }
   }
 
@@ -46,6 +51,7 @@ import Testing
     await until { log.collected == 2 }
     // the draft collected none: only the frame that followed it
     #expect(isSharp == [true, false, true])
+    #expect(log.entries.withLock { $0.drafts } == [false, true, false])
     // and one asked for with a change still is
     session.set(op: "exposure", field: "exposure", value: 1)
     loop.renderSharpNext()

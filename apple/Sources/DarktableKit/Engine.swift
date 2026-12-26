@@ -515,6 +515,9 @@ public final class Frame: @unchecked Sendable {
   /// names what it shows, at any size and region: two frames of a session
   /// with the same one show the same edit
   public let edit: UInt64
+  /// rendered at a fraction of the resolution (EditSession.setDraft(_:)). a
+  /// photo's first never is
+  public let isDraft: Bool
   public let pixels: UnsafeBufferPointer<Float>
   /// where it lies in the image
   public let region: FrameRegion
@@ -538,6 +541,7 @@ public final class Frame: @unchecked Sendable {
     height = Int(dte_frame_height(handle))
     generation = dte_frame_generation(handle)
     edit = dte_frame_edit(handle)
+    isDraft = dte_frame_is_draft(handle) != 0
     geometry = dte_frame_geometry(handle)
     orientation = Orientation(rawValue: dte_frame_orientation(handle))
     var box = [Double](repeating: 0, count: 4), bounds = [Double](repeating: 0, count: 4)

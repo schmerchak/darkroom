@@ -8,10 +8,15 @@ import Metal
 /// that already, drafts included; zoomed in, a frame of an edit it has not
 /// counted yet makes it ask for a small render of the whole image. the
 /// render thread only leaves it a texture: the counting and the shape are
-/// made on a queue of its own, and the main actor is handed the outcome
+/// made on a queue of its own, and the main actor is handed the outcome.
+/// the shape follows every frame, but the scale it is drawn at only an edit
+/// that has settled: a draft's own differs a little, and a drag would end
+/// with a jump
 public final class LiveHistogram: @unchecked Sendable {
   public struct Reading: Sendable {
     public let histogram: PhotoHistogram
+    /// what it is drawn at (PhotoHistogram.scale)
+    public let scale: Double
     public let drawing: HistogramDrawing
   }
 
@@ -19,11 +24,22 @@ public final class LiveHistogram: @unchecked Sendable {
   /// thread
   static let interval = 1.0 / 60
 
+  /// a frame of the whole image to count
+  private struct Whole {
+    let texture: MTLTexture
+    let edit: UInt64
+    let draft: Bool
+  }
+
   private struct Waiting {
     var active = false
     var size = CGSize.zero
     /// the latest frame of the whole image not counted yet
-    var whole: MTLTexture?
+    var whole: Whole?
+    /// one that sets the scale, which a later frame that does not replaced
+    var passed: Whole?
+    /// the edit of the latest frame that was not a draft, of a region too
+    var settled: UInt64?
     /// the canvas shows a region
     var zoomed = false
     /// the edit the latest frame of the whole image shows, and the one a
@@ -41,7 +57,9 @@ public final class LiveHistogram: @unchecked Sendable {
   private let queue = DispatchQueue(label: "photo histogram", qos: .userInitiated)
   // the queue's
   private var binner: HistogramBinner?
-  private var held: PhotoHistogram?
+  private var held: (histogram: PhotoHistogram, edit: UInt64, draft: Bool)?
+  /// the scale in use, and the edit it is of
+  private var scale: (value: Double, edit: UInt64)?
   private var started: DispatchTime?
 
   private let device: MTLDevice
@@ -73,6 +91,7 @@ public final class LiveHistogram: @unchecked Sendable {
       // it was not counted: a region of that edit asks for the whole image
       if waiting.whole != nil { waiting.wholeEdit = nil }
       waiting.whole = nil
+      waiting.passed = nil
       waiting.requested = nil
       waiting.reading = nil
       // what was counted may not have been shown
@@ -90,17 +109,23 @@ public final class LiveHistogram: @unchecked Sendable {
     }
   }
 
-  /// a frame the canvas is given; `whole`: of the whole image. any thread
-  public func frame(_ texture: MTLTexture, edit: UInt64, whole: Bool) {
+  /// a frame the canvas is given; `draft`: at a fraction of the resolution,
+  /// as while a setting is dragged; `whole`: of the whole image. any thread
+  public func frame(_ texture: MTLTexture, edit: UInt64, draft: Bool, whole: Bool) {
     let ask = lock.withLock { () -> Bool in
       guard waiting.active else { return false }
       waiting.zoomed = !whole
       if whole {
-        waiting.whole = texture
-        waiting.wholeEdit = edit
+        replace(with: Whole(texture: texture, edit: edit, draft: draft))
+        if !draft { waiting.settled = edit }
         waiting.requested = nil
         schedule()
         return false
+      }
+      if !draft, waiting.settled != edit {
+        waiting.settled = edit
+        // its whole image may have been counted already
+        schedule()
       }
       guard waiting.wholeEdit != edit, waiting.requested != edit else { return false }
       waiting.requested = edit
@@ -116,14 +141,22 @@ public final class LiveHistogram: @unchecked Sendable {
       waiting.requested = nil
       // back at fit meanwhile: the canvas's own frames are better
       guard waiting.active, waiting.zoomed, let frame, let texture else { return }
-      waiting.whole = texture
-      waiting.wholeEdit = frame.edit
+      replace(with: Whole(texture: texture, edit: frame.edit, draft: false))
       schedule()
     }
   }
 
   /// whether an overview is still of use, before it is rendered
   public var wantsOverview: Bool { lock.withLock { waiting.active && waiting.requested != nil } }
+
+  // the lock held
+  private func replace(with next: Whole) {
+    if let last = waiting.whole, last.edit == waiting.settled, next.edit != last.edit || next.draft {
+      waiting.passed = last
+    }
+    waiting.whole = next
+    waiting.wholeEdit = next.edit
+  }
 
   // the lock held
   private func schedule() {
@@ -138,25 +171,32 @@ public final class LiveHistogram: @unchecked Sendable {
       return queue.asyncAfter(deadline: due) { [weak self] in self?.count() }
     }
     started = .now()
-    let (whole, size) = lock.withLock {
+    let (frames, settled, size) = lock.withLock {
       defer {
         waiting.whole = nil
+        waiting.passed = nil
         waiting.resized = false
       }
-      return (waiting.whole, waiting.size)
+      return ([waiting.passed, waiting.whole].compactMap { $0 }, waiting.settled, waiting.size)
     }
-    if binner == nil, whole != nil { binner = HistogramBinner(device: device) }
-    var frames = 0
-    if let whole, let h = binner?.histogram(of: whole) {
-      held = h
-      frames += 1
+    if binner == nil, !frames.isEmpty { binner = HistogramBinner(device: device) }
+    // zoomed in, the edit may have settled after it was counted
+    adapt(settled)
+    var counted = 0
+    for frame in frames {
+      guard let h = binner?.histogram(of: frame.texture) else { continue }
+      held = (h, frame.edit, frame.draft)
+      counted += 1
+      adapt(settled)
     }
-    let reading = held.flatMap { h in
-      size.width > 0 && size.height > 0
-        ? Reading(histogram: h, drawing: HistogramDrawing(h, size: size)) : nil
+    let reading = held.flatMap { held in
+      let scale = scale?.value ?? held.histogram.scale
+      return size.width > 0 && size.height > 0
+        ? Reading(histogram: held.histogram, scale: scale,
+                  drawing: HistogramDrawing(held.histogram, scale: scale, size: size)) : nil
     }
     lock.withLock {
-      waiting.counted += frames
+      waiting.counted += counted
       waiting.scheduled = false
       if waiting.whole != nil || waiting.resized { schedule() }
       guard waiting.active, let reading else { return }
@@ -170,6 +210,16 @@ public final class LiveHistogram: @unchecked Sendable {
           self.show(self, reading)
         }
       }
+    }
+  }
+
+  /// on the queue: takes the scale of what is held if its edit has settled,
+  /// or if there is none yet. a draft of that edit (the window resized) does
+  /// not replace the scale of its sharp frame
+  private func adapt(_ settled: UInt64?) {
+    guard let held else { return }
+    if scale == nil || held.edit == settled && !(held.draft && scale?.edit == held.edit) {
+      scale = (held.histogram.scale, held.edit)
     }
   }
 

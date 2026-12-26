@@ -98,6 +98,17 @@ struct PhotoHistogramTests {
     #expect(h.joined().allSatisfy { $0 >= 0 && $0 <= 1 })
   }
 
+  @Test func theScaleIsAShareOfThePixels() {
+    let hill = Dictionary(uniqueKeysWithValues: (60...180).map { ($0, UInt32(1600)) })
+    let draft = hill.mapValues { $0 / 16 }
+    let full = shape([hill, hill, hill]), small = shape([draft, draft, draft])
+    #expect(abs(full.scale - small.scale) < 1e-12)
+    #expect(small.heights(at: full.scale) == small.heights)
+    // half the scale: twice as high, cut off at the top
+    #expect(small.heights(at: full.scale * 2)[0][120] == 0.5)
+    #expect(small.heights(at: full.scale / 2)[0][120] == 1)
+  }
+
   @Test func imagesOfFewCodesStillShow() {
     #expect(shape([[90: 10], [90: 10], [90: 10]]).heights[0][90] == 1)
     #expect(shape([[0: 10], [0: 10], [255: 10]]).heights[2][255] == 1)
@@ -186,18 +197,18 @@ struct ExposureInfoTests {
   func idle() async { await until { live.isIdle } }
 
   @Test func nothingIsCountedWhileItIsNotShown() async throws {
-    live.frame(try flat(0.5), edit: 1, whole: true)
-    live.frame(try flat(0.5), edit: 2, whole: false)
+    live.frame(try flat(0.5), edit: 1, draft: false, whole: true)
+    live.frame(try flat(0.5), edit: 2, draft: false, whole: false)
     await idle()
     #expect(live.counted == 0 && asked.count == 0 && shown.readings.isEmpty)
 
     live.setActive(true)
-    live.frame(try flat(0.5), edit: 2, whole: true)
+    live.frame(try flat(0.5), edit: 2, draft: false, whole: true)
     await idle()
     #expect(live.counted == 1 && shown.readings.count == 1)
 
     live.setActive(false)
-    live.frame(try flat(0.1), edit: 3, whole: true)
+    live.frame(try flat(0.1), edit: 3, draft: false, whole: true)
     await idle()
     #expect(live.counted == 1 && shown.readings.count == 1)
   }
@@ -206,27 +217,27 @@ struct ExposureInfoTests {
   // region of the same edit comes
   @Test func hiddenAndShownAgainItIsOfTheLatestEdit() async throws {
     live.setActive(true)
-    live.frame(try flat(0.5), edit: 1, whole: true)
+    live.frame(try flat(0.5), edit: 1, draft: false, whole: true)
     // the main actor is not let go, so nothing is shown yet
     for _ in 0..<30_000 where live.counted == 0 { usleep(1000) }
     #expect(live.counted == 1)
     live.setActive(false)
     live.setActive(true)
-    live.frame(try flat(0.1), edit: 1, whole: false)
+    live.frame(try flat(0.1), edit: 1, draft: false, whole: false)
     await idle()
     #expect(shown.readings.count == 1 && asked.count == 0)
     // before it was even counted
-    live.frame(try flat(0.7), edit: 2, whole: true)
+    live.frame(try flat(0.7), edit: 2, draft: false, whole: true)
     live.setActive(false)
     live.setActive(true)
-    live.frame(try flat(0.1), edit: 2, whole: false)
+    live.frame(try flat(0.1), edit: 2, draft: false, whole: false)
     #expect(asked.count == 1 || live.counted == 2)
   }
 
   @Test func theLastOfManyFramesLands() async throws {
     live.setActive(true)
-    for i in 1...50 { live.frame(try flat(Float(i) / 100), edit: UInt64(i), whole: true) }
-    live.frame(try flat(1), edit: 51, whole: true)
+    for i in 1...50 { live.frame(try flat(Float(i) / 100), edit: UInt64(i), draft: false, whole: true) }
+    live.frame(try flat(1), edit: 51, draft: false, whole: true)
     await idle()
     #expect(shown.readings.last?.histogram.channels[0][255] == 64)
     #expect(live.counted < 51)
@@ -235,26 +246,132 @@ struct ExposureInfoTests {
 
   @Test func zoomedInItAsksForTheWholeImageOnlyAfterAnEdit() async throws {
     live.setActive(true)
-    live.frame(try flat(0.5), edit: 1, whole: true)
+    live.frame(try flat(0.5), edit: 1, draft: false, whole: true)
     // a region of the same edit, dark, with a clipped speck that is much
     // of it: what is shown stays the whole image's, its triangles too
-    live.frame(try flat(0.01, extra: 1), edit: 1, whole: false)
+    live.frame(try flat(0.01, extra: 1), edit: 1, draft: false, whole: false)
     await idle()
     #expect(asked.count == 0 && live.counted == 1)
     let r = try #require(shown.readings.last)
     #expect(r.histogram.channels[0].firstIndex(of: 64) == 188)
     #expect(r.histogram.clipping == [])
 
-    live.frame(try flat(0.01), edit: 2, whole: false)
-    live.frame(try flat(0.01), edit: 2, whole: false)
+    live.frame(try flat(0.01), edit: 2, draft: false, whole: false)
+    live.frame(try flat(0.01), edit: 2, draft: false, whole: false)
     #expect(asked.count == 1 && live.wantsOverview)
     live.overview(nil)
     await idle()
     #expect(shown.readings.last?.histogram.clipping == [])
     // back at fit, the canvas's own frames do
-    live.frame(try flat(0.2), edit: 2, whole: true)
+    live.frame(try flat(0.2), edit: 2, draft: false, whole: true)
     await idle()
     #expect(asked.count == 1)
+  }
+
+  // MARK: the scale
+
+  /// `codes` gray levels, as many pixels each: the fewer, the taller
+  func levels(_ codes: Int, pixels: Int) throws -> MTLTexture {
+    try PhotoHistogramTests().texture(grays(codes, pixels))
+  }
+  func grays(_ codes: Int, _ pixels: Int) -> [SIMD4<Float>] {
+    (0..<pixels).map { i in
+      let v = Float(pow((Double(100 + i % codes) / 255 + 0.055) / 1.055, 2.4))
+      return [v, v, v, 1]
+    }
+  }
+  func scale(_ codes: Int, pixels: Int) throws -> Double {
+    try PhotoHistogramTests().histogram(grays(codes, pixels)).scale
+  }
+  var last: LiveHistogram.Reading? { shown.readings.last }
+
+  @Test func aDraftKeepsTheScaleAndTheSettledFrameSetsIt() async throws {
+    let wide = try scale(64, pixels: 4096), narrow = try scale(16, pixels: 4096)
+    #expect(narrow > 1.5 * wide)
+    live.setActive(true)
+    live.frame(try levels(64, pixels: 4096), edit: 1, draft: false, whole: true)
+    await idle()
+    #expect(last?.scale == wide)
+    // fewer pixels, a taller peak: the shape moves, the scale does not
+    live.frame(try levels(16, pixels: 256), edit: 2, draft: true, whole: true)
+    await idle()
+    #expect(last?.scale == wide)
+    #expect(last?.histogram.channels[0].reduce(0, +) == 256)
+    #expect(last?.drawing.outline.boundingBox.height == 80)
+    live.frame(try levels(16, pixels: 4096), edit: 2, draft: false, whole: true)
+    await idle()
+    #expect(last?.scale == narrow)
+    // resized: drafts of the settled edit
+    live.frame(try levels(32, pixels: 256), edit: 2, draft: true, whole: true)
+    await idle()
+    #expect(last?.scale == narrow)
+  }
+
+  @Test func theFirstFrameOfAPhotoSetsAScaleEvenADraft() async throws {
+    live.setActive(true)
+    live.frame(try levels(16, pixels: 256), edit: 1, draft: true, whole: true)
+    await idle()
+    #expect(last?.scale == (try scale(16, pixels: 256)))
+    live.frame(try levels(64, pixels: 256), edit: 2, draft: true, whole: true)
+    await idle()
+    #expect(last?.scale == (try scale(16, pixels: 256)))
+  }
+
+  // a draft arrives before the settled frame is counted
+  @Test func aSettledFrameSetsTheScaleThoughADraftReplacesIt() async throws {
+    live.setActive(true)
+    live.frame(try levels(64, pixels: 4096), edit: 1, draft: false, whole: true)
+    await idle()
+    // counted at once, so the two that follow wait for the interval
+    live.frame(try levels(64, pixels: 256), edit: 2, draft: true, whole: true)
+    live.frame(try levels(16, pixels: 4096), edit: 3, draft: false, whole: true)
+    live.frame(try levels(32, pixels: 256), edit: 4, draft: true, whole: true)
+    await idle()
+    #expect(last?.histogram.channels[0].reduce(0, +) == 256)
+    #expect(last?.scale == (try scale(16, pixels: 4096)))
+  }
+
+  /// zoomed in, what is counted is a small render, whether the edit has
+  /// settled or not. it comes before the settled region, or after
+  @Test(arguments: [true, false]) func zoomedInTheScaleFollowsOnceTheEditSettles(first: Bool) async throws {
+    let session = try #require(Fixture.engine.open(path: Fixture.raw))
+    session.setViewport(width: 600, height: 400)
+    _ = try #require(session.render())
+    let region = try flat(0.1)
+    live.setActive(true)
+    live.frame(try levels(64, pixels: 4096), edit: .max, draft: false, whole: true)
+    await idle()
+    let before = try #require(last?.scale)
+    let overview = try #require(session.renderOverview())
+    live.frame(region, edit: overview.edit, draft: true, whole: false)
+    if first {
+      live.overview(overview)
+      await idle()
+      #expect(last?.scale == before)
+      #expect(last?.histogram.scale != before)
+      live.frame(region, edit: overview.edit, draft: false, whole: false)
+    } else {
+      live.frame(region, edit: overview.edit, draft: false, whole: false)
+      live.overview(overview)
+    }
+    await idle()
+    #expect(asked.count == 1)
+    #expect(last?.scale == last?.histogram.scale && last?.scale != before)
+  }
+
+  // adjust shown in the middle of a drag, after edits it did not see
+  @Test func shownDuringADragItEndsOnTheSettledScale() async throws {
+    live.setActive(true)
+    live.frame(try levels(64, pixels: 4096), edit: 1, draft: false, whole: true)
+    await idle()
+    live.setActive(false)
+    live.frame(try levels(32, pixels: 4096), edit: 2, draft: false, whole: true)
+    live.setActive(true)
+    live.frame(try levels(16, pixels: 256), edit: 3, draft: true, whole: true)
+    await idle()
+    live.frame(try levels(16, pixels: 4096), edit: 3, draft: false, whole: true)
+    await idle()
+    #expect(last?.scale == (try scale(16, pixels: 4096)))
   }
 }
 

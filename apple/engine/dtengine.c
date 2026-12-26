@@ -43,6 +43,8 @@ struct dte_frame
   uint64_t generation;
   // dte_frame_edit()
   uint64_t edit;
+  // dte_frame_is_draft()
+  gboolean draft;
   // where it lies in the image: dte_frame_region()
   int x, y;
   float scale;
@@ -4149,6 +4151,7 @@ dte_frame *dte_session_render(dte_session *s)
   out->frame = frame;
   out->generation = generation;
   out->edit = edit;
+  out->draft = port == draft_port;
   return out;
 }
 
@@ -4192,6 +4195,11 @@ uint64_t dte_frame_generation(const dte_frame *f)
 uint64_t dte_frame_edit(const dte_frame *f)
 {
   return f ? f->edit : 0;
+}
+
+int dte_frame_is_draft(const dte_frame *f)
+{
+  return f && f->draft;
 }
 
 uint64_t dte_frame_geometry(const dte_frame *f)

@@ -95,8 +95,8 @@
 #                                answers the number fields in sight, without
 #                                "at" too; not with the screen locked
 #   appstate json '{"cmd":"histogram"}'   Adjust's histogram: whether and how
-#                                often it counted, its means, what clips, the
-#                                line under it; "toggle":"shadows"|"highlights":
+#                                often it counted, its means, its scale and
+#                                the shape's own, what clips, the line under it; "toggle":"shadows"|"highlights":
 #                                a click on that triangle
 #   appstate json '{"cmd":"info"}'   what the Info pane shows; "focus":"title",
 #                                "caption", "copyright", "creator" or "tags": a

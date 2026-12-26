@@ -51,7 +51,7 @@ final class FrameUploader: @unchecked Sendable {
     guard let base = frame.pixels.baseAddress,
           let (tex, mipmaps) = texture(.rgba32Float, width: frame.width, height: frame.height, base,
                                        bytesPerRow: frame.width * 16) else { return nil }
-    return UploadedFrame(texture: tex, generation: frame.generation, edit: frame.edit, region: frame.region,
+    return UploadedFrame(texture: tex, generation: frame.generation, edit: frame.edit, isDraft: frame.isDraft, region: frame.region,
                          geometry: frame.geometry, orientation: frame.orientation, crop: frame.crop,
                          cropInput: frame.cropInput, mipmaps: mipmaps)
   }
@@ -78,7 +78,7 @@ final class FrameUploader: @unchecked Sendable {
   }
 
   private func previewFrame(_ tex: MTLTexture, full: CGSize?, mipmaps: Mipmaps) -> UploadedFrame {
-    UploadedFrame(texture: tex, generation: 0, edit: 0, region: FrameRegion(preview: tex.width, tex.height, full: full), geometry: 0, orientation: .none, crop: nil,
+    UploadedFrame(texture: tex, generation: 0, edit: 0, isDraft: false, region: FrameRegion(preview: tex.width, tex.height, full: full), geometry: 0, orientation: .none, crop: nil,
                          cropInput: nil, mipmaps: mipmaps, isPreview: true)
   }
 
@@ -115,6 +115,8 @@ struct UploadedFrame: @unchecked Sendable {
   let generation: UInt64
   /// names what it shows (Frame.edit)
   let edit: UInt64
+  /// at a fraction of the resolution (Frame.isDraft)
+  let isDraft: Bool
   let region: FrameRegion
   let geometry: UInt64
   var orientation: Orientation

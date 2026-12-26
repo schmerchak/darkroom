@@ -1999,8 +1999,9 @@ final class Automation {
   }
 
   /// Adjust's histogram as last shown: whether it is counted now and how
-  /// many frames were, the ends that clip and those marked on the canvas,
-  /// and the line under it. "toggle", shadows or highlights: a click on
+  /// many frames were, the scale it is drawn at and the one its own pixels
+  /// give, the ends that clip and those marked on the canvas, and the line
+  /// under it. "toggle", shadows or highlights: a click on
   /// that triangle
   private func histogram(_ r: AutomationRequest) -> AutomationResponse {
     let keys = ["shadows": ZoomCommands.shadowClippingKey, "highlights": ZoomCommands.highlightClippingKey]
@@ -2021,6 +2022,8 @@ final class Automation {
         .number(bins.enumerated().reduce(0) { $0 + Double($1.offset) * $1.element } / max(1, bins.reduce(0, +)))
       })
       o["pixels"] = .number(c[0].reduce(0, +))
+      o["scale"] = .number(reading.scale)
+      o["ownScale"] = .number(reading.histogram.scale)
       o["highlights"] = .number(Double(reading.histogram.highlights))
       o["shadows"] = .number(Double(reading.histogram.shadows))
       o["neutral"] = .bool(reading.drawing.neutral)
