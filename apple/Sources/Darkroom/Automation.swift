@@ -2554,7 +2554,10 @@ final class Automation {
   /// the slider, "sort" by a key, "show" as G, "open" as Return,
   /// "click" a photo in sight, "box" a rectangle from one point in sight to
   /// another, "scroll" to a height, "fling" by so many points in each of
-  /// "events" steps at 120 Hz, with the main thread's worst stall
+  /// "events" steps at 120 Hz, with the main thread's worst stall. "pinch" by a
+  /// factor in so many "events", with the pointer at "x" and "y" in sight: which
+  /// photo was there, how many sizes were shown on the way, and how far from the
+  /// pointer the photo's height got
   private func grid(_ r: AutomationRequest) async -> AutomationResponse {
     var answer: [String: JSONValue] = [:]
     if let name = r.string("style") {
@@ -2607,6 +2610,32 @@ final class Automation {
     if let y = r.number("scroll") { view.scrolledTo = y }
     if let by = r.number("fling") {
       answer = await fling(r.index("events")) { view.scrolledTo += by }
+    }
+    if let factor = r.number("pinch"), factor > 0 {
+      let x = r.number("x") ?? view.bounds.midX, y = r.number("y") ?? view.bounds.midY, at = view.convert(NSPoint(x: x, y: y), to: nil)
+      guard let to = hit(at) else { return .failure("the pinch does not reach the grid") }
+      let events = r.count("events", default: 30, limit: Self.events)
+      let by = pow(factor, 1 / (Double(events) * CanvasZoom.pinchGain)) - 1
+      let photos = model.library.list
+      let under = view.layoutOfPhotos.place(nearest: CGPoint(x: x, y: y + view.scrolledTo))
+      var step = 0, sizes = Set<Double>(), strayed = 0.0
+      func look() {
+        sizes.insert(view.layoutOfPhotos.metrics.rowHeight)
+        guard let under else { return }
+        let frame = view.layoutOfPhotos.frame(of: under), y = y + view.scrolledTo
+        strayed = max(strayed, frame.minY - y, y - frame.maxY)
+      }
+      to.magnify(with: PinchEvent(0, .began, at))
+      answer = await fling(events) {
+        look()
+        step += 1
+        to.magnify(with: PinchEvent(by, .changed, at))
+      }
+      look()
+      to.magnify(with: PinchEvent(0, .ended, at))
+      answer["under"] = under.map { .number(Double(photos.photos[$0].id)) } ?? .null
+      answer["sizes"] = .number(Double(sizes.count))
+      answer["strayed"] = .number(strayed)
     }
     answer["shown"] = .bool(model.gridShown)
     answer["style"] = .string(model.gridStyle.rawValue)
@@ -2705,6 +2734,23 @@ extension NSWindow {
                      windowNumber: windowNumber, context: nil, characters: chars, charactersIgnoringModifiers: chars,
                      isARepeat: false, keyCode: code)
   }
+}
+
+/// AppKit makes none
+private final class PinchEvent: NSEvent {
+  private let by: Double, part: NSEvent.Phase, at: NSPoint
+
+  init(_ by: Double, _ part: NSEvent.Phase, _ at: NSPoint) {
+    (self.by, self.part, self.at) = (by, part, at)
+    super.init()
+  }
+
+  required init?(coder: NSCoder) { fatalError("not archived") }
+
+  override var type: NSEvent.EventType { .magnify }
+  override var magnification: CGFloat { by }
+  override var phase: NSEvent.Phase { part }
+  override var locationInWindow: NSPoint { at }
 }
 
 private func milliseconds(_ d: Duration) -> Double {

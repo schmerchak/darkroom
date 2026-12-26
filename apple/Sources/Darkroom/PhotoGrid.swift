@@ -78,8 +78,16 @@ final class GridView: NSView, NSCollectionViewDataSource {
   /// laid out for a list this long, or longer, on a worker
   private static let many = 2000
   /// the photo that stays where it is as the layout changes, and how far
-  /// down what is in sight its middle is: until the grid is scrolled
-  private var held: (photo: Int, at: Double)?
+  /// down what is in sight its middle is, or in a pinch the `part` of its
+  /// height under the pointer: until the grid is scrolled
+  private var held: (photo: Int, at: Double, part: Double)?
+  /// a pinch under way: the size it has come to, which the model rounds, and
+  /// where the pointer is
+  private var pinched: (height: Double, at: NSPoint)?
+  /// the held photo is a pinch's, until that is over and laid out
+  private var holdsPinched = false
+  /// the layout of another size that is being made, by its number in `asked`
+  private var resizing: Int?
   private var isPlacing = false
   /// what was last wanted of the thumbnails
   private var wanted: Range<Int>?
@@ -165,11 +173,19 @@ final class GridView: NSView, NSCollectionViewDataSource {
   /// the same photos at another size
   private func relayout() {
     if let pending { return arrange(pending.list, pending.how) }
+    // that one is shown first, and then the size asked for by then: with each
+    // new size making the last one void, none was shown until a pinch paused
+    if resizing == asked { return }
     let metrics = metrics, last = layoutOfPhotos
     askedMetrics = metrics
     asked += 1
     guard last.count > Self.many else { return place(last.with(metrics)) }
-    make { last.with(metrics) } then: { $0.place($1) }
+    resizing = asked
+    make { last.with(metrics) } then: {
+      $0.resizing = nil
+      $0.place($1)
+      $0.needsLayout = true
+    }
   }
 
   private func arrange(_ list: PhotoList, _ how: Place) {
@@ -210,7 +226,7 @@ final class GridView: NSView, NSCollectionViewDataSource {
     if how == .toTop {
       scroll(to: 0)
       held = nil
-    } else if was <= 0, wasFirst == self.list.photos.first?.id {
+    } else if was <= 0, !holdsPinched, wasFirst == self.list.photos.first?.id {
       scroll(to: 0)
       // the selected one stays in sight all the same
       if let held, held.photo == model.selection.current, let place = self.list.place(of: held.photo),
@@ -221,7 +237,7 @@ final class GridView: NSView, NSCollectionViewDataSource {
     grid.layoutSubtreeIfNeeded()
     isPlacing = false
     if let photo = revealsOnce { reveal(photo) }
-    if held == nil { hold() }
+    if held == nil || holdsPinched && pinched == nil && layout.metrics == metrics { hold() }
     want()
   }
 
@@ -229,10 +245,11 @@ final class GridView: NSView, NSCollectionViewDataSource {
     guard let held, let place = list.place(of: held.photo) else { return scroll(to: scroll.contentView.bounds.minY) }
     let frame = layoutOfPhotos.frame(of: place)
     // in sight still, in a lower window
-    let at = min(held.at, max(bounds.height - frame.height / 2 - PhotoGridLayout.gap, frame.height / 2 + PhotoGridLayout.gap))
+    let at = holdsPinched ? held.at
+      : min(held.at, max(bounds.height - frame.height / 2 - PhotoGridLayout.gap, frame.height / 2 + PhotoGridLayout.gap))
     let wasPlacing = isPlacing
     isPlacing = true
-    scroll(to: frame.midY - at)
+    scroll(to: frame.minY + frame.height * held.part - at)
     isPlacing = wasPlacing
   }
 
@@ -242,15 +259,26 @@ final class GridView: NSView, NSCollectionViewDataSource {
     scroll.reflectScrolledClipView(scroll.contentView)
   }
 
-  /// the current photo if it is in sight, or else the first that is whole
+  /// the current photo if it is in sight, or else the first that is whole; in
+  /// a pinch the one under the pointer
   private func hold() {
+    holdsPinched = pinched != nil
+    if let pinched { return hold(under: pinched.at) }
     let visible = scroll.contentView.bounds, places = layoutOfPhotos.places(from: visible.minY, to: visible.maxY)
     let current = model.selection.current.flatMap { list.place(of: $0) }.flatMap { places.contains($0) ? $0 : nil }
     guard let place = current ?? places.first(where: { layoutOfPhotos.frame(of: $0).minY >= visible.minY }) ?? places.first else {
       held = nil
       return
     }
-    held = (list.photos[place].id, layoutOfPhotos.frame(of: place).midY - visible.minY)
+    held = (list.photos[place].id, layoutOfPhotos.frame(of: place).midY - visible.minY, 0.5)
+  }
+
+  private func hold(under point: NSPoint) {
+    let top = scroll.contentView.bounds.minY, y = top + point.y
+    held = layoutOfPhotos.place(nearest: CGPoint(x: point.x, y: y)).map { place in
+      let frame = layoutOfPhotos.frame(of: place), part = min(max((y - frame.minY) / frame.height, 0), 1)
+      return (list.photos[place].id, frame.minY + frame.height * part - top, part)
+    }
   }
 
   /// photos that left the list, or are not in it yet, hold nothing
@@ -258,7 +286,7 @@ final class GridView: NSView, NSCollectionViewDataSource {
     if let held, next.place(of: held.photo) != nil { return }
     let visible = scroll.contentView.bounds
     held = layoutOfPhotos.places(from: visible.minY, to: visible.maxY).first { next.place(of: list.photos[$0].id) != nil }
-      .map { (list.photos[$0].id, layoutOfPhotos.frame(of: $0).midY - visible.minY) }
+      .map { (list.photos[$0].id, layoutOfPhotos.frame(of: $0).midY - visible.minY, 0.5) }
   }
 
   @objc private func scrolled() {
@@ -339,7 +367,8 @@ final class GridView: NSView, NSCollectionViewDataSource {
     let now = scroll.contentView.bounds.minY
     let to = layoutOfPhotos.offset(showing: place, from: now, visible: bounds.height)
     if to != now { scroll(to: to) }
-    held = (photo, layoutOfPhotos.frame(of: place).midY - scroll.contentView.bounds.minY)
+    held = (photo, layoutOfPhotos.frame(of: place).midY - scroll.contentView.bounds.minY, 0.5)
+    holdsPinched = false
   }
 
   func willShow() {
@@ -357,6 +386,7 @@ final class GridView: NSView, NSCollectionViewDataSource {
 
   /// out of sight it wants none
   func hidden() {
+    if pinched != nil { pinch(0, .cancelled, at: .zero) }
     focusWaits = false
     wanted = nil
     model.thumbnails.want("grid", visible: [], pixels: 1)
@@ -485,6 +515,30 @@ final class GridView: NSView, NSCollectionViewDataSource {
     box.isHidden = true
   }
 
+  // over what the scroll view leaves free too
+  override func magnify(with event: NSEvent) {
+    pinch(event.magnification, event.phase, at: convert(event.locationInWindow, from: nil))
+  }
+
+  /// two fingers on the trackpad, by so much more since the last event, with
+  /// the pointer there: the slider's size
+  func pinch(_ by: Double, _ phase: NSEvent.Phase, at point: NSPoint) {
+    if pinched == nil || phase.contains(.began) {
+      guard model.gridShown, phase.isDisjoint(with: [.mayBegin, .ended, .cancelled]) else { return }
+      pinched = (model.gridHeight, point)
+      hold()
+    }
+    // no further than the limits: back from there it answers at once
+    let height = (pinched!.height * CanvasZoom.pinchFactor(by)).held(to: PhotoGridLayout.heights)
+    pinched!.height = height
+    model.setGrid(height: height)
+    guard !phase.isDisjoint(with: [.ended, .cancelled]) else { return }
+    pinched = nil
+    model.keepGridHeight()
+    // or else once the last size is laid out
+    if layoutOfPhotos.metrics == metrics { hold() }
+  }
+
   /// a key press in the grid, wherever the focus is: true if it had a use
   func take(_ event: NSEvent) -> Bool {
     let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
@@ -585,6 +639,7 @@ final class GridCollectionView: NSCollectionView {
   override func mouseDown(with event: NSEvent) { owner?.press(event) }
   override func mouseDragged(with event: NSEvent) { owner?.drag(event) }
   override func mouseUp(with event: NSEvent) { owner?.letGo() }
+  override func magnify(with event: NSEvent) { owner?.magnify(with: event) }
   override func keyDown(with event: NSEvent) { if owner?.take(event) != true { nextResponder?.keyDown(with: event) } }
 }
 

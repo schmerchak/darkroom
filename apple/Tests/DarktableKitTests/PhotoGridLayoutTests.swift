@@ -114,6 +114,20 @@ struct PhotoGridLayoutTests {
     #expect(l.places(in: line) == (0..<200).filter { l.frame(of: $0).minX < 300 && l.frame(of: $0).maxX > 300 && l.frame(of: $0).minY < 900 })
   }
 
+  @Test(arguments: PhotoGridLayout.Style.allCases) func theNearestToAPoint(style: PhotoGridLayout.Style) {
+    let l = layout(Self.mixed(200), width: 900, 150, style)
+    for i in 0..<200 {
+      let f = l.frame(of: i)
+      #expect(l.place(nearest: CGPoint(x: f.midX, y: f.midY)) == i)
+      // in the gap below, and in the one beside it
+      #expect(l.place(nearest: CGPoint(x: f.midX, y: f.maxY + 1)) == i)
+      #expect(l.place(nearest: CGPoint(x: f.maxX + 1, y: f.midY)) == i)
+    }
+    #expect(l.place(nearest: CGPoint(x: -50, y: -50)) == 0)
+    #expect(l.place(nearest: CGPoint(x: 5000, y: l.height + 500)) == 199)
+    #expect(layout([]).place(nearest: .zero) == nil)
+  }
+
   @Test func upAndDownGoToTheNearest() {
     let l = layout(Self.mixed(200))
     for i in 0..<200 {

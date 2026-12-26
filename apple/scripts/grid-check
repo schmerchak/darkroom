@@ -265,6 +265,28 @@ with checks.checked(work):
         until("all are listed", lambda: len(listed()), 60)
         trouble("selecting")
 
+    def pinched(what):
+        """larger, smaller and larger again, about a photo that is not the selected one,
+            or the gap beside it"""
+        grid(size=200)
+        until(f"{what}: laid out", lambda: grid()["laidOut"], True)
+        for x, y, factor, size in ((300, 90, 1.7, 340), (500, 400, 0.4, 136), (300, 250, 1.5, 204)):
+            g = grid(pinch=factor, x=x, y=y, events=60)
+            until(f"{what} by {factor}: the size", lambda: (abs(grid()["rowHeight"] - size) <= 1, grid()["laidOut"]), (True, True))
+            expect(f"{what} by {factor}: the photo stays under the pointer", g["strayed"] <= 9 or g["strayed"], True)
+            expect(f"{what} by {factor}: sizes on the way", g["sizes"] > 10 or g["sizes"], True)
+            now = grid(cells=True)
+            f = next((c["frame"] for c in now["cells"] if c["id"] == g["under"]), None)
+            expect(f"{what} by {factor}: and at the end", f and f[1] - 9 <= y + now["scrolled"] <= f[1] + f[3] + 9, True)
+        # past the limits, and at once back
+        grid(pinch=20, events=30)
+        expect(f"{what}: the largest", grid()["rowHeight"], 400)
+        grid(pinch=0.01, events=30)
+        expect(f"{what}: the smallest", grid()["rowHeight"], 100)
+        stored = subprocess.run(["defaults", "read", checks.DOMAIN, "gridRowHeight"], capture_output=True, text=True).stdout
+        expect(f"{what}: it is stored", stored.strip(), "100")
+        grid(size=200)
+
     if "view" in parts:
         def in_sight(name):
             g = grid(cells=True)
@@ -282,12 +304,30 @@ with checks.checked(work):
             heights = {c["frame"][3] for c in g["cells"]}
             expect(f"rows of {size}: about as high", all(size / 2.2 < h < size * 1.6 for h in heights) or heights, True)
             expect(f"rows of {size}: the photo is in sight", in_sight(some), True)
+        grid(scroll=1200)
+        pinched("a pinch")
+        rows("after the pinches")
+        expect("a pinch selects nothing", selected(), ([some], some))
+        # at the top the first ones make way
+        grid(scroll=0)
+        g = grid(pinch=2, x=300, y=400)
+        until("a pinch at the top", lambda: (g["strayed"] <= 9 or g["strayed"], grid()["scrolled"] > 100, grid()["laidOut"]), (True, True, True))
+        grid(size=200, scroll=1200)
+        drawn()
+        click(some) if in_sight(some) else grid(scroll=1200)
         grid(style="square")
         until("Square Grid", lambda: grid()["style"], "square")
         drawn()
         cells = grid(cells=True)["cells"]
-        expect("its cells are square, and one size", (len({tuple(c["frame"][2:]) for c in cells}), cells[0]["frame"][2] == cells[0]["frame"][3]), (1, True))
+        sides = [v for c in cells for v in c["frame"][2:]]
+        expect("its cells are square, and one size, but for a pixel", max(sides) - min(sides) <= 0.5 or sides, True)
         expect("the photo is in sight in it", (in_sight(some), selected()), (True, ([some], some)))
+        grid(scroll=600)
+        pinched("a pinch in the squares")
+        run("wait", "grid", "--timeout", "30")
+        key("down")
+        key("up")
+        cells = grid(cells=True)["cells"]
         across = sum(c["frame"][1] == cells[0]["frame"][1] for c in cells)
         i = everything.index(some)
         key("down")
@@ -528,6 +568,8 @@ with checks.checked(work):
             channel("window", frame=[x, y, width, h])
             until("laid out anew", lambda: grid()["laidOut"], True)
             expect(f"20,000, {width:.0f} wide: the photo is in sight", some in frames(grid(cells=True)), True)
+        grid(scroll=top * 0.4)
+        pinched("20,000, a pinch")
         i = ident(some)
         key("down")
         key("return")

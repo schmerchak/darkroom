@@ -219,6 +219,12 @@ public struct PhotoGridLayout: Sendable {
     frames(from: point.y, to: point.y + 0.01).first { $0.frame.contains(point) }?.place
   }
 
+  /// the one there, or beside the gap that is there
+  public func place(nearest point: CGPoint) -> Int? {
+    guard !rows.isEmpty else { return nil }
+    return place(from: rows[lastRow { $0.y <= point.y }].first, rows: 0, x: point.x)
+  }
+
   /// the photo nearest to `x` so many rows down, or up; nil past the ends
   public func place(from place: Int, rows by: Int, x: Double? = nil) -> Int? {
     guard (0..<count).contains(place) else { return nil }
