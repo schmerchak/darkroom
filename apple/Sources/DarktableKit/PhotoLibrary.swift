@@ -67,7 +67,7 @@ extension PhotoSource {
     case .picked: "Picked"
     case .rejected: "Rejected"
     case .recentlyAdded: "Recently Added"
-    case .rated(let stars): "\(stars) \(stars == 1 ? "Star" : "Stars")\(stars < PhotoMarks.ratings.upperBound ? " or More" : "")"
+    case .rated(let stars): "\(stars) \(stars == 1 ? "Star" : "Stars")"
     case .year(let year): String(year)
     case .month(let year, let month): PhotoYear.name(ofMonth: month, in: year)
     case .folder, .album: ""

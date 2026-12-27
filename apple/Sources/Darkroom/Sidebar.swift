@@ -59,7 +59,7 @@ struct Sidebar: View {
   }
 }
 
-/// as many stars. the photos with more are listed too, as the tooltip tells
+/// as many stars. the photos with more are listed too
 private struct RatingRow: View {
   let source: PhotoSource
 
@@ -85,7 +85,7 @@ private struct YearRow: View {
           .tag(month.source)
       }
     } label: {
-      Label(year.source.title, systemImage: year.source.symbol).badge(year.count)
+      Text(year.source.title).badge(year.count)
         .tag(year.source)
     }
   }
