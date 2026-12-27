@@ -85,6 +85,59 @@ struct PhotoLibraryTests {
     #expect(Set(await photos(.rated(stars)).map(n)) == Set((0..<Self.count).filter { $0 % 6 >= stars && $0 % 7 != 0 }))
   }
 
+  /// darktable's time for what a camera's clock showed
+  static func clock(_ time: String) -> Int64 {
+    (Int64(try! Date(time + "Z", strategy: .iso8601).timeIntervalSince1970) + 62_135_596_800) * 1_000_000
+  }
+
+  // the edges of a month and a year, in years no other photo has
+  @Test func years() async {
+    let first = Self.first + 10_000
+    let times = ["\(Self.clock("1851-12-31T23:59:59") + 999_999)", "\(Self.clock("1852-01-01T00:00:00"))", "\(Self.clock("1852-02-29T23:59:59"))",
+                 "\(Self.clock("1852-03-01T00:00:00"))", "\(Self.clock("1852-12-31T23:59:59"))", "\(Self.clock("1853-01-01T00:00:00"))",
+                 "\(Self.clock("9999-12-31T23:59:59"))", "NULL", "0"]
+    var sql = "BEGIN; INSERT INTO main.film_rolls (id, folder) VALUES (\(first), '/dates');"
+    for (n, time) in times.enumerated() {
+      sql += "INSERT INTO main.images (id, group_id, film_id, filename, version, flags, datetime_taken) VALUES (\(first + n), \(first + n), \(first), 'D\(n).ARW', 0, 0, \(time));"
+    }
+    #expect(dte_library_exec(sql + "COMMIT;") == 0)
+    func listed(_ source: PhotoSource) async -> [Int] {
+      await PhotoLibrary.photos(in: source).map { $0.id - first }.filter(times.indices.contains)
+    }
+    let all = await PhotoLibrary.years()
+    #expect(all.map(\.year) == all.map(\.year).sorted(by: >) && Set(all.map(\.year)).count == all.count)
+    #expect(all.first?.year == 9999 && all.last?.year == 1851)
+    let some = all.filter { (1851...1853).contains($0.year) }
+    #expect(some.map(\.count) == [1, 4, 1])
+    #expect(some.map { $0.months.map(\.month) } == [[1], [12, 3, 2, 1], [12]])
+    #expect(await listed(.year(1851)) == [0])
+    #expect(await listed(.month(year: 1851, month: 12)) == [0])
+    #expect(await listed(.year(1852)) == [1, 2, 3, 4])
+    #expect(await listed(.month(year: 1852, month: 1)) == [1])
+    #expect(await listed(.month(year: 1852, month: 2)) == [2])
+    #expect(await listed(.month(year: 1852, month: 3)) == [3])
+    #expect(await listed(.month(year: 1852, month: 12)) == [4])
+    #expect(await listed(.month(year: 1852, month: 4)) == [])
+    #expect(await listed(.year(9999)) == [6])
+    #expect(await listed(.month(year: 9999, month: 12)) == [6])
+    // no time is none of the year 1 either, where the library's time starts
+    #expect(await listed(.year(1)) == [])
+    #expect(await listed(.month(year: 1, month: 1)) == [])
+    #expect(await PhotoLibrary.counts(of: [.year(1852)])[.year(1852)] == 4)
+    // gone, their years are too
+    #expect(dte_library_exec("DELETE FROM main.images WHERE film_id = \(first); DELETE FROM main.film_rolls WHERE id = \(first);") == 0)
+    #expect(await PhotoLibrary.years().allSatisfy { $0.year > 1853 && $0.year < 9999 })
+  }
+
+  @Test func namesOfMonths() {
+    let english = Locale(identifier: "en_US"), russian = Locale(identifier: "ru_RU"), thai = Locale(identifier: "th_TH@calendar=buddhist")
+    #expect(PhotoYear.name(ofMonth: 12, locale: english) == "December" && PhotoYear.name(ofMonth: 1, in: 2026, locale: english) == "January 2026")
+    // as it stands alone, not as in a date
+    #expect(PhotoYear.name(ofMonth: 12, locale: russian) == "декабрь")
+    #expect(PhotoYear.name(ofMonth: 12, in: 2026, locale: thai).contains("2026"))
+    #expect(PhotoSource.year(2026).title == "2026")
+  }
+
   @Test func ratingsBestFirstAndInWords() {
     #expect(PhotoSource.ratings.map(\.title) == ["5 Stars", "4 Stars or More", "3 Stars or More", "2 Stars or More", "1 Star or More"])
   }

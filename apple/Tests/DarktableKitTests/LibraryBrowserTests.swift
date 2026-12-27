@@ -103,6 +103,27 @@ struct FolderNamesTests {
     func give(_ flag: PhotoFlag, to id: Int) {
       content.withLock { $0.photos[$0.photos.firstIndex { $0.id == id }!].marks.set(flag) }
     }
+    static func date(_ captured: Date) -> (year: Int, month: Int) {
+      var calendar = Calendar(identifier: .gregorian)
+      calendar.timeZone = .gmt
+      let c = calendar.dateComponents([.year, .month], from: captured)
+      return (c.year!, c.month!)
+    }
+    /// photo 1 has no date, 2 to 4 are of December 2025, 5 of January 2026
+    func dated() {
+      content.withLock { c in
+        c.photos = c.photos.map { p in
+          let time = [2: "2025-12-01T00:00:00Z", 3: "2025-12-05T00:00:00Z", 4: "2025-12-31T23:59:59Z", 5: "2026-01-01T00:00:00Z"][p.id]
+          return LibraryPhoto(id: p.id, folder: p.folder, name: p.name, version: 0, marks: p.marks, isEdited: false,
+                              captured: time.map { try! Date($0, strategy: .iso8601) }, added: nil, aspect: nil)
+        }
+      }
+    }
+    var years: [PhotoYear] {
+      let dates = content.withLock(\.photos).compactMap(\.captured).map(Self.date)
+      return PhotoYear.years(of: Dictionary(grouping: dates) { $0.year * 100 + $0.month }.sorted { $0.key > $1.key }
+        .map { PhotoYear.Month(year: $0.key / 100, month: $0.key % 100, count: $0.value.count) })
+    }
     func rate(_ stars: Int, _ id: Int) {
       content.withLock { $0.photos[$0.photos.firstIndex { $0.id == id }!].marks.rate(stars) }
     }
@@ -114,6 +135,8 @@ struct FolderNamesTests {
           case .picked: p.marks.flag == .pick
           case .rejected: p.marks.flag == .reject
           case .rated(let stars): p.marks.flag != .reject && p.marks.stars >= stars
+          case .year(let year): p.captured.map { Self.date($0).year == year } ?? false
+          case .month(let year, let month): p.captured.map { Self.date($0) == (year, month) } ?? false
           case .folder(let id): p.folder == id
           case .album(let id): c.albums[id]?.contains(p.id) == true
           case .mac: false
@@ -132,7 +155,8 @@ struct FolderNamesTests {
               return list
             },
             counts: { Dictionary(uniqueKeysWithValues: $0.map { ($0, self.list($0).count) }) },
-            albums: { self.content.withLock { c in c.albumNames.sorted { $0.key < $1.key }.map { PhotoAlbum(id: $0.key, name: $0.value, count: c.albums[$0.key]?.count ?? 0) } } })
+            albums: { self.content.withLock { c in c.albumNames.sorted { $0.key < $1.key }.map { PhotoAlbum(id: $0.key, name: $0.value, count: c.albums[$0.key]?.count ?? 0) } } },
+            years: { self.years })
     }
   }
 
@@ -236,6 +260,48 @@ struct FolderNamesTests {
     #expect(ids(b) == [1, 3] && changes.last == .photos)
     // the photo in the window has its place still
     #expect(b.list.photo(from: 2, by: 1)?.id == 3 && b.list.photo(from: 2, by: -1)?.id == 1)
+  }
+
+  @Test(arguments: [PhotoSource.year(2025), .month(year: 2025, month: 12)])
+  func aDateIsKeptOverALaunchAndGoesWithItsLastPhoto(source: PhotoSource) async {
+    library.dated()
+    let before = browser()
+    await before.load()
+    #expect(before.years.map(\.year) == [2026, 2025] && before.openYears == [])
+    await before.choose(source)
+    #expect(ids(before) == [2, 3, 4])
+    let b = browser()
+    await b.load()
+    // a month that is chosen is in sight
+    #expect(b.selection == source && b.openYears == (source == .year(2025) ? [] : [2025]) && b.dateRows.contains(source))
+    let photos = library.content.withLock(\.photos)
+    library.content.withLock { $0.photos.remove(at: 1) }
+    await b.load()
+    #expect(b.selection == source && b.years.last?.count == 2)
+    library.content.withLock { $0.photos.removeAll { [3, 4].contains($0.id) } }
+    await b.load()
+    #expect(b.selection == .all && ids(b) == [1, 5] && b.years.map(\.year) == [2026])
+    // brought back, as with a folder
+    library.content.withLock { $0.photos = photos }
+    await b.load()
+    #expect(b.selection == source && ids(b) == [2, 3, 4])
+    library.content.withLock { $0.photos.removeAll { $0.captured != nil } }
+    let after = browser()
+    await after.load()
+    #expect(after.selection == .all && after.years == [])
+  }
+
+  @Test func theArrowsInTheYears() async {
+    library.dated()
+    let b = browser(), month = PhotoSource.month(year: 2025, month: 12)
+    await b.load()
+    #expect(b.dateRows == [.year(2026), .year(2025)])
+    #expect(b.dateRow(of: .year(2025))?.tree.move(.right) == .open && b.dateRow(of: .year(2025))?.tree.move(.left) == .stay)
+    #expect(b.dateRow(of: month) == nil && b.dateRow(of: .all) == nil)
+    b.setOpen(true, year: 2025)
+    #expect(b.dateRows == [.year(2026), .year(2025), month])
+    #expect(b.dateRow(of: .year(2025))?.tree.move(.right) == .choose(month) && b.dateRow(of: .year(2025))?.tree.move(.left) == .close)
+    #expect(b.dateRow(of: month)?.tree.move(.left) == .choose(.year(2025)) && b.dateRow(of: month)?.tree.move(.right) == .stay)
   }
 
   @Test func aPhotoLeavesItsRatingAndTheCountsFollow() async {

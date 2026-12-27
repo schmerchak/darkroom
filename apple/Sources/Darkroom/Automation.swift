@@ -691,6 +691,7 @@ final class Automation {
     func section(_ section: SidebarSection, _ sources: [PhotoSource?]) -> [PhotoSource?] { [nil] + (open.contains(section) ? sources : []) }
     let rows = section(.library, [.all, .picked, .rejected, .recentlyAdded] + (library.lastImport.map { [$0] } ?? []))
       + section(.ratings, PhotoSource.ratings)
+      + (library.years.isEmpty ? [] : section(.date, library.dateRows))
       + section(.albums, library.albums.map { .album($0.id) } + (model.naming.map { $0.album == nil ? [nil] : [] } ?? []))
       + (library.folders.isEmpty ? [] : section(.folders, library.folders.map { .folder($0.id) }))
     let row = rows.firstIndex(of: source) ?? (open.contains(.mac) ? macRow(source, in: list) : nil)
@@ -722,7 +723,7 @@ final class Automation {
 
   /// the sidebar: its rows and which is chosen, and the photos listed.
   /// "choose": a click on a row (`click`): all, picked, rejected,
-  /// recentlyAdded, lastImport, "rated:" and the stars, the end of a folder's path or "album:" and its name. "show": the same by a note's Show, with which the
+  /// recentlyAdded, lastImport, "rated:" and the stars, "date:2026" or "date:2026-12", the end of a folder's path or "album:" and its name. "show": the same by a note's Show, with which the
   /// photo in the window stays. "collapse" and "expand": a section, whose open
   /// ones are "sections". it answers at once
   private func library(_ r: AutomationRequest) -> AutomationResponse {
@@ -731,8 +732,11 @@ final class Automation {
       + PhotoSource.ratings.enumerated().map { ("rated:\(5 - $0.offset)", $0.element) }
       + (library.lastImport.map { [("lastImport", $0)] } ?? []) + library.folders.map { ($0.path, .folder($0.id)) }
       + library.albums.map { ("album:\($0.name)", .album($0.id)) } + model.macs.rows.map { ("mac:\($0.path)", $0.source) }
+    let dates = library.years.flatMap { y in
+      [("date:\(y.year)", y.source, y.count)] + y.months.map { ("date:\(y.year)-\($0.month)", $0.source, $0.count) }
+    }
     if let name = r.string("choose") ?? r.string("show") {
-      guard let row = names.first(where: { $0.0 == name }) ?? names.first(where: { $0.0.hasPrefix("/") && $0.0.hasSuffix(name) }) else {
+      guard let row = (names + dates.map { ($0.0, $0.1) }).first(where: { $0.0 == name }) ?? names.first(where: { $0.0.hasPrefix("/") && $0.0.hasSuffix(name) }) else {
         return .failure("no row \(name)")
       }
       if r.string("show") != nil { model.show(row.1) } else if !model.sidebarPresented { model.choose(row.1) } else if let failure = click(row.1) { return .failure(failure) }
@@ -748,8 +752,10 @@ final class Automation {
       "row": .number(Double(sidebar()?.selectedRow ?? -1)),
       "rowCount": .number(Double(sidebar()?.numberOfRows ?? 0)),
       "rowInSight": .bool(sidebar().map { $0.selectedRow >= 0 && $0.visibleRect.contains($0.rect(ofRow: $0.selectedRow)) } ?? false),
-      "selection": .string(names.first { $0.1 == library.selection }?.0 ?? "-"),
+      "selection": .string(names.first { $0.1 == library.selection }?.0 ?? dates.first { $0.1 == library.selection }?.0 ?? "-"),
       "counts": .object(Dictionary(uniqueKeysWithValues: names.filter { !$0.0.hasPrefix("/") && !$0.0.hasPrefix("album:") && !$0.0.hasPrefix("mac:") }.map { ($0.0, .number(Double(library.counts[$0.1] ?? -1))) })),
+      "dates": .object(Dictionary(uniqueKeysWithValues: dates.map { ($0.0, .number(Double($0.2))) })),
+      "openYears": .array(library.openYears.sorted().map { .number(Double($0)) }),
       "folders": .array(library.folders.map {
         .object(["path": .string($0.path), "count": .number(Double($0.count)), "detail": .string(library.details[$0.path] ?? ""),
                  "state": .string(library.states[$0.id].map { String(describing: $0) } ?? "-")])

@@ -94,10 +94,17 @@ extension EditorModel {
   /// the left or right arrow key in the sidebar's list. false: the chosen row is
   /// in no tree, or out of sight, and the key is for the photos
   func moveInTree(_ arrow: TreeRow<PhotoSource>.Arrow, in list: NSTableView) -> Bool {
-    guard openSections.contains(.mac), let row = macs.row(of: library.selection) else { return false }
-    switch row.tree.move(arrow) {
-    case .open: setOpen(row.folder, true)
-    case .close: setOpen(row.folder, false)
+    let tree: TreeRow<PhotoSource>, setOpen: (Bool) -> Void
+    if openSections.contains(.mac), let row = macs.row(of: library.selection) {
+      (tree, setOpen) = (row.tree, { self.setOpen(row.folder, $0) })
+    } else if openSections.contains(.date), let row = library.dateRow(of: library.selection) {
+      (tree, setOpen) = (row.tree, { self.library.setOpen($0, year: row.year) })
+    } else {
+      return false
+    }
+    switch tree.move(arrow) {
+    case .open: setOpen(true)
+    case .close: setOpen(false)
     case .choose(let source):
       // the list scrolls to a row chosen by its own keys only
       if let list = list as? NSOutlineView, let item = list.item(atRow: list.selectedRow) {

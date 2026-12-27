@@ -22,6 +22,13 @@ struct Sidebar: View {
       } header: {
         Text("Ratings")
       }
+      if !library.years.isEmpty {
+        Section(isExpanded: isOpen(.date)) {
+          ForEach(library.years) { YearRow(library: library, year: $0) }
+        } header: {
+          Text("Date")
+        }
+      }
       Section(isExpanded: isOpen(.albums)) {
         ForEach(library.albums) { AlbumRow(model: model, album: $0) }
         if let naming = model.naming, naming.album == nil { AlbumNameField(model: model, naming: naming.id, name: naming.name).id(naming.id) }
@@ -63,6 +70,24 @@ private struct RatingRow: View {
       Text("\(row)\(Text(stars < most ? "  or more" : "").foregroundStyle(.secondary))")
         .lineLimit(1)
         .accessibilityLabel(source.title)
+    }
+  }
+}
+
+private struct YearRow: View {
+  let library: LibraryBrowser
+  let year: PhotoYear
+
+  var body: some View {
+    DisclosureGroup(isExpanded: Binding(get: { library.openYears.contains(year.year) }, set: { library.setOpen($0, year: year.year) })) {
+      ForEach(year.months) { month in
+        Text(PhotoYear.name(ofMonth: month.month)).badge(month.count)
+          .accessibilityLabel(month.source.title)
+          .tag(month.source)
+      }
+    } label: {
+      Label(year.source.title, systemImage: year.source.symbol).badge(year.count)
+        .tag(year.source)
     }
   }
 }
@@ -127,6 +152,7 @@ extension PhotoSource {
     case .rejected: "flag.slash"
     case .recentlyAdded: "clock"
     case .rated: "star"
+    case .year, .month: "calendar"
     case .folder, .mac: "folder"
     case .album: "rectangle.stack"
     case .added: "square.and.arrow.down"

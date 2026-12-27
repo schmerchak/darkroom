@@ -40,6 +40,9 @@ public enum PhotoSource: Hashable, Codable, Sendable {
   case recentlyAdded
   /// with so many stars or more, and not rejected
   case rated(Int)
+  /// captured in it, by the camera's clock
+  case year(Int)
+  case month(year: Int, month: Int)
   /// a LibraryFolder's id
   case folder(Int)
   /// a PhotoAlbum's id
@@ -65,6 +68,8 @@ extension PhotoSource {
     case .rejected: "Rejected"
     case .recentlyAdded: "Recently Added"
     case .rated(let stars): "\(stars) \(stars == 1 ? "Star" : "Stars")\(stars < PhotoMarks.ratings.upperBound ? " or More" : "")"
+    case .year(let year): String(year)
+    case .month(let year, let month): PhotoYear.name(ofMonth: month, in: year)
     case .folder, .album: ""
     case .mac(let path, _): (path as NSString).lastPathComponent
     case .added: "Last Import"
@@ -154,6 +159,18 @@ public enum PhotoLibrary {
     }
   }
 
+  /// the years and months with photos, the latest first
+  public static func years() async -> [PhotoYear] {
+    await queue.run {
+      var count: Int32 = 0
+      guard let list = dte_library_months(&count) else { return [] }
+      defer { dte_months_free(list) }
+      return PhotoYear.years(of: UnsafeBufferPointer(start: list, count: Int(count)).map {
+        PhotoYear.Month(year: Int($0.year), month: Int($0.month), count: Int($0.count))
+      })
+    }
+  }
+
   /// the pictures saved for photos that have left the library. undo needs them
   /// no more once the app has ended, so this is for a launch. a library that
   /// tells of no photo at all may not have been read
@@ -176,7 +193,7 @@ public enum PhotoLibrary {
         case .rejected: Int(counts.rejected)
         case .recentlyAdded: Int(counts.added_since)
         case .rated(let stars): withUnsafeBytes(of: counts.rated) { Int($0.bindMemory(to: Int32.self)[stars - 1]) }
-        case .folder, .album, .added, .mac: read(source, PhotoOrder(), now).count
+        case .year, .month, .folder, .album, .added, .mac: read(source, PhotoOrder(), now).count
         }
       }
       return Dictionary(uniqueKeysWithValues: sources.map { ($0, count($0)) })
@@ -190,6 +207,8 @@ public enum PhotoLibrary {
     case .rejected: (Int32(DTE_PHOTOS_REJECTED), 0)
     case .recentlyAdded: (Int32(DTE_PHOTOS_ADDED_SINCE), Int64(now.timeIntervalSince1970 - PhotoSource.recentDays * 86400))
     case .rated(let stars): (Int32(DTE_PHOTOS_RATED), Int64(stars))
+    case .year(let year): (Int32(DTE_PHOTOS_YEAR), Int64(year))
+    case .month(let year, let month): (Int32(DTE_PHOTOS_MONTH), Int64(year * 100 + month))
     case .folder(let id): (Int32(DTE_PHOTOS_FOLDER), Int64(id))
     case .album(let id): (Int32(DTE_PHOTOS_ALBUM), Int64(id))
     // read() finds the folder

@@ -3,7 +3,7 @@ import Foundation
 /// a section of the sidebar, which can be collapsed: as the user left it, open
 /// at first
 public enum SidebarSection: String, CaseIterable, Sendable {
-  case library, ratings, albums, folders, mac
+  case library, ratings, date, albums, folders, mac
 
   var key: String { "sidebarOpen.\(rawValue)" }
 

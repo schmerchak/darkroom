@@ -52,7 +52,8 @@ void dte_folders_free(dte_folder *folders, const int count)
   g_free(folders);
 }
 
-// what a photo has to be, of its row and `picked`; ?1 is the source's value
+// what a photo has to be, of its row and `picked`; ?1 is the source's value,
+// or with ?2 where its time starts and ends
 static const char *const _wheres[] = {
   [DTE_PHOTOS_ALL] = "?1 = ?1",
   [DTE_PHOTOS_PICKED] = "picked AND flags & 8 = 0 AND ?1 = ?1",
@@ -62,6 +63,8 @@ static const char *const _wheres[] = {
   [DTE_PHOTOS_ALBUM] = "i.id IN (SELECT imgid FROM main.tagged_images WHERE tagid = ?1)",
   // the same as DTE_SORT_STARS has it: a rejected photo keeps its stars
   [DTE_PHOTOS_RATED] = "flags & 8 = 0 AND flags & 7 >= ?1",
+  [DTE_PHOTOS_YEAR] = "datetime_taken >= ?1 AND datetime_taken < ?2",
+  [DTE_PHOTOS_MONTH] = "datetime_taken >= ?1 AND datetime_taken < ?2",
 };
 
 #define _PICKED_TAG "(SELECT id FROM data.tags WHERE name = '" DTE_PICKED "')"
@@ -72,6 +75,18 @@ static const char *const _wheres[] = {
 static sqlite3_int64 _library_time(const int64_t seconds)
 {
   return (seconds + _UNIX_EPOCH_SECONDS) * 1e6;
+}
+
+// where a month starts, in the library's time, which has no zone. after the
+// last year there is, no end
+static sqlite3_int64 _month_start(const int year, const int month)
+{
+  GDateTime *start = g_date_time_new_utc(year, month, 1, 0, 0, 0);
+  if(!start) return G_MAXINT64;
+  const sqlite3_int64 t = g_date_time_difference(start, darktable.origin_gdt);
+  g_date_time_unref(start);
+  // 0 is no time (datetime.c, dt_datetime_exif_to_img)
+  return MAX(t, 1);
 }
 
 // a photo's width over its height, from its row: the size its edit leaves, or
@@ -145,7 +160,16 @@ dte_photo *dte_library_photos(const int source, const int64_t value, const int s
   g_mutex_lock(&dte_library_write_lock);
   sqlite3_stmt *stmt;
   DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db), query, -1, &stmt, NULL);
-  DT_DEBUG_SQLITE3_BIND_INT64(stmt, 1, source == DTE_PHOTOS_ADDED_SINCE ? _library_time(value) : value);
+  if(source == DTE_PHOTOS_YEAR || source == DTE_PHOTOS_MONTH)
+  {
+    const gboolean whole = source == DTE_PHOTOS_YEAR;
+    const int year = whole ? value : value / 100, month = whole ? 1 : value % 100;
+    const gboolean last = whole || month == 12;
+    DT_DEBUG_SQLITE3_BIND_INT64(stmt, 1, _month_start(year, month));
+    DT_DEBUG_SQLITE3_BIND_INT64(stmt, 2, _month_start(last ? year + 1 : year, last ? 1 : month + 1));
+  }
+  else
+    DT_DEBUG_SQLITE3_BIND_INT64(stmt, 1, source == DTE_PHOTOS_ADDED_SINCE ? _library_time(value) : value);
   while(sqlite3_step(stmt) == SQLITE_ROW)
   {
     const int flags = sqlite3_column_int(stmt, 3);
@@ -175,6 +199,37 @@ void dte_photos_free(dte_photo *photos, const int count)
 {
   for(int i = 0; i < count; i++) g_free(photos[i].name);
   g_free(photos);
+}
+
+dte_month *dte_library_months(int *count)
+{
+  *count = 0;
+  if(!darktable.db) return NULL;
+  GArray *months = g_array_new(FALSE, TRUE, sizeof(dte_month));
+  g_mutex_lock(&dte_library_write_lock);
+  sqlite3_stmt *stmt;
+  // no zone, as _month_start(). SQLite has no name for a time past the year 9999
+  DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db),
+                              "SELECT CAST(strftime('%Y%m', datetime_taken / 1000000 - ?1, 'unixepoch') AS INTEGER) AS m,"
+                              "       COUNT(*)"
+                              " FROM main.images WHERE datetime_taken > 0 GROUP BY m HAVING m > 0 ORDER BY m DESC",
+                              -1, &stmt, NULL);
+  DT_DEBUG_SQLITE3_BIND_INT64(stmt, 1, (sqlite3_int64)_UNIX_EPOCH_SECONDS);
+  while(sqlite3_step(stmt) == SQLITE_ROW)
+  {
+    const int m = sqlite3_column_int(stmt, 0);
+    const dte_month month = { .year = m / 100, .month = m % 100, .count = sqlite3_column_int(stmt, 1) };
+    g_array_append_val(months, month);
+  }
+  sqlite3_finalize(stmt);
+  g_mutex_unlock(&dte_library_write_lock);
+  *count = months->len;
+  return (dte_month *)g_array_free(months, FALSE);
+}
+
+void dte_months_free(dte_month *months)
+{
+  g_free(months);
 }
 
 int dte_library_exec(const char *sql)
