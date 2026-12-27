@@ -1586,7 +1586,8 @@ final class EditorModel {
   /// after a save, which may have cropped it. it is known already for an edit
   /// that did not
   private func measured(_ photo: Int) async {
-    let aspect = await Task.detached(priority: .utility) { PhotoLibrary.measure(photo) }.value
+    let (aspect, full) = await Task.detached(priority: .utility) { (PhotoLibrary.measure(photo), PhotoLibrary.fullSize(of: photo)) }.value
+    fullSizes[photo] = full
     if let aspect { library.measured([photo: aspect]) }
   }
 
@@ -1839,7 +1840,8 @@ final class EditorModel {
     for photo in unknown { fullSizes[photo] = .zero }
     Task {
       let sizes = await Task.detached(priority: .utility) { unknown.map { PhotoLibrary.fullSize(of: $0) } }.value
-      for (photo, size) in zip(unknown, sizes) { fullSizes[photo] = size }
+      // one that was edited meanwhile has its new size
+      for (photo, size) in zip(unknown, sizes) where fullSizes[photo] == .zero { fullSizes[photo] = size }
     }
   }
 
@@ -1968,6 +1970,8 @@ final class EditorModel {
     }
     let frame = editFrame
     if let photo, session != nil {
+      // its picture is shown again before the save is done
+      if let region = frame?.region { fullSizes[photo] = CGSize(width: region.imageWidth, height: region.imageHeight) }
       previews?.left(photo, showing: frame.map { LargePreview(texture: $0.texture, isRender: true) }, edited: editedSinceOpen)
     }
     settling?.cancel()
