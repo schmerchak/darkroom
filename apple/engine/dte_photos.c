@@ -52,6 +52,41 @@ void dte_folders_free(dte_folder *folders, const int count)
   g_free(folders);
 }
 
+int dte_library_folder_at(const char *path)
+{
+  if(!darktable.db) return 0;
+  g_mutex_lock(&dte_library_write_lock);
+  sqlite3_stmt *stmt;
+  DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db),
+                              "SELECT MIN(id) FROM main.film_rolls AS f"
+                              " WHERE folder = ?1 AND EXISTS (SELECT 1 FROM main.images WHERE film_id = f.id)",
+                              -1, &stmt, NULL);
+  DT_DEBUG_SQLITE3_BIND_TEXT(stmt, 1, path, -1, SQLITE_TRANSIENT);
+  const int id = sqlite3_step(stmt) == SQLITE_ROW ? sqlite3_column_int(stmt, 0) : 0;
+  sqlite3_finalize(stmt);
+  g_mutex_unlock(&dte_library_write_lock);
+  return id;
+}
+
+int *dte_library_ids(int *count)
+{
+  *count = 0;
+  if(!darktable.db) return NULL;
+  GArray *ids = g_array_new(FALSE, FALSE, sizeof(int));
+  g_mutex_lock(&dte_library_write_lock);
+  sqlite3_stmt *stmt;
+  DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db), "SELECT id FROM main.images", -1, &stmt, NULL);
+  while(sqlite3_step(stmt) == SQLITE_ROW)
+  {
+    const int id = sqlite3_column_int(stmt, 0);
+    g_array_append_val(ids, id);
+  }
+  sqlite3_finalize(stmt);
+  g_mutex_unlock(&dte_library_write_lock);
+  *count = ids->len;
+  return (int *)g_array_free(ids, FALSE);
+}
+
 // what a photo has to be, of its row and `picked`; ?1 is the source's value,
 // or with ?2 where its time starts and ends
 static const char *const _wheres[] = {
@@ -208,11 +243,13 @@ dte_month *dte_library_months(int *count)
   GArray *months = g_array_new(FALSE, TRUE, sizeof(dte_month));
   g_mutex_lock(&dte_library_write_lock);
   sqlite3_stmt *stmt;
-  // no zone, as _month_start(). SQLite has no name for a time past the year 9999
+  // no zone, as _month_start(). SQLite has no name for a time past the year
+  // 9999. by day first: only the days are written out, not each photo's time
   DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db),
-                              "SELECT CAST(strftime('%Y%m', datetime_taken / 1000000 - ?1, 'unixepoch') AS INTEGER) AS m,"
-                              "       COUNT(*)"
-                              " FROM main.images WHERE datetime_taken > 0 GROUP BY m HAVING m > 0 ORDER BY m DESC",
+                              "SELECT CAST(strftime('%Y%m', day * 86400 - ?1, 'unixepoch') AS INTEGER) AS m, SUM(photos)"
+                              " FROM (SELECT datetime_taken / 86400000000 AS day, COUNT(*) AS photos"
+                              "       FROM main.images WHERE datetime_taken > 0 GROUP BY day)"
+                              " GROUP BY m HAVING m > 0 ORDER BY m DESC",
                               -1, &stmt, NULL);
   DT_DEBUG_SQLITE3_BIND_INT64(stmt, 1, (sqlite3_int64)_UNIX_EPOCH_SECONDS);
   while(sqlite3_step(stmt) == SQLITE_ROW)

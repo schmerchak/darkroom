@@ -132,12 +132,15 @@ static gboolean _prepare(void)
                         "CREATE TABLE IF NOT EXISTS memory.kept_folders (id INTEGER PRIMARY KEY, folder VARCHAR);"
                         // the photos a group was left with: the one that led them, and leads now
                         "CREATE TABLE IF NOT EXISTS memory.kept_groups (id INTEGER, led INTEGER, leads INTEGER);"
+                        "CREATE INDEX IF NOT EXISTS memory.kept_groups_led ON kept_groups (led);"
                         // its tags by name: an album can be deleted meanwhile, and its
                         // number be another tag's
                         "CREATE TABLE IF NOT EXISTS memory.kept_tag_names (imgid INTEGER, tagid INTEGER, name VARCHAR);"
+                        "CREATE INDEX IF NOT EXISTS memory.kept_tag_names_photo ON kept_tag_names (imgid);"
                         // the sidecars set aside (_set_aside()), in that order
                         "CREATE TABLE IF NOT EXISTS memory.kept_aside"
-                        " (n INTEGER PRIMARY KEY, id INTEGER, sidecar VARCHAR, aside VARCHAR, ours INTEGER)");
+                        " (n INTEGER PRIMARY KEY, id INTEGER, sidecar VARCHAR, aside VARCHAR, ours INTEGER);"
+                        "CREATE INDEX IF NOT EXISTS memory.kept_aside_photo ON kept_aside (id)");
   for(size_t i = 0; ok && i < G_N_ELEMENTS(_tables); i++)
     ok = dte_run("CREATE TABLE IF NOT EXISTS memory.kept_%s AS SELECT * FROM main.%s WHERE 0;"
                  "CREATE INDEX IF NOT EXISTS memory.kept_%s_photo ON kept_%s (%s)",

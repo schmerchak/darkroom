@@ -290,7 +290,7 @@ struct ThumbnailStoreTests {
     let s = ThumbnailStore(directory: directory, limit: 1 << 20)
     for photo in [1, 2] { s.save(FakeMaker.image(), photo: photo, size: 256, look: "a", file: "f") }
     s.save(FakeMaker.image(), photo: 2, size: 512, look: "a", file: "f")
-    await s.sweep {
+    await ThumbnailStore.sweep([s]) {
       // added since
       s.save(FakeMaker.image(), photo: 3, size: 256, look: "a", file: "f")
       return [1]

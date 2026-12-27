@@ -175,10 +175,17 @@ public enum PhotoLibrary {
   /// no more once the app has ended, so this is for a launch. a library that
   /// tells of no photo at all may not have been read
   public static func sweep(pictures folders: [URL]) async {
-    let known = Set(await photos(in: .all).map(\.id))
-    guard !known.isEmpty else { return }
-    for (folder, type) in folders.flatMap({ [($0, "jpg"), ($0, "heic")] }) {
-      await ThumbnailStore(directory: folder, limit: .max, type: type).sweep { Set(await photos(in: .all).map(\.id)) }
+    let stores = folders.flatMap { folder in ["jpg", "heic"].map { ThumbnailStore(directory: folder, limit: .max, type: $0) } }
+    await ThumbnailStore.sweep(stores) { await ids() }
+  }
+
+  /// of all photos
+  static func ids() async -> Set<Int> {
+    await queue.run {
+      var count: Int32 = 0
+      guard let list = dte_library_ids(&count) else { return [] }
+      defer { dte_free(list) }
+      return Set(UnsafeBufferPointer(start: list, count: Int(count)).map(Int.init))
     }
   }
 
@@ -252,11 +259,10 @@ public enum PhotoLibrary {
     return photos.filter { photo in photo.added.map { $0 >= from && $0 <= to } ?? false && ids?.contains(photo.id) ?? true }
   }
 
-  private static func folder(at path: String) -> Int? {
-    var count: Int32 = 0
-    guard let list = dte_library_folders(&count) else { return nil }
-    defer { dte_folders_free(list, count) }
-    return UnsafeBufferPointer(start: list, count: Int(count)).first { String(cString: $0.path) == path }.map { Int($0.id) }
+  /// from a worker
+  static func folder(at path: String) -> Int? {
+    let id = dte_library_folder_at(path)
+    return id > 0 ? Int(id) : nil
   }
 
   /// adds a photo where it is, with what a sidecar beside it says, and writes
