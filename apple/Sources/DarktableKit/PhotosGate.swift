@@ -14,12 +14,9 @@ public struct PhotosItem: Equatable, Sendable {
     let role: Role
     let name: String
     let isRaw: Bool
-
-    init(index: Int, role: Role, name: String, isRaw: Bool) { (self.index, self.role, self.name, self.isRaw) = (index, role, name, isRaw) }
   }
   public struct Place: Equatable, Sendable {
     let latitude, longitude: Double
-    init(latitude: Double, longitude: Double) { (self.latitude, self.longitude) = (latitude, longitude) }
   }
   public let id: String
   let files: [File]

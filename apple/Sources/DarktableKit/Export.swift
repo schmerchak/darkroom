@@ -171,21 +171,20 @@ public struct ExportResult: Decodable, Sendable, Equatable {
   /// "Exported 3 of 12 photos to Web. 9 were skipped: their files exist."
   public func summary(toPhotos: Bool) -> String {
     func count(_ status: Image.Status) -> Int { images.count { $0.status == status } }
-    func photos(_ n: Int) -> String { n == 1 ? "1 photo" : "\(n.formatted()) photos" }
     let written = count(.exported), skipped = count(.skipped), all = images.count
     if written == 0, canceled { return "Export stopped." }
-    if skipped == all, skipped > 0 { return skipped == 1 ? "Skipped: the file exists." : "Skipped \(photos(skipped)): their files exist." }
+    if skipped == all, skipped > 0 { return skipped == 1 ? "Skipped: the file exists." : "Skipped \(skipped.photos): their files exist." }
     var parts: [String] = []
     if canceled { parts.append("Export stopped.") }
     let folder = files.first.map { URL(filePath: $0).deletingLastPathComponent().lastPathComponent }
     let place = toPhotos ? "Photos" : folder ?? "", done = toPhotos ? "Added" : "Exported"
     if written > 0 {
       parts.append(all == 1 ? "\(done) to \(place)."
-                   : "\(done) \(written < all ? "\(written.formatted()) of " : "")\(photos(all)) to \(place).")
+                   : "\(done) \(written < all ? "\(written.formatted()) of " : "")\(all.photos) to \(place).")
     }
     if skipped > 0 { parts.append(skipped == 1 ? "1 was skipped: its file exists." : "\(skipped.formatted()) were skipped: their files exist.") }
     let problems = problems
-    if let one = problems.first { parts.append(problems.count == 1 ? "“\(one.name)”: \(one.reason)" : "There were problems with \(photos(problems.count)).") }
+    if let one = problems.first { parts.append(problems.count == 1 ? "“\(one.name)”: \(one.reason)" : "There were problems with \(problems.count.photos).") }
     let changed = images.count { $0.status == .exported && $0.changed == true }
     if changed > 0 { parts.append(changed == 1 ? "1 was edited during the export, and has the changes made by its turn."
                                                : "\(changed.formatted()) were edited during the export, and have the changes made by their turn.") }

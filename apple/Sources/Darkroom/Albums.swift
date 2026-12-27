@@ -236,10 +236,7 @@ struct AlbumsNote: View {
 
 extension EditorModel {
   /// the one whose photos are listed
-  var shownAlbum: PhotoAlbum? {
-    guard case .album(let id) = library.selection else { return nil }
-    return library.albums.first { $0.id == id }
-  }
+  var shownAlbum: PhotoAlbum? { library.album(library.selection) }
 
   /// its name is typed in the sidebar, and then it is made. with the photos
   /// selected if they are several, or `withOne` too: a single one is selected

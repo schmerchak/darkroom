@@ -406,12 +406,9 @@ extension Adjust {
   /// it (ParamRules.display)
   public static func display(of control: Control, field: ParamField, row: FieldDisplay?,
                              toneMapper: ToneMapper?) -> FieldDisplay? {
-    guard case .number(_, let t, let unit) = backing(of: control, toneMapper: toneMapper)?.binding,
-          t.fromDefault else {
-      guard let row, row.unit == "%", control.group == .presence || control == .contrast else { return row }
-      return FieldDisplay(label: row.label, range: row.range, defaultValue: row.defaultValue, scale: row.scale,
-                          offset: row.offset, unit: row.unit, fractionLength: 0, help: row.help)
-    }
+    guard case .number(_, let t, let unit) = backing(of: control, toneMapper: toneMapper)?.binding
+    else { return row }
+    guard t.fromDefault else { return unit == "%" ? row?.with(fractionLength: 0) : row }
     let scale = (row?.scale ?? 1) * t.scale
     let base = row?.defaultValue ?? field.defaultValue
     let range = row?.range ?? field.min.flatMap { lo in field.max.map { lo...$0 } } ?? base...base

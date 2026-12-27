@@ -21,8 +21,7 @@ public final class PhotoAdmission {
     public let marks: PhotoMarks
   }
 
-  @ObservationIgnored private var last: Task<Void, Never>?
-  @ObservationIgnored private var waiting = 0
+  @ObservationIgnored private let line = SerialWork()
   @ObservationIgnored private let files: BrowsedFiles
   @ObservationIgnored private let add: @Sendable (String) -> AddOutcome
   private static let queue = DispatchQueue(label: "photo-admission", qos: .userInitiated)
@@ -31,19 +30,16 @@ public final class PhotoAdmission {
 
   init(files: BrowsedFiles, add: @escaping @Sendable (String) -> AddOutcome = PhotoLibrary.add) { (self.files, self.add) = (files, add) }
 
-  public var isRunning: Bool { waiting > 0 }
-  public func finished() async { while isRunning, let last { await last.value } }
+  public var isRunning: Bool { line.isRunning }
+  public func finished() async { await line.finished() }
 
   /// `then` gets the photos' ids in the library, without those that could not
   /// be added; at once if it has them all. `isWanted` is asked before the first
   /// is added
   public func callAsFunction(_ photos: [Int], isWanted: @escaping () -> Bool = { true }, then: @escaping ([Int]) -> Void) {
     guard photos.contains(where: { !LibraryPhoto.isInLibrary($0) }) else { return then(photos) }
-    waiting += 1
-    last = Task { [last] in
-      await last?.value
+    line.add { [self] in
       if isWanted() { await admit(photos, then) }
-      waiting -= 1
     }
   }
 

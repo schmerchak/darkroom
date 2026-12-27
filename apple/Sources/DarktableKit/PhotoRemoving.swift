@@ -42,7 +42,7 @@ public final class PhotoRemoving {
   public private(set) var progress: Progress?
   /// it stays until it is dismissed, or the next one
   public private(set) var trouble: Trouble?
-  @ObservationIgnored public private(set) var isRunning = false
+  public var isRunning: Bool { line.isRunning }
 
   /// the window's
   @ObservationIgnored public weak var undoManager: UndoManager?
@@ -75,9 +75,8 @@ public final class PhotoRemoving {
   }
   /// the undo manager does not keep them
   @ObservationIgnored private var steps: [Step] = []
-  @ObservationIgnored private var tail: Task<Void, Never>?
+  @ObservationIgnored private let line = SerialWork()
   @ObservationIgnored private var running: Step?
-  @ObservationIgnored private var waiting = 0
 
   @ObservationIgnored private let trash: TrashCan
   @ObservationIgnored private let patience: Duration
@@ -138,7 +137,7 @@ public final class PhotoRemoving {
       tell(step, isBack: false, failures, losing: losing)
       await onOut?(step.photos, stayed)
       // it did nothing, and undo would do nothing
-      if step.out.isEmpty, waiting == 1 {
+      if step.out.isEmpty, line.waiting == 1 {
         undoManager?.forget(step)
         steps.removeAll { $0 === step }
       }
@@ -172,23 +171,16 @@ public final class PhotoRemoving {
   }
 
   private func register(_ step: Step, _ back: @escaping @MainActor (PhotoRemoving) -> Void) {
-    let count = step.photos.count
-    undoManager?.registerStep(step.kind.undoName + (count > 1 ? " (\(count.formatted()) Photos)" : ""), with: step) { [weak self] _ in
+    undoManager?.registerStep(step.kind.undoName.undoing(step.photos.count), with: step) { [weak self] _ in
       if let self { back(self) }
     }
   }
 
   private func enqueue(_ step: Step, _ run: @escaping @MainActor () async -> Void) {
-    let last = tail
-    waiting += 1
-    isRunning = true
-    tail = Task {
-      await last?.value
+    line.add { [self] in
       running = step
       await run()
       running = nil
-      waiting -= 1
-      if waiting == 0 { isRunning = false }
     }
   }
 
@@ -229,9 +221,7 @@ public final class PhotoRemoving {
   public func dismissTrouble() { trouble = nil }
 
   /// once nothing is on its way out or back
-  public func finished() async {
-    while isRunning, let tail { await tail.value }
-  }
+  public func finished() async { await line.finished() }
 }
 
 extension PhotoRemoving.Progress {

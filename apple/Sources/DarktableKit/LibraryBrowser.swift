@@ -110,6 +110,17 @@ public final class LibraryBrowser {
     await readPhotos()
   }
 
+  /// a source's name for the user
+  public func title(of source: PhotoSource) -> String {
+    if case .folder(let id) = source { return folders.first { $0.id == id }?.name ?? "" }
+    return album(source)?.name ?? source.title
+  }
+
+  public func album(_ source: PhotoSource) -> PhotoAlbum? {
+    guard case .album(let id) = source else { return nil }
+    return albums.first { $0.id == id }
+  }
+
   private func store() { defaults.set(name(of: selection), forKey: Self.selectionKey) }
 
   private func name(of source: PhotoSource) -> String {

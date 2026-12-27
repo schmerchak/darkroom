@@ -1419,13 +1419,7 @@ final class EditorModel {
   private func listed(_ photo: Int) -> LibraryPhoto? { library.list.place(of: photo).map { library.list.photos[$0] } }
 
   /// the window's title over the grid
-  var sourceTitle: String {
-    switch library.selection {
-    case .folder(let id): library.folders.first { $0.id == id }?.name ?? ""
-    case .album(let id): library.albums.first { $0.id == id }?.name ?? ""
-    default: library.selection.title
-    }
-  }
+  var sourceTitle: String { library.title(of: library.selection) }
 
   /// `isReturning`: photos that undo went back to may still come into the list
   func select(_ next: PhotoSelection, isReturning: Bool = false) {

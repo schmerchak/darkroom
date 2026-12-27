@@ -49,6 +49,11 @@ public enum DisplayText {
   }
 }
 
+extension String {
+  /// a command's undo step: "Move to Trash (12 Photos)"
+  func undoing(_ photos: Int) -> String { photos > 1 ? "\(self) (\(photos.formatted()) Photos)" : self }
+}
+
 extension Int {
   /// "1 photo", "312 photos"
   public var photos: String { self == 1 ? "1 photo" : "\(formatted()) photos" }

@@ -32,6 +32,11 @@ public struct FieldDisplay: Sendable, Equatable {
     self.help = help
   }
 
+  func with(fractionLength: Int) -> FieldDisplay {
+    FieldDisplay(label: label, range: range, defaultValue: defaultValue, scale: scale, offset: offset, unit: unit,
+                 fractionLength: fractionLength, help: help)
+  }
+
   public func shown(_ stored: Double) -> Double { stored * scale + offset }
   public func stored(_ shown: Double) -> Double { (shown - offset) / scale }
 }

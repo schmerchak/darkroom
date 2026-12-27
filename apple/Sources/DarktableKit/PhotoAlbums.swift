@@ -87,7 +87,7 @@ public final class PhotoAlbums {
   /// what could not be done, as a sentence. it stays until it is dismissed, or
   /// the next one
   public private(set) var trouble: String?
-  @ObservationIgnored public var isRunning: Bool { waiting > 0 || saving != nil }
+  @ObservationIgnored public var isRunning: Bool { line.isRunning || saving != nil }
 
   /// the window's
   @ObservationIgnored public weak var undoManager: UndoManager?
@@ -119,8 +119,7 @@ public final class PhotoAlbums {
   /// the undo manager does not keep them
   @ObservationIgnored private var steps: [Step] = []
   @ObservationIgnored private var known: [Int: Album] = [:]
-  @ObservationIgnored private var tail: Task<Void, Never>?
-  @ObservationIgnored private var waiting = 0
+  @ObservationIgnored private let line = SerialWork()
   /// whose sidecars are to be written
   @ObservationIgnored private var behind: [Int] = []
   @ObservationIgnored private var saving: Task<Void, Never>?
@@ -156,16 +155,12 @@ public final class PhotoAlbums {
   public func delete(_ album: PhotoAlbum) { begin(Step("Delete Album", self.album(album), .delete)) }
 
   public func add(_ photos: [Int], to album: PhotoAlbum) {
-    if !photos.isEmpty { begin(Step(Self.named("Add to Album", photos), self.album(album), .put(photos))) }
+    if !photos.isEmpty { begin(Step("Add to Album".undoing(photos.count), self.album(album), .put(photos))) }
   }
 
   /// the current one first
   public func remove(_ photos: [Int], from album: PhotoAlbum) {
-    if !photos.isEmpty { begin(Step(Self.named("Remove from Album", photos), self.album(album), .take(photos))) }
-  }
-
-  private static func named(_ title: String, _ photos: [Int]) -> String {
-    photos.count > 1 ? "\(title) (\(photos.count.formatted()) Photos)" : title
+    if !photos.isEmpty { begin(Step("Remove from Album".undoing(photos.count), self.album(album), .take(photos))) }
   }
 
   private func album(_ album: PhotoAlbum) -> Album {
@@ -189,16 +184,12 @@ public final class PhotoAlbums {
     trouble = nil
     // at once, but if it depends on what is still being done
     var left: [Int] = []
-    if case .take(let photos) = step.next, let album = step.album.id, waiting == 0 || isFirst {
+    if case .take(let photos) = step.next, let album = step.album.id, !line.isRunning || isFirst {
       left = onLeaving?(photos, album) == true ? photos : []
     }
-    let last = tail
-    waiting += 1
-    tail = Task {
-      await last?.value
+    line.add { [self] in
       // the last undo or redo may not have done it
       if step.isDone != isDone { await perform(step, isFirst: isFirst, left: left) } else if !left.isEmpty { await onChange?(left, true, true) }
-      waiting -= 1
     }
   }
 
@@ -313,7 +304,7 @@ public final class PhotoAlbums {
   /// once everything asked for is done, and written
   public func finished() async {
     while isRunning {
-      await tail?.value
+      await line.finished()
       await saving?.value
     }
   }

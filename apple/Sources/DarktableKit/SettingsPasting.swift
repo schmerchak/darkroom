@@ -12,7 +12,6 @@ public final class SettingsPasting {
     public let total: Int
   }
   public struct Trouble: Equatable, Sendable {
-    public let isBack: Bool
     public let total: Int
     public let failures: [FileFailure]
     /// modules that stayed with the photo they were copied from
@@ -31,7 +30,7 @@ public final class SettingsPasting {
   public private(set) var progress: Progress?
   /// it stays until it is dismissed, or the next one
   public private(set) var trouble: Trouble?
-  @ObservationIgnored public private(set) var isRunning = false
+  public var isRunning: Bool { line.isRunning }
 
   /// the window's
   @ObservationIgnored public weak var undoManager: UndoManager?
@@ -65,11 +64,10 @@ public final class SettingsPasting {
   }
   /// the undo manager does not keep them
   @ObservationIgnored private var steps: [Step] = []
-  @ObservationIgnored private var tail: Task<Void, Never>?
+  @ObservationIgnored private let line = SerialWork()
   @ObservationIgnored private var running: Step?
   /// open photos with work under way or waiting: they are not to close yet
   @ObservationIgnored private var held: [Int: (count: Int, edit: any OpenEdit)] = [:]
-  @ObservationIgnored private var waiting = 0
   @ObservationIgnored private let defaults: UserDefaults
   @ObservationIgnored private let patience: Duration
   private static let queue = DispatchQueue(label: "settings-pasting", qos: .userInitiated)
@@ -116,13 +114,13 @@ public final class SettingsPasting {
     trouble = nil
     enqueue(step) { [self] in
       guard let copied = await copy.task.value else {
-        trouble = Trouble(isBack: false, total: 1, failures: [FileFailure(path: "", reason: "The copied photo could not be read.")], leftOut: [])
+        trouble = Trouble(total: 1, failures: [FileFailure(path: "", reason: "The copied photo could not be read.")], leftOut: [])
         return drop(step)
       }
       let edit = copied.edit, groups = copy.groups
       let failures = await work(step, photos, isBack: nil) { await self.paste(edit, groups, into: $0, step) }
       if !failures.isEmpty || !copied.leftOut.isEmpty {
-        trouble = Trouble(isBack: false, total: photos.count, failures: failures, leftOut: copied.leftOut)
+        trouble = Trouble(total: photos.count, failures: failures, leftOut: copied.leftOut)
       }
       if step.kept.isEmpty { drop(step) }
     }
@@ -161,7 +159,7 @@ public final class SettingsPasting {
         return await self.putBack(kept[photo] ?? 0, to: photo, step)
       }
       if let from { release(from.photo) }
-      if !failures.isEmpty { trouble = Trouble(isBack: isBack, total: photos.count, failures: failures, leftOut: []) }
+      if !failures.isEmpty { trouble = Trouble(total: photos.count, failures: failures, leftOut: []) }
     }
   }
 
@@ -230,23 +228,16 @@ public final class SettingsPasting {
   }
 
   private func register(_ step: Step, _ back: @escaping @MainActor (SettingsPasting) -> Void) {
-    let count = step.photos.count
-    undoManager?.registerStep("Paste Edit Settings" + (count > 1 ? " (\(count.formatted()) Photos)" : ""), with: step) { [weak self] _ in
+    undoManager?.registerStep("Paste Edit Settings".undoing(step.photos.count), with: step) { [weak self] _ in
       if let self { back(self) }
     }
   }
 
   private func enqueue(_ step: Step, _ run: @escaping @MainActor () async -> Void) {
-    let last = tail
-    waiting += 1
-    isRunning = true
-    tail = Task {
-      await last?.value
+    line.add { [self] in
       running = step
       await run()
       running = nil
-      waiting -= 1
-      if waiting == 0 { isRunning = false }
     }
   }
 
@@ -281,9 +272,7 @@ public final class SettingsPasting {
 
   public func dismissTrouble() { trouble = nil }
 
-  public func finished() async {
-    while isRunning, let tail { await tail.value }
-  }
+  public func finished() async { await line.finished() }
 }
 
 extension SettingsPasting.Progress {

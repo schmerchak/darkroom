@@ -160,7 +160,7 @@ public final class CurrentMarks {
   @ObservationIgnored private let read: @Sendable (Int) -> PhotoMarks?
   /// photos of a folder that is only looked at are added to the library before
   /// they are given marks (PhotoAdmission)
-  @ObservationIgnored public var admit: (([Int], @escaping ([Int]) -> Void) -> Void)?
+  @ObservationIgnored public var admit: ([Int], @escaping ([Int]) -> Void) -> Void = { $1($0) }
   /// photos whose marks are being read, and what was changed meanwhile
   @ObservationIgnored private var reading: [Int: [Step]] = [:]
   /// of the photos shown so far, as they were last
@@ -332,12 +332,10 @@ public final class CurrentMarks {
   private func change(_ name: String, _ told: Badge.Content, _ change: @escaping (inout PhotoMarks) -> Void) {
     guard let image else { return }
     let photos = [image] + others.subtracting([image]).sorted()
-    guard photos.contains(where: { !LibraryPhoto.isInLibrary($0) }) else {
-      if photos.count == 1 { return make(Step(image, name, told, change)) }
-      return make(photos.map { Step($0, name, told, change) })
+    // others may be selected by the time they are in the library
+    admit(photos) { [weak self] photos in
+      if photos == [image] { self?.make(Step(image, name, told, change)) } else { self?.make(photos.map { Step($0, name, told, change) }) }
     }
-    // others may be selected by the time they are in it
-    admit?(photos) { [weak self] photos in self?.make(photos.map { Step($0, name, told, change) }) }
   }
 
   /// photos were added to the library: they have these ids and marks now
@@ -370,8 +368,7 @@ public final class CurrentMarks {
     guard !made.isEmpty else { return }
     if !toWrite.isEmpty { writer.set(toWrite) }
     if !changed.isEmpty { onChange?(changed) }
-    let name = made.count == 1 ? made[0].name : "\(made[0].name) (\(made.count.formatted()) Photos)"
-    undoManager?.registerStep(name, with: self) { target in
+    undoManager?.registerStep(made[0].name.undoing(made.count), with: self) { target in
       target.goToAll?(made.map(\.image))
       target.make(made.map(\.back))
     }
