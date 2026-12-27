@@ -7,15 +7,15 @@ public struct SettingsGroups: OptionSet, Hashable, Sendable {
   public let rawValue: Int
   public init(rawValue: Int) { self.rawValue = rawValue }
   public static let light = SettingsGroups(rawValue: DTE_PART_LIGHT), whiteBalance = SettingsGroups(rawValue: DTE_PART_WHITE_BALANCE)
-  public static let color = SettingsGroups(rawValue: DTE_PART_COLOR), film = SettingsGroups(rawValue: DTE_PART_FILM)
+  public static let presence = SettingsGroups(rawValue: DTE_PART_PRESENCE), film = SettingsGroups(rawValue: DTE_PART_FILM)
   public static let crop = SettingsGroups(rawValue: DTE_PART_CROP), other = SettingsGroups(rawValue: DTE_PART_OTHER)
 
   /// as the menu lists them
   public static let each: [(group: SettingsGroups, title: String)] = [
-    (.light, "Light"), (.whiteBalance, "White Balance"), (.color, "Color"), (.film, "Film"), (.crop, "Crop"),
+    (.light, "Light"), (.whiteBalance, "White Balance"), (.presence, "Presence"), (.film, "Film"), (.crop, "Crop"),
     (.other, "Other Modules"),
   ]
-  public static let all: SettingsGroups = [.light, .whiteBalance, .color, .film, .crop, .other]
+  public static let all: SettingsGroups = [.light, .whiteBalance, .presence, .film, .crop, .other]
   /// a crop is made for the one photo
   public static let standard = all.subtracting(.crop)
 

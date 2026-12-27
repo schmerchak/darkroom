@@ -186,6 +186,9 @@ public enum FieldUnits {
     "colormapping.equalization": [.format("%")], // colormapping.c:1027
     "colorreconstruction.hue": [.factor(360.0), .format("°")], // colorreconstruction.c:1221
     "colorzones.strength": [.format("%")], // colorzones.c:2730
+    "contrastntexture.gain_coarse": [.digits(2), .format("%"), .factor(100.0)], // contrastntexture.c:1169
+    "contrastntexture.gain_fine": [.digits(2), .format("%"), .factor(100.0)], // contrastntexture.c:1169
+    "contrastntexture.gain_medium": [.digits(2), .format("%"), .factor(100.0)], // contrastntexture.c:1169
     "contrastntexture.halo_control": [.digits(2), .format("%"), .factor(100.0)], // contrastntexture.c:1206
     "crop.ch": [.digits(4), .factor(-100.0), .offset(100.0), .format("%")], // crop.c:1505
     "crop.cw": [.digits(4), .factor(-100.0), .offset(100.0), .format("%")], // crop.c:1491

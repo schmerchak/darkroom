@@ -74,22 +74,30 @@ struct SettingsPastingTests {
       $0.set(op: "exposure", field: "exposure", value: 1.5)
       $0.set(op: "colorbalancergb", field: "contrast", value: 0.2)
       $0.set(op: "colorbalancergb", field: "vibrance", value: 0.3)
+      $0.set(op: "contrastntexture", field: "gain_shadows", value: 0.6)
+      $0.set(op: "contrastntexture", field: "gain_coarse", value: 0.5)
       $0.set(op: "crop", field: "cx", value: 0.1)
       $0.set(op: "sharpen", field: "amount", value: 1.25)
     }
     try edit(b) {
       $0.set(op: "colorbalancergb", field: "vibrance", value: -0.4)
+      $0.set(op: "contrastntexture", field: "gain_medium", value: -0.25)
       $0.set(op: "crop", field: "cx", value: 0.2)
     }
     #expect(await paste(a, [b], .light).trouble == nil)
     #expect(try value(b, "exposure", "exposure") == 1.5)
     #expect(abs(try value(b, "colorbalancergb", "contrast") - 0.2) < 1e-6)
     #expect(abs(try value(b, "colorbalancergb", "vibrance") + 0.4) < 1e-6)
+    // Highlights and Shadows go with Light, Texture and Clarity with Presence
+    #expect(abs(try value(b, "contrastntexture", "gain_shadows") - 0.6) < 1e-6)
+    #expect(try value(b, "contrastntexture", "gain_medium") == -0.25 && value(b, "contrastntexture", "gain_coarse") == 0)
     #expect(abs(try value(b, "crop", "cx") - 0.2) < 1e-6)
     #expect(try open(b).isEnabled(op: "sharpen") == open(a).isEnabled(op: "sharpen") || value(b, "sharpen", "amount") != 1.25)
 
-    _ = await paste(a, [b], .color)
+    _ = await paste(a, [b], .presence)
     #expect(abs(try value(b, "colorbalancergb", "vibrance") - 0.3) < 1e-6)
+    #expect(try value(b, "contrastntexture", "gain_medium") == 0 && value(b, "contrastntexture", "gain_coarse") == 0.5)
+    #expect(abs(try value(b, "contrastntexture", "gain_shadows") - 0.6) < 1e-6)
     _ = await paste(a, [b], .other)
     #expect(try value(b, "sharpen", "amount") == 1.25)
     #expect(abs(try value(b, "crop", "cx") - 0.2) < 1e-6)

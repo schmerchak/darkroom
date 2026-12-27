@@ -9,17 +9,18 @@ struct AdjustPanelTests {
 
   // White Balance, then Light with Exposure and Contrast, since A3
   // Highlights and Shadows after Contrast, since A4 Whites and Blacks, and
-  // since A5 Color with Vibrance and Saturation, and since A6 Film: its
+  // since A5 Vibrance and Saturation, and since A6 Film: its
   // switch, the stock and development menus, film exposure and grain. the
   // format stays in the module
   // (F85: Light first, then White Balance, as the user asked; exposure's
-  // black level right after Exposure)
-  @Test func thePanelHasLightWhiteBalanceColorAndFilm() {
+  // black level right after Exposure. F78: Presence as Lightroom's, Texture
+  // and Clarity ahead of Vibrance and Saturation)
+  @Test func thePanelHasLightWhiteBalancePresenceAndFilm() {
     let listed = A.listed(visible: { _ in true }, open: { _ in true })
-    #expect(listed.map(\.group) == [.light, .whiteBalance, .color, .film])
+    #expect(listed.map(\.group) == [.light, .whiteBalance, .presence, .film])
     #expect(listed.map(\.controls) == [[.exposure, .blackLevel, .contrast, .highlights, .shadows, .whites, .blacks],
                                        [.whiteBalancePreset, .temperature, .tint],
-                                       [.vibrance, .saturation],
+                                       [.texture, .clarity, .vibrance, .saturation],
                                        [.film, .filmStock, .paper, .filmDevelopment, .paperDevelopment,
                                         .filmFormat, .filmExposure, .grain]])
   }
@@ -33,9 +34,9 @@ struct AdjustPanelTests {
     #expect(!A.Control.exposure.ownControl)
   }
 
-  // Color's controls are color balance rgb's global vibrance and
+  // Vibrance and Saturation are color balance rgb's global vibrance and
   // saturation (colorbalancergb.c:98, :82), in percent, steps named for them
-  @Test func colorIsColorBalanceRGB() throws {
+  @Test func vibranceAndSaturationAreColorBalanceRGB() throws {
     for (control, field) in [(A.Control.vibrance, "vibrance"), (.saturation, "saturation_global")] {
       let backing = try #require(A.backing(of: control, toneMapper: .sigmoid))
       #expect(backing.op == "colorbalancergb")
@@ -125,7 +126,7 @@ struct AdjustPanelTests {
     #expect(listed.first?.open == false)
     #expect(listed.map(\.rows) == [1])
     let open = A.listed(visible: { $0 != .tint }, open: { _ in true })
-    #expect(open.map(\.rows) == [8, 3, 3, 9])
+    #expect(open.map(\.rows) == [8, 3, 5, 9])
   }
 
   // F77: Grain is one Amount slider, as Lightroom's: 0 is grain off, and
@@ -241,7 +242,7 @@ struct AdjustPanelTests {
       default: control.group == .film ? .hidden(because: "Applies with film emulation on.") : .shown
       }
     }
-    #expect(entries.map(\.id) == ["adjust.light", "adjust.whiteBalance", "adjust.color", "adjust.film"])
+    #expect(entries.map(\.id) == ["adjust.light", "adjust.whiteBalance", "adjust.presence", "adjust.film"])
     let light = try #require(entries.first { $0.id == "adjust.light" })
     #expect(light.name == "Adjust › Light")
     #expect(light.leads)
@@ -297,7 +298,8 @@ struct AdjustPanelEngineTests {
   @Test func numbersReadAsTheirModuleRows() throws {
     let session = try #require(Fixture.engine.open(path: Fixture.raw))
     let modules = session.modules()
-    for control in [Adjust.Control.exposure, .blackLevel, .contrast, .highlights, .shadows, .vibrance, .saturation] {
+    for control in [Adjust.Control.exposure, .blackLevel, .contrast, .highlights, .shadows, .texture, .clarity, .vibrance,
+                    .saturation] {
       let backing = try #require(Adjust.backing(of: control, toneMapper: nil))
       guard case .number(let name, let t, let unit) = backing.binding else {
         Issue.record("\(control) is no number"); continue
@@ -326,5 +328,68 @@ struct AdjustPanelEngineTests {
     }
     let power = try #require(modules.first { $0.op == "filmicrgb" }?.fields.first { $0.name == "output_power" })
     #expect(power.min == 1 && power.max == 10)
+  }
+}
+
+/// Texture and Clarity: contrast & texture's own middle and coarse details,
+/// in the instance Highlights and Shadows use
+@Suite(.serialized) @MainActor
+struct PresenceEngineTests {
+  static let op = "contrastntexture"
+
+  /// how far a level is from its neighbors `step` pixels away, on average
+  private func contrast(_ f: Frame, _ step: Int) -> Double {
+    var sum = 0.0, n = 0.0
+    func level(_ x: Int, _ y: Int) -> Double { log2(max(Double(f.pixels[4 * (y * f.width + x) + 1]), 1e-3)) }
+    for y in stride(from: 0, to: f.height, by: 2) {
+      for x in 0..<f.width - step {
+        sum += abs(level(x + step, y) - level(x, y))
+        n += 1
+      }
+    }
+    return sum / n
+  }
+
+  @Test(arguments: ["raw", "jpeg"]) func theySoftenAndCrispenAndAre0AtTheStart(_ kind: String) throws {
+    let path: String
+    if kind == "raw" { path = Fixture.raw } else {
+      let url = Fixture.scratch.appending(path: "presence-\(UUID().uuidString).jpg")
+      try PhotoTrashTests.picture.write(to: url)
+      path = url.path
+    }
+    let s = try #require(Fixture.engine.open(path: path))
+    s.setViewport(width: 600, height: 400)
+    let start = try #require(s.render())
+    #expect(s.isEnabled(op: Self.op) == false)
+    for field in ["gain_medium", "gain_coarse"] {
+      #expect(s.set(op: Self.op, field: field, value: 1))
+      let more = try #require(s.render())
+      #expect(s.set(op: Self.op, field: field, value: -1))
+      let less = try #require(s.render())
+      #expect(s.set(op: Self.op, field: field, value: 0))
+      let none = try #require(s.render())
+      // on at 0 it changes nothing that shows: under a tenth of a level
+      #expect(zip(none.pixels, start.pixels).allSatisfy { abs($0 - $1) < 4e-4 }, "\(field)")
+      if kind == "raw" {
+        #expect(contrast(more, 4) > 1.05 * contrast(none, 4), "\(field)")
+        #expect(contrast(less, 4) < 0.95 * contrast(none, 4), "\(field)")
+      }
+    }
+  }
+
+  // what the user set by hand in the module is what Adjust shows, and
+  // Adjust's reset leaves the module's other settings
+  @Test func theModuleSetByHand() throws {
+    let s = try #require(Fixture.engine.open(path: Fixture.raw))
+    s.set(op: Self.op, field: "gain_medium", value: 1.4)
+    s.set(op: Self.op, field: "gain_fine", value: 0.3)
+    s.sync()
+    let modules = Adjust.Modules(s.modules(), image: s.image, film: nil)
+    let context = try #require(modules.context(for: .texture))
+    #expect(context.module.op == Self.op && context.module.enabled)
+    #expect(abs((context.values["gain_medium"] ?? 0) - 1.4) < 1e-6)
+    #expect(modules.context(for: .shadows)?.module.id == context.module.id)
+    #expect(Adjust.owned(by: .texture, toneMapper: .sigmoid) == .fields(["gain_medium"]))
+    #expect(Adjust.owned(by: .clarity, toneMapper: .sigmoid) == .fields(["gain_coarse"]))
   }
 }

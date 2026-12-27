@@ -881,7 +881,7 @@ int dte_image_decoded(int image, int forget);
    them itself: what becomes of the photo later does not change it */
 typedef struct dte_copied dte_copied;
 /* which of them: as the Adjust panel names its groups */
-enum { DTE_PART_LIGHT = 1, DTE_PART_WHITE_BALANCE = 2, DTE_PART_COLOR = 4, DTE_PART_FILM = 8, DTE_PART_CROP = 16,
+enum { DTE_PART_LIGHT = 1, DTE_PART_WHITE_BALANCE = 2, DTE_PART_PRESENCE = 4, DTE_PART_FILM = 8, DTE_PART_CROP = 16,
        DTE_PART_OTHER = 32 };
 /* a session's edit with all queued so far. it does not wait: the copy is made
    in line with the changes, and dte_copied_ready() tells when */

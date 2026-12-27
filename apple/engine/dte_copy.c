@@ -86,7 +86,10 @@ typedef struct _split_t
   const char *fields[8];
 } _split_t;
 static const _split_t _splits[] = {
-  { "colorbalancergb", DTE_PART_LIGHT, DTE_PART_COLOR, { "contrast", "grey_fulcrum" } },
+  { "colorbalancergb", DTE_PART_LIGHT, DTE_PART_PRESENCE, { "contrast", "grey_fulcrum" } },
+  // Highlights and Shadows with the filter they depend on; Texture and Clarity
+  { "contrastntexture", DTE_PART_LIGHT, DTE_PART_PRESENCE,
+    { "gain_shadows", "gain_highlights", "base_detail_level", "halo_control", "noise_bias" } },
   { "channelmixerrgb", DTE_PART_WHITE_BALANCE, DTE_PART_OTHER,
     { "illuminant", "illum_fluo", "illum_led", "adaptation", "x", "y", "temperature" } },
 };
@@ -103,7 +106,7 @@ static unsigned _parts_of(const char *op)
 {
   const _split_t *split = _split_of(op);
   if(split) return split->part | split->rest;
-  if(_IN(op, "exposure", "contrastntexture") || _in(op, _mappers, G_N_ELEMENTS(_mappers))) return DTE_PART_LIGHT;
+  if(!strcmp(op, "exposure") || _in(op, _mappers, G_N_ELEMENTS(_mappers))) return DTE_PART_LIGHT;
   if(!strcmp(op, "temperature")) return DTE_PART_WHITE_BALANCE;
   if(!strcmp(op, _FILM)) return DTE_PART_FILM;
   if(_IN(op, "crop", "ashift")) return DTE_PART_CROP;

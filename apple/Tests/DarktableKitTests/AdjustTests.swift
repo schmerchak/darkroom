@@ -37,7 +37,8 @@ struct AdjustTests {
     ("contrast", -1, 1, 0, 0), ("vibrance", -1, 1, 0, 0), ("saturation_global", -1, 1, 0, 0),
   ])
   static let contrastntexture = module("contrastntexture", [("gain_shadows", -5, 5, 0, 0),
-                                                            ("gain_highlights", -5, 5, 0, 0)])
+                                                            ("gain_highlights", -5, 5, 0, 0),
+                                                            ("gain_medium", -1, 5, 0, 0), ("gain_coarse", -1, 5, 0, 0)])
   static func sigmoid(on: Bool = true) -> ModuleInfo {
     module("sigmoid", enabled: on, [("display_white_target", 20, 1600, 100, 100),
                                     ("display_black_target", 0, 15, 0.0152, 0.0152)])
@@ -81,10 +82,10 @@ struct AdjustTests {
   // MARK: the table
 
   @Test func everyControlBelongsToItsSubGroupInTheDocsOrder() {
-    #expect(A.Group.allCases.map(\.title) == ["Light", "White Balance", "Color", "Film"])
+    #expect(A.Group.allCases.map(\.title) == ["Light", "White Balance", "Presence", "Film"])
     #expect(A.controls(in: .whiteBalance) == [.whiteBalancePreset, .temperature, .tint])
     #expect(A.controls(in: .light) == [.exposure, .blackLevel, .contrast, .highlights, .shadows, .whites, .blacks])
-    #expect(A.controls(in: .color) == [.vibrance, .saturation])
+    #expect(A.controls(in: .presence) == [.texture, .clarity, .vibrance, .saturation])
     #expect(A.controls(in: .film) == [.film, .filmStock, .paper, .filmDevelopment, .paperDevelopment,
                                       .filmFormat, .filmExposure, .grain])
     // undo steps are named for the control
@@ -102,6 +103,8 @@ struct AdjustTests {
     #expect(number(.exposure) == ("exposure", "exposure", 1, " EV"))
     #expect(number(.highlights) == ("contrastntexture", "gain_highlights", 1, ""))
     #expect(number(.shadows) == ("contrastntexture", "gain_shadows", 1, ""))
+    #expect(number(.texture) == ("contrastntexture", "gain_medium", 100, "%"))
+    #expect(number(.clarity) == ("contrastntexture", "gain_coarse", 100, "%"))
     #expect(number(.contrast) == ("colorbalancergb", "contrast", 100, "%"))
     #expect(number(.vibrance) == ("colorbalancergb", "vibrance", 100, "%"))
     #expect(number(.saturation) == ("colorbalancergb", "saturation_global", 100, "%"))
@@ -183,6 +186,11 @@ struct AdjustTests {
     // Vibrance spans all of it, as Lightroom's does (darktable: ±50%)
     #expect(try range(.vibrance, Self.colorbalancergb) == SliderRange(everyday: -1...1, limits: -1...1))
     #expect(try range(.saturation, Self.colorbalancergb) == SliderRange(everyday: -1...1, limits: -1...1))
+    // Texture and Clarity too, where the module's sliders go on to 150%. a
+    // value beyond, typed or set there, still shows
+    #expect(try range(.texture, Self.contrastntexture) == SliderRange(everyday: -1...1, limits: -1...5))
+    #expect(try range(.clarity, Self.contrastntexture) == SliderRange(everyday: -1...1, limits: -1...5))
+    #expect(try range(.clarity, Self.contrastntexture).span(showing: 1.4) == -1...1.4)
     #expect(try range(.shadows, Self.contrastntexture) == SliderRange(everyday: -2...2, limits: -5...5))
     // filmic's white (filmicrgb.c:4389)
     #expect(try range(.whites, Self.filmic(), .filmicrgb) == SliderRange(everyday: 2...8, limits: 0.1...16))
@@ -261,7 +269,7 @@ struct AdjustTests {
     let full = Self.pipe()
     // colorbalancergb and contrastntexture are off: the controls stay,
     // touching one turns its module on
-    for c in [A.Control.contrast, .highlights, .shadows, .vibrance, .saturation] {
+    for c in [A.Control.contrast, .highlights, .shadows, .texture, .clarity, .vibrance, .saturation] {
       #expect(visibility(c, full) == .shown)
     }
     let noLocal = Self.pipe(without: ["contrastntexture"])
@@ -308,7 +316,7 @@ struct AdjustTests {
     }
     // the rest of Adjust stays: it feeds the film
     let on = Self.pipe([Self.sigmoid(on: false)], film: Self.spektrafilm())
-    for c in [A.Control.exposure, .contrast, .shadows, .vibrance, .saturation, .temperature] {
+    for c in [A.Control.exposure, .contrast, .shadows, .texture, .clarity, .vibrance, .saturation, .temperature] {
       #expect(visibility(c, on) == .shown)
     }
   }
@@ -393,6 +401,7 @@ struct AdjustEngineTests {
       ("exposure", "exposure", -18...18), ("colorbalancergb", "contrast", -1...1),
       ("colorbalancergb", "vibrance", -1...1), ("colorbalancergb", "saturation_global", -1...1),
       ("contrastntexture", "gain_shadows", -5...5),
+      ("contrastntexture", "gain_medium", -1...5), ("contrastntexture", "gain_coarse", -1...5),
       ("contrastntexture", "gain_highlights", -5...5), ("sigmoid", "display_black_target", 0...15),
       ("filmicrgb", "white_point_source", 0.1...16), ("agx", "range_black_relative_ev", -20...(-0.1)),
       ("spektrafilm", "exposure_ev", -12...12),

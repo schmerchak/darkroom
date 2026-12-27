@@ -74,7 +74,7 @@
 #                                control's module, value and why it hides
 #   appstate adjust <control> [value]   one control (exposure, blackLevel,
 #                                contrast, highlights, shadows, whites, blacks,
-#                                vibrance, saturation,
+#                                texture, clarity, vibrance, saturation,
 #                                temperature, tint, film, filmStock, paper,
 #                                filmDevelopment, paperDevelopment,
 #                                filmFormat, filmExposure, grain), set as
@@ -88,7 +88,7 @@
 #                                a drag begins with that value; "drag":false
 #                                ends it with one: one step of undo
 #   appstate adjust reset <group>   a sub-group's reset (whiteBalance, light,
-#                                color, film), as its header's button
+#                                presence, film), as its header's button
 #   appstate json '{"cmd":"hold","at":"down","x":930,"y":249}'   the mouse
 #                                held on a slider or a curve, then "drag" and
 #                                "up": other commands can come in between.

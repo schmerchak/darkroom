@@ -2005,7 +2005,7 @@ with checks.checked(work):
 
         go("a")
         start = value("exposure", "exposure")
-        checks.expect("the groups at first", channel("state")["pasting"]["groups"], ["Light", "White Balance", "Color", "Film", "Other Modules"])
+        checks.expect("the groups at first", channel("state")["pasting"]["groups"], ["Light", "White Balance", "Presence", "Film", "Other Modules"])
         checks.expect("nothing to paste", attempt("json", '{"cmd":"settings","do":"paste"}'), False)
         channel("set", module="exposure#0", field="exposure", value=2)
         channel("set", module="crop#0", field="cx", value=0.1)

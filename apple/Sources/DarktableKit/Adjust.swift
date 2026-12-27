@@ -8,13 +8,14 @@ import Foundation
 public enum Adjust {
   public enum Group: String, CaseIterable, Sendable {
     // Light first, as Lightroom's Basic panel leads with its tones (F85)
-    case light, whiteBalance, color, film
+    case light, whiteBalance, presence, film
 
     public var title: String {
       switch self {
       case .whiteBalance: "White Balance"
       case .light: "Light"
-      case .color: "Color"
+      // as Lightroom names it
+      case .presence: "Presence"
       case .film: "Film"
       }
     }
@@ -28,7 +29,7 @@ public enum Adjust {
   public enum Control: String, CaseIterable, Sendable {
     case exposure, blackLevel, contrast, highlights, shadows, whites, blacks
     case whiteBalancePreset, temperature, tint
-    case vibrance, saturation
+    case texture, clarity, vibrance, saturation
     /// spektrafilm's switch, in the Film header
     case film
     case filmStock, paper, filmDevelopment, paperDevelopment, filmFormat, filmExposure
@@ -39,7 +40,7 @@ public enum Adjust {
       switch self {
       case .whiteBalancePreset, .temperature, .tint: .whiteBalance
       case .exposure, .blackLevel, .contrast, .highlights, .shadows, .whites, .blacks: .light
-      case .vibrance, .saturation: .color
+      case .texture, .clarity, .vibrance, .saturation: .presence
       case .film, .filmStock, .paper, .filmFormat, .filmDevelopment, .paperDevelopment, .filmExposure, .grain: .film
       }
     }
@@ -58,6 +59,8 @@ public enum Adjust {
       case .shadows: "Shadows"
       case .whites: "Whites"
       case .blacks: "Blacks"
+      case .texture: "Texture"
+      case .clarity: "Clarity"
       case .vibrance: "Vibrance"
       case .saturation: "Saturation"
       case .film: "Film"
@@ -220,6 +223,13 @@ public enum Adjust {
       case .film: return Backing(op: FilmLevels.op, binding: .filmLevel)
       case nil: return nil
       }
+    // contrastntexture.c:104-105, percentages (:1170-1171): its middle and
+    // its coarse details, in the instance Highlights and Shadows use, so
+    // that the four are one pass. they are the same at every zoom, where
+    // local contrast (bilat.c) follows the part of the photo in view
+    // (design-adjust.md, Presence)
+    case .texture: return number("contrastntexture", "gain_medium", percent, "%")
+    case .clarity: return number("contrastntexture", "gain_coarse", percent, "%")
     // colorbalancergb.c:98 (:1832) and :82 (:1871)
     case .vibrance: return number("colorbalancergb", "vibrance", percent, "%")
     case .saturation: return number("colorbalancergb", "saturation_global", percent, "%")
@@ -252,9 +262,13 @@ public enum Adjust {
   /// a control's slider from its module row's, in the parameter's units:
   /// the same, but Vibrance spans its whole -100..+100%, as Lightroom's and
   /// Saturation do, where darktable's soft range stops at ±50%
-  /// (colorbalancergb.c:1832)
+  /// (colorbalancergb.c:1832). Texture and Clarity span as much, where it
+  /// goes on to 150% (contrastntexture.c:1168)
   public static func span(of control: Control, row: SliderRange) -> SliderRange {
-    control == .vibrance ? SliderRange(everyday: row.limits, limits: row.limits) : row
+    switch control {
+    case .vibrance, .texture, .clarity: SliderRange(everyday: -1...1, limits: row.limits)
+    default: row
+    }
   }
 
   /// the modules Adjust uses, but for the tone mappers, with darktable's
