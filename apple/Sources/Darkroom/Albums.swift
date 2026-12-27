@@ -65,10 +65,11 @@ struct AlbumNameField: View {
   }
 }
 
-/// the section's name, and a + beside the system's button that collapses it.
-/// while that shows, with the pointer there, the list makes the header 23
+/// the section's name, and a button for a new album beside the system's that
+/// collapses it. both show only with the pointer in the row, as in Mail.
+/// while the system's shows, the list makes the header 23
 /// points narrower: the header goes by the row, which stays as wide, so that
-/// the + does not move
+/// the button does not move
 struct AlbumsHeader: View {
   /// from the row's end: the system's button is there from 10 points to 25
   private static let end = 28.5
@@ -92,17 +93,22 @@ struct AlbumsHeader: View {
 private struct NewAlbumButton: View {
   let model: EditorModel
   let onRoom: (CGFloat) -> Void
+  @State private var isHovered = false
+  @FocusState private var isFocused: Bool
 
   var body: some View {
     let title = PhotoAlbums.newTitle(model.severalSelected ?? 0)
     Button { model.newAlbum() } label: {
-      Image(systemName: "plus").frame(width: 22, height: 16).contentShape(.rect)
+      Image(systemName: "rectangle.stack.badge.plus")
+        .opacity(isHovered || isFocused ? 1 : 0)
+        .frame(width: 22, height: 16).contentShape(.rect)
     }
       .buttonStyle(.borderless)
+      .focused($isFocused)
       .disabled(!model.library.isLoaded)
       .help(title)
       .accessibilityHidden(true)
-      .background(HeaderButton(title: title, isEnabled: model.library.isLoaded, onRoom: onRoom) { model.newAlbum() })
+      .background(HeaderButton(title: title, isEnabled: model.library.isLoaded, onRoom: onRoom, onHover: { isHovered = $0 }) { model.newAlbum() })
   }
 }
 
@@ -113,6 +119,8 @@ private struct HeaderButton: NSViewRepresentable {
   let isEnabled: Bool
   /// from the header's start to the end of its row, now and as that changes
   let onRoom: (CGFloat) -> Void
+  /// whether the pointer is in the row
+  let onHover: (Bool) -> Void
   let press: () -> Void
 
   func makeNSView(context: Context) -> Place { Place() }
@@ -121,12 +129,16 @@ private struct HeaderButton: NSViewRepresentable {
     view.button.setAccessibilityEnabled(isEnabled)
     view.button.press = press
     view.onRoom = onRoom
+    view.onHover = onHover
   }
 
   final class Place: NSView {
     let button = Button()
     var onRoom: (CGFloat) -> Void = { _ in }
+    var onHover: (Bool) -> Void = { _ in }
     private weak var row: NSTableRowView?
+    /// of the row, since the header ends before the system's button
+    private var tracking: NSTrackingArea?
 
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
@@ -148,12 +160,19 @@ private struct HeaderButton: NSViewRepresentable {
       guard let next = cell.superview as? NSTableRowView else { return }
       if next !== row {
         NotificationCenter.default.removeObserver(self)
+        if let tracking { row?.removeTrackingArea(tracking) }
         row = next
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        next.addTrackingArea(area)
+        tracking = area
         next.postsFrameChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(measure), name: NSView.frameDidChangeNotification, object: next)
       }
       measure()
     }
+
+    override func mouseEntered(with event: NSEvent) { onHover(true) }
+    override func mouseExited(with event: NSEvent) { onHover(false) }
 
     @objc private func measure() {
       var cell = superview
