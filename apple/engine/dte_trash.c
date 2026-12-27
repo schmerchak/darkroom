@@ -42,21 +42,6 @@ static const struct { const char *name, *column, *same; } _names[] = {
   { "cameras", "camera_id", "m.maker IS k.maker AND m.model IS k.model AND m.alias IS k.alias" },
 };
 
-static gboolean _run(const char *format, ...) G_GNUC_PRINTF(1, 2);
-static gboolean _run(const char *format, ...)
-{
-  va_list args;
-  va_start(args, format);
-  gchar *sql = g_strdup_vprintf(format, args);
-  va_end(args);
-  char *error = NULL;
-  const gboolean done = sqlite3_exec(dt_database_get(darktable.db), sql, NULL, NULL, &error) == SQLITE_OK;
-  if(!done) dt_print(DT_DEBUG_ALWAYS, "[dtengine] %s: %s", error, sql);
-  sqlite3_free(error);
-  g_free(sql);
-  return done;
-}
-
 static int _number(const char *sql)
 {
   sqlite3_stmt *stmt;
@@ -138,38 +123,38 @@ static gboolean _end_uses(const GArray *ids)
 
 static gboolean _prepare(void)
 {
-  gboolean ok = _run("CREATE TABLE IF NOT EXISTS memory.leaving (id INTEGER PRIMARY KEY);"
-                     "CREATE TABLE IF NOT EXISTS memory.kept_images AS SELECT * FROM main.images WHERE 0;"
-                     "CREATE INDEX IF NOT EXISTS memory.kept_images_id ON kept_images (id);"
-                     // on their way back. a table cannot be dropped while anyone
-                     // reads the library, so it stays
-                     "CREATE TABLE IF NOT EXISTS memory.coming AS SELECT * FROM main.images WHERE 0;"
-                     "CREATE TABLE IF NOT EXISTS memory.kept_folders (id INTEGER PRIMARY KEY, folder VARCHAR);"
-                     // the photos a group was left with: the one that led them, and leads now
-                     "CREATE TABLE IF NOT EXISTS memory.kept_groups (id INTEGER, led INTEGER, leads INTEGER);"
-                     // its tags by name: an album can be deleted meanwhile, and its
-                     // number be another tag's
-                     "CREATE TABLE IF NOT EXISTS memory.kept_tag_names (imgid INTEGER, tagid INTEGER, name VARCHAR);"
-                     // the sidecars set aside (_set_aside()), in that order
-                     "CREATE TABLE IF NOT EXISTS memory.kept_aside"
-                     " (n INTEGER PRIMARY KEY, id INTEGER, sidecar VARCHAR, aside VARCHAR, ours INTEGER)");
+  gboolean ok = dte_run("CREATE TABLE IF NOT EXISTS memory.leaving (id INTEGER PRIMARY KEY);"
+                        "CREATE TABLE IF NOT EXISTS memory.kept_images AS SELECT * FROM main.images WHERE 0;"
+                        "CREATE INDEX IF NOT EXISTS memory.kept_images_id ON kept_images (id);"
+                        // on their way back. a table cannot be dropped while anyone
+                        // reads the library, so it stays
+                        "CREATE TABLE IF NOT EXISTS memory.coming AS SELECT * FROM main.images WHERE 0;"
+                        "CREATE TABLE IF NOT EXISTS memory.kept_folders (id INTEGER PRIMARY KEY, folder VARCHAR);"
+                        // the photos a group was left with: the one that led them, and leads now
+                        "CREATE TABLE IF NOT EXISTS memory.kept_groups (id INTEGER, led INTEGER, leads INTEGER);"
+                        // its tags by name: an album can be deleted meanwhile, and its
+                        // number be another tag's
+                        "CREATE TABLE IF NOT EXISTS memory.kept_tag_names (imgid INTEGER, tagid INTEGER, name VARCHAR);"
+                        // the sidecars set aside (_set_aside()), in that order
+                        "CREATE TABLE IF NOT EXISTS memory.kept_aside"
+                        " (n INTEGER PRIMARY KEY, id INTEGER, sidecar VARCHAR, aside VARCHAR, ours INTEGER)");
   for(size_t i = 0; ok && i < G_N_ELEMENTS(_tables); i++)
-    ok = _run("CREATE TABLE IF NOT EXISTS memory.kept_%s AS SELECT * FROM main.%s WHERE 0;"
-              "CREATE INDEX IF NOT EXISTS memory.kept_%s_photo ON kept_%s (%s)",
-              _tables[i].name, _tables[i].name, _tables[i].name, _tables[i].name, _tables[i].photo);
+    ok = dte_run("CREATE TABLE IF NOT EXISTS memory.kept_%s AS SELECT * FROM main.%s WHERE 0;"
+                 "CREATE INDEX IF NOT EXISTS memory.kept_%s_photo ON kept_%s (%s)",
+                 _tables[i].name, _tables[i].name, _tables[i].name, _tables[i].name, _tables[i].photo);
   for(size_t i = 0; ok && i < G_N_ELEMENTS(_names); i++)
-    ok = _run("CREATE TABLE IF NOT EXISTS memory.kept_%s AS SELECT * FROM main.%s WHERE 0", _names[i].name, _names[i].name);
-  return ok && _run("DELETE FROM memory.leaving");
+    ok = dte_run("CREATE TABLE IF NOT EXISTS memory.kept_%s AS SELECT * FROM main.%s WHERE 0", _names[i].name, _names[i].name);
+  return ok && dte_run("DELETE FROM memory.leaving");
 }
 
 static gboolean _forget_kept(void)
 {
-  gboolean ok = _run("DELETE FROM memory.kept_images WHERE id IN " _LEAVING
-                     "; DELETE FROM memory.kept_groups WHERE led IN " _LEAVING
-                     "; DELETE FROM memory.kept_tag_names WHERE imgid IN " _LEAVING
-                     "; DELETE FROM memory.kept_aside WHERE id IN " _LEAVING);
+  gboolean ok = dte_run("DELETE FROM memory.kept_images WHERE id IN " _LEAVING
+                        "; DELETE FROM memory.kept_groups WHERE led IN " _LEAVING
+                        "; DELETE FROM memory.kept_tag_names WHERE imgid IN " _LEAVING
+                        "; DELETE FROM memory.kept_aside WHERE id IN " _LEAVING);
   for(size_t i = 0; ok && i < G_N_ELEMENTS(_tables); i++)
-    ok = _run("DELETE FROM memory.kept_%s WHERE %s IN " _LEAVING, _tables[i].name, _tables[i].photo);
+    ok = dte_run("DELETE FROM memory.kept_%s WHERE %s IN " _LEAVING, _tables[i].name, _tables[i].photo);
   return ok;
 }
 
@@ -305,7 +290,7 @@ static gboolean _gather(const char *folder, const char *name)
   if(!photos) return FALSE;
   gboolean ok = photos->len > 0;
   for(guint i = 0; ok && i < photos->len; i++)
-    ok = _run("INSERT OR IGNORE INTO memory.leaving VALUES (%d)", g_array_index(photos, int, i));
+    ok = dte_run("INSERT OR IGNORE INTO memory.leaving VALUES (%d)", g_array_index(photos, int, i));
   g_array_free(photos, TRUE);
   return ok;
 }
@@ -359,7 +344,7 @@ static _lack_t _lack(const int image, const char *sidecar)
   if(sqlite3_step(stmt) == SQLITE_ROW)
   {
     lack = _LACKS_NOTHING;
-    // _note_library_ahead() in dtengine.c
+    // dte_note_library_ahead() in dtengine.c
     const sqlite3_int64 written = sqlite3_column_int64(stmt, 0);
     const gboolean is_ahead = written < -1, has_edits = is_ahead || sqlite3_column_int(stmt, 1);
     GStatBuf there;
@@ -581,7 +566,7 @@ static GPtrArray *_files(const char *folder, const char *name)
 // a copy of the rows goes to memory
 static gboolean _keep(void)
 {
-  gboolean ok = _run("INSERT INTO memory.kept_images SELECT * FROM main.images WHERE id IN " _LEAVING
+  gboolean ok = dte_run("INSERT INTO memory.kept_images SELECT * FROM main.images WHERE id IN " _LEAVING
                         "; INSERT OR REPLACE INTO memory.kept_folders SELECT id, folder FROM main.film_rolls"
                         " WHERE id IN (SELECT film_id FROM main.images WHERE id IN " _LEAVING ")"
                         "; INSERT INTO memory.kept_groups SELECT id, group_id,"
@@ -590,25 +575,25 @@ static gboolean _keep(void)
                         "; INSERT INTO memory.kept_tag_names SELECT t.imgid, t.tagid, n.name"
                         " FROM main.tagged_images AS t JOIN data.tags AS n ON n.id = t.tagid WHERE t.imgid IN " _LEAVING);
   for(size_t i = 0; ok && i < G_N_ELEMENTS(_tables); i++)
-    ok = _run("INSERT INTO memory.kept_%s SELECT * FROM main.%s WHERE %s IN " _LEAVING, _tables[i].name, _tables[i].name,
-              _tables[i].photo);
+    ok = dte_run("INSERT INTO memory.kept_%s SELECT * FROM main.%s WHERE %s IN " _LEAVING, _tables[i].name, _tables[i].name,
+                 _tables[i].photo);
   for(size_t i = 0; ok && i < G_N_ELEMENTS(_names); i++)
-    ok = _run("INSERT INTO memory.kept_%s SELECT * FROM main.%s"
-              " WHERE id IN (SELECT %s FROM main.images WHERE id IN " _LEAVING ")"
-              " AND id NOT IN (SELECT id FROM memory.kept_%s)", _names[i].name, _names[i].name, _names[i].column, _names[i].name);
+    ok = dte_run("INSERT INTO memory.kept_%s SELECT * FROM main.%s"
+                 " WHERE id IN (SELECT %s FROM main.images WHERE id IN " _LEAVING ")"
+                 " AND id NOT IN (SELECT id FROM memory.kept_%s)", _names[i].name, _names[i].name, _names[i].column, _names[i].name);
   return ok;
 }
 
 static gboolean _delete(void)
 {
-  gboolean ok = _run("UPDATE main.images SET group_id = (SELECT leads FROM memory.kept_groups AS g WHERE g.id = images.id AND g.led IN " _LEAVING ")"
-                     " WHERE group_id IN " _LEAVING " AND id NOT IN " _LEAVING
-                     // one that leads others cannot be deleted before them
-                     "; UPDATE main.images SET group_id = id WHERE id IN " _LEAVING
-                     "; DELETE FROM main.selected_images WHERE imgid IN " _LEAVING);
+  gboolean ok = dte_run("UPDATE main.images SET group_id = (SELECT leads FROM memory.kept_groups AS g WHERE g.id = images.id AND g.led IN " _LEAVING ")"
+                        " WHERE group_id IN " _LEAVING " AND id NOT IN " _LEAVING
+                        // one that leads others cannot be deleted before them
+                        "; UPDATE main.images SET group_id = id WHERE id IN " _LEAVING
+                        "; DELETE FROM main.selected_images WHERE imgid IN " _LEAVING);
   for(size_t i = 0; ok && i < G_N_ELEMENTS(_tables); i++)
-    ok = _run("DELETE FROM main.%s WHERE %s IN " _LEAVING, _tables[i].name, _tables[i].photo);
-  return ok && _run("DELETE FROM main.images WHERE id IN " _LEAVING);
+    ok = dte_run("DELETE FROM main.%s WHERE %s IN " _LEAVING, _tables[i].name, _tables[i].photo);
+  return ok && dte_run("DELETE FROM main.images WHERE id IN " _LEAVING);
 }
 
 gboolean dte_trash_rename_tag(const int tag, const char *name)
@@ -640,12 +625,12 @@ gboolean dte_trash_rename_tag(const int tag, const char *name)
 // them the sidecar says too much, and is written anew
 static gboolean _insert_tags(void)
 {
-  return _run("INSERT OR REPLACE INTO main.tagged_images (imgid, tagid, position)"
-              " SELECT k.imgid, t.id, k.position FROM memory.kept_tagged_images AS k"
-              " JOIN memory.kept_tag_names AS n ON n.imgid = k.imgid AND n.tagid = k.tagid"
-              " JOIN data.tags AS t ON t.name = n.name WHERE k.imgid IN " _LEAVING
-              "; UPDATE main.images SET write_timestamp = -write_timestamp WHERE write_timestamp > 0 AND id IN " _LEAVING
-              " AND id IN (SELECT imgid FROM memory.kept_tag_names WHERE name NOT IN (SELECT name FROM data.tags))");
+  return dte_run("INSERT OR REPLACE INTO main.tagged_images (imgid, tagid, position)"
+                 " SELECT k.imgid, t.id, k.position FROM memory.kept_tagged_images AS k"
+                 " JOIN memory.kept_tag_names AS n ON n.imgid = k.imgid AND n.tagid = k.tagid"
+                 " JOIN data.tags AS t ON t.name = n.name WHERE k.imgid IN " _LEAVING
+                 "; UPDATE main.images SET write_timestamp = -write_timestamp WHERE write_timestamp > 0 AND id IN " _LEAVING
+                 " AND id IN (SELECT imgid FROM memory.kept_tag_names WHERE name NOT IN (SELECT name FROM data.tags))");
 }
 
 // the rows as they were, in a folder that has this number now
@@ -653,46 +638,46 @@ static gboolean _insert(const int film)
 {
   gboolean ok = TRUE;
   for(size_t i = 0; ok && i < G_N_ELEMENTS(_names); i++)
-    ok = _run("INSERT INTO main.%s SELECT * FROM memory.kept_%s AS k"
-              " WHERE k.id IN (SELECT %s FROM memory.kept_images WHERE id IN " _LEAVING ")"
-              " AND NOT EXISTS (SELECT 1 FROM main.%s AS m WHERE %s);"
-              // another photo may have brought the name back, with another number
-              "UPDATE memory.kept_images SET %s ="
-              " (SELECT m.id FROM memory.kept_%s AS k JOIN main.%s AS m ON %s WHERE k.id = %s ORDER BY m.id <> k.id LIMIT 1)"
-              " WHERE id IN " _LEAVING " AND %s IN (SELECT id FROM memory.kept_%s)",
-              _names[i].name, _names[i].name, _names[i].column, _names[i].name, _names[i].same, _names[i].column,
-              _names[i].name, _names[i].name, _names[i].same, _names[i].column, _names[i].column, _names[i].name);
-  ok = ok && _run("DELETE FROM memory.coming; INSERT INTO memory.coming SELECT * FROM memory.kept_images WHERE id IN " _LEAVING
-                  "; UPDATE memory.coming SET group_id = id; UPDATE memory.coming SET film_id = %d WHERE %d > 0"
-                  "; INSERT INTO main.images SELECT * FROM memory.coming; DELETE FROM memory.coming", film, film)
+    ok = dte_run("INSERT INTO main.%s SELECT * FROM memory.kept_%s AS k"
+                 " WHERE k.id IN (SELECT %s FROM memory.kept_images WHERE id IN " _LEAVING ")"
+                 " AND NOT EXISTS (SELECT 1 FROM main.%s AS m WHERE %s);"
+                 // another photo may have brought the name back, with another number
+                 "UPDATE memory.kept_images SET %s ="
+                 " (SELECT m.id FROM memory.kept_%s AS k JOIN main.%s AS m ON %s WHERE k.id = %s ORDER BY m.id <> k.id LIMIT 1)"
+                 " WHERE id IN " _LEAVING " AND %s IN (SELECT id FROM memory.kept_%s)",
+                 _names[i].name, _names[i].name, _names[i].column, _names[i].name, _names[i].same, _names[i].column,
+                 _names[i].name, _names[i].name, _names[i].same, _names[i].column, _names[i].column, _names[i].name);
+  ok = ok && dte_run("DELETE FROM memory.coming; INSERT INTO memory.coming SELECT * FROM memory.kept_images WHERE id IN " _LEAVING
+                     "; UPDATE memory.coming SET group_id = id; UPDATE memory.coming SET film_id = %d WHERE %d > 0"
+                     "; INSERT INTO main.images SELECT * FROM memory.coming; DELETE FROM memory.coming", film, film)
        // to the group it was of, if that is there, and what it led
-       && _run("UPDATE main.images SET group_id = (SELECT k.group_id FROM memory.kept_images AS k WHERE k.id = images.id)"
-               " WHERE id IN " _LEAVING " AND (SELECT k.group_id FROM memory.kept_images AS k WHERE k.id = images.id)"
-               "                              IN (SELECT id FROM main.images)"
-               "; UPDATE main.images SET group_id = (SELECT g.led FROM memory.kept_groups AS g"
-               "   WHERE g.id = images.id AND g.leads = images.group_id AND g.led IN " _LEAVING ")"
-               " WHERE EXISTS (SELECT 1 FROM memory.kept_groups AS g"
-               "   WHERE g.id = images.id AND g.leads = images.group_id AND g.led IN " _LEAVING ")");
+       && dte_run("UPDATE main.images SET group_id = (SELECT k.group_id FROM memory.kept_images AS k WHERE k.id = images.id)"
+                  " WHERE id IN " _LEAVING " AND (SELECT k.group_id FROM memory.kept_images AS k WHERE k.id = images.id)"
+                  "                              IN (SELECT id FROM main.images)"
+                  "; UPDATE main.images SET group_id = (SELECT g.led FROM memory.kept_groups AS g"
+                  "   WHERE g.id = images.id AND g.leads = images.group_id AND g.led IN " _LEAVING ")"
+                  " WHERE EXISTS (SELECT 1 FROM memory.kept_groups AS g"
+                  "   WHERE g.id = images.id AND g.leads = images.group_id AND g.led IN " _LEAVING ")");
   for(size_t i = 0; ok && i < G_N_ELEMENTS(_tables); i++)
     if(strcmp(_tables[i].name, "tagged_images"))
-      ok = _run("INSERT OR REPLACE INTO main.%s SELECT * FROM memory.kept_%s WHERE %s IN " _LEAVING, _tables[i].name,
-                _tables[i].name, _tables[i].photo);
+      ok = dte_run("INSERT OR REPLACE INTO main.%s SELECT * FROM memory.kept_%s WHERE %s IN " _LEAVING, _tables[i].name,
+                   _tables[i].name, _tables[i].photo);
   return ok && _insert_tags();
 }
 
 // what darktable remembers of them, and of the photos that were or are in a
 // group with them
-static void _forget_cached(const GArray *ids, const GArray *others)
+static void _forget_cached(const GArray *ids)
 {
   for(guint i = 0; i < ids->len; i++)
   {
     dte_drop_decoded(g_array_index(ids, int, i));
     dt_image_cache_remove(g_array_index(ids, int, i));
   }
+  GArray *others = _ids("SELECT id FROM memory.kept_groups WHERE led IN " _LEAVING);
   for(guint i = 0; i < others->len; i++) dt_image_cache_remove(g_array_index(others, int, i));
+  g_array_free(others, TRUE);
 }
-
-#define _GROUPED "SELECT id FROM memory.kept_groups WHERE led IN " _LEAVING
 
 // all the library has of a photo's file. DTE_OUT_DONE, or why not
 static int _all_of(const int image, GArray **ids)
@@ -764,9 +749,7 @@ static int _take_out(const int image, const gboolean anyway, const dte_move_file
       }
       else if(dte_commit())
       {
-        GArray *others = _ids(_GROUPED);
-        _forget_cached(ids, others);
-        g_array_free(others, TRUE);
+        _forget_cached(ids);
         result = DTE_OUT_DONE;
       }
       else if(move)
@@ -828,7 +811,7 @@ static int _put_back(const GArray *ids, const dte_move_files move, void *data)
   gchar *folder = NULL, *name = NULL;
   if(!ids->len || !_prepare()) return DTE_OUT_FAILED;
   for(guint i = 0; i < ids->len; i++)
-    if(!_run("INSERT OR IGNORE INTO memory.leaving VALUES (%d)", g_array_index(ids, int, i))) return DTE_OUT_FAILED;
+    if(!dte_run("INSERT OR IGNORE INTO memory.leaving VALUES (%d)", g_array_index(ids, int, i))) return DTE_OUT_FAILED;
   if(_number("SELECT COUNT(*) FROM memory.kept_images WHERE id IN " _LEAVING) != (int)ids->len
      || _file_of(g_array_index(ids, int, 0), "memory.kept_images", "memory.kept_folders", &folder, &name) != DTE_OUT_DONE)
     return DTE_OUT_GONE;
@@ -854,9 +837,7 @@ static int _put_back(const GArray *ids, const dte_move_files move, void *data)
     }
     else if(dte_commit())
     {
-      GArray *others = _ids(_GROUPED);
-      _forget_cached(ids, others);
-      g_array_free(others, TRUE);
+      _forget_cached(ids);
       _put_asides_back();
       _forget_kept();
       // one that did not come back from the Trash is written anew. without the

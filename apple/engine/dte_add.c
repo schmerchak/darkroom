@@ -178,9 +178,8 @@ dt_imgid_t dte_library_import(const dt_filmid_t folder, const char *path)
   if(!dt_is_valid_filmid(folder)) return NO_IMGID;
   // darktable goes on without the row it could not write, and crashes
   // (image.c, _image_import_internal()): a write that changes nothing tells
-  gchar *sql = g_strdup_printf("UPDATE main.film_rolls SET access_timestamp = access_timestamp WHERE id = %d", folder);
-  const gboolean can_write = sqlite3_exec(dt_database_get(darktable.db), sql, NULL, NULL, NULL) == SQLITE_OK;
-  g_free(sql);
+  const gboolean can_write
+      = dte_run("UPDATE main.film_rolls SET access_timestamp = access_timestamp WHERE id = %d", folder);
   const dt_imgid_t imgid = can_write ? dt_image_import(folder, path, TRUE, FALSE) : NO_IMGID;
   // an album that came with the sidecar: exports leave out the tags darktable
   // lists as its own, and it lists none that it reads

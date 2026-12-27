@@ -101,16 +101,24 @@ static const _split_t *_split_of(const char *op)
   return NULL;
 }
 
+static gboolean _is_mapper(const char *op) { return _in(op, _mappers, G_N_ELEMENTS(_mappers)); }
+
 // the groups a module belongs to
 static unsigned _parts_of(const char *op)
 {
   const _split_t *split = _split_of(op);
   if(split) return split->part | split->rest;
-  if(!strcmp(op, "exposure") || _in(op, _mappers, G_N_ELEMENTS(_mappers))) return DTE_PART_LIGHT;
+  if(!strcmp(op, "exposure") || _is_mapper(op)) return DTE_PART_LIGHT;
   if(!strcmp(op, "temperature")) return DTE_PART_WHITE_BALANCE;
   if(!strcmp(op, _FILM)) return DTE_PART_FILM;
   if(_IN(op, "crop", "ashift")) return DTE_PART_CROP;
   return DTE_PART_OTHER;
+}
+
+// a module of two groups, and only one of them is among `parts`
+static gboolean _is_partly(const char *op, const unsigned parts)
+{
+  return _split_of(op) && (parts & _parts_of(op)) != _parts_of(op);
 }
 
 // strokes, spots and pictures laid on the one photo
@@ -293,6 +301,8 @@ typedef struct _target_t
   // one is a raw and the other is not
   gboolean crosses;
   gboolean same_camera;
+  // the other one has film on
+  gboolean source_film;
   gboolean changed;
 } _target_t;
 
@@ -431,7 +441,7 @@ static void _paste_item(_target_t *t, dt_iop_module_t *m, const _item_t *item, c
     as_started.enabled = own->enabled;
     as_started.params = own->params;
     if(own->blend_params) as_started.blend = *own->blend_params;
-    if(split && (t->parts & _parts_of(item->op)) != _parts_of(item->op))
+    if(_is_partly(item->op, t->parts))
       _paste_split(t, m, &as_started, split);
     else
       _store(t, m, own->enabled, own->params, &as_started.blend, NULL);
@@ -442,8 +452,7 @@ static void _paste_item(_target_t *t, dt_iop_module_t *m, const _item_t *item, c
   if(is_new) m = _add_instance(t, item->op);
   if(!m || m->params_size != item->size) return;
 
-  const unsigned both = split ? split->part | split->rest : 0;
-  if(split && (t->parts & both) != both)
+  if(_is_partly(item->op, t->parts))
     _paste_split(t, m, item, split);
   else if(!strcmp(item->op, "ashift"))
   {
@@ -465,28 +474,27 @@ static void _paste_item(_target_t *t, dt_iop_module_t *m, const _item_t *item, c
 static void _paste_view_transform(_target_t *t, const gboolean had_film)
 {
   const gboolean light = t->parts & DTE_PART_LIGHT, film = t->parts & DTE_PART_FILM;
-  gboolean source_film = FALSE, source_mapper = FALSE;
+  gboolean source_mapper = FALSE;
   for(const GList *l = t->c->items; l; l = g_list_next(l))
   {
     const _item_t *item = l->data;
-    if(!strcmp(item->op, _FILM)) source_film |= item->enabled;
-    if(_in(item->op, _mappers, G_N_ELEMENTS(_mappers))) source_mapper |= item->enabled;
+    if(_is_mapper(item->op)) source_mapper |= item->enabled;
   }
-  const gboolean has_film = film ? source_film : had_film;
+  const gboolean has_film = film ? t->source_film : had_film;
   // the switches go along where film is, or is not, for both
-  const gboolean switches = light && !t->crosses && has_film == source_film;
+  const gboolean switches = light && !t->crosses && has_film == t->source_film;
   for(const GList *l = t->c->items; l; l = g_list_next(l))
   {
     const _item_t *item = l->data;
-    if(!_in(item->op, _mappers, G_N_ELEMENTS(_mappers)) || item->multi_priority) continue;
+    if(!_is_mapper(item->op) || item->multi_priority) continue;
     dt_iop_module_t *m = _instance(t->dev, item->op, 0);
     if(!m || m->params_size != item->size || item->drawn) continue;
     if(light && !t->crosses)
       _store(t, m, switches ? item->enabled : m->enabled, item->params, _is_masked(&item->blend) ? NULL : &item->blend, NULL);
     // with both on there, film has no data to render with
-    if(film && source_film && !source_mapper && m->enabled) _switch(t, m, FALSE);
+    if(film && t->source_film && !source_mapper && m->enabled) _switch(t, m, FALSE);
   }
-  if(!film || !had_film || source_film) return;
+  if(!film || !had_film || t->source_film) return;
   gboolean has_mapper = FALSE;
   for(size_t i = 0; i < G_N_ELEMENTS(_mappers); i++)
   {
@@ -500,12 +508,12 @@ static void _paste_view_transform(_target_t *t, const gboolean had_film)
   for(const GList *l = t->dev->history; l; l = g_list_next(l))
   {
     const dt_dev_history_item_t *h = l->data;
-    if(h->enabled && !h->multi_priority && _in(h->op_name, _mappers, G_N_ELEMENTS(_mappers))) back = h->module;
+    if(h->enabled && !h->multi_priority && _is_mapper(h->op_name)) back = h->module;
   }
   for(const GList *l = t->c->items; l && !back && !t->crosses; l = g_list_next(l))
   {
     const _item_t *item = l->data;
-    if(item->enabled && !item->multi_priority && _in(item->op, _mappers, G_N_ELEMENTS(_mappers)))
+    if(item->enabled && !item->multi_priority && _is_mapper(item->op))
       back = _instance(t->dev, item->op, 0);
   }
   if(!back && dt_image_is_raw(&t->dev->image_storage)) back = _instance(t->dev, "sigmoid", 0);
@@ -524,16 +532,14 @@ static void _paste_film_levels(_target_t *t)
     if(_is_levels(m->op, m->multi_name, m->multi_name_hand_edited)) own = m;
   }
   const _item_t *copied = NULL;
-  gboolean source_film = FALSE;
   for(const GList *l = t->c->items; l; l = g_list_next(l))
   {
     const _item_t *item = l->data;
     if(_is_levels(item->op, item->name, item->named)) copied = item;
-    if(!strcmp(item->op, _FILM)) source_film |= item->enabled;
   }
   if(own && !has_film)
     _switch(t, own, FALSE);
-  else if(t->parts & DTE_PART_LIGHT && has_film && source_film)
+  else if(t->parts & DTE_PART_LIGHT && has_film && t->source_film)
   {
     if(copied && copied->enabled && !copied->drawn)
     {
@@ -556,12 +562,17 @@ gboolean dte_paste_into(dt_develop_t *dev, const dt_develop_t *start, const dte_
   t.same_camera = c->camera[0] && !strcmp(c->camera, img->camera_makermodel);
   const dt_iop_module_t *film = _instance(dev, _FILM, -1);
   const gboolean had_film = film && film->enabled;
+  for(const GList *l = c->items; l; l = g_list_next(l))
+  {
+    const _item_t *item = l->data;
+    if(!strcmp(item->op, _FILM)) t.source_film |= item->enabled;
+  }
 
   GHashTable *seen = g_hash_table_new(g_str_hash, g_str_equal);
   for(const GList *l = c->items; l; l = g_list_next(l))
   {
     const char *op = ((const _item_t *)l->data)->op;
-    if(!(_parts_of(op) & parts) || _in(op, _mappers, G_N_ELEMENTS(_mappers)) || _is_drawn(op)
+    if(!(_parts_of(op) & parts) || _is_mapper(op) || _is_drawn(op)
        || !g_hash_table_add(seen, (gpointer)op))
       continue;
     dt_iop_module_t *first = _instance(dev, op, -1);
@@ -592,8 +603,7 @@ gboolean dte_paste_into(dt_develop_t *dev, const dt_develop_t *start, const dte_
       index++;
     }
     // the photo's further ones do nothing the other photo has
-    const _split_t *split = _split_of(op);
-    if(!split || (parts & _parts_of(op)) == _parts_of(op))
+    if(!_is_partly(op, parts))
       for(; index < own->len; index++) _switch(&t, g_ptr_array_index(own, index), FALSE);
     g_ptr_array_free(own, TRUE);
   }
@@ -624,19 +634,6 @@ dt_develop_t *dte_start_for_paste(const dte_copied *c, const dt_imgid_t imgid)
 
 // what an edit is there, but for the photo's own row
 static const char *const _tables[] = { "history", "masks_history", "module_order", "history_hash" };
-
-static gboolean _run(const char *format, ...) G_GNUC_PRINTF(1, 2);
-static gboolean _run(const char *format, ...)
-{
-  va_list args;
-  va_start(args, format);
-  gchar *sql = g_strdup_vprintf(format, args);
-  va_end(args);
-  const gboolean done = sqlite3_exec(dt_database_get(darktable.db), sql, NULL, NULL, NULL) == SQLITE_OK;
-  if(!done) dt_print(DT_DEBUG_ALWAYS, "[dtengine] %s: %s", sqlite3_errmsg(dt_database_get(darktable.db)), sql);
-  g_free(sql);
-  return done;
-}
 
 static gboolean _has_presets(const dt_imgid_t imgid)
 {
@@ -671,23 +668,23 @@ int dte_keep_edit(const dt_imgid_t imgid)
   const int kept = last + 1;
   int end = 0;
   dt_image_get_history_end(imgid, &end);
-  gboolean ok = _run("CREATE TABLE IF NOT EXISTS memory.edit_kept"
-                     " (kept INTEGER PRIMARY KEY, history_end INTEGER, presets INTEGER);"
-                     "INSERT INTO memory.edit_kept VALUES (%d, %d, %d)", kept, end, _has_presets(imgid));
+  gboolean ok = dte_run("CREATE TABLE IF NOT EXISTS memory.edit_kept"
+                        " (kept INTEGER PRIMARY KEY, history_end INTEGER, presets INTEGER);"
+                        "INSERT INTO memory.edit_kept VALUES (%d, %d, %d)", kept, end, _has_presets(imgid));
   for(size_t i = 0; ok && i < G_N_ELEMENTS(_tables); i++)
-    ok = _run("CREATE TABLE IF NOT EXISTS memory.edit_%s AS SELECT * FROM main.%s WHERE 0;"
-              "CREATE INDEX IF NOT EXISTS memory.edit_%s_photo ON edit_%s (imgid);"
-              "INSERT INTO memory.edit_%s SELECT * FROM main.%s WHERE imgid = %d;"
-              "UPDATE memory.edit_%s SET imgid = %d WHERE imgid = %d",
-              _tables[i], _tables[i], _tables[i], _tables[i], _tables[i], _tables[i], imgid, _tables[i], -kept, imgid);
+    ok = dte_run("CREATE TABLE IF NOT EXISTS memory.edit_%s AS SELECT * FROM main.%s WHERE 0;"
+                 "CREATE INDEX IF NOT EXISTS memory.edit_%s_photo ON edit_%s (imgid);"
+                 "INSERT INTO memory.edit_%s SELECT * FROM main.%s WHERE imgid = %d;"
+                 "UPDATE memory.edit_%s SET imgid = %d WHERE imgid = %d",
+                 _tables[i], _tables[i], _tables[i], _tables[i], _tables[i], _tables[i], imgid, _tables[i], -kept, imgid);
   if(!ok) return 0;
   return last = kept;
 }
 
 static void _forget(const int kept)
 {
-  _run("DELETE FROM memory.edit_kept WHERE kept = %d", kept);
-  for(size_t i = 0; i < G_N_ELEMENTS(_tables); i++) _run("DELETE FROM memory.edit_%s WHERE imgid = %d", _tables[i], -kept);
+  dte_run("DELETE FROM memory.edit_kept WHERE kept = %d", kept);
+  for(size_t i = 0; i < G_N_ELEMENTS(_tables); i++) dte_run("DELETE FROM memory.edit_%s WHERE imgid = %d", _tables[i], -kept);
 }
 
 void dte_forget_edit(const int kept)
@@ -716,12 +713,12 @@ static gboolean _write_kept(const dt_imgid_t imgid, gconstpointer data)
   sqlite3_finalize(stmt);
   if(!ok || !(swap->now = dte_keep_edit(imgid))) return FALSE;
   for(size_t i = 0; ok && i < G_N_ELEMENTS(_tables); i++)
-    ok = _run("DELETE FROM main.%s WHERE imgid = %d;"
-              "UPDATE memory.edit_%s SET imgid = %d WHERE imgid = %d;"
-              "INSERT INTO main.%s SELECT * FROM memory.edit_%s WHERE imgid = %d;"
-              "UPDATE memory.edit_%s SET imgid = %d WHERE imgid = %d",
-              _tables[i], imgid, _tables[i], imgid, -swap->kept, _tables[i], _tables[i], imgid, _tables[i], -swap->kept, imgid);
-  if(!ok || !_run("UPDATE main.images SET history_end = %d WHERE id = %d", end, imgid)) return FALSE;
+    ok = dte_run("DELETE FROM main.%s WHERE imgid = %d;"
+                 "UPDATE memory.edit_%s SET imgid = %d WHERE imgid = %d;"
+                 "INSERT INTO main.%s SELECT * FROM memory.edit_%s WHERE imgid = %d;"
+                 "UPDATE memory.edit_%s SET imgid = %d WHERE imgid = %d",
+                 _tables[i], imgid, _tables[i], imgid, -swap->kept, _tables[i], _tables[i], imgid, _tables[i], -swap->kept, imgid);
+  if(!ok || !dte_run("UPDATE main.images SET history_end = %d WHERE id = %d", end, imgid)) return FALSE;
   // with the rest, as the sidecar has it from there
   _set_presets(imgid, presets);
   return TRUE;
@@ -786,7 +783,7 @@ int dte_photo_paste(const int image, const dte_copied *c, const unsigned parts, 
   const gboolean had = dte_has_decoded(image);
   g_mutex_lock(&dte_library_write_lock);
   const gboolean is_open = dte_is_open(image);
-  gchar *before = dte_edit_name(image);
+  gchar *before = dte_edit_name(image, FALSE);
   g_mutex_unlock(&dte_library_write_lock);
   int result = is_open ? DTE_PASTE_IN_USE : DTE_PASTE_UNREADABLE;
   dt_develop_t *dev = is_open ? NULL : _load(image, FALSE);
@@ -801,7 +798,7 @@ int dte_photo_paste(const int image, const dte_copied *c, const unsigned parts, 
     if(changed)
     {
       g_mutex_lock(&dte_library_write_lock);
-      gchar *now = dte_edit_name(image);
+      gchar *now = dte_edit_name(image, FALSE);
       if(dte_is_open(image) || g_strcmp0(before, now))
         result = DTE_PASTE_IN_USE;
       else

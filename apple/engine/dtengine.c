@@ -625,14 +625,14 @@ static dt_imgid_t _import(const char *path, const char *sidecar)
   const int before = dte_rating_bits(known);
   if(before > 0) dt_conf_set_int("ui_last/import_initial_rating", before & DT_VIEW_RATINGS_MASK);
   const gboolean ahead = _library_is_ahead(known, sidecar);
-  gchar *edit = dte_edit_name(known);
+  gchar *edit = dte_edit_name(known, FALSE);
   darktable.prefer_library_history = ahead;
   const dt_imgid_t imgid = dte_library_import(filmid, path);
   darktable.prefer_library_history = FALSE;
   dt_conf_set_int("ui_last/import_initial_rating", 0);
   if(!ahead && dt_is_valid_imgid(imgid)) dte_note_sidecar_read(imgid, sidecar);
   // another edit may leave it another size
-  gchar *now = dte_edit_name(imgid);
+  gchar *now = dte_edit_name(imgid, FALSE);
   if(dt_is_valid_imgid(known) && g_strcmp0(edit, now)) dte_set_final_size(imgid, 0, 0);
   g_free(now);
   g_free(edit);
@@ -1088,6 +1088,26 @@ gboolean dte_commit(void)
   return TRUE;
 }
 
+gboolean dte_end(const gboolean ok)
+{
+  if(ok) return dte_commit();
+  dte_rollback();
+  return FALSE;
+}
+
+gboolean dte_run(const char *format, ...)
+{
+  va_list args;
+  va_start(args, format);
+  gchar *sql = g_strdup_vprintf(format, args);
+  va_end(args);
+  sqlite3 *db = dt_database_get(darktable.db);
+  const gboolean done = sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK;
+  if(!done) dt_print(DT_DEBUG_ALWAYS, "[dtengine] %s: %s", sqlite3_errmsg(db), sql);
+  g_free(sql);
+  return done;
+}
+
 // write the edit, or a checkpoint's if one is named, to the library and
 // the sidecar, as darktable's darkroom saves (develop.c, _dev_auto_save()),
 // if they do not hold it yet. only a copy of the history is made with the
@@ -1139,10 +1159,9 @@ static int _save(dte_session *s, const uint64_t checkpoint)
     {
       dte_note_library_ahead(s->imgid);
       dt_dev_write_history_ext(copy, s->imgid);
-      written = dte_library_holds(s->imgid, copy);
-      if(!written) dte_rollback();
+      written = dte_end(dte_library_holds(s->imgid, copy));
     }
-    if(!written || !dte_commit())
+    if(!written)
     {
       dt_print(DT_DEBUG_ALWAYS, "[dtengine] could not write the edit to the library");
       failed = 1;
@@ -1175,10 +1194,9 @@ int dte_image_write(const dt_imgid_t imgid, const dte_write write, gconstpointer
   if(written)
   {
     dte_note_library_ahead(imgid);
-    written = write(imgid, data);
-    if(!written) dte_rollback();
+    written = dte_end(write(imgid, data));
   }
-  if(!written || !dte_commit())
+  if(!written)
   {
     dt_print(DT_DEBUG_ALWAYS, "[dtengine] could not write to the library");
     return 1;

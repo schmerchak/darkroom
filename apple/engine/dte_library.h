@@ -101,6 +101,11 @@ gboolean dte_trash_rename_tag(int tag, const char *name);
 gboolean dte_begin(void);
 gboolean dte_commit(void);
 void dte_rollback(void);
+/* commit it if all of it went well, or else roll it back. TRUE: it is written */
+gboolean dte_end(gboolean ok);
+/* SQL of the facade's own, with numbers and names of tables: a user's text is
+   bound to a statement instead. FALSE: it failed, and the log says why */
+gboolean dte_run(const char *format, ...) G_GNUC_PRINTF(1, 2);
 
 /* an image's marks from its flags in the library, whether it has that tag, and
    a bit for each of its labels */
@@ -126,9 +131,10 @@ gboolean dte_preview_size(const char *path, int *width, int *height);
    metadata says is other: a Sony's tells of tiles that go past the sensor.
    decoding it tells its size anew. call it with the write lock held */
 void dte_take_preview_size(dt_imgid_t imgid, int width, int height);
-/* names the edit the library has of an image; NULL for none. g_free() it. call
-   it with the write lock held */
-gchar *dte_edit_name(dt_imgid_t imgid);
+/* names the edit the library has of an image; NULL for none. with `users` only
+   one of the user's: a photo that was only opened, and got darktable's presets,
+   has none still. g_free() it. call it with the write lock held */
+gchar *dte_edit_name(dt_imgid_t imgid, gboolean users);
 
 /* darktable decodes a photo with a copy of what the library says of it, and
    writes all of the copy back once done (mipmap_cache.c,

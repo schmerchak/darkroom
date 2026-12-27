@@ -223,9 +223,7 @@ int dte_album_make(const char *name, const int number, const int *photos, const 
                         && _run("INSERT OR IGNORE INTO memory.darktable_tags (tagid) VALUES (?1)", id, 0, NULL)
                         && _change(id, photos, count, TRUE, changed);
     g_array_free(changed, TRUE);
-    if(!ok)
-      dte_rollback();
-    else if(dte_commit())
+    if(dte_end(ok))
     {
       *album = id;
       result = DTE_ALBUM_DONE;
@@ -269,10 +267,7 @@ static int _change_all(const int album, const char *tag, int **photos, int *coun
            && _run("DELETE FROM data.tags WHERE id = ?1", album, 0, NULL)
            && _run("DELETE FROM memory.darktable_tags WHERE tagid = ?1", album, 0, NULL);
     }
-    if(!ok)
-      dte_rollback();
-    else if(dte_commit())
-      result = DTE_ALBUM_DONE;
+    if(dte_end(ok)) result = DTE_ALBUM_DONE;
   }
   g_mutex_unlock(&dte_library_write_lock);
   if(result != DTE_ALBUM_DONE) g_array_set_size(all, 0);
@@ -308,13 +303,8 @@ int dte_album_change(const int album, const int *photos, const int count, const 
   g_mutex_lock(&dte_library_write_lock);
   if(noted && !_is_album(album))
     result = DTE_ALBUM_GONE;
-  else if(noted && dte_begin())
-  {
-    if(!_change(album, photos, count, in, done))
-      dte_rollback();
-    else if(dte_commit())
-      result = DTE_ALBUM_DONE;
-  }
+  else if(noted && dte_begin() && dte_end(_change(album, photos, count, in, done)))
+    result = DTE_ALBUM_DONE;
   g_mutex_unlock(&dte_library_write_lock);
   if(result != DTE_ALBUM_DONE) g_array_set_size(done, 0);
   _give(done, changed, changed_count);

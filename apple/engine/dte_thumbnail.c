@@ -208,12 +208,14 @@ void dte_set_final_size(const dt_imgid_t imgid, const int width, const int heigh
   dt_image_cache_write_release(img, DT_IMAGE_CACHE_RELAXED);
 }
 
-gchar *dte_edit_name(const dt_imgid_t imgid)
+gchar *dte_edit_name(const dt_imgid_t imgid, const gboolean users)
 {
   sqlite3_stmt *stmt;
   DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db),
-                              "SELECT HEX(current_hash) FROM main.history_hash WHERE imgid = ?1", -1, &stmt, NULL);
+                              "SELECT HEX(h.current_hash) FROM main.history_hash AS h WHERE h.imgid = ?1"
+                              " AND (?2 = 0 OR " DTE_IS_EDITED_SQL ")", -1, &stmt, NULL);
   DT_DEBUG_SQLITE3_BIND_INT(stmt, 1, imgid);
+  DT_DEBUG_SQLITE3_BIND_INT(stmt, 2, users);
   gchar *name = sqlite3_step(stmt) == SQLITE_ROW ? g_strdup((const char *)sqlite3_column_text(stmt, 0)) : NULL;
   sqlite3_finalize(stmt);
   return name;
@@ -223,7 +225,7 @@ gchar *dte_edit_name(const dt_imgid_t imgid)
 static double _measure(const dt_imgid_t image)
 {
   g_mutex_lock(&dte_library_write_lock);
-  gchar *edit = dte_edit_name(image);
+  gchar *edit = dte_edit_name(image, FALSE);
   const dt_image_t *img = dt_image_cache_get(image, 'r');
   const double known = img && img->final_width > 0 && img->final_height > 0
                        ? (double)img->final_width / img->final_height : 0.0;
@@ -262,7 +264,7 @@ static double _measure(const dt_imgid_t image)
 
   g_mutex_lock(&dte_library_write_lock);
   // one saved meanwhile is measured by whoever saved it
-  gchar *now = dte_edit_name(image);
+  gchar *now = dte_edit_name(image, FALSE);
   if(!g_strcmp0(edit, now)) dte_set_final_size(image, width, height);
   g_mutex_unlock(&dte_library_write_lock);
   g_free(now);

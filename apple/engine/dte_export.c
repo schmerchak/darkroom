@@ -407,20 +407,6 @@ struct dte_export
   gchar **errors;
 };
 
-// names a photo's edit of the user's: NULL for none, so that a photo that was
-// only opened, and got darktable's presets, has none still
-static gchar *_edit_of(const dt_imgid_t imgid)
-{
-  sqlite3_stmt *stmt;
-  DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db),
-                              "SELECT HEX(h.current_hash) FROM main.history_hash AS h WHERE h.imgid = ?1 AND " DTE_IS_EDITED_SQL,
-                              -1, &stmt, NULL);
-  DT_DEBUG_SQLITE3_BIND_INT(stmt, 1, imgid);
-  gchar *edit = sqlite3_step(stmt) == SQLITE_ROW ? g_strdup((const char *)sqlite3_column_text(stmt, 0)) : NULL;
-  sqlite3_finalize(stmt);
-  return edit;
-}
-
 dte_export *dte_export_new(const char *settings, const char *const *paths, const int count, const int first)
 {
   if(!darktable.imageio || count < 0 || (count && !paths)) return NULL;
@@ -445,7 +431,7 @@ dte_export *dte_export_new(const char *settings, const char *const *paths, const
     e->sources[i] = _source(paths[i]);
     if(!g_ascii_isdigit(paths[i][0])) continue;
     g_mutex_lock(&dte_library_write_lock);
-    e->edits[i] = _edit_of(atoi(paths[i]));
+    e->edits[i] = dte_edit_name(atoi(paths[i]), TRUE);
     g_mutex_unlock(&dte_library_write_lock);
   }
   e->status = g_new0(const char *, count);
@@ -759,7 +745,7 @@ static gboolean _export_image(dte_export *e, const int i, _writer_t *w)
     _reading.is_loading = TRUE;
     if(g_ascii_isdigit(e->paths[i][0]))
     {
-      gchar *edit = _edit_of(imgid);
+      gchar *edit = dte_edit_name(imgid, TRUE);
       if(g_strcmp0(edit, e->edits[i])) e->changed[i] = TRUE;
       g_free(edit);
     }
