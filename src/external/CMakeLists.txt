@@ -58,18 +58,26 @@ unset(CMAKE_CXX_CLANG_TIDY)
 unset(CMAKE_CXX_INCLUDE_WHAT_YOU_USE)
 
 # rawspeed cannot read JPEG XL yet, which Apple ProRAW uses. patch a copy in the
-# build tree: the submodule stays clean, and CMake 4 refuses to write there
+# build tree: the submodule stays clean, and CMake 4 refuses to write there.
+# only the Apple app needs it: other builds take the submodule as it is
+set(RAWSPEED_SOURCE "${RAWSPEED_PATH}")
+if(APPLE)
 set(RAWSPEED_PATCH "${CMAKE_SOURCE_DIR}/apple/patches/rawspeed-jpegxl.patch")
 set(RAWSPEED_PATCHED "${CMAKE_BINARY_DIR}/rawspeed-patched")
 find_program(PATCH_EXECUTABLE patch REQUIRED)
 execute_process(COMMAND git rev-parse HEAD --absolute-git-dir
   WORKING_DIRECTORY "${RAWSPEED_PATH}"
   OUTPUT_VARIABLE RAWSPEED_REVISION OUTPUT_STRIP_TRAILING_WHITESPACE
-  COMMAND_ERROR_IS_FATAL ANY)
-string(REGEX REPLACE "^.*\n" "" RAWSPEED_GIT_DIR "${RAWSPEED_REVISION}")
+  RESULT_VARIABLE RAWSPEED_GIT_FAILED ERROR_QUIET)
 # a submodule update or a new patch makes a new copy
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-  "${RAWSPEED_PATCH}" "${RAWSPEED_GIT_DIR}/HEAD")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${RAWSPEED_PATCH}")
+if(RAWSPEED_GIT_FAILED)
+  # a source archive: its rawspeed stays the same
+  set(RAWSPEED_REVISION "")
+else()
+  string(REGEX REPLACE "^.*\n" "" RAWSPEED_GIT_DIR "${RAWSPEED_REVISION}")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${RAWSPEED_GIT_DIR}/HEAD")
+endif()
 file(SHA256 "${RAWSPEED_PATCH}" RAWSPEED_STAMP)
 string(APPEND RAWSPEED_STAMP " ${RAWSPEED_REVISION}")
 set(RAWSPEED_STAMP_OLD "")
@@ -84,8 +92,10 @@ if(NOT RAWSPEED_STAMP STREQUAL RAWSPEED_STAMP_OLD)
     COMMAND_ERROR_IS_FATAL ANY)
   file(WRITE "${RAWSPEED_PATCHED}/.stamp" "${RAWSPEED_STAMP}")
 endif()
+set(RAWSPEED_SOURCE "${RAWSPEED_PATCHED}")
+endif()
 
-add_subdirectory("${RAWSPEED_PATCHED}" ${DARKTABLE_LIBDIR}/rawspeed)
+add_subdirectory("${RAWSPEED_SOURCE}" ${DARKTABLE_LIBDIR}/rawspeed)
 # Copying rawspeed resources to where dt expects them
 add_custom_target("deploy" ALL)
 SET(RAWSPEED_DATADIR "${CMAKE_CURRENT_SOURCE_DIR}/rawspeed/data")
