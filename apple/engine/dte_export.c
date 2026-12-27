@@ -287,7 +287,8 @@ static gboolean _is_taken(GHashTable *taken, const char *filename)
 
 // a file that is not to be replaced, whatever was asked for: a photo of the
 // library, or one the export has yet to read. sidecars need no look: a name
-// ends with the format's extension, and none is a sidecar's
+// ends with the format's extension, and none is a sidecar's. without the
+// library's write lock it is only a first look, to tell early (_names())
 static gboolean _is_photo(const char *filename, const char *const *paths, const int count)
 {
   if(!g_file_test(filename, G_FILE_TEST_EXISTS)) return FALSE;
@@ -633,14 +634,19 @@ static void _name_tiff(const char *part, const char *filename)
 static gboolean _take_place(const char *part, const char *filename, const char *input, const gboolean replace,
                             const dte_export *e)
 {
-  if(_is_same_file(filename, input) || _is_photo(filename, (const char *const *)e->paths, e->count)) return FALSE;
-  if(!replace)
+  // from the look to the rename: a photo on its way to the Trash leaves the
+  // library before its file leaves the folder, and is no photo in between
+  g_mutex_lock(&dte_library_write_lock);
+  gboolean done = FALSE;
+  if(!_is_same_file(filename, input) && !_is_photo(filename, (const char *const *)e->paths, e->count))
   {
-    if(!renamex_np(part, filename, RENAME_EXCL)) return TRUE;
+    done = !replace && !renamex_np(part, filename, RENAME_EXCL);
     // FAT cannot do that
-    if(errno != ENOTSUP || g_file_test(filename, G_FILE_TEST_EXISTS)) return FALSE;
+    if(replace || (!done && errno == ENOTSUP && !g_file_test(filename, G_FILE_TEST_EXISTS)))
+      done = !g_rename(part, filename);
   }
-  return !g_rename(part, filename);
+  g_mutex_unlock(&dte_library_write_lock);
+  return done;
 }
 
 // darktable's export first reads the photo's edit, which writes it to the
