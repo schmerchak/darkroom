@@ -85,7 +85,8 @@ private struct YearRow: View {
           .tag(month.source)
       }
     } label: {
-      Text(year.source.title).badge(year.count)
+      // without an icon the list sets the text right against the chevron
+      Text(year.source.title).padding(.leading, 4).badge(year.count)
         .tag(year.source)
     }
   }
