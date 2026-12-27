@@ -27,10 +27,7 @@ struct RemovingNote: View {
     Group {
       if let progress = removing.progress {
         CornerNote {
-          ProgressView(value: Double(progress.done), total: Double(progress.total)) {
-            Text(progress.summary).monospacedDigit()
-          }
-          .frame(width: 240)
+          NoteProgress(progress.summary, done: progress.done, total: progress.total)
           // undone half way it could not be told what is where
           if !progress.isBack {
             StopButton(title: "Stop", help: progress.kind == .trash ? "Stop. Photos already in the Trash stay there."
@@ -39,7 +36,7 @@ struct RemovingNote: View {
         }
       } else if let trouble = removing.trouble {
         CornerNote {
-          Text(trouble.summary).frame(maxWidth: 360, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+          NoteText(trouble.summary)
           if trouble.total > 1 { FailuresButton(failures: trouble.failures) }
           if trouble.canGoOn {
             Button("Remove Anyway") { removing.removeAnyway() }
@@ -54,12 +51,17 @@ struct RemovingNote: View {
   }
 }
 
+extension NSEvent {
+  /// of the keys that go with another. not Caps Lock, or what an arrow key has by itself
+  var heldKeys: ModifierFlags { modifierFlags.intersection([.command, .control, .option, .shift]) }
+}
+
 extension AppDelegate {
   /// Command-Delete from wherever the focus is, but text, and Delete alone,
   /// which is for an album's photos and does nothing elsewhere. true: that is
   /// all it does
   static func takesDelete(_ event: NSEvent, _ model: EditorModel) -> Bool {
-    let flags = event.modifierFlags.intersection([.command, .control, .option, .shift]), focus = event.window?.firstResponder
+    let flags = event.heldKeys, focus = event.window?.firstResponder
     guard event.keyCode == 51 || event.keyCode == 117 else { return false }
     if flags == .command, event.keyCode == 51 {
       // the menu item's key would come before the text
@@ -84,11 +86,8 @@ extension EditorModel {
 
   /// the current one first, and the others as they are listed
   var selectedPhotos: [Int] {
-    let current = selection.current, places = library.list
-    return selection.photos.sorted {
-      if ($0 == current) != ($1 == current) { return $0 == current }
-      return (places.place(of: $0) ?? .max, $0) < (places.place(of: $1) ?? .max, $1)
-    }
+    let listed = library.list.inOrder(selection.photos), current = selection.current
+    return listed.filter { $0 == current } + listed.filter { $0 != current }
   }
 
   func remove(_ kind: PhotoRemoving.Kind) {
@@ -100,7 +99,7 @@ extension EditorModel {
     // to the Trash by way of the library, which can bring all of it back
     admission(photos) { [weak self] photos in
       guard let self else { return }
-      removing.remove(photos, kind, names: Dictionary(uniqueKeysWithValues: photos.map { ($0, self.name(of: $0)) }))
+      removing.remove(photos, kind, names: names(of: photos))
     }
   }
 }

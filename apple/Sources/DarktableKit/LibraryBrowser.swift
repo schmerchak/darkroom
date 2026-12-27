@@ -110,6 +110,9 @@ public final class LibraryBrowser {
     await readPhotos()
   }
 
+  /// the sidebar's first section
+  public var libraryRows: [PhotoSource] { [.all, .picked, .rejected, .recentlyAdded] + (lastImport.map { [$0] } ?? []) }
+
   /// a source's name for the user
   public func title(of source: PhotoSource) -> String {
     if case .folder(let id) = source { return folders.first { $0.id == id }?.name ?? "" }
@@ -271,7 +274,7 @@ public final class LibraryBrowser {
   public func hides(_ photo: Int) -> Bool { hidden.contains(photo) }
 
   private func count() async {
-    let counts = await reader.counts([.all, .picked, .rejected, .recentlyAdded] + PhotoSource.ratings + (lastImport.map { [$0] } ?? []))
+    let counts = await reader.counts(libraryRows + PhotoSource.ratings)
     if self.counts != counts { self.counts = counts }
   }
 

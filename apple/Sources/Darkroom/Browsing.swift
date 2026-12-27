@@ -72,10 +72,8 @@ struct AdmissionNote: View {
   var body: some View {
     if let progress = admission.progress {
       CornerNote {
-        ProgressView(value: Double(progress.done), total: Double(progress.total)) {
-          Text("Adding \(min(progress.done + 1, progress.total)) of \(progress.total) to the library…").monospacedDigit()
-        }
-        .frame(width: 240)
+        NoteProgress("Adding \(min(progress.done + 1, progress.total)) of \(progress.total) to the library…",
+                     done: progress.done, total: progress.total)
       }
     }
   }

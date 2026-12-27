@@ -34,20 +34,11 @@ struct DarkroomApp: App {
           .keyboardShortcut(.open)
         NewAlbumItem(model: model)
         Button("Add Folder to Library…") { model.choose(.folder) }
-        Button("Import from Photos…") { model.importFromPhotos() }
-          .disabled(!model.canImportPhotos)
+        ImportPhotosItem(model: model)
       }
       // ⇧⌘E, as Photos exports
       CommandGroup(replacing: .importExport) {
-        Button(model.severalSelected.map { "Export \($0.formatted()) Photos…" } ?? "Export…") { model.export.present() }
-          .keyboardShortcut(.export)
-          .disabled(!model.canExport)
-        // the last used preset as it is, without the sheet
-        Button("Export \(model.severalSelected.map { "\($0.formatted()) Photos " } ?? "")with \(model.export.quickPreset.map { "“\($0.name)”" } ?? "Preset")") {
-          model.export.exportWithLastPreset()
-        }
-        .keyboardShortcut(.exportWithPreset)
-        .disabled(!model.canExport || model.export.quickPreset == nil)
+        ExportItems(model: model)
       }
       ChromeCommands(model: model)
       // under the system's Select All (AppDelegate.aimSelectAll)
@@ -119,19 +110,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   /// the sidebar's row that is chosen, clicked again: its list tells only of
   /// another row, and a photo may be in the window
   static func pressed(_ event: NSEvent, _ model: EditorModel) {
-    guard !model.gridShown, let window = event.window, window === model.window, let canvas = model.view else { return }
+    guard !model.gridShown, let window = event.window, window === model.window else { return }
     var hit = window.contentView?.superview.flatMap { $0.hitTest($0.convert(event.locationInWindow, from: nil)) }
     // a folder's triangle
     if hit is NSButton { return }
     while let view = hit, !(view is NSTableView) { hit = view.superview }
-    guard let list = hit as? NSTableView, list.convert(list.bounds, to: nil).minX < canvas.convert(canvas.bounds, to: nil).minX else { return }
+    guard let list = hit as? NSTableView, isSidebar(list) else { return }
     let row = list.row(at: list.convert(event.locationInWindow, from: nil))
     if row >= 0, row == list.selectedRow { model.choose(model.library.selection) }
   }
 
   /// a key press, before anything else gets it: true if that is all it does
   static func takes(_ event: NSEvent, _ model: EditorModel) -> Bool {
-    let focus = event.window?.firstResponder, flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+    let focus = event.window?.firstResponder, flags = event.heldKeys
     if takesDelete(event, model) { return true }
     if flags == .command, event.charactersIgnoringModifiers?.lowercased() == String(Shortcut.selectAll.key) {
       // with a folder just chosen too: the sidebar's list would take it
@@ -158,8 +149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       // (moveInTree) they step through the photos.
       // not in the list's onKeyPress, which got them before a field in it
       // nor of a list in a popover
-      if event.window === model.window, let step = [123: -1, 124: 1][event.keyCode],
-         event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]) {
+      if event.window === model.window, let step = [123: -1, 124: 1][event.keyCode], flags.isEmpty {
         model.view?.arrow(step)
         return true
       }
@@ -499,8 +489,8 @@ final class EditorModel {
   }
   /// files and folders on their way into the library
   let adding = PhotoAdding()
-  /// photos on their way to the Trash, out of the library, or back
   let pasting = SettingsPasting()
+  /// photos on their way to the Trash, out of the library, or back
   let removing = PhotoRemoving(trash: .of(ProcessInfo.processInfo.environment, home: NSHomeDirectory()))
   let albums = PhotoAlbums()
   /// the sections of the sidebar that are not collapsed
@@ -672,9 +662,7 @@ final class EditorModel {
     export.engine = { [weak self] in await self?.engine?.value }
     export.selected = { [weak self] in
       guard let self else { return ([], nil) }
-      let places = library.list
-      let photos = selection.photos.sorted { (places.place(of: $0) ?? .max, $0) < (places.place(of: $1) ?? .max, $1) }
-      return (photos, gridShown ? selection.current : photo)
+      return (library.list.inOrder(selection.photos), gridShown ? selection.current : photo)
     }
     export.admit = { [weak self] photos in
       guard let self else { return [] }
@@ -1087,9 +1075,16 @@ final class EditorModel {
   /// asks whether to quit (AppDelegate)
   @ObservationIgnored var quitAlert: NSAlert?
 
+  /// what quitting waits for after the photos' own, in this order
+  private var workToQuit: [(isRunning: Bool, finished: () async -> Void)] {
+    [(removing.isRunning, removing.finished), (pasting.isRunning, pasting.finished), (albums.isRunning, albums.finished),
+     (adding.isRunning, adding.finished), (copying.isRunning, copying.finished), (photosImport.isRunning, photosImport.finished),
+     (export.running, export.finished)]
+  }
+
   /// something of a photo is still to be saved, or to be opened
   var isBusyToQuit: Bool {
-    !closings.isEmpty || marks.isWriting || admission.isRunning || removing.isRunning || pasting.isRunning || albums.isRunning || adding.isRunning || copying.isRunning || photosImport.isRunning || export.running || opening || (cropping && cropCommit != nil)
+    !closings.isEmpty || marks.isWriting || admission.isRunning || workToQuit.contains(where: \.isRunning) || opening || (cropping && cropCommit != nil)
   }
 
   /// what quitting waits for. a crop goes on as it stands, as with Done
@@ -1110,13 +1105,7 @@ final class EditorModel {
     // many at once take a while: about 1 ms each
     await marks.flushed()
     // all that was asked for: each is whole by itself
-    await removing.finished()
-    await pasting.finished()
-    await albums.finished()
-    await adding.finished()
-    await copying.finished()
-    await photosImport.finished()
-    await export.finished()
+    for work in workToQuit { await work.finished() }
   }
 
   /// the arrow keys move the crop's box ahead of the engine
@@ -1369,7 +1358,7 @@ final class EditorModel {
   /// Shift or Command and an arrow key: on to the next photo, which is selected
   /// too. false where the key means something else
   func extendSelection(_ event: NSEvent) -> Bool {
-    let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+    let flags = event.heldKeys
     guard flags == .command || flags == .shift else { return false }
     if gridShown { return grid?.take(event) == true }
     guard photo != nil, !cropping, picking == nil else { return false }
@@ -1630,6 +1619,7 @@ final class EditorModel {
   // MARK: to the Trash, and back
 
   func name(of photo: Int) -> String { listed(photo)?.name ?? names[photo] ?? "" }
+  func names(of photos: [Int]) -> [Int: String] { Dictionary(uniqueKeysWithValues: photos.map { ($0, name(of: $0)) }) }
 
   /// what the window shows, by which it is told whether the user went on to
   /// something else
@@ -4212,6 +4202,32 @@ struct ZoomCommands: Commands {
       }
       Divider()
     }
+  }
+}
+
+/// a view of its own, as DeselectItem: an import tells often how far it is
+private struct ImportPhotosItem: View {
+  let model: EditorModel
+
+  var body: some View {
+    Button("Import from Photos…") { model.importFromPhotos() }
+      .disabled(!model.canImportPhotos)
+  }
+}
+
+/// for what is selected, and so a view of its own too
+private struct ExportItems: View {
+  let model: EditorModel
+
+  var body: some View {
+    let several = model.severalSelected.map { "\($0.formatted()) Photos" }, preset = model.export.quickPreset
+    Button(several.map { "Export \($0)…" } ?? "Export…") { model.export.present() }
+      .keyboardShortcut(.export)
+      .disabled(!model.canExport)
+    // the last used preset as it is, without the sheet
+    Button("Export \(several.map { "\($0) " } ?? "")with \(preset.map { "“\($0.name)”" } ?? "Preset")") { model.export.exportWithLastPreset() }
+      .keyboardShortcut(.exportWithPreset)
+      .disabled(!model.canExport || preset == nil)
   }
 }
 

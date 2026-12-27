@@ -225,6 +225,10 @@ final class Automation {
     return s
   }
 
+  private func failuresJSON(_ failures: [FileFailure]) -> JSONValue {
+    .array(failures.map { .object(["name": .string($0.name), "reason": .string($0.reason)]) })
+  }
+
   /// photos on their way to the Trash, out of the library or back, and what the
   /// corner note says
   private func removingState() -> JSONValue {
@@ -233,7 +237,7 @@ final class Automation {
       "running": .bool(removing.isRunning),
       "progress": removing.progress.map { .string($0.summary) } ?? .null,
       "trouble": removing.trouble.map { .string($0.summary) } ?? .null,
-      "failures": .array((removing.trouble?.failures ?? []).map { .object(["name": .string($0.name), "reason": .string($0.reason)]) }),
+      "failures": failuresJSON(removing.trouble?.failures ?? []),
     ])
   }
 
@@ -628,7 +632,7 @@ final class Automation {
       answer["added"] = .number(Double(report.added.count))
       answer["known"] = .number(Double(report.known.count))
       answer["canceled"] = .bool(report.isCanceled)
-      answer["failed"] = .array(report.failures.map { .object(["name": .string($0.name), "reason": .string($0.reason)]) })
+      answer["failed"] = failuresJSON(report.failures)
     }
     return .success(answer)
   }
@@ -689,7 +693,7 @@ final class Automation {
     // a section's header is a row too, and all there is of a collapsed one
     let open = model.openSections
     func section(_ section: SidebarSection, _ sources: [PhotoSource?]) -> [PhotoSource?] { [nil] + (open.contains(section) ? sources : []) }
-    let rows = section(.library, [.all, .picked, .rejected, .recentlyAdded] + (library.lastImport.map { [$0] } ?? []))
+    let rows = section(.library, library.libraryRows)
       + section(.ratings, PhotoSource.ratings)
       + (library.years.isEmpty ? [] : section(.date, library.dateRows))
       + section(.albums, library.albums.map { .album($0.id) } + (model.naming.map { $0.album == nil ? [nil] : [] } ?? []))
@@ -1760,7 +1764,7 @@ final class Automation {
     case .finished(let report):
       answer["phase"] = "finished"
       answer["summary"] = .string(report.summary)
-      answer["problems"] = .array(report.problems.map { .object(["name": .string($0.name), "reason": .string($0.reason)]) })
+      answer["problems"] = failuresJSON(report.problems)
     }
     return .success(answer)
   }
@@ -1824,7 +1828,7 @@ final class Automation {
       for (name, count) in [("files", report.files), ("copied", report.copied), ("skipped", report.skipped), ("left", report.left),
                             ("backedUp", report.backedUp), ("notBackedUp", report.notBackedUp), ("added", report.library.added.count),
                             ("known", report.library.known.count)] { answer[name] = .number(Double(count)) }
-      answer["problems"] = .array(report.problems.map { .object(["name": .string($0.name), "reason": .string($0.reason)]) })
+      answer["problems"] = failuresJSON(report.problems)
     }
     return .success(answer)
   }

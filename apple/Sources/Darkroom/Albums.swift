@@ -217,14 +217,11 @@ struct AlbumsNote: View {
     Group {
       if let progress = albums.progress {
         CornerNote {
-          ProgressView(value: Double(progress.done), total: Double(progress.total)) {
-            Text(progress.summary).monospacedDigit()
-          }
-          .frame(width: 240)
+          NoteProgress(progress.summary, done: progress.done, total: progress.total)
         }
       } else if let trouble = albums.trouble {
         CornerNote {
-          Text(trouble).frame(maxWidth: 360, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+          NoteText(trouble)
           CloseButton { albums.dismissTrouble() }
         }
       }

@@ -60,17 +60,14 @@ struct PastingNote: View {
     Group {
       if let progress = pasting.progress {
         CornerNote {
-          ProgressView(value: Double(progress.done), total: Double(progress.total)) {
-            Text(progress.summary).monospacedDigit()
-          }
-          .frame(width: 240)
+          NoteProgress(progress.summary, done: progress.done, total: progress.total)
           if !progress.isBack {
             StopButton(title: "Stop", help: "Stop. Photos already pasted into keep the settings.") { pasting.stop() }
           }
         }
       } else if let trouble = pasting.trouble {
         CornerNote {
-          Text(trouble.summary).frame(maxWidth: 360, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+          NoteText(trouble.summary)
           if trouble.failures.count > 1 { FailuresButton(failures: trouble.failures) }
           CloseButton { pasting.dismissTrouble() }
         }
@@ -97,14 +94,9 @@ extension EditorModel {
     guard canPasteSettings, window?.attachedSheet == nil else { return }
     // a step of its own, before this one
     endTyping()
-    let current = selection.current, places = library.list
-    let photos = selection.photos.sorted {
-      if ($0 == current) != ($1 == current) { return $0 == current }
-      return (places.place(of: $0) ?? .max, $0) < (places.place(of: $1) ?? .max, $1)
-    }
-    admission(photos) { [weak self] photos in
+    admission(selectedPhotos) { [weak self] photos in
       guard let self else { return }
-      pasting.paste(into: photos, names: Dictionary(uniqueKeysWithValues: photos.map { ($0, self.name(of: $0)) }))
+      pasting.paste(into: photos, names: names(of: photos))
     }
   }
 }

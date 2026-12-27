@@ -338,6 +338,7 @@ final class GridView: NSView, NSCollectionViewDataSource {
   }
 
   func selectionChanged(from last: PhotoSelection) {
+    drawing?.covered = nil
     let now = model.selection
     refill { now.photos.contains($0) != last.photos.contains($0) || (now.current == $0) != (last.current == $0) }
   }
@@ -446,8 +447,9 @@ final class GridView: NSView, NSCollectionViewDataSource {
   // MARK: the mouse and the keyboard
 
   /// a rectangle being drawn: where it began, in the grid, and what was
-  /// selected then, if that stays
-  private var drawing: (from: NSPoint, start: PhotoSelection?, last: NSEvent)?
+  /// selected then, if that stays. `covered`: the photos selected by it so far,
+  /// until something else selects
+  private var drawing: (from: NSPoint, start: PhotoSelection?, last: NSEvent, covered: [Int]?)?
   private var autoscroll: Timer?
 
   fileprivate func press(_ event: NSEvent) {
@@ -457,7 +459,7 @@ final class GridView: NSView, NSCollectionViewDataSource {
     var selection = model.selection
     guard let place = layoutOfPhotos.place(at: at), list.photos.indices.contains(place) else {
       let adds = !flags.isDisjoint(with: [.command, .shift])
-      drawing = (at, adds ? selection : nil, event)
+      drawing = (at, adds ? selection : nil, event, nil)
       if !adds { model.select(PhotoSelection()) }
       return
     }
@@ -503,9 +505,12 @@ final class GridView: NSView, NSCollectionViewDataSource {
       box.layer?.backgroundColor = NSColor.quaternaryLabelColor.cgColor
     }
     box.layer?.zPosition = 1
+    let covered = layoutOfPhotos.places(in: rect).map { list.photos[$0].id }
+    guard covered != drawing.covered else { return }
     var selection = model.selection
-    selection.box(layoutOfPhotos.places(in: rect).map { list.photos[$0].id }, adding: drawing.start)
+    selection.box(covered, adding: drawing.start)
     model.select(selection)
+    self.drawing?.covered = covered
   }
 
   fileprivate func letGo() {
@@ -541,7 +546,7 @@ final class GridView: NSView, NSCollectionViewDataSource {
 
   /// a key press in the grid, wherever the focus is: true if it had a use
   func take(_ event: NSEvent) -> Bool {
-    let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+    let flags = event.heldKeys
     switch event.keyCode {
     case 123...126 where [[], .shift, .command].contains(flags): move(event.keyCode, extending: !flags.isEmpty)
     case 36 where flags.isEmpty, 76 where flags.isEmpty: model.openInGrid(nil)

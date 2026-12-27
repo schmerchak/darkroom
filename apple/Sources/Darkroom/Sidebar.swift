@@ -11,7 +11,7 @@ struct Sidebar: View {
     let library = model.library
     List(selection: Binding(get: { library.isLoaded ? library.selection : nil }, set: { if let source = $0 { model.choose(source) } })) {
       Section(isExpanded: isOpen(.library)) {
-        ForEach([PhotoSource.all, .picked, .rejected, .recentlyAdded] + (library.lastImport.map { [$0] } ?? []), id: \.self) { source in
+        ForEach(library.libraryRows, id: \.self) { source in
           Label(source.title, systemImage: source.symbol).badge(library.counts[source] ?? 0)
         }
       } header: {

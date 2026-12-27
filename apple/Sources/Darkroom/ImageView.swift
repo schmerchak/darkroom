@@ -799,9 +799,9 @@ final class MetalImageView: NSView {
   private lazy var leftoverKeys = LeftoverKeys { [weak self] event in
     if self?.onPhotosKey?(event) == true { return true }
     // Esc that nothing had a use for: silent too
-    if event.keyCode == 53, event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]) { return true }
+    if event.keyCode == 53, event.heldKeys.isEmpty { return true }
     guard let self, [123, 124, 125, 126].contains(event.keyCode),
-          event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]) else { return false }
+          event.heldKeys.isEmpty else { return false }
     if event.keyCode <= 124 { arrow(event.keyCode == 123 ? -1 : 1) }
     // taken all the same: AppKit plays the alert sound for one that is not
     return true

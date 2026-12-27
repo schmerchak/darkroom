@@ -295,8 +295,7 @@ final class StripCollectionView: NSCollectionView {
   // active one, takes them from a focused view and does nothing. the rest go
   // by the window, which asks the menus for a plain letter
   override func keyDown(with event: NSEvent) {
-    let isArrow = (123...126).contains(event.keyCode)
-      && event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift])
+    let isArrow = (123...126).contains(event.keyCode) && event.heldKeys.isEmpty
     (isArrow ? window?.nextResponder : nextResponder)?.keyDown(with: event)
   }
 }

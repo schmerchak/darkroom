@@ -585,10 +585,7 @@ struct ExportProgress: View {
       case .running(let done, let count):
         CornerNote {
           if count > 1 {
-            ProgressView(value: Double(done), total: Double(count)) {
-              Text("Exporting \(min(done + 1, count).formatted()) of \(count.formatted())…").monospacedDigit()
-            }
-            .frame(width: 240)
+            NoteProgress("Exporting \(min(done + 1, count).formatted()) of \(count.formatted())…", done: done, total: count)
           } else {
             ProgressView().controlSize(.small)
             Text("Exporting…")
@@ -598,8 +595,7 @@ struct ExportProgress: View {
       // the only one has its alert
       case .finished(let result) where result.images.count > 1 || result.problems.isEmpty:
         CornerNote {
-          Text(result.summary(toPhotos: export.isToPhotos))
-            .frame(maxWidth: 360, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+          NoteText(result.summary(toPhotos: export.isToPhotos))
           if result.problems.count > 1 { FailuresButton(failures: result.problems) }
           if !result.files.isEmpty {
             Button("Show in Finder") { export.reveal(result) }
@@ -610,6 +606,26 @@ struct ExportProgress: View {
       }
     }
     .animation(.default, value: export.phase)
+  }
+}
+
+/// in a CornerNote, how far it is
+struct NoteProgress: View {
+  let text: String, done: Int, total: Int
+  init(_ text: String, done: Int, total: Int) { (self.text, self.done, self.total) = (text, done, total) }
+
+  var body: some View {
+    ProgressView(value: Double(done), total: Double(total)) { Text(text).monospacedDigit() }.frame(width: 240)
+  }
+}
+
+/// in a CornerNote, a sentence or a few
+struct NoteText: View {
+  let text: String
+  init(_ text: String) { self.text = text }
+
+  var body: some View {
+    Text(text).frame(maxWidth: 360, alignment: .leading).fixedSize(horizontal: false, vertical: true)
   }
 }
 

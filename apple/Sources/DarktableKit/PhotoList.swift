@@ -39,6 +39,10 @@ public struct PhotoList: Equatable, Sendable {
   }
 
   public func place(of photo: Int) -> Int? { places[photo] }
+  /// as they are listed, and then those that are not
+  public func inOrder(_ some: Set<Int>) -> [Int] {
+    some.sorted { (places[$0] ?? .max, $0) < (places[$1] ?? .max, $1) }
+  }
   /// it is in the list, or was before it left
   func knew(_ photo: Int) -> Bool { places[photo] != nil || gaps[photo] != nil }
 
