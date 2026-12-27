@@ -59,16 +59,15 @@ struct Sidebar: View {
   }
 }
 
-/// as many stars, and "or more" where there are more
+/// as many stars. the photos with more are listed too, as the tooltip tells
 private struct RatingRow: View {
   let source: PhotoSource
 
   var body: some View {
     if case .rated(let stars) = source {
-      let most = PhotoMarks.ratings.upperBound
-      let row = (0..<stars).reduce(Text("")) { text, _ in Text("\(text)\(Image(systemName: "star.fill"))") }
-      Text("\(row)\(Text(stars < most ? "  or more" : "").foregroundStyle(.secondary))")
+      (0..<stars).reduce(Text("")) { text, _ in Text("\(text)\(Image(systemName: "star.fill"))") }
         .lineLimit(1)
+        .help(source.title)
         .accessibilityLabel(source.title)
     }
   }
