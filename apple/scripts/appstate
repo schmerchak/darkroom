@@ -38,7 +38,7 @@
 #                                last time, with "settings" changed; "cancel";
 #                                the sheet and its presets (Automation.swift,
 #                                export)
-#   appstate wait started|open [name]|added|copied|pasted|removed|rendered|settled|drafted|grid|alert [--timeout s]
+#   appstate wait started|open [name]|added|copied|pasted|removed|exported|albums|rendered|settled|drafted|grid|alert [--timeout s]
 #                                (default 10 s; any wait but `alert` stops at
 #                                an alert and prints it)
 #   appstate modules | get <module> [field]
@@ -130,7 +130,8 @@
 #                                and its photos; "choose": a click on a row:
 #                                all, picked, rejected, recentlyAdded or the
 #                                end of a folder's path; "collapse" or
-#                                "expand": library, albums, folders or mac
+#                                "expand": library, ratings, date, albums,
+#                                folders or mac
 #   appstate json '{"cmd":"mac"}'   This Mac in the sidebar: its rows and the
 #                                folder looked at; "open" or "close": the
 #                                triangle of a folder, by its path; "drives":

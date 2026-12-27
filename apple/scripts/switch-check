@@ -98,6 +98,22 @@ def check(what, on, opened, focus, undo=None):
         failures.append(f"{what}: undo is \"{s['undo']['undoName']}\", not \"{undo}\"")
 
 
+def by_letter():
+    """the ids of the photos listed, by the letter that is each one's name"""
+    return {p["name"][0]: p["id"] for p in channel("library")["photos"]}
+
+
+def press(name, view="strip", **held):
+    """a click on one of `ids`, which each part sets. it is tried again: back
+    from the grid the filmstrip slides in"""
+    until(f"a click on {name}", lambda: attempt("json", json.dumps({"cmd": view, "click": ids[name], **held})), True, 5)
+
+
+def key(name, held=None):
+    answer = channel("key", key=name, real=True, **({held: True} if held else {}))
+    checks.expect(f"{held} {name}: alert sounds", answer["beeps"], 0)
+
+
 # a module in a closed group is not listed, and has no focus: the groups
 # start open, and the canvas is as wide as the window. inspectorPanel changes
 # with the modes. by capture time, the default
@@ -1022,7 +1038,7 @@ with checks.checked(work):
         row("t1", 6)
         channel("window", frame=[100, 100, 1500, 900])
         folder, bin = os.path.join(work, "t1"), os.path.join(home, "test-trash")
-        ids = {p["name"][0]: p["id"] for p in channel("library")["photos"]}
+        ids = by_letter()
         letters = {i: n for n, i in ids.items()}
 
         def files(at):
@@ -1045,13 +1061,6 @@ with checks.checked(work):
             checks.expect(f"{what}: the Trash", {n[0] for n in files(bin)} & {n[0] for n in files(folder)}, set())
             if t := channel("state")["removing"]["trouble"]:
                 failures.append(f"{what}: {t}")
-
-        def press(name, view="strip", **held):
-            until(f"a click on {name}", lambda: attempt("json", json.dumps({"cmd": view, "click": ids[name], **held})), True, 5)
-
-        def key(name, held=None):
-            answer = channel("key", key=name, real=True, **({held: True} if held else {}))
-            checks.expect(f"{held} {name}: alert sounds", answer["beeps"], 0)
 
         def undo_name():
             u = channel("state")["undo"]
@@ -1292,10 +1301,6 @@ with checks.checked(work):
         def press(name, **held):
             until(f"a click on {name}", lambda: attempt("json", json.dumps({"cmd": "grid", "click": listed()[name]["id"], **held})), True, 5)
 
-        def key(name, held=None):
-            answer = channel("key", key=name, real=True, **({held: True} if held else {}))
-            checks.expect(f"{held} {name}: alert sounds", answer["beeps"], 0)
-
         def added(what, names):
             until(what, lambda: (inside(), mac()["adding"]), (names, False), 15)
             checks.trouble(what)
@@ -1493,12 +1498,9 @@ with checks.checked(work):
         run("chrome", "sidebar")
         channel("window", frame=[100, 100, 1500, 900])
         row("s1", 6)
-        ids = {p["name"][0]: p["id"] for p in channel("library")["photos"]}
+        ids = by_letter()
         small = {"sizeMode": "longEdge", "longEdge": 300, "toPhotos": False, "conflict": "uniqueName", "template": "$(FILE_NAME)"}
         made = os.path.join(work, "exported")
-
-        def press(name, view="strip", **held):
-            until(f"a click on {name}", lambda: attempt("json", json.dumps({"cmd": view, "click": ids[name], **held})), True, 5)
 
         def items():
             return [i["title"] for i in channel("menu", path=["File"])["items"] if i["title"].startswith("Export")]
@@ -1612,7 +1614,7 @@ with checks.checked(work):
         until("its row", lambda: attempt("json", json.dumps({"cmd": "library", "choose": "mac:" + shots})), True, 5)
         until("its photos", lambda: len(channel("library")["photos"]), 2, 15)
         run("wait", "grid", "--timeout", "30")
-        ids = {p["name"][0]: p["id"] for p in channel("library")["photos"]}
+        ids = by_letter()
         press("x", "grid")
         press("y", "grid", command=True)
         run("menu", "File", "Export 2 Photos…")
@@ -1632,7 +1634,7 @@ with checks.checked(work):
         row("l1", 6)
         channel("window", frame=[100, 100, 1500, 900])
         folder = os.path.join(work, "l1")
-        ids = {p["name"][0]: p["id"] for p in channel("library")["photos"]}
+        ids = by_letter()
         letters = {i: n for n, i in ids.items()}
 
         def album(do, **more):
@@ -1649,13 +1651,6 @@ with checks.checked(work):
             until(what, now, (counts, names, current), 10)
             if t := channel("state")["albums"]["trouble"]:
                 failures.append(f"{what}: {t}")
-
-        def press(name, view="strip", **held):
-            until(f"a click on {name}", lambda: attempt("json", json.dumps({"cmd": view, "click": ids[name], **held})), True, 5)
-
-        def key(name, held=None):
-            answer = channel("key", key=name, real=True, **({held: True} if held else {}))
-            checks.expect(f"{held} {name}: alert sounds", answer["beeps"], 0)
 
         def items(menu):
             return [i["title"] for i in channel("menu", path=menu)["items"]]
@@ -1786,7 +1781,7 @@ with checks.checked(work):
         row("s1", 6)
         # all six in sight, beside the inspector too
         channel("window", frame=[100, 100, 1500, 900])
-        ids = {p["name"][0]: p["id"] for p in channel("library")["photos"]}
+        ids = by_letter()
         letters = {i: n for n, i in ids.items()}
 
         def seen():
@@ -1798,10 +1793,6 @@ with checks.checked(work):
         def chosen(what, names, current):
             look = "".join("S" if n == current else "s" if n in names else "-" for n in "abcdef")
             until(what, seen, (names, current, len(names) if len(names) > 1 else 0, look), 5)
-
-        def press(name, **held):
-            # back from the grid the filmstrip slides in
-            until(f"a click on {name}", lambda: attempt("json", json.dumps({"cmd": "strip", "click": ids[name], **held})), True, 5)
 
         def given():
             return "".join({"pick": "z", "reject": "x", "none": "-"}[p["flag"]] for p in channel("library")["photos"])
@@ -1977,10 +1968,7 @@ with checks.checked(work):
         run("chrome", "sidebar")
         row("s1", 6)
         channel("window", frame=[100, 100, 1500, 900])
-        ids = {p["name"][0]: p["id"] for p in channel("library")["photos"]}
-
-        def press(name, view="strip", **held):
-            until(f"a click on {name}", lambda: attempt("json", json.dumps({"cmd": view, "click": ids[name], **held})), True, 5)
+        ids = by_letter()
 
         def go(name):
             press(name)
@@ -2076,7 +2064,7 @@ with checks.checked(work):
         exposures = {"a": -1, "b": 0, "c": 1}
         run("wait", "settled", "--timeout", "30")
         channel("photos", folder="/p")
-        ids = {p["name"][0]: p["id"] for p in channel("library")["photos"]}
+        ids = by_letter()
 
         def looks(what, act, rest=1.5):
             """what the panel shows from `act` on: "s" for the skeleton, "" for
