@@ -77,6 +77,21 @@ struct AdjustPanelTests {
     #expect(A.display(of: .exposure, field: exField, row: row, toneMapper: .sigmoid) == row)
   }
 
+  /// where darktable's row has two decimals too. what is stored stays exact
+  @Test func percentagesAreWholeNumbers() throws {
+    let details = AdjustTests.module("contrastntexture", [("gain_medium", -1.5, 1.5, 0, 0), ("gain_coarse", -1.5, 1.5, 0, 0)])
+    for control in [A.Control.contrast, .texture, .clarity, .vibrance, .saturation] {
+      let backing = try #require(A.backing(of: control, toneMapper: .sigmoid))
+      let module = backing.op == details.op ? details : AdjustTests.colorbalancergb
+      let field = try #require(module.fields.first { $0.name == backing.field })
+      let row = try #require(ParamRules.display(of: field, op: module.op, values: [:]))
+      let shown = try #require(A.display(of: control, field: field, row: row, toneMapper: .sigmoid))
+      #expect(shown.fractionLength == 0, "\(control)")
+      #expect(shown.unit == "%" && shown.range == row.range)
+      #expect(shown.stored(12.4) == row.stored(12.4))
+    }
+  }
+
   // F77: under sigmoid, Blacks' slider is centered on the image's default,
   // as Lightroom's: its left half runs from the default down to the
   // limit, its right half up to the slider's end, each linear

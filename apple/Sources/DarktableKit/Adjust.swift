@@ -400,12 +400,18 @@ extension Adjust {
   /// how a control's slider shows its parameter: as the module's row
   /// does, or for a control shown as an offset from the default (Whites
   /// and Blacks), in the row's units and decimals but through the
-  /// control's transform, 0 at the image's default. `row` is how the
-  /// module's row shows it (ParamRules.display)
+  /// control's transform, 0 at the image's default. percentages are whole
+  /// numbers, where some modules' rows have decimals. not Blacks under
+  /// sigmoid, whose default is 0.0152%. `row` is how the module's row shows
+  /// it (ParamRules.display)
   public static func display(of control: Control, field: ParamField, row: FieldDisplay?,
                              toneMapper: ToneMapper?) -> FieldDisplay? {
     guard case .number(_, let t, let unit) = backing(of: control, toneMapper: toneMapper)?.binding,
-          t.fromDefault else { return row }
+          t.fromDefault else {
+      guard let row, row.unit == "%", control.group == .presence || control == .contrast else { return row }
+      return FieldDisplay(label: row.label, range: row.range, defaultValue: row.defaultValue, scale: row.scale,
+                          offset: row.offset, unit: row.unit, fractionLength: 0, help: row.help)
+    }
     let scale = (row?.scale ?? 1) * t.scale
     let base = row?.defaultValue ?? field.defaultValue
     let range = row?.range ?? field.min.flatMap { lo in field.max.map { lo...$0 } } ?? base...base
