@@ -62,18 +62,19 @@ struct NotificationsTests {
     go.toastStays = .milliseconds(60)
     go.post(Message("one"))
     go.hold(.pointer, true)
-    go.hold(.failures, true)
+    go.hold(.focus, true)
     go.post(Message("two"))
     go.hold(.pointer, false)
     try? await Task.sleep(for: .milliseconds(150))
     #expect(shown(go) == "one")
-    go.hold(.failures, false)
+    go.hold(.focus, false)
     #expect(shown(go) == "two")
     await until { go.toast == nil }
     // a hold does not outlast its toast
     go.post(Message("three"))
     go.hold(.pointer, true)
-    go.closeToast()
+    go.open()
+    go.close()
     go.post(Message("four"))
     await until { go.toast == nil }
   }
@@ -117,10 +118,6 @@ struct NotificationsTests {
     #expect(go.toast == nil && !go.hasUnseen)
     go.close()
     #expect(!go.hasUnseen)
-    // closed by the user
-    stay.post(bad)
-    stay.closeToast()
-    #expect(stay.toast == nil && !stay.hasUnseen)
     // another took its place
     stay.post(bad)
     stay.post(Message("good"))
@@ -170,6 +167,26 @@ struct NotificationsTests {
     makeFile(file)
     stay.open()
     await until { offers() == ["Show in Finder"] }
+  }
+
+  @Test func theHistoryOpensAtTheToastAndListsFailures() async {
+    stay.post(Message("old"))
+    let id = stay.toast?.id
+    stay.post(Message("new"))
+    stay.open(at: id)
+    #expect(stay.target == id && stay.unfolded.isEmpty)
+    stay.toggleFailures(of: id ?? 0)
+    #expect(stay.unfolded == [id])
+    stay.toggleFailures(of: id ?? 0)
+    #expect(stay.unfolded.isEmpty)
+    // each time as if for the first
+    stay.toggleFailures(of: id ?? 0)
+    stay.close()
+    stay.open()
+    #expect(stay.target == nil && stay.unfolded.isEmpty)
+    let file = emptyFolder().appending(path: "a.jpg")
+    makeFile(file)
+    #expect(await Notifications.existing([file.path, "/none/b.jpg", "a.jpg", ""]) == [file.path])
   }
 
   @Test func eachIsSaidOnce() {

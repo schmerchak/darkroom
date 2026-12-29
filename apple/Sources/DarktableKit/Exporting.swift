@@ -57,7 +57,8 @@ public final class Exporting {
     case running(done: Int, count: Int)
     case finished(ExportResult)
   }
-  public private(set) var phase = Phase.idle
+  public private(set) var phase = Phase.idle { didSet { onPhase?(phase) } }
+  @ObservationIgnored public var onPhase: ((Phase) -> Void)?
   public var isRunning: Bool { if case .running = phase { true } else { false } }
   /// it was asked to stop, and does so soon
   public private(set) var isStopping = false
@@ -125,5 +126,4 @@ public final class Exporting {
     while isRunning, let worker { await worker.value }
   }
 
-  public func dismiss() { if !isRunning { phase = .idle } }
 }

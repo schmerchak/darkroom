@@ -119,8 +119,6 @@ import Testing
     await r.finished()
     #expect(r.trouble?.summary == "“B.jpg” wasn’t moved to the Trash. Bad.")
     #expect(!undo.canUndo && !undo.canRedo)
-    r.dismissTrouble()
-    #expect(r.trouble == nil)
   }
 
   @Test func whatCannotComeBackIsTriedAgain() async {

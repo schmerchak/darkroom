@@ -83,10 +83,11 @@ public final class PhotoAlbums {
     /// "Saving 12 of 300 photos…"
     public var summary: String { "Saving \(min(done + 1, total).formatted()) of \(total.photos)…" }
   }
-  public private(set) var progress: Progress?
-  /// what could not be done, as a sentence. it stays until it is dismissed, or
-  /// the next one
-  public private(set) var trouble: String?
+  public private(set) var progress: Progress? { didSet { onProgress?(progress) } }
+  @ObservationIgnored public var onProgress: ((Progress?) -> Void)?
+  /// what could not be done, as a sentence. it stays until the next one
+  public private(set) var trouble: String? { didSet { onTrouble?(trouble) } }
+  @ObservationIgnored public var onTrouble: ((String?) -> Void)?
   @ObservationIgnored public var isRunning: Bool { line.isRunning || saving != nil }
 
   /// the window's
@@ -292,14 +293,12 @@ public final class PhotoAlbums {
         failed += bad
         if .now - start > patience, !behind.isEmpty { progress = Progress(done: done, total: done + behind.count) }
       }
-      progress = nil
       saving = nil
       // the library has it, and the photo's next change writes it
       if failed > 0 { trouble = "The library has the change, but the sidecar files of \(failed.photos) could not be written." }
+      progress = nil
     }
   }
-
-  public func dismissTrouble() { trouble = nil }
 
   /// once everything asked for is done, and written
   public func finished() async {

@@ -222,6 +222,12 @@
 #   appstate film missing|read   spektrafilm's data pack: act as if none
 #                                were installed (the installed one is left
 #                                alone), or read it again as a download does
+#   appstate json '{"cmd":"notifications"}'   the toolbar's bell, the toast and
+#                                the history. "do": open, close, clear, click
+#                                (the toast) or details; "press": a button's title;
+#                                "pointer": over the toast; "stays": a toast's
+#                                seconds; "post", or "running" with "fraction"
+#                                and then "ended": texts of the test's own
 #   appstate appearance light|dark|system
 #                                the app's appearance, leaving the system's
 #                                alone (Increase Contrast cannot be set so)

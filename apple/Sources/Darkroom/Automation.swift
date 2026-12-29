@@ -128,6 +128,7 @@ final class Automation {
     case "strip": return await strip(r)
     case "grid": return await grid(r)
     case "context": return await context(r)
+    case "notifications": return await notifications(r)
     case "bench": return await bench(r)
     case "dismiss": return dismiss(r)
     case "export": return await export(r)
@@ -231,8 +232,8 @@ final class Automation {
     .array(failures.map { .object(["name": .string($0.name), "reason": .string($0.reason)]) })
   }
 
-  /// photos on their way to the Trash, out of the library or back, and what the
-  /// corner note says
+  /// photos on their way to the Trash, out of the library or back, and what a
+  /// notification says
   private func removingState() -> JSONValue {
     let removing = model.removing
     return .object([
@@ -242,6 +243,78 @@ final class Automation {
       "failures": failuresJSON(removing.trouble?.failures ?? []),
     ])
   }
+
+  /// the button in the toolbar, its toast and its history. "do": "open" or
+  /// "close" the history, "clear" it, "click" the toast, "details" of the newest
+  /// with failures; "press" a button by its
+  /// title, of the newest one that has it. "pointer": over the toast or not.
+  /// "stays": a toast's seconds from now on. for what no feature tells just now:
+  /// "post" a message, with "details" and "problem", or "running", a text, with
+  /// "fraction", and "ended", with a text or null, both of "line" (1). with
+  /// `stall` the main thread is watched
+  private func notifications(_ r: AutomationRequest) async -> AutomationResponse {
+    let all = model.notifications
+    var problem: String?
+    let answer = await measuringStall(r) {
+      if let stays = r.number("stays") { all.toastStays = .seconds(stays) }
+      if let on = r.bool("pointer") { all.hold(.pointer, on) }
+      let line = testLines[r.count("line", default: 1, limit: 9), default: all.line()]
+      testLines[r.count("line", default: 1, limit: 9)] = line
+      let details = r.arguments["details"]?.array?.compactMap(\.string) ?? [], isProblem = r.bool("problem") == true
+      func message(_ text: String) -> Notifications.Message {
+        .init(text, details: details, isProblem: isProblem, failures: isProblem ? [FileFailure(path: "/a/a.jpg", reason: "It can’t be read.")] + (r.arguments["files"]?.array?.compactMap(\.string) ?? []).map { FileFailure(path: $0, reason: "It can’t be opened.") } : [])
+      }
+      if let text = r.string("post") { all.post(message(text)) }
+      if let text = r.string("running") { line.running(text, r.number("fraction"), stop: .init(help: "Stop.") { line.ended(message("Stopped.")) }) }
+      if let ended = r.arguments["ended"] { line.ended(ended.string.map(message)) }
+      if let title = r.string("press") {
+        let offer = all.history.lazy.flatMap { all.offers(of: $0) }.first { $0.title == title }
+        if let offer { all.take(offer) } else if let stop = all.history.lazy.compactMap({ $0.progress?.stop }).first(where: { $0.title == title }) { stop() } else {
+          problem = "no button \(title)"
+        }
+      }
+      switch r.string("do") {
+      case nil: break
+      case "open": all.open()
+      case "close": all.close()
+      case "clear": all.clear()
+      case "click": if let toast = all.toast { all.open(at: toast.id) } else { problem = "no toast" }
+      case "details": if let entry = all.history.first(where: { $0.message?.failures.isEmpty == false }) { all.toggleFailures(of: entry.id) } else { problem = "no failures" }
+      default: problem = "do: open, close, clear, click or details"
+      }
+    }
+    if let problem { return .failure(problem) }
+    return .success(answer.merging(notificationsState()) { a, _ in a })
+  }
+
+  private func notificationsState() -> [String: JSONValue] {
+    let all = model.notifications, button = NotificationsButton.current
+    func describe(_ entry: Notifications.Entry) -> JSONValue {
+      let progress = entry.progress, message = entry.message
+      return .object([
+        "text": .string(progress?.text ?? message?.text ?? ""), "running": .bool(entry.isRunning), "fraction": progress?.fraction.map { .number($0) } ?? .null,
+        "details": .array(message?.details.map { .string($0) } ?? []), "problem": .bool(message?.isProblem == true), "failures": failuresJSON(message?.failures ?? []),
+        "buttons": .array((progress?.stop.map { [$0.title] } ?? all.offers(of: entry).map(\.title)).map { .string($0) }),
+      ])
+    }
+    let ring: JSONValue = switch all.ring {
+    case .none: .null
+    case .unknown: "unknown"
+    case .part(let done): .number(done)
+    }
+    func onScreen(_ view: NSView) -> JSONValue {
+      view.window.map { .string(NSStringFromRect($0.convertToScreen(view.convert(view.bounds, to: nil)))) } ?? .null
+    }
+    return [
+      "toast": all.toast.map(describe) ?? .null, "unseen": .bool(all.hasUnseen), "ring": ring, "open": .bool(all.isOpen),
+      "history": .array(all.history.map(describe)), "unfolded": .number(Double(all.unfolded.count)),
+      // what is in the window of it
+      "button": button.map(onScreen) ?? .null, "said": button.flatMap { $0.accessibilityValue() as? String }.map { .string($0) } ?? .null,
+      "toastWindow": button?.toast.window.map { .object(["frame": .string(NSStringFromRect($0.frame)), "number": .number(Double($0.windowNumber)), "alpha": .number($0.alphaValue)]) } ?? .null,
+      "historyWindow": button?.history?.contentViewController?.view.window.map { .object(["frame": .string(NSStringFromRect($0.frame)), "number": .number(Double($0.windowNumber))]) } ?? .null,
+    ]
+  }
+  private lazy var testLines: [Int: Notifications.Line] = [:]
 
   private func albumsState() -> JSONValue {
     .object([
@@ -308,7 +381,7 @@ final class Automation {
   }
 
   /// "groups": the titles checked in the bar's gear menu. "do": copy, its
-  /// button; paste, its menu item; stop, the corner note's button
+  /// button; paste, its menu item; stop, its notification's button
   private func settings(_ r: AutomationRequest) -> AutomationResponse {
     if case .array(let titles)? = r.arguments["groups"] {
       let named = titles.compactMap { title in SettingsGroups.each.first { .string($0.title) == title }?.group }
@@ -606,8 +679,8 @@ final class Automation {
     return .success(["opening": .string(path)])
   }
 
-  /// File > Open, or a drop, of `paths`, files and folders; `cancel`: the
-  /// note's button. what is being added, or came of it. with `stall` it
+  /// File > Open, or a drop, of `paths`, files and folders; `cancel`: its
+  /// notification's button. what is being added, or came of it. with `stall` it
   /// answers the main thread's worst stall in `after` seconds from then on
   private func add(_ r: AutomationRequest) async -> AutomationResponse {
     if r.bool("cancel") == true { model.adding.cancel() }
@@ -1736,8 +1809,8 @@ final class Automation {
   // MARK: waiting
 
   /// File > Import from Photos…, of the test's photos: "do" chooses the menu
-  /// item, "import", presses "start" or "cancel" in the sheet, "stop"s the
-  /// import or "close"s its note. "folder" sets the sheet's
+  /// item, "import", presses "start" or "cancel" in the sheet, or "stop"s the
+  /// import. "folder" sets the sheet's
   private func photosApp(_ r: AutomationRequest) -> AutomationResponse {
     if let folder = r.string("folder") { model.photosOffer?.to.settings.folder = folder }
     switch r.string("do") {
@@ -1750,8 +1823,7 @@ final class Automation {
       model.importPhotos(offer)
     case "cancel": model.closePhotos()
     case "stop": model.photosImport.cancel()
-    case "close": model.photosImport.dismissNote()
-    default: return .failure("photosapp \"do\": import, start, cancel, stop or close")
+    default: return .failure("photosapp \"do\": import, start, cancel or stop")
     }
     var answer: [String: JSONValue] = [:]
     if let offer = model.photosOffer {
@@ -1773,7 +1845,7 @@ final class Automation {
 
   /// photos on a card: what the sheet shows, then the copy. "folder",
   /// "backup" (null for none) and "organize" set it, "do" presses "copy",
-  /// "add" or "cancel" in it, "stop" stops the copy, and "close" its note
+  /// "add" or "cancel" in it, and "stop" stops the copy
   private func card(_ r: AutomationRequest) -> AutomationResponse {
     if let offer = model.card {
       var settings = offer.settings
@@ -1789,7 +1861,7 @@ final class Automation {
       offer.settings = settings
     }
     if let press = r.string("do") {
-      guard press == "stop" || press == "close" || model.card != nil else { return .failure("no sheet") }
+      guard press == "stop" || model.card != nil else { return .failure("no sheet") }
       switch press {
       case "copy":
         guard let offer = model.card, offer.canCopy, !model.copying.isRunning else { return .failure("Copy is disabled") }
@@ -1797,8 +1869,7 @@ final class Automation {
       case "add": model.card.map(model.addWithoutCopying)
       case "cancel": model.closeCard()
       case "stop": model.copying.cancel()
-      case "close": model.copying.dismissNote()
-      default: return .failure("card \"do\": copy, add, cancel, stop or close")
+      default: return .failure("card \"do\": copy, add, cancel or stop")
       }
     }
     var answer: [String: JSONValue] = [:]

@@ -66,20 +66,6 @@ struct BrowsedMessage: View {
   }
 }
 
-/// many photos on their way into the library, as something was done with them
-struct AdmissionNote: View {
-  let admission: PhotoAdmission
-
-  var body: some View {
-    if let progress = admission.progress {
-      CornerNote {
-        NoteProgress("Adding \(min(progress.done + 1, progress.total)) of \(progress.total) to the library…",
-                     done: progress.done, total: progress.total)
-      }
-    }
-  }
-}
-
 extension EditorModel {
   func setOpen(_ folder: MacFolder, _ open: Bool) {
     guard open else { return macs.close(folder) }

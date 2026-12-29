@@ -82,16 +82,24 @@ public final class Notifications {
   }
 
   /// why the toast stays
-  public enum Hold: Sendable { case pointer, focus, failures }
+  public enum Hold: Sendable { case pointer, focus }
 
   /// newest first, by when they began or ended
   private var entries: [Entry] = []
   private var toastID: Int?
   /// the history is open
   public private(set) var isOpen = false
+  /// the one it was opened for, by a click on its toast
+  public private(set) var target: Int?
+  /// those whose failures are listed in the history
+  public private(set) var unfolded: Set<Int> = []
   /// nothing is to show over the photo: what comes is in the history only
   public var isHidden = false {
-    didSet { if isHidden { fold() } }
+    didSet {
+      guard isHidden else { return }
+      close()
+      fold()
+    }
   }
 
   /// the one time of all toasts
@@ -172,14 +180,14 @@ public final class Notifications {
     if isOpen { return see { $0 == id } }
     guard !isHidden else { return }
     // not from under the pointer
-    if !holds.isEmpty, let toastID, toastID != id { waiting = id } else { unfold(id) }
+    if !holds.isEmpty, let toastID, toastID != id { waiting = id } else { showToast(id) }
   }
 
   // MARK: the toast
 
   public var toast: Entry? { toastID.flatMap { id in entries.first { $0.id == id } } }
 
-  private func unfold(_ id: Int) {
+  private func showToast(_ id: Int) {
     toastID = id
     foldLater()
   }
@@ -204,21 +212,12 @@ public final class Notifications {
   public func hold(_ hold: Hold, _ on: Bool) {
     guard toastID != nil, holds.contains(hold) != on else { return }
     if on { holds.insert(hold) } else { holds.remove(hold) }
-    if on, hold == .failures { see { $0 == toastID } }
     if holds.isEmpty, let next = waiting {
       waiting = nil
-      unfold(next)
+      showToast(next)
     } else {
       foldLater()
     }
-  }
-
-  /// its close button: it was read
-  public func closeToast() {
-    if let toastID { see { $0 == toastID } }
-    let next = waiting
-    fold()
-    if let next { unfold(next) }
   }
 
   // MARK: the button
@@ -240,8 +239,10 @@ public final class Notifications {
   public var history: [Entry] { entries.filter(\.isRunning) + entries.filter { !$0.isRunning } }
   public var canClear: Bool { entries.contains { !$0.isRunning } }
 
-  public func open() {
+  public func open(at entry: Int? = nil) {
     guard !isOpen else { return }
+    target = entry
+    unfolded = []
     isOpen = true
     fold()
     see { _ in true }
@@ -249,6 +250,14 @@ public final class Notifications {
   }
 
   public func close() { if isOpen { isOpen = false } }
+
+  /// the failures of one, listed or not
+  public func toggleFailures(of entry: Int) { unfolded.formSymmetricDifference([entry]) }
+
+  /// those of the files that are there. on a worker: a disk may be slow to answer
+  public nonisolated static func existing(_ paths: [String]) async -> Set<String> {
+    await queue.run { Set(paths.filter { $0.hasPrefix("/") && FileManager.default.fileExists(atPath: $0) }) }
+  }
 
   public func clear() { entries.removeAll { !$0.isRunning } }
 
@@ -261,18 +270,17 @@ public final class Notifications {
   public func offers(of entry: Entry) -> [Offer] { entry.message?.offers.filter { !$0.isGone && $0.applies() } ?? [] }
 
   public func take(_ offer: Offer) {
-    if let toastID { see { $0 == toastID } }
     close()
     offer.perform()
   }
 
-  /// are the files still there? on a worker: a disk may be slow to answer
+  /// are the files still there?
   private func findFiles() {
     for entry in entries {
       for (n, offer) in (entry.message?.offers ?? []).enumerated() where !offer.files.isEmpty {
         let files = offer.files
         Task { [weak self] in
-          let isGone = await Self.queue.run { !files.contains { FileManager.default.fileExists(atPath: $0) } }
+          let isGone = await Self.existing(files).isEmpty
           guard let self, isGone != offer.isGone, let i = entries.firstIndex(where: { $0.id == entry.id }),
                 case .said(var message) = entries[i].content else { return }
           message.offers[n].isGone = isGone

@@ -253,28 +253,6 @@ struct AddToAlbumItems: View {
   }
 }
 
-/// sidecars that take a while, and what did not go as asked, as RemovingNote
-struct AlbumsNote: View {
-  let albums: PhotoAlbums
-
-  var body: some View {
-    Group {
-      if let progress = albums.progress {
-        CornerNote {
-          NoteProgress(progress.summary, done: progress.done, total: progress.total)
-        }
-      } else if let trouble = albums.trouble {
-        CornerNote {
-          NoteText(trouble)
-          CloseButton { albums.dismissTrouble() }
-        }
-      }
-    }
-    .motion(value: albums.progress == nil)
-    .motion(value: albums.trouble)
-  }
-}
-
 extension EditorModel {
   /// the one whose photos are listed
   var shownAlbum: PhotoAlbum? { library.album(library.selection) }

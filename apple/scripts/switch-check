@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3 -B
-"""switch-check <image> [modules] [modes] [marks] [before] [steady] [library] [culling] [arrows] [select] [paste] [trash] [albums] [mac] [sidebar] [export] [context] [panel] [opening] [tooltips]: all of it, or the parts
+"""switch-check <image> [modules] [modes] [marks] [before] [steady] [library] [culling] [arrows] [select] [paste] [trash] [albums] [mac] [sidebar] [export] [notifications] [context] [panel] [opening] [tooltips]: all of it, or the parts
 named, each under a minute and from a start of its own, through the app's
 automation channel, in the background.
 modules: what a module header's switch does to the inspector. On opens the
@@ -57,6 +57,10 @@ export: the selected photos from the grid and the filmstrip, by the menu, the
 sheet and the last preset; an edit not saved yet; edits, the Trash and a Stop
 while others wait; two of one name; photos the library does not have; to Photos,
 which is a folder of the test's own.
+notifications: a toast for each thing that runs or ended, which folds by itself and
+not under the pointer, the ring, the mark of a problem no one read, and the
+history with what it offers, until that no longer applies; nothing over the bare
+photo; the button's place with the inspector open and closed, and the toast beside it.
 context: a photo's context menu, in the grid, the filmstrip and on the canvas: on
 a selected photo for all of them, on another for that one, and the selection
 stays; what it lists, without a key or an icon; each command, and undo; none in
@@ -73,7 +77,7 @@ import json, os, random, re, shutil, subprocess, tempfile, time
 import checks
 from checks import appstate, attempt, channel, counted, failures, prefer, run, until, trouble
 
-photo, parts = checks.begin(["modules", "modes", "marks", "before", "steady", "library", "culling", "arrows", "select", "paste", "trash", "albums", "mac", "sidebar", "export", "context", "panel", "opening", "tooltips"], apart=True)
+photo, parts = checks.begin(["modules", "modes", "marks", "before", "steady", "library", "culling", "arrows", "select", "paste", "trash", "albums", "mac", "sidebar", "export", "notifications", "context", "panel", "opening", "tooltips"], apart=True)
 work = tempfile.mkdtemp(prefix="switch-check-")
 # a library of its own
 home = os.environ["DARKROOM_HOME"] = os.path.join(work, "home")
@@ -750,7 +754,7 @@ with checks.checked(work):
         prefer(librarySelection="folder:/not/there")
         run("launch", copy)
         listed("a folder the library has no more", "all", "".join(p["name"][0] for p in channel("library")["photos"]))
-    if {"culling", "arrows", "select", "paste", "trash", "albums", "mac", "sidebar", "export", "context"} & set(parts):
+    if {"culling", "arrows", "select", "paste", "trash", "albums", "mac", "sidebar", "export", "notifications", "context"} & set(parts):
 
         def shoot(folder, names):
             os.makedirs(os.path.join(work, folder))
@@ -2120,6 +2124,133 @@ with checks.checked(work):
 
         def step(name):
             return lambda: channel("photo", id=ids[name])
+
+    if "notifications" in parts:
+        shoot("n1", "abcdef")
+        run("chrome", "sidebar")
+        channel("window", frame=[100, 100, 1500, 900])
+        row("n1", 6)
+        ids = by_letter()
+        folder, made = os.path.join(work, "n1"), os.path.join(work, "made")
+
+        def told(**more):
+            return channel("notifications", **more)
+
+        def toast():
+            return (told()["toast"] or {}).get("text")
+
+        def history():
+            return [e["text"] for e in told()["history"]]
+
+        def rect(text):
+            return [float(n) for n in re.findall(r"-?[\d.]+", text)]
+
+        def export(name, wait=True, **more):
+            channel("export", settings={"sizeMode": "longEdge", "longEdge": 300, "toPhotos": False, "conflict": "uniqueName",
+                                        "template": "$(FILE_NAME)", "format": "jpeg", "folder": os.path.join(made, name), **more})
+            if wait:
+                run("wait", "exported", "--timeout", "90")
+
+        until("the photos opened leave nothing", lambda: (toast(), history(), told()["unseen"]), (None, [], False), 5)
+        told(do="open")
+        until("the empty history", lambda: told()["historyWindow"] is not None, True, 5)
+        told(do="close")
+
+        # an export, from its toast to the history
+        told(stays=1.5)
+        press("a")
+        for n in "bcdef":
+            press(n, command=True)
+        export("six", wait=False)
+        checks.expect("it runs", (toast() or "").startswith("Exporting "), True)
+        checks.expect("the ring", isinstance(told()["ring"], (int, float)), True)
+        checks.expect("its button", told()["toast"]["buttons"], ["Stop Export"])
+        run("wait", "exported", "--timeout", "90")
+        until("the result", toast, "Exported 6 photos to six.", 5)
+        checks.expect("the ring is gone", told()["ring"], None)
+        told(pointer=True)
+        time.sleep(2)
+        checks.expect("under the pointer it stays", toast(), "Exported 6 photos to six.")
+        told(pointer=False)
+        until("then it folds", lambda: (toast(), told()["toastWindow"], told()["unseen"]), (None, None, False), 5)
+        checks.expect("one of it", history(), ["Exported 6 photos to six."])
+        told(press="Show in Finder")
+        until("its files", lambda: len(channel("state").get("shownInFinder", [])), 6, 5)
+        shutil.rmtree(os.path.join(made, "six"))
+        told(do="open")
+        until("nothing to show any more", lambda: (told()["open"], told()["history"][0]["buttons"]), (True, []), 5)
+        told(do="close")
+
+        # stopped by its button
+        export("stopped", wait=False, longEdge=6000)
+        until("the first is there", lambda: os.path.isdir(os.path.join(made, "stopped")) and bool(os.listdir(os.path.join(made, "stopped"))), True, 30)
+        told(press="Stop Export")
+        run("wait", "exported", "--timeout", "30")
+        checks.expect("it stopped", history()[0].startswith("Export stopped."), True)
+
+        # a problem no one read
+        told(do="clear", stays=0.5)
+        press("b")
+        run("wait", "settled", "--timeout", "30")
+        run("set", "exposure", "exposure", "1.5")
+        os.rename(os.path.join(folder, "b" + kind), os.path.join(folder, "gone"))
+        run("menu", "Image", "Remove from Library")
+        run("wait", "removed", "--timeout", "30")
+        until("it leaves a mark", lambda: (toast(), told()["unseen"], told()["said"]), (None, True, "New problem"), 5)
+        told(do="open")
+        checks.expect("until it is seen", (told()["unseen"], told()["history"][0]["buttons"]), (False, ["Remove Anyway"]))
+        told(press="Remove Anyway")
+        run("wait", "removed", "--timeout", "30")
+        until("it went", lambda: "".join(p["name"][0] for p in channel("library")["photos"]), "acdef", 5)
+        checks.expect("and is not offered again", (told()["open"], told()["history"][0]["buttons"]), (False, []))
+
+        # a click on the toast, and what failed listed in place
+        told(stays=60, post="Two failed.", problem=True, files=[os.path.join(folder, "c" + kind)])
+        told(do="click")
+        checks.expect("the history, and no toast", (told()["open"], toast()), (True, None))
+        told(do="details")
+        until("listed", lambda: told()["unfolded"], 1, 5)
+        told(do="details")
+        checks.expect("and not", told()["unfolded"], 0)
+        told(do="close")
+
+        # where it is, in each state of the window: at the end of the photo's part
+        # of the toolbar, the toast in one line between the title and it
+        told(post="The library has the change, but the sidecar files of 1,234 photos could not be written.")
+        for what, frame, act, over in [("wide", [100, 100, 1500, 900], [], False), ("the inspector", None, ["mode", "adjust"], True),
+                                       ("the narrowest", [100, 100, 100, 600], [], True), ("without it", None, ["mode", "preview"], False)]:
+            if act:
+                run(*act)
+            if frame:
+                channel("window", frame=frame)
+            time.sleep(1.2)
+            t, w = told(), rect(channel("state")["window"]["frame"])
+            button, left = rect(t["button"]), w[0] + w[2] - rect(t["button"])[0] - rect(t["button"])[2]
+            checks.expect(f"{what}: the button's size", button[2:], [36, 28])
+            checks.expect(f"{what}: left of the modes, or of the inspector", (150 < left < 200, left > 260), (not over, over))
+            if t["toastWindow"]:
+                at = rect(t["toastWindow"]["frame"])
+                checks.expect(f"{what}: the toast is beside it", (button[0] - at[0] - at[2], at[3], at[0] - w[0] > 130), (12, 28, True))
+            else:
+                checks.expect(f"{what}: the toast had no room", what, "the narrowest")
+
+        # nothing over the bare photo
+        run("chrome", "interface")
+        until("no toast", lambda: (told()["toastWindow"], told()["button"]), (None, None), 5)
+        told(post="Meanwhile.", problem=True)
+        time.sleep(0.5)
+        checks.expect("nor for what comes", (toast(), told()["toastWindow"]), (None, None))
+        run("chrome", "interface")
+        until("a mark afterwards", lambda: (toast(), told()["unseen"], history()[0]), (None, True, "Meanwhile."), 5)
+
+        # Clear leaves what runs
+        told(running="Working…")
+        checks.expect("no one knows how long", told()["ring"], "unknown")
+        told(do="clear")
+        checks.expect("cleared", (history(), told()["unseen"]), (["Working…"], False))
+        told(ended=None)
+        checks.expect("empty again", (history(), told()["ring"], toast()), ([], None, None))
+        trouble("notifications")
 
     if "context" in parts:
         shoot("c1", "abcdef")

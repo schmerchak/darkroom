@@ -50,7 +50,8 @@ public final class PhotosImporting {
     case running(done: Int, count: Int, fraction: Double)
     case finished(PhotosReport)
   }
-  public private(set) var phase = Phase.idle
+  public private(set) var phase = Phase.idle { didSet { onPhase?(phase) } }
+  @ObservationIgnored public var onPhase: ((Phase) -> Void)?
   public var isRunning: Bool { if case .running = phase { true } else { false } }
   public private(set) var isStopping = false
 
@@ -109,10 +110,10 @@ public final class PhotosImporting {
   public func cancel() {
     guard isRunning else { return }
     isStopping = true
+    onPhase?(phase)
     worker?.cancel()
   }
   public func finished() async { await worker?.value }
-  public func dismissNote() { if !isRunning { phase = .idle } }
 
   private nonisolated static func work(_ ids: [String], _ gate: any PhotosGate, _ staging: URL, _ settings: CardSettings,
                                        _ add: @escaping @Sendable (String) -> AddOutcome, _ time: @escaping @Sendable (String) -> String?,

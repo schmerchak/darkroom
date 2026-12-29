@@ -52,32 +52,6 @@ struct CopySettingsControls: View {
   }
 }
 
-/// a paste into many photos, and what did not go as asked, as RemovingNote
-struct PastingNote: View {
-  let pasting: SettingsPasting
-
-  var body: some View {
-    Group {
-      if let progress = pasting.progress {
-        CornerNote {
-          NoteProgress(progress.summary, done: progress.done, total: progress.total)
-          if !progress.isBack {
-            StopButton(title: "Stop", help: "Stop. Photos already pasted into keep the settings.") { pasting.stop() }
-          }
-        }
-      } else if let trouble = pasting.trouble {
-        CornerNote {
-          NoteText(trouble.summary)
-          if trouble.failures.count > 1 { FailuresButton(failures: trouble.failures) }
-          CloseButton { pasting.dismissTrouble() }
-        }
-      }
-    }
-    .motion(value: pasting.progress == nil)
-    .motion(value: pasting.trouble)
-  }
-}
-
 extension EditorModel {
   /// not in crop mode, whose box is not the photo's yet
   private var hasSettings: Bool { gridShown ? hasSelection : photo != nil && !cropping }

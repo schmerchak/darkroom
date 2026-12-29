@@ -8,7 +8,8 @@ import Observation
 public final class PhotoAdmission {
   public struct Progress: Equatable, Sendable { public let done: Int, total: Int }
   /// once it takes a while
-  public private(set) var progress: Progress?
+  public private(set) var progress: Progress? { didSet { onProgress?(progress) } }
+  @ObservationIgnored public var onProgress: ((Progress?) -> Void)?
   /// photos, by the ids they had, are in the library under these, with the
   /// marks a sidecar gave them: before what they were added for is done
   @ObservationIgnored public var onAdded: (([Int: Admitted]) -> Void)?

@@ -20,6 +20,10 @@ final class ExportModel {
   private(set) var names: [[String]]?
   private let exporting = Exporting()
   var phase: Exporting.Phase { exporting.phase }
+  @ObservationIgnored var onPhase: ((Exporting.Phase) -> Void)? {
+    get { exporting.onPhase }
+    set { exporting.onPhase = newValue }
+  }
   /// an export that failed, for its alert
   private(set) var failure: (title: String, message: String)?
   var showingFailure = false
@@ -42,7 +46,6 @@ final class ExportModel {
   /// what is being exported, in the job's order
   @ObservationIgnored private var exported: [Int] = []
   @ObservationIgnored private var naming: Task<Void, Never>?
-  @ObservationIgnored private var dismissing: Task<Void, Never>?
 
   var running: Bool { exporting.isRunning }
   /// one that quitting would end. it was not asked to stop
@@ -181,7 +184,6 @@ final class ExportModel {
     presets.lastUsedID = presetID
     presets.save()
     showingSheet = false
-    dismissing?.cancel()
     isToPhotos = settings.toPhotos
     exported = []
     let first = selected().first
@@ -220,34 +222,14 @@ final class ExportModel {
     }
   }
 
-  /// the result is in. the only photo gets an alert if it failed; the rest a
-  /// quiet note, which goes away by itself unless it has problems to tell
+  /// the result is in. the only photo gets an alert if it failed
   private func finish(_ result: ExportResult) {
-    if result.images.count == 1, let failed = result.problems.first {
-      return fail("“\(failed.name)” could not be exported.", failed.reason)
-    }
-    guard result.problems.isEmpty else { return }
-    dismissing = Task {
-      try? await Task.sleep(for: .seconds(8))
-      if !Task.isCancelled { exporting.dismiss() }
-    }
-  }
-
-  func dismissNote() {
-    dismissing?.cancel()
-    exporting.dismiss()
+    if result.images.count == 1, let failed = result.problems.first { fail("“\(failed.name)” could not be exported.", failed.reason) }
   }
 
   private func fail(_ title: String, _ message: String) {
     failure = (title, message)
     showingFailure = true
-  }
-
-  /// Show in Finder: the files written, selected. a template may spread them
-  /// over many folders, each a window of its own: the first one's then
-  func reveal(_ result: ExportResult) {
-    let files = result.files.map { URL(filePath: $0) }, folder = files.first?.deletingLastPathComponent()
-    NSWorkspace.shared.activateFileViewerSelecting(files.filter { $0.deletingLastPathComponent() == folder })
   }
 }
 
@@ -573,75 +555,5 @@ struct PresetNameSheet: View {
     }
     .padding(20)
     .onAppear { name = naming.name }
-  }
-}
-
-/// a running export, and then what it did, over the canvas's corner: it
-/// takes no input but its own buttons, and the edit goes on meanwhile
-struct ExportProgress: View {
-  let export: ExportModel
-
-  var body: some View {
-    Group {
-      switch export.phase {
-      case .idle: EmptyView()
-      case .running(let done, let count):
-        CornerNote {
-          if count > 1 {
-            NoteProgress("Exporting \(min(done + 1, count).formatted()) of \(count.formatted())…", done: done, total: count)
-          } else {
-            ProgressView().controlSize(.small)
-            Text("Exporting…")
-          }
-          StopButton(title: "Stop Export", help: "Stop. Photos already exported stay.") { export.cancel() }
-        }
-      // the only one has its alert
-      case .finished(let result) where result.images.count > 1 || result.problems.isEmpty:
-        CornerNote {
-          NoteText(result.summary(toPhotos: export.isToPhotos))
-          if result.problems.count > 1 { FailuresButton(failures: result.problems) }
-          if !result.files.isEmpty {
-            Button("Show in Finder") { export.reveal(result) }
-          }
-          CloseButton { export.dismissNote() }
-        }
-      case .finished: EmptyView()
-      }
-    }
-    .motion(value: export.phase)
-  }
-}
-
-/// in a CornerNote, how far it is
-struct NoteProgress: View {
-  let text: String, done: Int, total: Int
-  init(_ text: String, done: Int, total: Int) { (self.text, self.done, self.total) = (text, done, total) }
-
-  var body: some View {
-    ProgressView(value: Double(done), total: Double(total)) { Text(text).monospacedDigit() }.frame(width: 240)
-  }
-}
-
-/// in a CornerNote, a sentence or a few
-struct NoteText: View {
-  let text: String
-  init(_ text: String) { self.text = text }
-
-  var body: some View {
-    Text(text).frame(maxWidth: 360, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-  }
-}
-
-/// a quiet note over the canvas's corner: what runs behind the window, and what
-/// it did
-struct CornerNote<Content: View>: View {
-  @ViewBuilder let content: Content
-
-  var body: some View {
-    HStack(spacing: 10) { content }
-      .padding(.horizontal, 14)
-      .padding(.vertical, 10)
-      .overlayPanel()
-      .transition(.opacity)
   }
 }

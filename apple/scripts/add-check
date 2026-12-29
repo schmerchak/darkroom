@@ -134,6 +134,11 @@ def data(files):
     return sorted(digest for digest, _ in files.values())
 
 
+def told():
+    """the newest notification's text"""
+    return (channel("notifications")["history"] or [{"text": None}])[0]["text"]
+
+
 def card(**more):
     return channel("card", **more)
 
@@ -160,6 +165,7 @@ def copied(at=None, then=None):
             return None
     run("wait", "copied", "--timeout", "90")
     trouble("copying")
+    expect("its notification", told(), card()["headline"])
     return card()
 
 
@@ -301,6 +307,7 @@ with checks.checked(work, detach):
         channel("add", cancel=True)
         run("wait", "added", "--timeout", "30")
         got = channel("add")
+        expect("its notification", told(), got["summary"])
         expect("canceled", (got["canceled"], 0 < got["added"] < count), (True, True))
         expect("what was added stays", under(root), got["added"])
         rest = add(root)
@@ -354,6 +361,7 @@ with checks.checked(work, detach):
             until("it can import", lambda: channel("photosapp")["sheet"]["canImport"], True)
             channel("photosapp", do="start")
             until("the import ends", lambda: channel("photosapp")["phase"], "finished", 60)
+            expect("its notification", told(), channel("photosapp")["summary"])
             return channel("photosapp")
 
         got = bring()

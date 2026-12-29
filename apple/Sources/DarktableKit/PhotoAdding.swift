@@ -83,7 +83,8 @@ public final class PhotoAdding {
     case finished(AddReport)
   }
 
-  public private(set) var phase = Phase.idle
+  public private(set) var phase = Phase.idle { didSet { onPhase?(phase) } }
+  @ObservationIgnored public var onPhase: ((Phase) -> Void)?
   public var isRunning: Bool { if case .running = phase { true } else { false } }
 
   /// photos are in the library, some at a time
@@ -101,18 +102,16 @@ public final class PhotoAdding {
   private final class Run: Sendable { let state = Mutex(State()) }
   @ObservationIgnored private var run: Run?
   @ObservationIgnored private var worker: Task<Void, Never>?
-  @ObservationIgnored private var dismissing: Task<Void, Never>?
   @ObservationIgnored private let add: @Sendable (String) -> AddOutcome
   @ObservationIgnored private let look: @Sendable ([URL], () -> Bool) -> PhotoFiles
-  @ObservationIgnored private let noteStays: Duration
   /// the canvas's work goes first
   private static let queue = DispatchQueue(label: "photo-adding", qos: .utility)
 
   public convenience init() { self.init(add: PhotoLibrary.add) }
 
-  init(noteStays: Duration = .seconds(8), look: @escaping @Sendable ([URL], () -> Bool) -> PhotoFiles = { PhotoFiles(in: $0, isCanceled: $1) },
+  init(look: @escaping @Sendable ([URL], () -> Bool) -> PhotoFiles = { PhotoFiles(in: $0, isCanceled: $1) },
        add: @escaping @Sendable (String) -> AddOutcome) {
-    (self.noteStays, self.look, self.add) = (noteStays, look, add)
+    (self.look, self.add) = (look, add)
   }
 
   public func add(_ urls: [URL]) {
@@ -121,7 +120,6 @@ public final class PhotoAdding {
       run.state.withLock { $0.waiting.append(urls) }
       return
     }
-    dismissing?.cancel()
     let last = worker, run = Run()
     run.state.withLock {
       $0.waiting = [urls]
@@ -145,11 +143,6 @@ public final class PhotoAdding {
   /// once nothing is being added
   public func finished() async {
     while isRunning, let worker { await worker.value }
-  }
-
-  public func dismissNote() {
-    dismissing?.cancel()
-    if !isRunning { phase = .idle }
   }
 
   private nonisolated static func work(_ run: Run, _ look: ([URL], () -> Bool) -> PhotoFiles, _ add: (String) -> AddOutcome,
@@ -203,13 +196,6 @@ public final class PhotoAdding {
     if run === self.run {
       self.run = nil
       phase = .finished(report)
-      // what went wrong stays to be read
-      if report.failures.isEmpty {
-        dismissing = Task {
-          try? await Task.sleep(for: noteStays)
-          if !Task.isCancelled { dismissNote() }
-        }
-      }
     }
     onFinished?(report)
   }

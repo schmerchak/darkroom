@@ -80,6 +80,8 @@ public final class FinderFiles {
   /// wrong if none can be
   public func show(_ photos: [Int]) async -> FileState? { show(await files(of: photos)) }
 
+  public func show(files: [String]) async -> FileState? { show(await Self.queue.run { Self.find(files) }) }
+
   public func show(folder: String) async -> FileState? { show(await Self.queue.run { Self.find([folder]) }) }
 
   private func show(_ found: Found) -> FileState? {

@@ -84,34 +84,3 @@ private struct PhotosChoice: NSViewControllerRepresentable {
     }
   }
 }
-
-/// photos on their way from Photos, and then what came of it
-struct PhotosNote: View {
-  let model: EditorModel
-
-  var body: some View {
-    let importing = model.photosImport
-    Group {
-      switch importing.phase {
-      case .idle: EmptyView()
-      case .running(let done, let count, let fraction):
-        CornerNote {
-          ProgressView(value: fraction) {
-            Text(importing.isStopping ? "Stopping…" : "Importing \(min(done + 1, count)) of \(count)…").monospacedDigit()
-          }
-          .frame(width: 220)
-          StopButton(title: "Stop", help: "Stop importing. Photos already imported stay.") { importing.cancel() }
-        }
-      case .finished(let report):
-        CornerNote {
-          Text(report.summary)
-          if !report.problems.isEmpty { FailuresButton(failures: report.problems) }
-          if let source = report.library.source, source != model.library.selection { Button("Show") { model.show(source) } }
-          CloseButton { importing.dismissNote() }
-        }
-      }
-    }
-    .motion(value: importing.isRunning)
-    .motion(value: importing.phase == .idle)
-  }
-}

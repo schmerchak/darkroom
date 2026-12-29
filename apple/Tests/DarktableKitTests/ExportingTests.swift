@@ -51,13 +51,10 @@ import Testing
     await until { exporting.phase == .running(done: 1, count: 3) }
     // a second one is not begun
     exporting.start { Work() } finished: { _ in Issue.record("two") } failed: { _ in }
-    exporting.dismiss()
     #expect(exporting.isRunning)
     exporting.cancel()
     await exporting.finished()
     #expect(exporting.phase == .finished(ExportResult(canceled: true, images: [])) && !exporting.isStopping)
-    exporting.dismiss()
-    #expect(exporting.phase == .idle)
   }
 
   @Test func whatCannotBeSavedIsNotExported() async {

@@ -18,39 +18,6 @@ struct RemoveCommandItems: View {
   }
 }
 
-/// photos on their way out of the library or back, if that takes a while, and
-/// those that stayed, over the canvas's corner as what is added is
-struct RemovingNote: View {
-  let removing: PhotoRemoving
-
-  var body: some View {
-    Group {
-      if let progress = removing.progress {
-        CornerNote {
-          NoteProgress(progress.summary, done: progress.done, total: progress.total)
-          // undone half way it could not be told what is where
-          if !progress.isBack {
-            StopButton(title: "Stop", help: progress.kind == .trash ? "Stop. Photos already in the Trash stay there."
-                         : "Stop. Photos already removed stay removed.") { removing.stop() }
-          }
-        }
-      } else if let trouble = removing.trouble {
-        CornerNote {
-          NoteText(trouble.summary)
-          if trouble.total > 1 { FailuresButton(failures: trouble.failures) }
-          if trouble.canGoOn {
-            Button("Remove Anyway") { removing.removeAnyway() }
-              .help("Remove from the library, with edits saved nowhere else. You can undo this until you quit.")
-          }
-          CloseButton { removing.dismissTrouble() }
-        }
-      }
-    }
-    .motion(value: removing.progress == nil)
-    .motion(value: removing.trouble)
-  }
-}
-
 extension NSEvent {
   /// of the keys that go with another. not Caps Lock, or what an arrow key has by itself
   var heldKeys: ModifierFlags { modifierFlags.intersection([.command, .control, .option, .shift]) }

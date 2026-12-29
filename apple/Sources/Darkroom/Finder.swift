@@ -46,6 +46,12 @@ extension EditorModel {
     }
   }
 
+  func showInFinder(files: [String]) {
+    Task {
+      if let trouble = await finder.show(files: files) { cannotShow(files.count > 1 ? nil : (files[0] as NSString).lastPathComponent, trouble) }
+    }
+  }
+
   /// nil: several photos
   private func cannotShow(_ name: String?, _ trouble: FileState) {
     let what = name.map { "“\($0)”" } ?? "The photos"

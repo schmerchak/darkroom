@@ -88,7 +88,7 @@ struct PhotoFilesTests {
   }
   let root = emptyFolder()
 
-  func adding(_ library: Library, stays: Duration = .seconds(60)) -> PhotoAdding { PhotoAdding(noteStays: stays) { library.add($0) } }
+  func adding(_ library: Library) -> PhotoAdding { PhotoAdding { library.add($0) } }
   func report(_ a: PhotoAdding) -> AddReport? { if case .finished(let r) = a.phase { r } else { nil } }
 
   @Test func oneBadFileDoesNotStopTheRest() async throws {
@@ -145,7 +145,7 @@ struct PhotoFilesTests {
   @Test func canceledWhileItLooksItDoesNotSayThereIsNothing() async throws {
     makeFile(root.appending(path: "1.jpg"))
     let looks = DispatchSemaphore(value: 0), goOn = DispatchSemaphore(value: 0)
-    let a = PhotoAdding(noteStays: .seconds(60), look: { urls, isCanceled in
+    let a = PhotoAdding(look: { urls, isCanceled in
       looks.signal()
       goOn.wait()
       return PhotoFiles(in: urls, isCanceled: isCanceled)
@@ -190,18 +190,16 @@ struct PhotoFilesTests {
     #expect(report(a)?.added.count == 1 && finished == 2)
   }
 
-  @Test func theNoteGoesByItselfUnlessSomethingFailed() async {
+  // what is told ends with what came of it, and that comes once
+  @Test func itTellsHowFarItIs() async throws {
     makeFile(root.appending(path: "a/1.jpg"))
-    makeFile(root.appending(path: "b/bad.jpg"))
-    let a = adding(Library(), stays: .milliseconds(1))
+    let a = adding(Library())
+    var told: [PhotoAdding.Phase] = []
+    a.onPhase = { told.append($0) }
     a.add([root.appending(path: "a")])
-    await until { a.phase == .idle }
-    a.add([root.appending(path: "b")])
     await a.finished()
-    try? await Task.sleep(for: .milliseconds(50))
-    #expect(report(a)?.failures.count == 1)
-    a.dismissNote()
-    #expect(a.phase == .idle)
+    #expect(told.first == .running(done: 0, found: 0, isLooking: true) && told.last == a.phase)
+    #expect(told.count { if case .finished = $0 { true } else { false } } == 1)
   }
 
   @Test func theLastImportIsKeptWithItsLibrary() {

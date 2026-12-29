@@ -504,6 +504,7 @@ final class EditorModel {
   }
   /// files and folders on their way into the library
   let adding = PhotoAdding()
+  let notifications = Notifications()
   let pasting = SettingsPasting()
   /// photos on their way to the Trash, out of the library, or back
   let removing = PhotoRemoving(trash: .of(ProcessInfo.processInfo.environment, home: NSHomeDirectory()))
@@ -1047,6 +1048,7 @@ final class EditorModel {
 
   private func showInterface(_ shown: Bool) {
     interfaceHidden = !shown
+    notifications.isHidden = !shown
     slideFilmstrip()
     barShown = chrome.barShown
     marks.tellsChanges = !shown
@@ -1280,6 +1282,7 @@ final class EditorModel {
     copying.onFinished = { [weak self] in self?.added($0.library, since: self?.lookingAtCopy) }
     photosImport.onAdded = { [weak self] in self?.listSoon() }
     photosImport.onFinished = { [weak self] in self?.added($0.library, since: self?.lookingAtPhotos) }
+    tellNotifications()
     if let last = LastImport(in: Paths.support) { library.imported(last.source) }
     Task {
       await library.load()
@@ -3977,21 +3980,6 @@ struct CanvasArea: View {
           .accessibilityHidden(model.gridShown)
         GridPanel(model: model)
       }
-      .overlay(alignment: .bottomTrailing) {
-        if !model.interfaceHidden {
-          VStack(alignment: .trailing, spacing: 8) {
-            RemovingNote(removing: model.removing)
-            PastingNote(pasting: model.pasting)
-            AlbumsNote(albums: model.albums)
-            AdmissionNote(admission: model.admission)
-            AddingNote(model: model)
-            CardNote(model: model)
-            PhotosNote(model: model)
-            ExportProgress(export: model.export)
-          }
-          .padding(16)
-        }
-      }
       .overlay {
         if let busy = model.busy, !model.gridShown || model.opensFile {
           ProgressView(busy)
@@ -4079,6 +4067,12 @@ struct ContentView: View {
         // narrowest sidebar and the widest inspector. as the column's and not
         // a frame's: the sidebar then gives way before the window grows
         .navigationSplitViewColumnWidth(min: 460, ideal: 580)
+        // at the end of the photo's part of the toolbar: the inspector pushes it
+        // to the left as it opens
+        .toolbar {
+          ToolbarSpacer(.flexible)
+          ToolbarItem { NotificationsItem(model: model) }
+        }
     }
       .inspector(isPresented: inspectorPresented) {
         InspectorRoot(model: model)

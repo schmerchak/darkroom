@@ -69,8 +69,6 @@ import Testing
     #expect(reports.count == 1 && reports[0].isSafeToEject && reports[0].library.added.count == 6 && reports[0].backedUp == 6)
     #expect(added.withLock { $0.allSatisfy { $0.hasPrefix(mac.path + "/") } })
     #expect(reports[0].library.lastImport != nil && copying.phase == .finished(reports[0], card: "CARD"))
-    copying.dismissNote()
-    #expect(copying.phase == .idle)
   }
 
   @Test func cancelKeepsWhatIsThere() async {

@@ -27,9 +27,11 @@ public final class SettingsPasting {
   /// the copy is not complete yet
   @ObservationIgnored public private(set) var isCopying = false
   /// what takes longer than about a second
-  public private(set) var progress: Progress?
-  /// it stays until it is dismissed, or the next one
-  public private(set) var trouble: Trouble?
+  public private(set) var progress: Progress? { didSet { onProgress?(progress) } }
+  @ObservationIgnored public var onProgress: ((Progress?) -> Void)?
+  /// it stays until the next one
+  public private(set) var trouble: Trouble? { didSet { onTrouble?(trouble) } }
+  @ObservationIgnored public var onTrouble: ((Trouble?) -> Void)?
   public var isRunning: Bool { line.isRunning }
 
   /// the window's
@@ -122,6 +124,7 @@ public final class SettingsPasting {
       if !failures.isEmpty || !copied.leftOut.isEmpty {
         trouble = Trouble(total: photos.count, failures: failures, leftOut: copied.leftOut)
       }
+      progress = nil
       if step.kept.isEmpty { drop(step) }
     }
   }
@@ -160,6 +163,7 @@ public final class SettingsPasting {
       }
       if let from { release(from.photo) }
       if !failures.isEmpty { trouble = Trouble(total: photos.count, failures: failures, leftOut: []) }
+      progress = nil
     }
   }
 
@@ -263,14 +267,11 @@ public final class SettingsPasting {
       }
       if let reason = result.outcome.reason { failures.append(FileFailure(path: step.names[photo] ?? "", reason: reason)) }
     }
-    progress = nil
     return failures
   }
 
   /// what is pasted by now stays, and undo takes it back
   public func stop() { running?.isStopped.value = true }
-
-  public func dismissTrouble() { trouble = nil }
 
   public func finished() async { await line.finished() }
 }

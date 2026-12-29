@@ -151,11 +151,12 @@ public final class CardCopying {
     case idle
     /// files, and how much of the bytes
     case running(done: Int, count: Int, fraction: Double)
-    /// it stays until it is closed: it says whether the card can go
+    /// it says whether the card can go
     case finished(CardReport, card: String)
   }
 
-  public private(set) var phase = Phase.idle
+  public private(set) var phase = Phase.idle { didSet { onPhase?(phase) } }
+  @ObservationIgnored public var onPhase: ((Phase) -> Void)?
   public var isRunning: Bool { if case .running = phase { true } else { false } }
   /// the card being copied from; nil once the copy was asked to stop
   public private(set) var copyingFrom: String?
@@ -210,8 +211,6 @@ public final class CardCopying {
 
   /// once nothing is being copied
   public func finished() async { await worker?.value }
-
-  public func dismissNote() { if !isRunning { phase = .idle } }
 
   private nonisolated static func work(_ run: Run, _ files: CardFiles, _ settings: CardSettings, _ disk: any CopyDisk,
                                        _ add: @escaping @Sendable (String) -> AddOutcome, tell: @escaping @MainActor @Sendable () -> Void) -> CardReport {

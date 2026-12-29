@@ -39,9 +39,11 @@ public final class PhotoRemoving {
   }
 
   /// what takes longer than about a second
-  public private(set) var progress: Progress?
-  /// it stays until it is dismissed, or the next one
-  public private(set) var trouble: Trouble?
+  public private(set) var progress: Progress? { didSet { onProgress?(progress) } }
+  @ObservationIgnored public var onProgress: ((Progress?) -> Void)?
+  /// it stays until the next one
+  public private(set) var trouble: Trouble? { didSet { onTrouble?(trouble) } }
+  @ObservationIgnored public var onTrouble: ((Trouble?) -> Void)?
   public var isRunning: Bool { line.isRunning }
 
   /// the window's
@@ -208,17 +210,15 @@ public final class PhotoRemoving {
       }
     }
     for item in items[done...] { each(item, nil) }
-    progress = nil
   }
 
   private func tell(_ step: Step, isBack: Bool, _ failures: [FileFailure], losing: [Int: String] = [:]) {
     if !failures.isEmpty { trouble = Trouble(kind: step.kind, isBack: isBack, total: step.photos.count, failures: failures, losing: losing) }
+    progress = nil
   }
 
   /// what is out by now stays out, and undo brings it back
   public func stop() { running?.isStopped.value = true }
-
-  public func dismissTrouble() { trouble = nil }
 
   /// once nothing is on its way out or back
   public func finished() async { await line.finished() }
