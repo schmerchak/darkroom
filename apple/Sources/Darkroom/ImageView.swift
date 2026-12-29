@@ -673,9 +673,9 @@ final class MetalImageView: NSView {
   /// the arrow keys: the box moves a point, ten with Shift, and goes to
   /// the engine when the keys stop
   private func nudgeCrop(_ event: NSEvent) -> Bool {
-    let steps: [UInt16: CGVector] = [123: CGVector(dx: -1, dy: 0), 124: CGVector(dx: 1, dy: 0),
-                                     125: CGVector(dx: 0, dy: 1), 126: CGVector(dx: 0, dy: -1)]
-    guard let step = steps[event.keyCode] else { return false }
+    let steps: [Character: CGVector] = [Shortcut.previousPhoto.key: CGVector(dx: -1, dy: 0), Shortcut.nextPhoto.key: CGVector(dx: 1, dy: 0),
+                                        Shortcut.photoBelow.key: CGVector(dx: 0, dy: 1), Shortcut.photoAbove.key: CGVector(dx: 0, dy: -1)]
+    guard let step = event.shortcut.flatMap({ steps[$0.key] }) else { return false }
     guard cropShown, cropDrag == nil, let zoom, let box = cropBox, let bounds = cropBounds else { return true }
     let points = (event.modifierFlags.contains(.shift) ? 10 : 1) * metalLayer.contentsScale / zoom.scale
     var moved = CropBox.nudged(box, by: CGVector(dx: step.dx * points, dy: step.dy * points), bounds: bounds)
@@ -843,7 +843,7 @@ final class MetalImageView: NSView {
       if key == "o" { onCropKey?(.nextGuide) } else { onCropKey?(.swapOrientation) }
     } else if cropping, nudgeCrop(event) {
       // the box moved
-    } else if event.keyCode == 53, onEscape?() == true {
+    } else if event.shortcut?.key == Shortcut.showInterface.key, onEscape?() == true {
       // the interface is back
     } else {
       super.keyDown(with: event)

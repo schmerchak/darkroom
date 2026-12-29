@@ -546,23 +546,26 @@ final class GridView: NSView, NSCollectionViewDataSource {
 
   /// a key press in the grid, wherever the focus is: true if it had a use
   func take(_ event: NSEvent) -> Bool {
-    let flags = event.heldKeys
-    switch event.keyCode {
-    case 123...126 where [[], .shift, .command].contains(flags): move(event.keyCode, extending: !flags.isEmpty)
-    case 36 where flags.isEmpty, 76 where flags.isEmpty: model.openInGrid(nil)
+    guard let pressed = event.shortcut else { return false }
+    let visible = scroll.contentView.bounds, page = visible.height - 32
+    switch pressed {
+    case .previousPhoto, .nextPhoto, .photoAbove, .photoBelow: move(pressed, extending: false)
+    case _ where Shortcut.extendSelection.contains(pressed): move(pressed, extending: true)
+    case .openPhoto: model.openInGrid(nil)
     // there is nothing it could end; taken all the same, or AppKit plays the
     // alert sound
-    case 53 where flags.isEmpty: break
-    // home, page up, end, page down
-    case 115, 116, 119, 121:
-      let visible = scroll.contentView.bounds, page = visible.height - 32
-      scroll(to: [115: 0, 116: visible.minY - page, 119: .greatestFiniteMagnitude, 121: visible.minY + page][event.keyCode]!)
+    case .cancel: break
+    // whatever is held with these
+    case _ where pressed.key == Shortcut.gridTop.key: scroll(to: 0)
+    case _ where pressed.key == Shortcut.gridEnd.key: scroll(to: .greatestFiniteMagnitude)
+    case _ where pressed.key == Shortcut.gridPageUp.key: scroll(to: visible.minY - page)
+    case _ where pressed.key == Shortcut.gridPageDown.key: scroll(to: visible.minY + page)
     default: return false
     }
     return true
   }
 
-  private func move(_ key: UInt16, extending: Bool) {
+  private func move(_ pressed: Shortcut, extending: Bool) {
     var selection = model.selection
     let kept = column
     column = nil
@@ -575,13 +578,13 @@ final class GridView: NSView, NSCollectionViewDataSource {
       return reveal(list.photos[first].id)
     }
     let to: Int?
-    switch key {
-    case 123, 124:
-      let next = place + (key == 123 ? -1 : 1)
+    switch pressed.key {
+    case Shortcut.previousPhoto.key, Shortcut.nextPhoto.key:
+      let next = place + (pressed.key == Shortcut.previousPhoto.key ? -1 : 1)
       to = list.photos.indices.contains(next) ? next : nil
     default:
       column = kept ?? layoutOfPhotos.frame(of: place).midX
-      to = layoutOfPhotos.place(from: place, rows: key == 126 ? -1 : 1, x: column)
+      to = layoutOfPhotos.place(from: place, rows: pressed.key == Shortcut.photoAbove.key ? -1 : 1, x: column)
     }
     guard let to else { return reveal(from) }
     let photo = list.photos[to].id

@@ -1367,12 +1367,11 @@ final class EditorModel {
   /// Shift or Command and an arrow key: on to the next photo, which is selected
   /// too. false where the key means something else
   func extendSelection(_ event: NSEvent) -> Bool {
-    let flags = event.heldKeys
-    guard flags == .command || flags == .shift else { return false }
+    guard let pressed = event.shortcut, Shortcut.extendSelection.contains(pressed) else { return false }
     if gridShown { return grid?.take(event) == true }
     guard photo != nil, !cropping, picking == nil else { return false }
     // up and down have no use, as without a key held
-    guard let step = [123: -1, 124: 1][event.keyCode], let to = photo(by: step) else { return true }
+    guard let step = [Shortcut.previousPhoto.key: -1, Shortcut.nextPhoto.key: 1][pressed.key], let to = photo(by: step) else { return true }
     direction = step
     var next = selection
     next.extend(to: to.id, in: library.list)

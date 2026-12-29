@@ -176,6 +176,11 @@ with checks.checked(work):
         expect("down is the photo below", (b[1] > a[1], b[0] - 4 <= x <= b[0] + b[2] + 4), (True, True))
         key("up")
         expect("up is back", selected()[1], p[2])
+        g = grid()
+        far, page = g["height"] - g["visible"][1], g["visible"][1] - 32
+        for name, to in [("end", far), ("pageup", max(far - page, 0)), ("home", 0), ("pagedown", min(page, far)), ("home", 0)]:
+            key(name, real=True)
+            expect(f"scrolled by {name}", abs(grid()["scrolled"] - to) <= 1, True)
         key("a", command=True)
         expect("all", grid()["count"], 60)
         key("esc")

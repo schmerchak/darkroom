@@ -1,6 +1,6 @@
 /// a key and what is held with it. each is named once here, for the menu item
-/// that has it, for the tooltips of the buttons that do the same and for Help >
-/// Keyboard Shortcuts
+/// that has it or the view that takes it, for the tooltips of the buttons that
+/// do the same and for Help > Keyboard Shortcuts
 public struct Shortcut: Hashable, Sendable {
   public struct Modifiers: OptionSet, Hashable, Sendable {
     public let rawValue: Int
@@ -27,7 +27,9 @@ public struct Shortcut: Hashable, Sendable {
   /// as Apple writes it, the modifiers in its order
   public var title: String {
     let held: [(Modifiers, String)] = [(.control, "⌃"), (.option, "⌥"), (.shift, "⇧"), (.command, "⌘")]
-    let names: [Character: String] = ["\r": "Return", "\u{1b}": "Esc", "\t": "Tab", " ": "Space", "\u{8}": "⌫"]
+    let names: [Character: String] = ["\r": "Return", "\u{1b}": "Esc", "\t": "Tab", " ": "Space", "\u{8}": "⌫",
+                                      "\u{F700}": "↑", "\u{F701}": "↓", "\u{F702}": "←", "\u{F703}": "→",
+                                      "\u{F729}": "Home", "\u{F72B}": "End", "\u{F72C}": "Page Up", "\u{F72D}": "Page Down"]
     return held.filter { modifiers.contains($0.0) }.map(\.1).joined() + (names[key] ?? key.uppercased())
   }
 
@@ -91,6 +93,27 @@ extension Shortcut {
   /// Lightroom's, for both. in crop mode only
   public static let nextCropOverlay = Shortcut("o", name: "Next Overlay")
   public static let swapCrop = Shortcut("x", name: "Swap Crop Orientation")
+  // no menu item has these: the grid, the canvas and a curve compare what was
+  // pressed with them. the keys as AppKit's NSEvent.SpecialKey has them
+  public static let previousPhoto = Shortcut("\u{F702}", name: "Previous Photo")
+  public static let nextPhoto = Shortcut("\u{F703}", name: "Next Photo")
+  public static let photoAbove = Shortcut("\u{F700}", name: "Photo Above")
+  public static let photoBelow = Shortcut("\u{F701}", name: "Photo Below")
+  public static let openPhoto = Shortcut("\r", name: "Open Photo")
+  public static let gridTop = Shortcut("\u{F729}", name: "Scroll to Top")
+  public static let gridEnd = Shortcut("\u{F72B}", name: "Scroll to End")
+  public static let gridPageUp = Shortcut("\u{F72C}", name: "Scroll Up a Page")
+  public static let gridPageDown = Shortcut("\u{F72D}", name: "Scroll Down a Page")
+  public static let extendSelection: [Shortcut] = arrows(.shift, "Extend Selection") + arrows(.command, "Extend Selection")
+  public static let showInterface = Shortcut("\u{1b}", name: "Show Hidden Interface")
+  public static let moveCrop: [Shortcut] = arrows([], "Move Crop")
+  public static let moveCropFar: [Shortcut] = arrows(.shift, "Move Crop by 10 Points")
+  public static let removePoint = Shortcut("\u{8}", name: "Remove Selected Curve Point")
+
+  static func arrows(_ modifiers: Modifiers, _ name: String) -> [Shortcut] {
+    [previousPhoto, nextPhoto, photoAbove, photoBelow].map { Shortcut($0.key, modifiers, name: name) }
+  }
+
   // a prompt's or a sheet's buttons
   public static let confirm = Shortcut("\r", name: "Confirm")
   public static let cancel = Shortcut("\u{1b}", name: "Cancel")
@@ -126,9 +149,14 @@ public struct ShortcutGroup: Sendable {
     init(_ shortcut: Shortcut) { (name, shortcuts) = (shortcut.name, [shortcut]) }
     /// several in one, from the first to the last
     init(_ name: String, _ shortcuts: [Shortcut]) { (self.name, self.shortcuts) = (name, shortcuts) }
+    /// all the arrow keys, with each of what may be held
+    init(arrows: [Shortcut]) { (name, shortcuts) = (arrows.first?.name ?? "", arrows) }
 
     public var keys: String {
       guard let first = shortcuts.first, let last = shortcuts.last else { return "" }
+      if first.key == Shortcut.previousPhoto.key, shortcuts.count > 1 {
+        return shortcuts.filter { $0.key == first.key }.map { $0.modifiers.isEmpty ? "Arrow Keys" : $0.title.dropLast() + " Arrow Keys" }.joined(separator: " or ")
+      }
       return first == last ? first.title : "\(first.title) to \(last.title)"
     }
   }
@@ -138,12 +166,14 @@ public struct ShortcutGroup: Sendable {
 
   public static let all: [ShortcutGroup] = [
     ShortcutGroup("Files", [.open, .export, .exportWithPreset]),
-    ShortcutGroup("Selected Photos", [.selectAll, .deselectAll, .copySettings, .pasteSettings, .removeFromAlbum, .trash]),
+    ShortcutGroup("Selected Photos", [.selectAll, .deselectAll, .copySettings, .pasteSettings, .removeFromAlbum, .trash], [Row(arrows: Shortcut.extendSelection)]),
+    ShortcutGroup("Moving Through Photos", [.previousPhoto, .nextPhoto]),
+    ShortcutGroup("Grid", [.photoAbove, .photoBelow, .openPhoto, .gridTop, .gridEnd, .gridPageUp, .gridPageDown]),
     ShortcutGroup("Flags and Ratings", [PhotoFlag.pick, .reject, .none].map(\.shortcut), [Row("Rate", PhotoMarks.ratings.map(PhotoMarks.shortcut))]),
-    ShortcutGroup("Views", [.grid, .detail] + InspectorMode.allCases.map(\.shortcut) + [.sidebar, .filmstrip, .inspector, .interface]),
+    ShortcutGroup("Views", [.grid, .detail] + InspectorMode.allCases.map(\.shortcut) + [.sidebar, .filmstrip, .inspector, .interface, .showInterface]),
     ShortcutGroup("Zoom and Comparison", [.zoomIn, .zoomOut, .zoomToFit, .actualSize, .beforeAfter, .clipping, .rawClipping]),
-    ShortcutGroup("Editing", [.rotateLeft, .rotateRight, .resetAll]),
-    ShortcutGroup("Crop", [.nextCropOverlay, .swapCrop]),
+    ShortcutGroup("Editing", [.rotateLeft, .rotateRight, .resetAll, .removePoint]),
+    ShortcutGroup("Crop", [.nextCropOverlay, .swapCrop], [Row(arrows: Shortcut.moveCrop), Row(arrows: Shortcut.moveCropFar)]),
     ShortcutGroup("Modules", [.find, .duplicateModule, .hiddenSettings, .hiddenModules]),
     ShortcutGroup("Dialogs and Prompts", [.confirm, .cancel]),
   ]

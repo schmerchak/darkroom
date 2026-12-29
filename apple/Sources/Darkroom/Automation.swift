@@ -2388,7 +2388,7 @@ final class Automation {
     let named: [String: (UInt16, String)] = [
       "esc": (53, "\u{1b}"), "return": (36, "\r"), "tab": (48, "\t"), "delete": (51, "\u{7f}"),
       "left": (123, "\u{F702}"), "right": (124, "\u{F703}"), "up": (126, "\u{F700}"), "down": (125, "\u{F701}"),
-      "space": (49, " "),
+      "space": (49, " "), "home": (115, "\u{F729}"), "end": (119, "\u{F72B}"), "pageup": (116, "\u{F72C}"), "pagedown": (121, "\u{F72D}"),
     ]
     let codes: [Character: UInt16] = ["c": 8, "v": 9]
     let keys: [(UInt16, String)] = named[name].map { [$0] } ?? name.map { (codes[$0] ?? 0, String($0)) }

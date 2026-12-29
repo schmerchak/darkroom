@@ -303,8 +303,7 @@ final class CurveGraphView: NSView {
       if selected == nil { window?.nextResponder?.keyDown(with: event) }
       return
     }
-    let deleteKeys: Set<UInt16> = [51, 117]  // delete, forward delete
-    guard deleteKeys.contains(event.keyCode), let i = selected, drag == nil else {
+    guard event.shortcut?.key == Shortcut.removePoint.key, let i = selected, drag == nil else {
       super.keyDown(with: event)
       return
     }

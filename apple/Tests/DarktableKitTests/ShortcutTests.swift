@@ -21,7 +21,11 @@ struct ShortcutTests {
   // alert if that one is off
   @Test func noTwoAreTheSame() {
     let flags = [PhotoFlag.none, .pick, .reject].map(\.shortcut)
-    let ordinary = ShortcutGroup.all.flatMap(\.rows).flatMap(\.shortcuts).filter { $0.name != Shortcut.swapCrop.name && !flags.contains($0) }
+    // these are no menu item's: a view takes them while it has a use for them
+    let inViews: [Shortcut] = [.openPhoto, .showInterface, .removePoint] + Shortcut.moveCrop + Shortcut.moveCropFar
+    let views = Set(inViews.map(\.name))
+    let ordinary = ShortcutGroup.all.flatMap(\.rows).flatMap(\.shortcuts)
+      .filter { $0.name != Shortcut.swapCrop.name && !flags.contains($0) && !views.contains($0.name) }
     #expect(Set(ordinary + flags).count == ordinary.count + flags.count)
     // in crop mode Reject gives its key up
     #expect(Shortcut.swapCrop == PhotoFlag.reject.shortcut && !ordinary.contains(.swapCrop))
@@ -31,7 +35,7 @@ struct ShortcutTests {
   @Test func theListHasEveryOne() throws {
     let source = try String(contentsOf: URL(filePath: #filePath).deletingLastPathComponent()
       .appending(path: "../../Sources/DarktableKit/Shortcut.swift"), encoding: .utf8)
-    let named = source.matches(of: /static let (\w+) = Shortcut\(/).map { String($0.output.1) }
+    let named = source.matches(of: /static let (\w+)(?: = Shortcut\(|: \[Shortcut\] = )/).map { String($0.output.1) }
     let list = try #require(source.range(of: "static let all: [ShortcutGroup]"))
     let listed = Set(source[list.upperBound...].matches(of: /\.(\w+)/).map { String($0.output.1) })
     #expect(named.count > 30)
@@ -44,5 +48,10 @@ struct ShortcutTests {
     #expect(all.isSuperset(of: InspectorMode.allCases.map(\.shortcut) + [PhotoFlag.none, .pick, .reject].map(\.shortcut)))
     #expect(all.isSuperset(of: PhotoMarks.ratings.map(PhotoMarks.shortcut) + Orientation.Turn.allCases.compactMap(\.shortcut)))
     #expect(rows.first { $0.name == "Rate" }?.keys == "0 to 5")
+    func keys(_ shortcut: Shortcut?) -> String? { rows.first { $0.name == shortcut?.name }?.keys }
+    let single: [Shortcut] = [.previousPhoto, .photoBelow, .openPhoto, .gridPageUp, .removePoint]
+    #expect(single.map(keys) == ["←", "↓", "Return", "Page Up", "⌫"])
+    #expect(keys(Shortcut.extendSelection.first) == "⇧ Arrow Keys or ⌘ Arrow Keys")
+    #expect(keys(Shortcut.moveCrop.first) == "Arrow Keys" && keys(Shortcut.moveCropFar.first) == "⇧ Arrow Keys")
   }
 }
