@@ -45,9 +45,9 @@ struct ModuleCommandItems: View {
   let menu: ModuleCommand.Menu
 
   var body: some View {
-    let subject = module.map(model.subject)
-    ForEach(ModuleCommand.groups, id: \.self) { group in
-      if group != ModuleCommand.groups.first { Divider() }
+    let subject = module.map(model.subject), groups = ModuleCommand.groups(for: subject, in: menu)
+    ForEach(groups, id: \.self) { group in
+      if group != groups.first { Divider() }
       ForEach(group, id: \.self) { command in
         Button(command.title(subject, in: menu)) {
           if let module { model.perform(command, on: module) }
@@ -55,6 +55,20 @@ struct ModuleCommandItems: View {
         .keyboardShortcut(command == .duplicate && menu == .menuBar ? .duplicateModule : nil)
         .disabled(!command.isEnabled(subject))
       }
+    }
+  }
+}
+
+/// the same in VoiceOver's actions, named as in the header's context menu. a view
+/// of its own: a change of what applies updates no header
+struct ModuleCommandActions: View {
+  let model: EditorModel
+  let module: ModuleState
+
+  var body: some View {
+    let subject = model.subject(module)
+    ForEach(ModuleCommand.groups(for: subject, in: .context).flatMap { $0 }, id: \.self) { command in
+      Button(command.title(subject, in: .context)) { model.perform(command, on: module) }
     }
   }
 }

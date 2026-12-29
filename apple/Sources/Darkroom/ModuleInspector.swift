@@ -727,7 +727,7 @@ struct ModuleList: View {
   private func row(_ module: ModuleState, _ listing: Listing, switchless: Bool = false) -> some View {
     ModuleSection(model: model, module: module, showHidden: showHidden,
                   hiddenModule: state.hiddenOps.contains(module.info.op), grayed: showHiddenModules,
-                  favorite: state.favorites.contains(module.info.op), switchless: switchless,
+                  switchless: switchless,
                   afterOpen: listing.afterOpen.contains(module.id),
                   settingsLimit: module.id == listing.last ? listing.partial : nil,
                   revealed: state.revealed?.module == module.id ? state.revealed?.setting : nil,
@@ -857,8 +857,6 @@ struct ModuleSection: View {
   var hiddenModule = false
   /// a hidden module's name is grayed out: Show Hidden Modules is on
   var grayed = false
-  /// the user pinned its op to the top (Favorites)
-  var favorite = false
   /// in the Image Pipeline group: always on, shown without a switch
   var switchless = false
   /// the module before is open: the header keeps a gap from its settings
@@ -1032,17 +1030,7 @@ struct ModuleSection: View {
     // VoiceOver reaches each control in the row; the header's actions
     // are offered on each of them too
     .accessibilityAction(named: isExpanded ? "Collapse" : "Expand") { disclose(!isExpanded, all: false) }
-    .accessibilityAction(named: "Reset \(name)") { model.reset(module) }
-    .accessibilityAction(named: "New Instance") { model.newInstance(of: module, duplicate: false) }
-    .accessibilityAction(named: "Duplicate") { model.newInstance(of: module, duplicate: true) }
-    .accessibilityAction(named: "Rename") { model.askForName(of: module) }
-    .accessibilityAction(named: "Delete") { model.deleteInstance(module) }
-    .accessibilityAction(named: favorite ? "Remove from Favorites" : "Add to Favorites") {
-      model.inspector.setFavorite(module.info.op, !favorite)
-    }
-    .accessibilityAction(named: hiddenModule ? "Show Module" : "Hide Module") {
-      model.inspector.setHidden(module.info.op, !hiddenModule)
-    }
+    .accessibilityActions { ModuleCommandActions(model: model, module: module) }
   }
 
   @ViewBuilder private func trailing(_ slot: ModuleHeader.Slot, name: String) -> some View {
@@ -1122,7 +1110,7 @@ struct ModuleSection: View {
 extension ModuleSection: @MainActor Equatable {
   static func == (a: Self, b: Self) -> Bool {
     a.model === b.model && a.module === b.module && a.showHidden == b.showHidden && a.hiddenModule == b.hiddenModule
-      && a.grayed == b.grayed && a.favorite == b.favorite && a.switchless == b.switchless && a.afterOpen == b.afterOpen
+      && a.grayed == b.grayed && a.switchless == b.switchless && a.afterOpen == b.afterOpen
       && a.settingsLimit == b.settingsLimit && a.revealed == b.revealed && a.highlighted == b.highlighted
       && a.isExpanded == b.isExpanded
   }

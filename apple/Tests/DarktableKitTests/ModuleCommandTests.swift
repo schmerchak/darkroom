@@ -48,6 +48,17 @@ struct ModuleCommandTests {
     #expect(ModuleCommand.duplicate.title(nil, in: .menuBar) == "Duplicate Module")
   }
 
+  // the context menu leaves it out, and a group with nothing left
+  @Test func theContextMenuListsWhatApplies() {
+    #expect(ModuleCommand.groups(for: exposure, in: .context) == ModuleCommand.groups)
+    let single = ModuleCommand.Subject(title: "Demosaic", module: "Demosaic", canMultiInstance: false,
+                                       canMoveUp: false, canMoveDown: false, instances: 1, atDefaults: true,
+                                       favorite: false, hidden: false)
+    #expect(ModuleCommand.groups(for: single, in: .context) == [[.rename], [.favorite, .hide]])
+    for subject in [nil, single] { #expect(ModuleCommand.groups(for: subject, in: .menuBar) == ModuleCommand.groups) }
+    #expect(ModuleCommand.groups(for: nil, in: .context).isEmpty)
+  }
+
   @Test func whatDoesNotApplyIsGrayed() {
     #expect(ModuleCommand.allCases.allSatisfy { $0.isEnabled(exposure) })
     let single = ModuleCommand.Subject(title: "Demosaic", module: "Demosaic", canMultiInstance: false,

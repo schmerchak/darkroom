@@ -85,7 +85,14 @@ public enum ModuleCommand: CaseIterable, Sendable {
     }
   }
 
-  /// what does not apply is grayed, as menus do, not left out
+  /// what a menu lists: the menu bar all of it, with what does not apply
+  /// grayed, and a context menu only what applies, as the HIG has each. no
+  /// group is empty, so that a divider goes between every two
+  public static func groups(for subject: Subject?, in menu: Menu) -> [[ModuleCommand]] {
+    guard menu == .context else { return groups }
+    return groups.map { $0.filter { $0.isEnabled(subject) } }.filter { !$0.isEmpty }
+  }
+
   public func isEnabled(_ subject: Subject?) -> Bool {
     guard let s = subject, !s.covered else { return false }
     return switch self {
