@@ -95,9 +95,6 @@ struct PhotoLook {
     name = shortHash("\(path)|\(look.edit.map { String(cString: $0) } ?? "")|\(look.orientation)")
   }
 
-  /// a file's as it is
-  init(path: String, orientation: Orientation) { (self.path, self.orientation, isRendered, name) = (path, orientation, false, "") }
-
   /// changes when the file is written again; nil without a file
   var file: String? {
     var s = stat()
@@ -122,7 +119,6 @@ struct LibraryThumbnails: ThumbnailMaker {
   let store: ThumbnailStore
 
   func quick(photo: Int, size: Int) -> Thumbnail? {
-    guard LibraryPhoto.isInLibrary(photo) else { return Self.browsed(photo, size: size) }
     guard let look = PhotoLook(photo: photo) else { return Thumbnail(image: nil, state: .missing) }
     guard let file = look.file else {
       let kept = store.load(photo: photo, size: size, look: look.name, file: nil)
@@ -132,20 +128,6 @@ struct LibraryThumbnails: ThumbnailMaker {
     guard !look.isRendered, let image = Self.preview(look, size: size) else { return nil }
     store.save(image, photo: photo, size: size, look: look.name, file: file)
     return Thumbnail(image: image)
-  }
-
-  /// of one that is only looked at: nothing of it is kept on disk
-  private static func browsed(_ photo: Int, size: Int) -> Thumbnail {
-    guard let (path, orientation, isElsewhere) = BrowsedFiles.shared.look(photo) else { return Thumbnail(image: nil, state: .missing) }
-    // reading it would download it
-    guard !isElsewhere else { return Thumbnail(image: nil, state: .offline) }
-    if let image = preview(PhotoLook(path: path, orientation: orientation), size: size) { return Thumbnail(image: image) }
-    // no picture for its size in it: the system's reading, turned as the file says
-    let options = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: size,
-                   kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary
-    let image = CGImageSourceCreateWithURL(URL(filePath: path) as CFURL, nil)
-      .flatMap { CGImageSourceCreateThumbnailAtIndex($0, CGImageSourceGetPrimaryImageIndex($0), options) }?.drawn()
-    return Thumbnail(image: image, state: image == nil ? state(FileState(path: path)) : .ready)
   }
 
   func render(photo: Int, size: Int) -> Thumbnail {

@@ -7,12 +7,11 @@ struct RemoveCommandItems: View {
   let model: EditorModel
 
   var body: some View {
-    let count = model.severalSelected ?? 1, inLibrary = count - model.outsideSelected
+    let count = model.severalSelected ?? 1
     Group {
       Button(PhotoRemoving.Kind.trash.title(count)) { model.remove(.trash) }
         .keyboardShortcut(.trash)
-      Button(PhotoRemoving.Kind.library.title(max(inLibrary, 1))) { model.remove(.library) }
-        .disabled(inLibrary < 1)
+      Button(PhotoRemoving.Kind.library.title(count)) { model.remove(.library) }
     }
     .disabled(!model.canRemove)
   }
@@ -65,12 +64,7 @@ extension EditorModel {
     guard only.map(isTarget) ?? canRemove, window?.attachedSheet == nil else { return }
     // typed for the photo: a step of its own, before this one
     endTyping()
-    let photos = kind == .library ? targets(only).filter(LibraryPhoto.isInLibrary) : targets(only)
-    guard !photos.isEmpty else { return }
-    // to the Trash by way of the library, which can bring all of it back
-    admission(photos) { [weak self] photos in
-      guard let self else { return }
-      removing.remove(photos, kind, names: names(of: photos))
-    }
+    let photos = targets(only)
+    removing.remove(photos, kind, names: names(of: photos))
   }
 }

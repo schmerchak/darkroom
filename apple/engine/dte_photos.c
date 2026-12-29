@@ -52,22 +52,6 @@ void dte_folders_free(dte_folder *folders, const int count)
   g_free(folders);
 }
 
-int dte_library_folder_at(const char *path)
-{
-  if(!darktable.db) return 0;
-  g_mutex_lock(&dte_library_write_lock);
-  sqlite3_stmt *stmt;
-  DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db),
-                              "SELECT MIN(id) FROM main.film_rolls AS f"
-                              " WHERE folder = ?1 AND EXISTS (SELECT 1 FROM main.images WHERE film_id = f.id)",
-                              -1, &stmt, NULL);
-  DT_DEBUG_SQLITE3_BIND_TEXT(stmt, 1, path, -1, SQLITE_TRANSIENT);
-  const int id = sqlite3_step(stmt) == SQLITE_ROW ? sqlite3_column_int(stmt, 0) : 0;
-  sqlite3_finalize(stmt);
-  g_mutex_unlock(&dte_library_write_lock);
-  return id;
-}
-
 int *dte_library_ids(int *count)
 {
   *count = 0;

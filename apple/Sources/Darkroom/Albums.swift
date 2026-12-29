@@ -286,12 +286,12 @@ extension EditorModel {
     guard let naming else { return }
     self.naming = nil
     guard let name else { return }
-    if let album = naming.album { albums.rename(album, to: name) } else { admission(naming.photos) { [albums] in albums.make(name, with: $0) } }
+    if let album = naming.album { albums.rename(album, to: name) } else { albums.make(name, with: naming.photos) }
   }
 
   func add(to album: PhotoAlbum, _ only: Int? = nil) {
     guard only.map(isTarget) ?? canRemove, window?.attachedSheet == nil else { return }
-    admission(targets(only)) { [albums] in albums.add($0, to: album) }
+    albums.add(targets(only), to: album)
   }
 
   /// the photos being dragged. not where they are already
@@ -299,7 +299,7 @@ extension EditorModel {
 
   func drop(on album: PhotoAlbum) -> Bool {
     guard canDrop(on: album), let dragged else { return false }
-    admission(dragged) { [albums] in albums.add($0, to: album) }
+    albums.add(dragged, to: album)
     return true
   }
 

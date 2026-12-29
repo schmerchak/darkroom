@@ -141,7 +141,7 @@ def prefer(**values):
 
 
 # every section of the sidebar, for `prefer`: the user may have collapsed some
-sections_open = {f"sidebarOpen.{name}": True for name in ["library", "ratings", "date", "albums", "folders", "mac"]}
+sections_open = {f"sidebarOpen.{name}": True for name in ["library", "ratings", "date", "albums", "folders"]}
 
 
 def ends(act):

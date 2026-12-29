@@ -49,11 +49,6 @@ struct Sidebar: View {
           Text("Folders")
         }
       }
-      Section(isExpanded: isOpen(.mac)) {
-        ForEach(model.macs.roots) { MacFolderRow(model: model, folder: $0) }
-      } header: {
-        Text("This Mac")
-      }
     }
     .listStyle(.sidebar)
   }
@@ -169,9 +164,29 @@ extension PhotoSource {
     case .recentlyAdded: "clock"
     case .rated: "star"
     case .year, .month: "calendar"
-    case .folder, .mac: "folder"
+    case .folder: "folder"
     case .album: "rectangle.stack"
     case .added: "square.and.arrow.down"
     }
+  }
+}
+
+extension EditorModel {
+  /// the left or right arrow key in the sidebar's list. false: the chosen row is
+  /// in no tree, or out of sight, and the key is for the photos
+  func moveInTree(_ arrow: TreeRow<PhotoSource>.Arrow, in list: NSTableView) -> Bool {
+    guard openSections.contains(.date), let row = library.dateRow(of: library.selection) else { return false }
+    switch row.tree.move(arrow) {
+    case .open: library.setOpen(true, year: row.year)
+    case .close: library.setOpen(false, year: row.year)
+    case .choose(let source):
+      // the list scrolls to a row chosen by its own keys only
+      if let list = list as? NSOutlineView, let item = list.item(atRow: list.selectedRow) {
+        list.scrollRowToVisible(arrow == .left ? list.row(forItem: list.parent(forItem: item)) : list.selectedRow + 1)
+      }
+      choose(source)
+    case .stay: break
+    }
+    return true
   }
 }

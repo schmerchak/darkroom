@@ -38,8 +38,6 @@ final class ExportModel {
   @ObservationIgnored var engine: (() async -> Engine?)?
   /// the selected photos as they are listed, and the one that goes first
   @ObservationIgnored var selected: () -> (photos: [Int], first: Int?) = { ([], nil) }
-  /// photos the library does not have yet are added to it: their ids there
-  @ObservationIgnored var admit: (([Int]) async -> [Int])?
   /// what the window shows of these now, and what is being done with them, is
   /// in the library, which an export reads: false if it could not be written
   @ObservationIgnored var save: (([Int]) async -> Bool)?
@@ -162,9 +160,9 @@ final class ExportModel {
   /// main thread since they look at the library and the disk
   func settingsChanged() {
     naming?.cancel()
-    // the others are added once it is their export. a name shows the template
-    // as well for two hundred as for all, and typing is not to wait
-    let settings = settings, paths = chosen.filter(LibraryPhoto.isInLibrary).prefix(200).map(String.init)
+    // a name shows the template as well for two hundred as for all, and typing
+    // is not to wait
+    let settings = settings, paths = chosen.prefix(200).map(String.init)
     naming = Task {
       try? await Task.sleep(for: .milliseconds(80))
       guard !Task.isCancelled, !paths.isEmpty, let engine = await engine?() else { return }
@@ -190,15 +188,13 @@ final class ExportModel {
     exported = []
     let first = selected().first
     exporting.start(count: photos.count) { [self] in
-      let ids = await admit?(photos) ?? []
-      guard !ids.isEmpty else { throw ExportProblem.notAdded }
-      guard await save?(ids) == true else { throw ExportProblem.notSaved }
+      guard await save?(photos) == true else { throw ExportProblem.notSaved }
       guard let engine = await engine?() else { throw ExportProblem.refused }
       @MainActor func job(_ settings: ExportSettings) async throws -> ExportJob {
-        let at = ids.firstIndex { $0 == first } ?? 0
-        let job = await Task.detached(priority: .userInitiated) { engine.export(settings, paths: ids.map(String.init), first: at) }.value
+        let at = photos.firstIndex { $0 == first } ?? 0
+        let job = await Task.detached(priority: .userInitiated) { engine.export(settings, paths: photos.map(String.init), first: at) }.value
         guard let job else { throw ExportProblem.refused }
-        exported = ids
+        exported = photos
         return job
       }
       guard settings.toPhotos else {

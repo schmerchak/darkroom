@@ -121,7 +121,6 @@ final class Automation {
     case "marks": return await marks(r)
     case "settings": return settings(r)
     case "albums": return albums(r)
-    case "mac": return await mac(r)
     case "before": return before(r)
     case "choices": return choices(r)
     case "click": return click(r)
@@ -349,29 +348,6 @@ final class Automation {
     default: return .failure("do: new, name, or rename, delete or add with an album")
     }
     return .success(["albums": albumsState()])
-  }
-
-  /// This Mac in the sidebar: its rows, and the folder that is looked at.
-  /// "open" and "close": a triangle, by its folder's path; "drives": as macOS
-  /// tells of one that came or went. a click on a row is library's "choose"
-  private func mac(_ r: AutomationRequest) async -> AutomationResponse {
-    if let path = r.string("open") ?? r.string("close") {
-      guard let folder = model.macs.rows.first(where: { $0.path == path }) else { return .failure("no row \(path)") }
-      if r.string("open") != nil { await model.macs.open(folder) } else { model.macs.close(folder) }
-    }
-    if r.bool("drives") == true { await model.drivesChanged() }
-    let browsed = model.browsed
-    return .success([
-      "rows": .array(model.macs.rows.map {
-        .object(["path": .string($0.path), "name": .string($0.name), "open": .bool($0.isOpen),
-                 "trouble": $0.trouble.map { .string(String(describing: $0)) } ?? .null])
-      }),
-      "path": browsed.path.map { .string($0) } ?? .null,
-      "reading": .bool(browsed.isReading),
-      "trouble": browsed.trouble.map { .string(String(describing: $0)) } ?? .null,
-      "adding": .bool(model.admission.isRunning),
-      "canCopy": .bool(model.canCopySettings),
-    ])
   }
 
   private func pastingState() -> JSONValue {
@@ -784,7 +760,7 @@ final class Automation {
       + (library.years.isEmpty ? [] : section(.date, library.dateRows))
       + section(.albums, library.albums.map { .album($0.id) } + (model.naming.map { $0.album == nil ? [nil] : [] } ?? []))
       + (library.folders.isEmpty ? [] : section(.folders, library.folders.map(\.source)))
-    let row = rows.firstIndex(of: source) ?? (open.contains(.mac) ? macRow(source, in: list) : nil)
+    let row = rows.firstIndex(of: source)
     guard let row, row < list.numberOfRows else { return "no such row" }
     list.scrollRowToVisible(row)
     let r = list.rect(ofRow: row), at = list.convert(NSPoint(x: r.midX, y: r.midY), to: nil)
@@ -793,17 +769,6 @@ final class Automation {
     list.window?.makeFirstResponder(list)
     if list.selectedRow != row { list.selectRowIndexes([row], byExtendingSelection: false) }
     return nil
-  }
-
-  /// counted from the end, where This Mac is: a folder with trouble has a row
-  /// for it
-  private func macRow(_ source: PhotoSource, in list: NSTableView) -> Int? {
-    var rows: [PhotoSource?] = []
-    for folder in model.macs.rows {
-      rows.append(folder.source)
-      if folder.isOpen, folder.trouble != nil || folder.isSlow { rows.append(nil) }
-    }
-    return rows.firstIndex(of: source).map { list.numberOfRows - rows.count + $0 }
   }
 
   private func sidebar() -> NSTableView? {
@@ -821,7 +786,7 @@ final class Automation {
     let names: [(String, PhotoSource)] = [("all", .all), ("picked", .picked), ("rejected", .rejected), ("recentlyAdded", .recentlyAdded)]
       + PhotoSource.ratings.enumerated().map { ("rated:\(5 - $0.offset)", $0.element) }
       + (library.lastImport.map { [("lastImport", $0)] } ?? []) + library.folders.map { ($0.path, $0.source) }
-      + library.albums.map { ("album:\($0.name)", .album($0.id)) } + model.macs.rows.map { ("mac:\($0.path)", $0.source) }
+      + library.albums.map { ("album:\($0.name)", .album($0.id)) }
     let dates = library.years.flatMap { y in
       [("date:\(y.year)", y.source, y.count)] + y.months.map { ("date:\(y.year)-\($0.month)", $0.source, $0.count) }
     }
@@ -843,7 +808,7 @@ final class Automation {
       "rowCount": .number(Double(sidebar()?.numberOfRows ?? 0)),
       "rowInSight": .bool(sidebar().map { $0.selectedRow >= 0 && $0.visibleRect.contains($0.rect(ofRow: $0.selectedRow)) } ?? false),
       "selection": .string(names.first { $0.1 == library.selection }?.0 ?? dates.first { $0.1 == library.selection }?.0 ?? "-"),
-      "counts": .object(Dictionary(uniqueKeysWithValues: names.filter { !$0.0.hasPrefix("/") && !$0.0.hasPrefix("album:") && !$0.0.hasPrefix("mac:") }.map { ($0.0, .number(Double(library.counts[$0.1] ?? -1))) })),
+      "counts": .object(Dictionary(uniqueKeysWithValues: names.filter { !$0.0.hasPrefix("/") && !$0.0.hasPrefix("album:") }.map { ($0.0, .number(Double(library.counts[$0.1] ?? -1))) })),
       "dates": .object(Dictionary(uniqueKeysWithValues: dates.map { ($0.0, .number(Double($0.2))) })),
       "openYears": .array(library.openYears.sorted().map { .number(Double($0)) }),
       "folders": .array(library.folders.map {

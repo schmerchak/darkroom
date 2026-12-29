@@ -80,7 +80,7 @@ extension EditorModel {
     // the one in the window may not be listed
     let flags = photos.map { ($0 == marks.image ? marks.marks : listed($0)?.marks ?? PhotoMarks()).flag }
     return .init(flags: Set(flags), inAlbum: shownAlbum != nil,
-                 canCopySettings: only.map { LibraryPhoto.isInLibrary($0) && !pasting.groups.isEmpty } ?? canCopySettings,
+                 canCopySettings: only.map { _ in !pasting.groups.isEmpty } ?? canCopySettings,
                  canPasteSettings: only.map { _ in pasting.hasCopy } ?? canPasteSettings,
                  canExport: only.map { _ in !export.running && !export.showingSheet } ?? canExport,
                  // the menu does not wait for the disk: what its thumbnail found

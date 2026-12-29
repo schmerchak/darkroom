@@ -67,19 +67,12 @@ struct PhotoLibraryTests {
     // other tests change the library meanwhile
     for attempt in 1...1000 {
       let all = await PhotoLibrary.photos(in: .all)
-      let ids = await PhotoLibrary.ids(), years = await PhotoLibrary.years(), folders = await PhotoLibrary.folders()
-      let found = await Task.detached { folders.map { PhotoLibrary.folder(at: $0.path) } }.value
+      let ids = await PhotoLibrary.ids(), years = await PhotoLibrary.years()
       let months = Dictionary(grouping: all.compactMap(\.captured)) { utc.component(.year, from: $0) * 100 + utc.component(.month, from: $0) }.mapValues(\.count)
       let listed = Dictionary(uniqueKeysWithValues: years.flatMap(\.months).map { ($0.year * 100 + $0.month, $0.count) })
-      if ids == Set(all.map(\.id)), listed == months, found == folders.map(\.id) { return }
-      if attempt == 1000 { #expect(ids == Set(all.map(\.id)) && listed == months && found == folders.map(\.id)) }
+      if ids == Set(all.map(\.id)), listed == months { return }
+      if attempt == 1000 { #expect(ids == Set(all.map(\.id)) && listed == months) }
     }
-  }
-
-  // one without photos is none
-  @Test func aFolderByItsPath() async {
-    let found = await Task.detached { ["/made/up 0/shoot 10", "/made/up 3/shoot 1", "/made/up 0"].map { PhotoLibrary.folder(at: $0) } }.value
-    #expect(found == [Self.first, nil, nil])
   }
 
   @Test func countsAreTheListsLengths() async {

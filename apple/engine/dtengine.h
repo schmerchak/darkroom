@@ -688,8 +688,6 @@ typedef struct dte_folder
    the main thread, as everything below. release with dte_folders_free() */
 dte_folder *dte_library_folders(int *count);
 void dte_folders_free(dte_folder *folders, int count);
-/* the id of the one at a path, written as the library has it; 0 for none */
-int dte_library_folder_at(const char *path);
 /* the ids of all photos, in no order. dte_free() them */
 int *dte_library_ids(int *count);
 

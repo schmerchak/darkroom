@@ -8,10 +8,10 @@ struct SidebarSectionTests {
     defer { defaults.removePersistentDomain(forName: name) }
     #expect(SidebarSection.open(in: defaults) == Set(SidebarSection.allCases))
     SidebarSection.albums.save(open: false, to: defaults)
-    SidebarSection.mac.save(open: false, to: defaults)
-    #expect(SidebarSection.open(in: defaults) == Set(SidebarSection.allCases).subtracting([.albums, .mac]))
+    SidebarSection.folders.save(open: false, to: defaults)
+    #expect(SidebarSection.open(in: defaults) == Set(SidebarSection.allCases).subtracting([.albums, .folders]))
     SidebarSection.albums.save(open: true, to: defaults)
-    #expect(SidebarSection.open(in: defaults) == Set(SidebarSection.allCases).subtracting([.mac]))
+    #expect(SidebarSection.open(in: defaults) == Set(SidebarSection.allCases).subtracting([.folders]))
   }
 }
 

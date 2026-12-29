@@ -29,20 +29,17 @@ public enum ExportProblem: Error, Equatable {
   case notSaved
   /// Photos is not to get new photos from the app
   case noPhotos
-  /// photos of a folder on this Mac did not get into the library
-  case notAdded
 
   public var title: String {
     switch self {
     case .refused: "The export could not start."
-    case .notSaved, .notAdded: "Nothing was exported."
+    case .notSaved: "Nothing was exported."
     case .noPhotos: "Darkroom isn’t allowed to add to Photos."
     }
   }
   public var message: String {
     switch self {
     case .refused: "Check the settings and try again."
-    case .notAdded: "The photos could not be added to the library, which an export reads."
     case .notSaved: "The latest changes could not be saved, so the export would lack them. Make sure that the startup disk isn’t full, then try again."
     case .noPhotos: "Open System Settings > Privacy & Security > Photos, and allow Darkroom to add photos."
     }

@@ -139,7 +139,6 @@ struct FolderNamesTests {
           case .month(let year, let month): p.captured.map { Self.date($0) == (year, month) } ?? false
           case .folder(let path): c.folders.first { $0.path == path }?.folders.contains(p.folder) == true
           case .album(let id): c.albums[id]?.contains(p.id) == true
-          case .mac: false
           case .added(let from, _, _): p.id > Int(from.timeIntervalSince1970)
           }
         }

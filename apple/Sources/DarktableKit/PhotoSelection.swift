@@ -83,13 +83,6 @@ public struct PhotoSelection: Equatable, Sendable {
     beside = all
   }
 
-  /// photos were added to the library: they are selected by their ids there
-  public mutating func follow(_ admitted: [Int: PhotoAdmission.Admitted]) {
-    func now(_ photo: Int) -> Int { admitted[photo]?.photo ?? photo }
-    (photos, beside) = (Set(photos.map(now)), Set(beside.map(now)))
-    (current, anchor, end) = (current.map(now), anchor.map(now), end.map(now))
-  }
-
   /// the list is another: what left it is no longer selected. if that is all
   /// of them, the photo next to the current one is. `open`: the one in the
   /// window, which stays there

@@ -51,9 +51,6 @@ public enum PhotoSource: Hashable, Codable, Sendable {
   /// added from one moment to another, those of `photos` (runs of ids, in
   /// order; nil for all): the last import
   case added(from: Date, to: Date, photos: [ClosedRange<Int>]? = nil)
-  /// a folder of this Mac, only looked at (BrowsedFolder), under a row at the
-  /// top of This Mac
-  case mac(path: String, root: String)
 
   static let recentDays = 30.0
   /// as the sidebar lists them
@@ -73,7 +70,6 @@ extension PhotoSource {
     case .year(let year): String(year)
     case .month(let year, let month): PhotoYear.name(ofMonth: month, in: year)
     case .folder, .album: ""
-    case .mac(let path, _): (path as NSString).lastPathComponent
     case .added: "Last Import"
     }
   }
@@ -206,7 +202,7 @@ public enum PhotoLibrary {
         case .rejected: Int(counts.rejected)
         case .recentlyAdded: Int(counts.added_since)
         case .rated(let stars): withUnsafeBytes(of: counts.rated) { Int($0.bindMemory(to: Int32.self)[stars - 1]) }
-        case .year, .month, .folder, .album, .added, .mac: read(source, PhotoOrder(), now).count
+        case .year, .month, .folder, .album, .added: read(source, PhotoOrder(), now).count
         }
       }
       return Dictionary(uniqueKeysWithValues: sources.map { ($0, count($0)) })
@@ -216,7 +212,7 @@ public enum PhotoLibrary {
   private static func query(_ source: PhotoSource, _ now: Date) -> (Int32, Int64) {
     switch source {
     // read() finds them otherwise
-    case .folder, .mac, .all: (Int32(DTE_PHOTOS_ALL), 0)
+    case .folder, .all: (Int32(DTE_PHOTOS_ALL), 0)
     case .picked: (Int32(DTE_PHOTOS_PICKED), 0)
     case .rejected: (Int32(DTE_PHOTOS_REJECTED), 0)
     case .recentlyAdded: (Int32(DTE_PHOTOS_ADDED_SINCE), Int64(now.timeIntervalSince1970 - PhotoSource.recentDays * 86400))
@@ -235,9 +231,6 @@ public enum PhotoLibrary {
   }
 
   private static func read(_ source: PhotoSource, _ order: PhotoOrder, _ now: Date) -> [LibraryPhoto] {
-    if case .mac(let path, _) = source {
-      return BrowsedFiles.shared.photos(in: path, library: folder(at: path).map { read(.all, order, now, in: [Int32($0)]) } ?? [], by: order)
-    }
     if case .folder(let path) = source { return read(.all, order, now, in: folders(in: path)) }
     return read(source, order, now, in: nil)
   }
@@ -268,12 +261,6 @@ public enum PhotoLibrary {
     guard case .added(let from, let to, let runs) = source else { return photos }
     let ids = runs.map { $0.reduce(into: IndexSet()) { $0.insert(integersIn: $1) } }
     return photos.filter { photo in photo.added.map { $0 >= from && $0 <= to } ?? false && ids?.contains(photo.id) ?? true }
-  }
-
-  /// from a worker
-  static func folder(at path: String) -> Int? {
-    let id = dte_library_folder_at(path)
-    return id > 0 ? Int(id) : nil
   }
 
   /// adds a photo where it is, with what a sidecar beside it says, and writes
@@ -311,7 +298,6 @@ public enum PhotoLibrary {
   /// a photo's file; nil for no such photo. it waits for a write to the
   /// library: off the main thread
   public static func path(of photo: Int) -> String? {
-    guard LibraryPhoto.isInLibrary(photo) else { return BrowsedFiles.shared.path(of: photo) }
     var look = dte_look()
     guard dte_photo_look(Int32(photo), &look) != 0 else { return nil }
     defer { dte_look_free(&look) }

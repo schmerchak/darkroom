@@ -31,9 +31,6 @@ public enum TestHome: Equatable, Sendable {
   /// what the app keeps in a home
   public static let support = "Library/Application Support/DarktableApple"
 
-  /// the folder of a test's home whose folders are its drives (MacRoots)
-  static let drives = "Volumes"
-
   /// a test's home gets the film data the user has: it is not downloaded
   /// again, and what a test does to it stays there. on one disk the copies
   /// share their blocks

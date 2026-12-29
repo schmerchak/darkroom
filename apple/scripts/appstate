@@ -134,11 +134,6 @@
 #                                end of a folder's path; "collapse" or
 #                                "expand": library, ratings, date, albums,
 #                                folders or mac
-#   appstate json '{"cmd":"mac"}'   This Mac in the sidebar: its rows and the
-#                                folder looked at; "open" or "close": the
-#                                triangle of a folder, by its path; "drives":
-#                                true: one came or went. library's "choose"
-#                                takes "mac:" and a path
 #   appstate json '{"cmd":"focus","on":"photo"}'   the keyboard focus, as a
 #                                click there gives it: photo, sidebar or
 #                                filmstrip

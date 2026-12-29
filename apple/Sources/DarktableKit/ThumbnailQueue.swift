@@ -127,25 +127,6 @@ public final class ThumbnailQueue: @unchecked Sendable {
     }
   }
 
-  /// photos were added to the library: what there is of them shows until they
-  /// have thumbnails by their ids there
-  public func admitted(_ photos: [Int: PhotoAdmission.Admitted]) {
-    lock.withLock {
-      for (photo, now) in photos {
-        for size in Thumbnail.sizes {
-          guard var k = kept.removeValue(forKey: Key(photo: photo, size: size)) else { continue }
-          let key = Key(photo: now.photo, size: size)
-          guard kept[key] == nil else {
-            keptBytes -= k.bytes
-            continue
-          }
-          k.isStale = true
-          kept[key] = k
-        }
-      }
-    }
-  }
-
   /// a disk was connected, or taken off: photos that had no file, or could
   /// not be read, are tried again
   public func retryFailed() {

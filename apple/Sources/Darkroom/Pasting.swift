@@ -55,7 +55,7 @@ struct CopySettingsControls: View {
 extension EditorModel {
   /// not in crop mode, whose box is not the photo's yet
   private var hasSettings: Bool { gridShown ? hasSelection : photo != nil && !cropping }
-  var canCopySettings: Bool { hasSettings && !pasting.groups.isEmpty && !(gridShown && currentIsOutside) }
+  var canCopySettings: Bool { hasSettings && !pasting.groups.isEmpty }
   var canPasteSettings: Bool { hasSettings && pasting.hasCopy }
 
   /// `only` as in `targets`
@@ -69,9 +69,7 @@ extension EditorModel {
     guard only.map(isTarget) ?? canPasteSettings, window?.attachedSheet == nil else { return }
     // a step of its own, before this one
     endTyping()
-    admission(targets(only)) { [weak self] photos in
-      guard let self else { return }
-      pasting.paste(into: photos, names: names(of: photos))
-    }
+    let photos = targets(only)
+    pasting.paste(into: photos, names: names(of: photos))
   }
 }

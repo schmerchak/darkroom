@@ -122,7 +122,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var hit = window.contentView?.superview.flatMap { $0.hitTest($0.convert(event.locationInWindow, from: nil)) }
     // it opens the row's menu
     if event.modifierFlags.contains(.control) { return }
-    // a folder's triangle
+    // a year's triangle
     if hit is NSButton { return }
     while let view = hit, !(view is NSTableView) { hit = view.superview }
     guard let list = hit as? NSTableView, isSidebar(list) else { return }
@@ -516,10 +516,6 @@ final class EditorModel {
   let newPhotos: NewPhotos
   /// the sections of the sidebar that are not collapsed
   var openSections = SidebarSection.open()
-  /// This Mac in the sidebar, and the folder of it that is looked at
-  let macs = MacFolders(.of(ProcessInfo.processInfo.environment))
-  let browsed = BrowsedFolder()
-  let admission = PhotoAdmission()
   /// an album is being given a name in the sidebar
   var naming: AlbumNaming?
   /// photos on a card, that the sheet asks about
@@ -696,13 +692,6 @@ final class EditorModel {
     export.selected = { [weak self] in
       guard let self else { return ([], nil) }
       return (library.list.inOrder(selection.photos), gridShown ? selection.current : photo)
-    }
-    export.admit = { [weak self] photos in
-      guard let self else { return [] }
-      var ids: [Int] = []
-      admission(photos, isWanted: { [weak self] in self?.export.isInterruptible == true }) { ids = $0 }
-      if ids.isEmpty { await admission.finished() }
-      return ids
     }
     export.save = { [weak self] in await self?.saveForExport($0) ?? false }
     engine = Task {
@@ -1122,7 +1111,7 @@ final class EditorModel {
 
   /// something of a photo is still to be saved, or to be opened
   var isBusyToQuit: Bool {
-    !closings.isEmpty || marks.isWriting || admission.isRunning || workToQuit.contains(where: \.isRunning) || opening || (cropping && cropCommit != nil)
+    !closings.isEmpty || marks.isWriting || workToQuit.contains(where: \.isRunning) || opening || (cropping && cropCommit != nil)
   }
 
   /// what quitting waits for. a crop goes on as it stands, as with Done
@@ -1140,8 +1129,6 @@ final class EditorModel {
     await cropCommit?.value
     await opens.finished()
     await closings.closed()
-    // what was done with a photo that was not in the library follows this
-    await admission.finished()
     // many at once take a while: about 1 ms each
     await marks.flushed()
     // all that was asked for: each is whole by itself
@@ -1284,18 +1271,9 @@ final class EditorModel {
           // one folder can be another's now
           Task { await self?.library.load() }
           if name == NSWorkspace.didMountNotification { self?.newPhotos.look() }
-          Task { await self?.drivesChanged() }
         }
       }
     }
-    marks.admit = { [weak self] in self?.admission($0, then: $1) }
-    admission.onAdded = { [weak self] in self?.admitted($0) }
-    admission.onFailed = { [weak self] in
-      self?.opensOnceAdded = nil
-      self?.notAdmitted($0)
-    }
-    browsed.onFiles = { [weak self] in await self?.library.filesChanged() }
-    Task { await macs.readDrives() }
     adding.onAdded = { [weak self] _ in self?.listSoon() }
     adding.onFinished = { [weak self] report in
       guard let self else { return }
@@ -1333,8 +1311,6 @@ final class EditorModel {
   /// photo was in the window. once they are listed, as the grid would show the
   /// last ones first, and select among them
   func choose(_ source: PhotoSource) {
-    opensOnceAdded = nil
-    browse(source)
     Task {
       await library.choose(source)
       if library.selection == source { showGrid(keepsFocus: true) }
@@ -1343,7 +1319,7 @@ final class EditorModel {
   }
 
   /// the photo that many places on in the list; nil past its ends
-  func photo(by step: Int) -> LibraryPhoto? { library.list.photo(from: opensOnceAdded ?? photo, by: step) }
+  func photo(by step: Int) -> LibraryPhoto? { library.list.photo(from: photo, by: step) }
 
   /// to the next photo or the one before. false at the list's end. several
   /// selected are one again
@@ -1368,9 +1344,6 @@ final class EditorModel {
   private(set) var hasSelection = false
   /// how many, if more than one
   private(set) var severalSelected: Int?
-  /// how many of them the library does not have, and whether the current one is
-  private(set) var outsideSelected = 0
-  private(set) var currentIsOutside = false
 
   /// not in crop mode, whose filmstrip takes no clicks either
   var canSelectAll: Bool { (gridShown || photo != nil && !cropping) && !library.list.photos.isEmpty }
@@ -1443,7 +1416,6 @@ final class EditorModel {
   /// what was pressed in the filmstrip is dragged: `last` is selected again, and
   /// its photo opened
   func unclick(to last: PhotoSelection) {
-    opensOnceAdded = nil
     // else the one pressed stays: there is nothing to go back to
     guard let current = last.current, current == photo || listed(current) != nil else { return }
     openCurrent(of: last)
@@ -1491,29 +1463,10 @@ final class EditorModel {
     if hasSelection == next.isEmpty { hasSelection = !next.isEmpty }
     let several = next.photos.count > 1 ? next.photos.count : nil
     if severalSelected != several { severalSelected = several }
-    countOutside()
     finder.follow(next)
     if gridShown { markSelection() } else if marks.image == next.current { marks.others = next.photos }
     grid?.selectionChanged(from: last)
     filmstrip?.selectionChanged(from: last)
-  }
-
-  private func countOutside() {
-    let outside = selection.photos.count { !LibraryPhoto.isInLibrary($0) }, isCurrent = selection.current.map { !LibraryPhoto.isInLibrary($0) } ?? false
-    if outsideSelected != outside { outsideSelected = outside }
-    if currentIsOutside != isCurrent { currentIsOutside = isCurrent }
-  }
-
-  /// photos of the folder looked at are in the library now, and are the same
-  /// ones in the list, the selection and the window's marks
-  private func admitted(_ photos: [Int: PhotoAdmission.Admitted]) {
-    for (last, now) in photos { names[now.photo] = name(of: last) }
-    thumbnails.admitted(photos)
-    marks.admitted(photos)
-    selection.follow(photos)
-    countOutside()
-    library.admitted(photos)
-    listSoon()
   }
 
   private func selectReturned() {
@@ -1536,16 +1489,13 @@ final class EditorModel {
   private func markSelection() {
     if let current = selection.current, let photo = listed(current) {
       names[current] = photo.name
-      if marks.image != current {
-        // the library has none of one that is only looked at
-        if photo.isInLibrary { marks.show(current, expected: photo.marks) } else { marks.show(photo.marks, of: current) }
-      }
+      if marks.image != current { marks.show(current, expected: photo.marks) }
       marks.others = selection.photos
     } else if let image = marks.image, !selectsOnceListed.contains(image) {
       marks.show(PhotoMarks(), of: nil)
     }
     // the photo that would be opened
-    previews?.want(currentIsOutside ? nil : selection.current, near: [])
+    previews?.want(selection.current, near: [])
   }
 
   private func followList(_ change: LibraryBrowser.Change) {
@@ -1711,7 +1661,6 @@ final class EditorModel {
   /// follows on a worker
   private func leaves(_ photos: [Int]) {
     let going = Set(photos), current = gridShown ? selection.current : photo
-    for photo in photos { names[photo] = name(of: photo) }
     let next = current.flatMap { going.contains($0) ? library.list.photo(after: $0, without: going) : nil }
     if let photo, going.contains(photo) {
       if !gridShown, let next {
@@ -1770,9 +1719,6 @@ final class EditorModel {
   private func left(_ photos: [Int], stayed: [Int]) async {
     await areBack(stayed)
     library.unhide(stayed)
-    let staying = Set(stayed)
-    browsed.drop(photos.filter { !staying.contains($0) }.map { name(of: $0) })
-    browseAgain()
     await library.load()
     // nothing went: as it was, unless the user has gone on
     if stayed.count == photos.count, spot == spotAfterLeaving { goBack(toAll: stayed) }
@@ -1782,7 +1728,6 @@ final class EditorModel {
     let out = Set(stayed), back = photos.filter { !out.contains($0) }
     await areBack(back)
     library.unhide(back)
-    browseAgain()
     await library.load()
     guard !back.isEmpty else { return }
     tryAgain()
@@ -1835,23 +1780,11 @@ final class EditorModel {
     selectReturned()
   }
 
-  /// one that is only looked at is added first. stepping through several, only
-  /// the last asked for is
-  func open(_ next: LibraryPhoto) {
-    guard !next.isInLibrary else { return open(next.id, name: next.name, marks: next.marks) }
-    opensOnceAdded = next.id
-    admission([next.id], isWanted: { [weak self] in self?.opensOnceAdded == next.id }) { [weak self] photos in
-      guard let self, let photo = photos.first, opensOnceAdded == next.id else { return }
-      open(photo, name: next.name, marks: listed(photo)?.marks ?? next.marks)
-    }
-  }
-  /// that photo, as it was listed
-  @ObservationIgnored private var opensOnceAdded: Int?
+  func open(_ next: LibraryPhoto) { open(next.id, name: next.name, marks: next.marks) }
 
   /// a photo of the library: its preview at once, its render once that is
   /// there. the last photo's edit is saved meanwhile
   private func open(_ next: Int, name: String, marks expected: PhotoMarks) {
-    opensOnceAdded = nil
     guard next != photo || problem != nil else { return changeChrome { $0.showPhoto() } }
     defer { changeChrome { $0.showPhoto() } }
     if !launch.over { openRequested = true }
@@ -1917,8 +1850,8 @@ final class EditorModel {
     let near = [1, 2, -1, 3, 4].compactMap { photo(by: $0 * direction)?.id }
     let shown = framesArrived == 0 ? photo.map { [$0] } ?? [] : []
     thumbnails.want("photo", visible: shown, near: near, pixels: Self.quickPixels)
-    previews?.want(shown.first, near: [1, 2, -1, -2].compactMap { photo(by: $0 * direction)?.id }.filter(LibraryPhoto.isInLibrary))
-    let unknown = (shown + near).filter { fullSizes[$0] == nil && LibraryPhoto.isInLibrary($0) }
+    previews?.want(shown.first, near: [1, 2, -1, -2].compactMap { photo(by: $0 * direction)?.id })
+    let unknown = (shown + near).filter { fullSizes[$0] == nil }
     guard !unknown.isEmpty else { return }
     // the library may be busy: no preview waits for it
     for photo in unknown { fullSizes[photo] = .zero }
@@ -1958,7 +1891,7 @@ final class EditorModel {
 
   /// once the photo is there: the next one's file is read ahead
   private func prepareNext() {
-    guard let next = photo(by: direction)?.id, LibraryPhoto.isInLibrary(next), next != prepared else { return }
+    guard let next = photo(by: direction)?.id, next != prepared else { return }
     prepared = next
     Task {
       guard let engine = await engine?.value, prepared == next else { return }
@@ -2242,12 +2175,10 @@ final class EditorModel {
   /// what was added, as its note's Show does too
   func show(_ source: PhotoSource) {
     if !gridShown, !chrome.filmstripShown { changeChrome { $0.setFilmstrip(true) } }
-    browse(source)
     Task { await library.choose(source) }
   }
 
   func open(_ url: URL) {
-    opensOnceAdded = nil
     if !launch.over { openRequested = true }
     start()
     // the last photo stays, with its panel, until this one is open

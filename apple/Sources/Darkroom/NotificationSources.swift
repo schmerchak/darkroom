@@ -46,12 +46,6 @@ extension EditorModel {
     }
     albums.onTrouble = { if let trouble = $0 { albumed.ended(.init(trouble, isProblem: true)) } }
 
-    let admitted = all.line()
-    admission.onProgress = {
-      guard let progress = $0 else { return admitted.ended() }
-      admitted.running("Adding \(min(progress.done + 1, progress.total)) of \(progress.total) to the library…", fraction(progress.done, progress.total))
-    }
-
     let added = all.line()
     adding.onPhase = { [weak self, adding] in
       switch $0 {
