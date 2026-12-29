@@ -1655,6 +1655,9 @@ with checks.checked(work):
         def items(menu):
             return [i["title"] for i in channel("menu", path=menu)["items"]]
 
+        def chosen():
+            return [i["enabled"] for i in channel("menu", path=["File"])["items"] if i["title"] in ("Rename Album", "Delete Album")]
+
         def sidecar(name):
             path = os.path.join(folder, name + kind + ".xmp")
             return open(path).read() if os.path.exists(path) else ""
@@ -1737,13 +1740,17 @@ with checks.checked(work):
         key("delete", "command")
         run("wait", "removed", "--timeout", "60")
         there("Command-Delete is for the Trash", {"Trip, one": 3, "Empty": 0}, "ade", "d")
-        album("rename", album="Trip, one")
+        # by the menu, whose items are for the album chosen
+        run("menu", "File", "Rename Album")
+        until("its name is typed again", lambda: channel("state")["albums"]["naming"], "Trip, one", 5)
+        checks.expect("both off as it is typed", chosen(), [False, False])
         album("name", name="Rome")
         there("renamed", {"Rome": 3, "Empty": 0}, "ade")
         until("the sidecar too", lambda: "darktable|album|Rome" in sidecar("d"), True, 10)
-        album("delete", album="Rome")
+        run("menu", "File", "Delete Album")
         there("deleted: all photos", {"Empty": 0}, None)
         until("no album is chosen", lambda: channel("library")["selection"], "all", 5)
+        checks.expect("nor anything for one in File", chosen(), [False, False])
         for name in ("deletion", "name", "Trash"):
             run("undo")
             run("wait", "removed", "--timeout", "60")

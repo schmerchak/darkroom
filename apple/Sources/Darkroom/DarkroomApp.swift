@@ -33,6 +33,7 @@ struct DarkroomApp: App {
         Button("Open…") { model.choose(.files) }
           .keyboardShortcut(.open)
         NewAlbumItem(model: model)
+        ShownAlbumItems(model: model)
         Button("Add Folder to Library…") { model.choose(.folder) }
         ImportPhotosItem(model: model)
       }

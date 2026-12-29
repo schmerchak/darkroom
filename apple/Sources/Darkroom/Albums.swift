@@ -207,6 +207,22 @@ struct NewAlbumItem: View {
   }
 }
 
+/// under it: what an album's row has in its context menu, for the one chosen in
+/// the sidebar
+struct ShownAlbumItems: View {
+  let model: EditorModel
+
+  var body: some View {
+    let album = model.shownAlbum
+    Group {
+      Button("Rename Album") { if let album { model.rename(album) } }
+      Button("Delete Album") { if let album { model.albums.delete(album) } }
+    }
+    // a name being typed is not lost to another
+    .disabled(album == nil || model.naming != nil)
+  }
+}
+
 /// in the Image menu, for what is selected
 struct AlbumCommandItems: View {
   let model: EditorModel
@@ -259,13 +275,22 @@ extension EditorModel {
   /// most of the time, and says nothing
   func newAlbum(withOne: Bool = false) {
     guard library.isLoaded, window?.attachedSheet == nil else { return }
-    if !chrome.sidebarPresented { toggleSidebar() }
-    setOpen(.albums, true)
+    showAlbums()
     let photos = canRemove && (withOne || severalSelected != nil) ? selectedPhotos : []
     naming = AlbumNaming(album: nil, photos: photos, name: PhotoAlbum.newName(beside: library.albums))
   }
 
-  func rename(_ album: PhotoAlbum) { naming = AlbumNaming(album: album, name: album.name) }
+  func rename(_ album: PhotoAlbum) {
+    guard window?.attachedSheet == nil else { return }
+    showAlbums()
+    naming = AlbumNaming(album: album, name: album.name)
+  }
+
+  /// a name is typed in its row
+  private func showAlbums() {
+    if !chrome.sidebarPresented { toggleSidebar() }
+    setOpen(.albums, true)
+  }
 
   /// nil: it stays as it was
   func endNaming(_ name: String?) {
