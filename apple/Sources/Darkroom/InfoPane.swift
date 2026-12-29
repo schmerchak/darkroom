@@ -186,10 +186,12 @@ private struct TagToken: View {
           .font(.system(size: 8, weight: .semibold))
           .foregroundStyle(.readableSecondary)
           // the click's target, past the glyph
-          .frame(width: 16, height: 16)
+          .frame(width: 20, height: 20)
           .contentShape(.rect)
       }
       .buttonStyle(.plain)
+      // as high as the token, which it does not make higher
+      .padding(-2)
       .help("Remove Tag")
       .accessibilityLabel("Remove \(Tag.shown(tag))")
     }

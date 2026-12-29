@@ -101,7 +101,7 @@ private struct NewAlbumButton: View {
     Button { model.newAlbum() } label: {
       Image(systemName: "rectangle.stack.badge.plus")
         .opacity(isHovered || isFocused ? 1 : 0)
-        .frame(width: 22, height: 16).contentShape(.rect)
+        .frame(width: 22, height: 20).contentShape(.rect)
     }
       .buttonStyle(.borderless)
       .focused($isFocused)
@@ -109,6 +109,9 @@ private struct NewAlbumButton: View {
       .help(title)
       .accessibilityHidden(true)
       .background(HeaderButton(title: title, isEnabled: model.library.isLoaded, onRoom: onRoom, onHover: { isHovered = $0 }) { model.newAlbum() })
+      // the row stays as high as its text makes it, which is 19: all of that is
+      // the button's
+      .padding(.vertical, -2)
   }
 }
 
