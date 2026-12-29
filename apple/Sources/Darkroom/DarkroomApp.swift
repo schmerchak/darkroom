@@ -568,19 +568,23 @@ final class EditorModel {
   let details = PhotoDetails()
   /// its stars, flag and color label
   let marks = CurrentMarks()
+  /// of the context menu that is open, or was last
+  @ObservationIgnored var menuWatch: PhotoMenuWatch?
   /// Show in Finder
   let finder = FinderFiles { NSWorkspace.shared.activateFileViewerSelecting($0) }
   /// the marks can be changed now: not in crop mode, where X is the crop's
   var canMark: Bool { marks.image != nil && (!cropping || gridShown) }
-  /// from a menu item, which may not be up to date (updateMenus)
-  func mark(_ change: (CurrentMarks) -> Void) { if canMark { change(marks) } }
+  /// from a menu item, which may not be up to date (updateMenus). `only` as in
+  /// `targets`
+  func mark(_ only: Int? = nil, _ change: (CurrentMarks) -> Void) { if only.map(isTarget) ?? canMark { change(marks) } }
 
   /// Image > Auto-Advance: a pick or a reject goes on to the next photo
   static let autoAdvanceKey = "autoAdvance"
 
   /// a flag's key or menu item. while an area is to be drawn on the photo it
   /// stays in the window, as with the arrow keys
-  func flag(_ flag: PhotoFlag) {
+  func flag(_ flag: PhotoFlag, _ only: Int? = nil) {
+    if let only { return mark(only) { $0.set(flag, only: only) } }
     guard canMark else { return }
     // several stay selected
     let advance = picking == nil && selection.photos.count == 1 && UserDefaults.standard.object(forKey: Self.autoAdvanceKey) as? Bool ?? true
@@ -756,6 +760,7 @@ final class EditorModel {
 
   func attach(_ view: MetalImageView) {
     self.view = view
+    view.onMenu = { [weak self] in self?.menu(of: nil) }
     view.onPixelSize = { [weak self] size, zoom in
       let change: (EditSession) -> Void = { session in
         session.setViewport(width: Int(size.width), height: Int(size.height))
@@ -1421,7 +1426,7 @@ final class EditorModel {
   /// again
   @ObservationIgnored private var selectsOnceListed: [Int] = []
 
-  private func listed(_ photo: Int) -> LibraryPhoto? { library.list.place(of: photo).map { library.list.photos[$0] } }
+  func listed(_ photo: Int) -> LibraryPhoto? { library.list.place(of: photo).map { library.list.photos[$0] } }
 
   /// the window's title over the grid
   var sourceTitle: String { library.title(of: library.selection) }
@@ -4242,7 +4247,7 @@ private struct ExportItems: View {
 
   var body: some View {
     let several = model.severalSelected.map { "\($0.formatted()) Photos" }, preset = model.export.quickPreset
-    Button(several.map { "Export \($0)…" } ?? Shortcut.export.name) { model.export.present() }
+    Button(ExportModel.title(model.severalSelected ?? 1)) { model.export() }
       .keyboardShortcut(.export)
       .disabled(!model.canExport)
     // the last used preset as it is, without the sheet

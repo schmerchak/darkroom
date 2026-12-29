@@ -127,6 +127,7 @@ final class Automation {
     case "focus": return focus(r)
     case "strip": return await strip(r)
     case "grid": return await grid(r)
+    case "context": return await context(r)
     case "bench": return await bench(r)
     case "dismiss": return dismiss(r)
     case "export": return await export(r)
@@ -767,7 +768,7 @@ final class Automation {
       }),
       "photos": .array(library.list.photos.map {
         .object(["id": .number(Double($0.id)), "name": .string($0.name), "stars": .number(Double($0.marks.stars)),
-                 "flag": .string(String(describing: $0.marks.flag))])
+                 "flag": .string(String(describing: $0.marks.flag)), "label": .string($0.marks.label?.title ?? "")])
       }),
     ])
   }
@@ -2552,6 +2553,54 @@ final class Automation {
                       "made": .string(d?.image.map { String(UInt(bitPattern: Unmanaged.passUnretained($0).toOpaque()), radix: 16) } ?? ""),
                       "x": .number(cell.view.convert(cell.view.bounds, to: strip).minX), "width": .number(cell.view.bounds.width)]) { $1 })
     })
+    return .success(answer)
+  }
+
+  /// a photo's context menu, as a right click "on" the grid's or the strip's
+  /// photo "id", or on the canvas, gets it, or the sidebar's row "id". it is not put up, which would take
+  /// the screen: what it lists, submenus too, and the photos marked meanwhile.
+  /// "choose" an item by its titles, "held" open for so many seconds
+  private func context(_ r: AutomationRequest) async -> AutomationResponse {
+    let photos = r.string("on") == "strip" ? model.filmstrip?.cells.map { ($0.photo, $0.cell.view) }
+      : r.string("on") == "grid" ? model.grid?.cells.map { ($0.photo, $0.cell.view) } : []
+    let row = r.string("on") == "sidebar" ? r.index("id").flatMap { i in sidebar().flatMap { i < $0.numberOfRows ? $0.rowView(atRow: i, makeIfNecessary: false) : nil } } : nil
+    let to = row ?? r.number("id").flatMap { id in photos?.first { $0.0.id == Int(id) }?.1 } ?? model.view
+    guard let to, let window = to.window else { return .failure("not in sight") }
+    let shown = to.visibleRect.intersection(to.bounds), at = to.convert(NSPoint(x: shown.midX, y: shown.midY), to: nil)
+    var hit = window.contentView?.superview.flatMap { $0.hitTest($0.convert(at, from: nil)) }
+    guard let event = window.mouse(.rightMouseDown, at) else { return .failure("could not make the event") }
+    let first = hit.map { String(describing: type(of: $0)) } ?? "-"
+    var menu: NSMenu?
+    while let view = hit, menu == nil { (menu, hit) = (view.menu(for: event), view.superview) }
+    guard let menu else { return .success(["menu": .null, "hit": .string(first)]) }
+    func list(_ menu: NSMenu) -> JSONValue {
+      menu.delegate?.menuNeedsUpdate?(menu)
+      menu.update()
+      return .array(menu.items.map { item in
+        if item.isSeparatorItem { return .string("-") }
+        var o: [String: JSONValue] = ["title": .string(item.title)]
+        if !item.isEnabled { o["enabled"] = false }
+        if item.state == .on { o["checked"] = true }
+        if item.image != nil { o["image"] = true }
+        if !item.keyEquivalent.isEmpty { o["key"] = .string(Self.keyEquivalent(item)) }
+        if let submenu = item.submenu { o["items"] = list(submenu) }
+        return .object(o)
+      })
+    }
+    var answer: [String: JSONValue] = ["menu": list(menu)]
+    menu.delegate?.menuWillOpen?(menu)
+    let marked = (model.grid?.cells.filter { $0.cell.isTarget }.map(\.photo) ?? []) + (model.filmstrip?.cells.filter { $0.cell.isTarget }.map(\.photo) ?? [])
+    answer["marked"] = .array(marked.map { .number(Double($0.id)) })
+    if let held = r.number("held") { try? await Task.sleep(for: .seconds(held)) }
+    menu.delegate?.menuDidClose?(menu)
+    if let path = r.arguments["choose"]?.array?.compactMap(\.string), !path.isEmpty {
+      var last: NSMenu? = menu
+      for (n, title) in path.enumerated() {
+        guard let menu = last, let i = menu.items.firstIndex(where: { $0.title == title && $0.isEnabled }) else { return .failure("no item \(title)", answer) }
+        if n == path.count - 1 { menu.performActionForItem(at: i) }
+        last = menu.items[i].submenu
+      }
+    }
     return .success(answer)
   }
 

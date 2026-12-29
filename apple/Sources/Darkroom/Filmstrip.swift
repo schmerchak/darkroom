@@ -245,8 +245,19 @@ final class FilmstripView: NSView, NSCollectionViewDataSource {
   private func fill(_ cell: PhotoCell, _ place: Int) {
     let photo = model.library.list.photos[place]
     let pixels = Int(layoutOfCells.strip.side * (window?.backingScaleFactor ?? 2))
-    cell.show(photo, model.thumbnails.thumbnail(of: photo.id, pixels: pixels), isSelected: model.selection.photos.contains(photo.id), isCurrent: photo.id == model.photo) { [weak model] in
+    cell.show(photo, model.thumbnails.thumbnail(of: photo.id, pixels: pixels), isSelected: model.selection.photos.contains(photo.id), isCurrent: photo.id == model.photo,
+              isTarget: target == photo.id, menu: { [weak self] in self?.menu(of: photo.id) }) { [weak model] in
       model?.click(photo)
+    }
+  }
+
+  /// the photo whose context menu is open, if it is not selected
+  private var target: Int?
+
+  private func menu(of photo: Int) -> NSMenu? {
+    model.menu(of: photo) { [weak self] isOpen in
+      self?.target = isOpen ? photo : nil
+      self?.refresh(photo)
     }
   }
 }
@@ -348,12 +359,13 @@ private final class StripEdge: NSView {
 final class PhotoCell: NSCollectionViewItem {
   /// for test scripts: what it draws
   var drawn: (marks: PhotoMarks, image: CGImage?, selected: ThumbnailCellView.Selected, isDimmed: Bool)? { (view as? PhotoCellView)?.drawn }
+  var isTarget: Bool { (view as? ThumbnailCellView)?.isTarget == true }
   static let id = NSUserInterfaceItemIdentifier("photo")
 
   override func loadView() { view = PhotoCellView() }
 
-  func show(_ photo: LibraryPhoto, _ thumbnail: Thumbnail?, isSelected: Bool, isCurrent: Bool, open: @escaping () -> Void) {
-    (view as? PhotoCellView)?.show(photo, thumbnail, isCurrent ? .current : isSelected ? .beside : .no, open: open)
+  func show(_ photo: LibraryPhoto, _ thumbnail: Thumbnail?, isSelected: Bool, isCurrent: Bool, isTarget: Bool, menu: @escaping () -> NSMenu?, open: @escaping () -> Void) {
+    (view as? PhotoCellView)?.show(photo, thumbnail, isCurrent ? .current : isSelected ? .beside : .no, isTarget: isTarget, menu: menu, open: open)
   }
 }
 
@@ -383,7 +395,7 @@ private final class PhotoCellView: ThumbnailCellView {
   override func updateLayer() {
     super.updateLayer()
     // the ground tells the others apart from the rest. in the grid a photo has none
-    ring.isHidden = selected != .current
+    ring.isHidden = selected != .current && !isTarget
     layer?.backgroundColor = selected != .no ? NSColor.weakerAccent(ground: true).cgColor : .clear
   }
 }

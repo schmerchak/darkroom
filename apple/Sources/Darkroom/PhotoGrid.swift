@@ -439,9 +439,29 @@ final class GridView: NSView, NSCollectionViewDataSource {
     if let pending, let now = pending.list.place(of: photo.id) { photo = pending.list.photos[now] }
     let selection = model.selection
     cell.show(photo, model.thumbnails.thumbnail(of: photo.id, pixels: pixels(of: place)),
-              selected: selection.photos.contains(photo.id) ? (selection.current == photo.id ? .current : .beside) : .no) { [weak model] in
+              selected: selection.photos.contains(photo.id) ? (selection.current == photo.id ? .current : .beside) : .no,
+              isTarget: target == photo.id, menu: { [weak self] in self?.menu(of: photo.id) }) { [weak model] in
       model?.openInGrid(photo.id)
     }
+  }
+
+  // MARK: the context menu
+
+  /// the photo whose menu is open, if it is not selected
+  private var target: Int?
+
+  private func menu(of photo: Int) -> NSMenu? {
+    model.menu(of: photo) { [weak self] isOpen in
+      self?.target = isOpen ? photo : nil
+      self?.refresh(photo)
+    }
+  }
+
+  /// apart from the presses, which select and draw
+  fileprivate func photoMenu(for event: NSEvent) -> NSMenu? {
+    let at = grid.convert(event.locationInWindow, from: nil)
+    guard drawing == nil, let place = layoutOfPhotos.place(at: at), list.photos.indices.contains(place) else { return nil }
+    return menu(of: list.photos[place].id)
   }
 
   // MARK: the mouse and the keyboard
@@ -647,6 +667,8 @@ final class GridCollectionView: NSCollectionView {
   override func mouseDown(with event: NSEvent) { owner?.press(event) }
   override func mouseDragged(with event: NSEvent) { owner?.drag(event) }
   override func mouseUp(with event: NSEvent) { owner?.letGo() }
+  // a right click or a Control-click, which then is no press
+  override func menu(for event: NSEvent) -> NSMenu? { owner?.photoMenu(for: event) }
   override func magnify(with event: NSEvent) { owner?.magnify(with: event) }
   override func keyDown(with event: NSEvent) { if owner?.take(event) != true { nextResponder?.keyDown(with: event) } }
 }
@@ -655,11 +677,13 @@ final class GridCell: NSCollectionViewItem {
   static let id = NSUserInterfaceItemIdentifier("gridPhoto")
   /// for test scripts: what it draws
   var drawn: (marks: PhotoMarks, image: CGImage?, selected: ThumbnailCellView.Selected, isDimmed: Bool, hasProblem: Bool)? { (view as? GridCellView)?.drawn }
+  var isTarget: Bool { (view as? ThumbnailCellView)?.isTarget == true }
 
   override func loadView() { view = GridCellView() }
 
-  func show(_ photo: LibraryPhoto, _ thumbnail: Thumbnail?, selected: ThumbnailCellView.Selected, open: @escaping () -> Void) {
-    (view as? GridCellView)?.show(photo, thumbnail, selected, open: open)
+  func show(_ photo: LibraryPhoto, _ thumbnail: Thumbnail?, selected: ThumbnailCellView.Selected, isTarget: Bool,
+            menu: @escaping () -> NSMenu?, open: @escaping () -> Void) {
+    (view as? GridCellView)?.show(photo, thumbnail, selected, isTarget: isTarget, menu: menu, open: open)
   }
 }
 

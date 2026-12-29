@@ -1241,6 +1241,11 @@ final class MetalImageView: NSView {
     pan(by: CGVector(dx: event.scrollingDeltaX * unit, dy: event.scrollingDeltaY * unit))
   }
 
+  /// the photo's context menu, if it has one now
+  var onMenu: (() -> NSMenu?)?
+  // a right click or a Control-click: AppKit asks before either gets here
+  override func menu(for event: NSEvent) -> NSMenu? { onMenu?() }
+
   private var dragFrom: CGPoint?
 
   // a double-click punches in and out; a drag pans a zoomed image, or

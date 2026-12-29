@@ -279,7 +279,7 @@ private struct LabelControl: View {
   var body: some View {
     let label = current.marks.label
     Menu {
-      LabelItems(current: current)
+      LabelItems(label: label) { current.set($0) }
     } label: {
       TwoSymbols(on: label != nil, label?.symbol(isLettered: isLettered) ?? "circle.fill", "circle")
         .labelColor(label, isLettered, none: .readableSecondary)
@@ -295,14 +295,14 @@ private struct LabelControl: View {
 }
 
 /// none and the five, with a checkmark on the photo's
-private struct LabelItems: View {
-  let current: CurrentMarks
+struct LabelItems: View {
+  let label: ColorLabel?
+  let set: (ColorLabel?) -> Void
 
   var body: some View {
-    let label = current.marks.label
-    Toggle("None", isOn: Binding(get: { label == nil }, set: { _ in current.set(nil) }))
+    Toggle("None", isOn: Binding(get: { label == nil }, set: { _ in set(nil) }))
     ForEach(ColorLabel.allCases, id: \.self) { l in
-      Toggle(isOn: Binding(get: { label == l }, set: { _ in current.set(l) })) {
+      Toggle(isOn: Binding(get: { label == l }, set: { _ in set(l) })) {
         Label { Text(l.title) } icon: { Image(nsImage: l.swatch) }
       }
     }
@@ -394,19 +394,13 @@ struct MarkCommandItems: View {
   @AppStorage(EditorModel.autoAdvanceKey) private var advances = true
 
   var body: some View {
-    let stars = model.marks.marks.stars
     Group {
       item(.pick)
       item(.reject)
       Button(PhotoFlag.none.title) { model.flag(PhotoFlag.none) }
         .keyboardShortcut(model.shortcut(for: .none))
-      Menu("Rating") {
-        ForEach(PhotoMarks.ratings, id: \.self) { n in
-          Toggle(PhotoMarks.title(stars: n), isOn: Binding(get: { stars == n }, set: { _ in model.mark { $0.rate(n) } }))
-            .keyboardShortcut(PhotoMarks.shortcut(stars: n))
-        }
-      }
-      Menu("Color Label") { LabelItems(current: model.marks) }
+      Menu("Rating") { RatingItems(model: model, only: nil, hasKeys: true) }
+      Menu("Color Label") { LabelItems(label: model.marks.marks.label) { model.marks.set($0) } }
     }
     .disabled(!model.canMark)
     // not grayed out with the flags: it is a setting
@@ -416,6 +410,21 @@ struct MarkCommandItems: View {
   private func item(_ flag: PhotoFlag) -> some View {
     Toggle(flag.title, isOn: Binding(get: { model.marks.marks.flag == flag }, set: { _ in model.flag(flag) }))
       .keyboardShortcut(model.shortcut(for: flag))
+  }
+}
+
+/// with a checkmark on the photo's. `only` as in EditorModel.targets
+struct RatingItems: View {
+  let model: EditorModel
+  let only: Int?
+  let hasKeys: Bool
+
+  var body: some View {
+    let stars = model.marks(of: only).stars
+    ForEach(PhotoMarks.ratings, id: \.self) { n in
+      Toggle(PhotoMarks.title(stars: n), isOn: Binding(get: { stars == n }, set: { _ in model.mark(only) { $0.rate(n, only: only) } }))
+        .keyboardShortcut(hasKeys ? PhotoMarks.shortcut(stars: n) : nil)
+    }
   }
 }
 

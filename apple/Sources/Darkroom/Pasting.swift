@@ -84,17 +84,18 @@ extension EditorModel {
   var canCopySettings: Bool { hasSettings && !pasting.groups.isEmpty && !(gridShown && currentIsOutside) }
   var canPasteSettings: Bool { hasSettings && pasting.hasCopy }
 
-  func copySettings() {
-    guard canCopySettings, window?.attachedSheet == nil, let photo = gridShown ? selection.current : photo else { return }
+  /// `only` as in `targets`
+  func copySettings(_ only: Int? = nil) {
+    guard only.map(isTarget) ?? canCopySettings, window?.attachedSheet == nil, let photo = only ?? (gridShown ? selection.current : photo) else { return }
     endTyping()
     pasting.copy(photo, openEdit(photo)?.session)
   }
 
-  func pasteSettings() {
-    guard canPasteSettings, window?.attachedSheet == nil else { return }
+  func pasteSettings(_ only: Int? = nil) {
+    guard only.map(isTarget) ?? canPasteSettings, window?.attachedSheet == nil else { return }
     // a step of its own, before this one
     endTyping()
-    admission(selectedPhotos) { [weak self] photos in
+    admission(targets(only)) { [weak self] photos in
       guard let self else { return }
       pasting.paste(into: photos, names: names(of: photos))
     }

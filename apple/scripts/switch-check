@@ -57,8 +57,10 @@ export: the selected photos from the grid and the filmstrip, by the menu, the
 sheet and the last preset; an edit not saved yet; edits, the Trash and a Stop
 while others wait; two of one name; photos the library does not have; to Photos,
 which is a folder of the test's own.
-context: Show in Finder for what is selected, which a test run only notes, and
-with a file gone.
+context: a photo's context menu, in the grid, the filmstrip and on the canvas: on
+a selected photo for all of them, on another for that one, and the selection
+stays; what it lists, without a key or an icon; each command, and undo; none in
+crop mode. Show in Finder, which a test run only notes, and with a file gone.
 panel: the inspector shows whole: each pane, at a launch, opened the first time
 and again, goes from the skeleton to all its rows, and from the last photo's to
 the next one's, with nothing in between; photos flipped through leave it alone.
@@ -2133,6 +2135,9 @@ with checks.checked(work):
         def can_show():
             return next(i["enabled"] for i in channel("menu", path=["File"])["items"] if i["title"] == "Show in Finder")
 
+        press("f")
+        run("wait", "settled", "--timeout", "30")
+        run("set", "exposure", "exposure", "1.5")
         press("b")
         until("a file is there", can_show, True, 5)
         press("d", command=True)
@@ -2152,6 +2157,109 @@ with checks.checked(work):
         until("another is", can_show, True, 5)
         os.rename(os.path.join(folder, "gone"), os.path.join(folder, "e" + kind))
         trouble("Show in Finder")
+
+        def menu(name, on="grid", *choose):
+            """its titles by group, those of a submenu left out, and whom it marks"""
+            a = channel("context", on=on, choose=list(choose), **({"id": ids[name]} if name else {}))
+            if not a["menu"]:
+                return None
+            def plain(items):
+                for i in items:
+                    if i != "-":
+                        # the labels have their colors
+                        checks.expect(f"{i['title']} is plain", ("key" in i, "image" in i and i["title"] not in ("Red", "Yellow", "Green", "Blue", "Purple"),
+                                      i.get("enabled", True)), (False, False, True))
+                        plain(i.get("items", []))
+            plain(a["menu"])
+            groups = " ".join("|" if i == "-" else i["title"].replace(" ", "_") for i in a["menu"])
+            return groups, "".join(n for n, i in ids.items() if i in a["marked"])
+
+        def marks():
+            """each photo's flag, stars and label, and who is selected"""
+            listed, g = channel("library")["photos"], channel("grid")
+            told = " ".join({"pick": "z", "reject": "x", "none": "-"}[p["flag"]] + str(int(p["stars"])) + p["label"][:1] for p in listed)
+            return told, "".join(n for n, i in sorted(ids.items()) if i in g["selected"])
+
+        usual = "Pick Reject Rating Color_Label | Add_to_Album Copy_Edit_Settings | Export… Show_in_Finder Move_to_Trash"
+        checks.expect("on another photo", menu("e"), (usual, "e"))
+        many = usual.replace("Export", "Export_3_Photos").replace("Move", "Move_3_Photos")
+        press("a", "grid")
+        press("b", "grid", command=True)
+        press("c", "grid", command=True)
+        checks.expect("on a selected one", menu("b"), (many, ""))
+        checks.expect("on another, with three selected", menu("e"), (usual, "e"))
+        menu("e", "grid", "Pick")
+        menu("e", "grid", "Color Label", "Red")
+        menu("f", "grid", "Rating", "3 Stars")
+        until("marks for one", marks, ("-0 -0 -0 -0 z0R -3", "abc"), 5)
+        checks.expect("picked, it can be unflagged", menu("e")[0].split(" | ")[0], "Reject Unflag Rating Color_Label")
+        menu("b", "grid", "Reject")
+        until("for the three", marks, ("x0 x0 x0 -0 z0R -3", "abc"), 5)
+        # settings, from one and into another
+        menu("f", "grid", "Copy Edit Settings")
+        time.sleep(1)
+        checks.expect("then there is what to paste", "Paste_Edit_Settings" in menu("d")[0], True)
+        menu("d", "grid", "Paste Edit Settings")
+        run("wait", "pasted", "--timeout", "60")
+        until("pasted, and still selected", lambda: (marks()[1], channel("state")["undo"]["undoName"]), ("abc", "Paste Edit Settings"), 10)
+        # an album of the one, and out of it
+        menu("d", "grid", "Add to Album", "New Album…")
+        until("its name is typed", lambda: channel("state")["albums"]["naming"], "Untitled Album", 5)
+        time.sleep(0.5)
+        channel("key", key="return")
+        def albums():
+            return {k: int(v) for k, v in channel("state")["albums"]["albums"].items()}
+        until("with the one", albums, {"Untitled Album": 1}, 10)
+        menu("b", "grid", "Add to Album", "Untitled Album")
+        until("and the three", albums, {"Untitled Album": 4}, 10)
+        checks.expect("still selected", marks()[1], "abc")
+        channel("library", show="album:Untitled Album")
+        until("the album", lambda: channel("grid")["photos"], 4, 5)
+        press("a", "grid")
+        checks.expect("in an album", "Remove_from_Album" in menu("d")[0], True)
+        menu("d", "grid", "Remove from Album")
+        until("out of it", lambda: (albums(), marks()[1]), ({"Untitled Album": 3}, "a"), 10)
+        row("c1", 6)
+        until("the grid", lambda: channel("grid")["laidOut"], True, 5)
+        # its file, a sheet for it, the Trash
+        press("a", "grid")
+        menu("f", "grid", "Show in Finder")
+        until("the one in the Finder", in_finder, "f", 5)
+        menu("f", "grid", "Export…")
+        until("the sheet is for it", lambda: channel("state")["export"].get("photos"), 1, 5)
+        channel("export", sheet="cancel")
+        until("no sheet", lambda: channel("state")["export"]["sheet"], False, 5)
+        menu("f", "grid", "Move to Trash")
+        run("wait", "removed", "--timeout", "60")
+        until("it is gone", lambda: ("".join(p["name"][0] for p in channel("library")["photos"]), marks()[1]), ("abcde", "a"), 10)
+        checks.expect("from the disk", os.path.exists(os.path.join(folder, "f" + kind)), False)
+        channel("undo")
+        run("wait", "removed", "--timeout", "60")
+        until("and back", lambda: "".join(p["name"][0] for p in channel("library")["photos"]), "abcdef", 10)
+        trouble("the grid's menu")
+        # over a photo
+        press("b", "grid")
+        channel("grid", open=True)
+        run("wait", "settled", "--timeout", "30")
+        press("c", command=True)
+        checks.expect("the filmstrip, another photo", menu("e", "strip")[1], "e")
+        menu("e", "strip", "Rating", "5 Stars")
+        until("only that", lambda: marks()[0].split()[4], "z5R", 5)
+        checks.expect("the photo stays", (channel("state")["title"][0], marks()[1]), ("b", "bc"))
+        checks.expect("the filmstrip, a selected one", "Export_2_Photos" in menu("c", "strip")[0], True)
+        checks.expect("the canvas", ("Export_2_Photos" in menu(None, "photo")[0], menu(None, "photo")[1]), (True, ""))
+        menu(None, "photo", "Pick")
+        until("the selected two", lambda: marks()[0].split()[1:3], ["z0", "z0"], 5)
+        run("mode", "crop")
+        time.sleep(1)
+        checks.expect("none in crop mode", (menu(None, "photo"), attempt("json", json.dumps({"cmd": "context", "on": "strip", "id": ids["e"], "choose": ["Pick"]}))
+                      and menu("e", "strip")), (None, None))
+        run("mode", "preview")
+        # a folder's, on the row that is chosen
+        a = channel("context", on="sidebar", id=channel("library")["row"], choose=["Show in Finder"])
+        checks.expect("a folder's menu", [i["title"] for i in a["menu"]], ["Show in Finder"])
+        until("the folder in the Finder", lambda: [os.path.realpath(f) for f in channel("state")["shownInFinder"]], [os.path.realpath(folder)], 5)
+        trouble("the photo's menu")
     if "panel" in parts:
         for m in ["adjust", "modules", "info", "crop"]:
             whole(f"{m} at first", lambda: run("mode", m), ["", "s"] if m == "adjust" else ["mode", "", "s"])

@@ -48,10 +48,13 @@ final class ExportModel {
   /// one that quitting would end. it was not asked to stop
   var isInterruptible: Bool { running && !exporting.isStopping }
 
-  /// File > Export…: the sheet, with the settings used last
-  func present() {
+  static func title(_ photos: Int) -> String { photos > 1 ? "Export \(photos.formatted()) Photos…" : Shortcut.export.name }
+
+  /// File > Export…: the sheet, with the settings used last. for the selected
+  /// photos if not for these
+  func present(_ photos: [Int]? = nil) {
     guard !running else { return }
-    chosen = selected().photos
+    chosen = photos ?? selected().photos
     settings = ExportSettings.load()
     presets = ExportPresets.load()
     presetID = presets.lastUsedID

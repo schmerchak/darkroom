@@ -29,8 +29,9 @@ extension FinderFiles {
 extension EditorModel {
   var canShowInFinder: Bool { (gridShown ? hasSelection : photo != nil) && finder.isThere }
 
-  func showInFinder() {
-    let photos = selectedPhotos
+  /// `only` as in `targets`
+  func showInFinder(_ only: Int? = nil) {
+    let photos = targets(only)
     guard let first = photos.first, window?.attachedSheet == nil else { return }
     Task {
       guard let trouble = await finder.show(photos) else { return }

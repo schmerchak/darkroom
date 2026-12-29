@@ -231,17 +231,25 @@ struct AlbumCommandItems: View {
   let model: EditorModel
 
   var body: some View {
-    Menu("Add to Album") {
-      Button("New Album…") { model.newAlbum(withOne: true) }
-      if !model.library.albums.isEmpty { Divider() }
-      ForEach(model.library.albums) { album in
-        Button(album.name) { model.add(to: album) }
-      }
-    }
-    .disabled(!model.canRemove)
+    Menu("Add to Album") { AddToAlbumItems(model: model, only: nil) }
+      .disabled(!model.canRemove)
     Button(PhotoAlbums.removeTitle(model.severalSelected ?? 1)) { model.removeFromAlbum() }
       .keyboardShortcut(.removeFromAlbum)
       .disabled(model.shownAlbum == nil || !model.canRemove)
+  }
+}
+
+/// `only` as in EditorModel.targets
+struct AddToAlbumItems: View {
+  let model: EditorModel
+  let only: Int?
+
+  var body: some View {
+    Button("New Album…") { model.newAlbum(withOne: true, only) }
+    if !model.library.albums.isEmpty { Divider() }
+    ForEach(model.library.albums) { album in
+      Button(album.name) { model.add(to: album, only) }
+    }
   }
 }
 
@@ -273,11 +281,11 @@ extension EditorModel {
 
   /// its name is typed in the sidebar, and then it is made. with the photos
   /// selected if they are several, or `withOne` too: a single one is selected
-  /// most of the time, and says nothing
-  func newAlbum(withOne: Bool = false) {
+  /// most of the time, and says nothing. `only` as in `targets`
+  func newAlbum(withOne: Bool = false, _ only: Int? = nil) {
     guard library.isLoaded, window?.attachedSheet == nil else { return }
     showAlbums()
-    let photos = canRemove && (withOne || severalSelected != nil) ? selectedPhotos : []
+    let photos = (only.map(isTarget) ?? canRemove) && (withOne || severalSelected != nil) ? targets(only) : []
     naming = AlbumNaming(album: nil, photos: photos, name: PhotoAlbum.newName(beside: library.albums))
   }
 
@@ -301,19 +309,19 @@ extension EditorModel {
     if let album = naming.album { albums.rename(album, to: name) } else { admission(naming.photos) { [albums] in albums.make(name, with: $0) } }
   }
 
-  func add(to album: PhotoAlbum) {
-    guard canRemove, window?.attachedSheet == nil else { return }
-    admission(selectedPhotos) { [albums] in albums.add($0, to: album) }
+  func add(to album: PhotoAlbum, _ only: Int? = nil) {
+    guard only.map(isTarget) ?? canRemove, window?.attachedSheet == nil else { return }
+    admission(targets(only)) { [albums] in albums.add($0, to: album) }
   }
 
   /// not from the library
-  func removeFromAlbum() {
-    guard let shownAlbum, canRemove, window?.attachedSheet == nil else { return }
+  func removeFromAlbum(_ only: Int? = nil) {
+    guard let shownAlbum, only.map(isTarget) ?? canRemove, window?.attachedSheet == nil else { return }
     // the item's key, from a control that had no use for it, or another window.
     // not Return, which chooses the item in the open menu
     if let event = NSApp.currentEvent, event.type == .keyDown, AppDelegate.deleteKeys.contains(event.keyCode),
        event.window !== window || AppDelegate.usesArrows(window?.firstResponder) { return }
     endTyping()
-    albums.remove(selectedPhotos, from: shownAlbum)
+    albums.remove(targets(only), from: shownAlbum)
   }
 }

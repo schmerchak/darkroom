@@ -93,11 +93,12 @@ extension EditorModel {
     return listed.filter { $0 == current } + listed.filter { $0 != current }
   }
 
-  func remove(_ kind: PhotoRemoving.Kind) {
-    guard canRemove, window?.attachedSheet == nil else { return }
+  /// `only` as in `targets`
+  func remove(_ kind: PhotoRemoving.Kind, _ only: Int? = nil) {
+    guard only.map(isTarget) ?? canRemove, window?.attachedSheet == nil else { return }
     // typed for the photo: a step of its own, before this one
     endTyping()
-    let photos = kind == .library ? selectedPhotos.filter(LibraryPhoto.isInLibrary) : selectedPhotos
+    let photos = kind == .library ? targets(only).filter(LibraryPhoto.isInLibrary) : targets(only)
     guard !photos.isEmpty else { return }
     // to the Trash by way of the library, which can bring all of it back
     admission(photos) { [weak self] photos in

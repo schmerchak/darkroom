@@ -267,8 +267,9 @@ public final class CurrentMarks {
     if marks != found { writer.set(MarksChange(image: image, marks: marks)) }
   }
 
-  public func rate(_ stars: Int) {
-    change("Rating", .stars(stars)) { $0.rate(stars) }
+  /// `only`: another photo's marks, whatever is selected. the same of the others
+  public func rate(_ stars: Int, only: Int? = nil) {
+    change("Rating", .stars(stars), only) { $0.rate(stars) }
   }
 
   public func click(star: Int) {
@@ -280,8 +281,8 @@ public final class CurrentMarks {
   /// what a click on a flag's button gives: on the one the photo has, none
   public func clicked(_ flag: PhotoFlag) -> PhotoFlag { marks.flag == flag ? .none : flag }
 
-  public func set(_ flag: PhotoFlag) {
-    change(flag.title, .flag(flag)) { $0.set(flag) }
+  public func set(_ flag: PhotoFlag, only: Int? = nil) {
+    change(flag.title, .flag(flag), only) { $0.set(flag) }
   }
 
   /// a flag's key, or its button. with auto-advance a pick or a reject goes on
@@ -297,8 +298,8 @@ public final class CurrentMarks {
     badge = told
   }
 
-  public func set(_ label: ColorLabel?) {
-    change("Color Label", .label(label)) { $0.label = label }
+  public func set(_ label: ColorLabel?, only: Int? = nil) {
+    change("Color Label", .label(label), only) { $0.label = label }
   }
 
   /// the badge was seen
@@ -332,12 +333,12 @@ public final class CurrentMarks {
     if image != nil, count > 1 { tell(nil, of: count) }
   }
 
-  private func change(_ name: String, _ told: Badge.Content, _ change: @escaping (inout PhotoMarks) -> Void) {
-    guard let image else { return }
-    let photos = [image] + others.subtracting([image]).sorted()
+  private func change(_ name: String, _ told: Badge.Content, _ only: Int?, _ change: @escaping (inout PhotoMarks) -> Void) {
+    guard let first = only ?? image else { return }
+    let photos = only.map { [$0] } ?? [first] + others.subtracting([first]).sorted()
     // others may be selected by the time they are in the library
     admit(photos) { [weak self] photos in
-      if photos == [image] { self?.make(Step(image, name, told, change)) } else { self?.make(photos.map { Step($0, name, told, change) }) }
+      if photos == [first], first == self?.image { self?.make(Step(first, name, told, change)) } else { self?.make(photos.map { Step($0, name, told, change) }) }
     }
   }
 

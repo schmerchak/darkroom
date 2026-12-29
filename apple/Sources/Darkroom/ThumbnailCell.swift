@@ -16,6 +16,9 @@ class ThumbnailCellView: NSView {
   private let label = CALayer(), flag = CALayer(), stars = CALayer()
   private(set) var marks = PhotoMarks()
   private var open: () -> Void = {}
+  private var makeMenu: () -> NSMenu? = { nil }
+  /// its context menu is open, and it is not selected
+  private(set) var isTarget = false
   private(set) var image: CGImage?
   var isDimmed: Bool { picture.opacity < 1 }
 
@@ -46,6 +49,14 @@ class ThumbnailCellView: NSView {
   override var isFlipped: Bool { true }
   override var wantsUpdateLayer: Bool { true }
   override func accessibilityPerformPress() -> Bool { open(); return true }
+  override func accessibilityPerformShowMenu() -> Bool {
+    guard let menu = makeMenu() else { return false }
+    // it returns once the menu is closed, and VoiceOver would wait for that
+    DispatchQueue.main.async { menu.popUp(positioning: nil, at: NSPoint(x: self.bounds.midX, y: self.bounds.midY), in: self) }
+    return true
+  }
+  // where a cell gets the clicks. a Control-click asks no other view
+  override func menu(for event: NSEvent) -> NSMenu? { makeMenu() }
 
   /// without animations: a cell is another photo's from one moment to the next
   func addStill(_ new: CALayer) {
@@ -56,13 +67,14 @@ class ThumbnailCellView: NSView {
 
   override func updateLayer() {
     // the user's choice, over the neutral grays of all else beside a photo
-    ring.borderColor = (selected == .current ? NSColor.controlAccentColor : .weakerAccent()).cgColor
-    ring.isHidden = selected == .no
+    // no accent on a target: it would look selected
+    ring.borderColor = (isTarget ? NSColor.labelColor : selected == .current ? .controlAccentColor : .weakerAccent()).cgColor
+    ring.isHidden = selected == .no && !isTarget
   }
 
-  func show(_ photo: LibraryPhoto, _ thumbnail: Thumbnail?, _ selected: Selected, open: @escaping () -> Void) {
-    if self.selected != selected {
-      self.selected = selected
+  func show(_ photo: LibraryPhoto, _ thumbnail: Thumbnail?, _ selected: Selected, isTarget: Bool, menu: @escaping () -> NSMenu?, open: @escaping () -> Void) {
+    if self.selected != selected || self.isTarget != isTarget {
+      (self.selected, self.isTarget) = (selected, isTarget)
       needsDisplay = true
     }
     if marks != photo.marks || image !== thumbnail?.image { needsLayout = true }
@@ -74,7 +86,7 @@ class ThumbnailCellView: NSView {
     picture.opacity = photo.marks.flag == .reject || symbol != nil ? 0.3 : 1
     problem.image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
     marks = photo.marks
-    self.open = open
+    (makeMenu, self.open) = (menu, open)
     toolTip = photo.name
     setAccessibilityLabel(photo.name)
     setAccessibilityValue(photo.marks.summary + (thumbnail?.state.note.map { ", \($0)" } ?? ""))

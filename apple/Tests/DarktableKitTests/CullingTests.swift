@@ -98,6 +98,30 @@ import Testing
     #expect(marks.image == 5)
   }
 
+  // from the context menu of a photo that is not selected
+  @Test func aMarkForAnotherPhotoLeavesTheSelected() async {
+    marks.listed = { [list] photo in list.photos.place(of: photo).map { list.photos.photos[$0].marks } }
+    marks.show(2, expected: PhotoMarks())
+    marks.others = [2, 3]
+    marks.set(.pick, only: 5)
+    marks.rate(4, only: 5)
+    #expect(marks.image == 2 && marks.others == [2, 3] && marks.marks == PhotoMarks())
+    await marks.settle()
+    #expect(library.flags(1...6) == "----z-" && library[5]?.stars == 4)
+    // the selected ones still go together
+    marks.set(.pick)
+    await marks.settle()
+    #expect(library.flags(1...6) == "-zz-z-")
+    for _ in 0..<3 { undo.undo() }
+    await marks.settle()
+    #expect(library.flags(1...6) == "------" && library[5]?.stars == 0)
+    // and with none
+    marks.show(PhotoMarks(), of: nil)
+    marks.set(.red, only: 6)
+    await marks.settle()
+    #expect(library[6]?.label == .red && marks.image == nil)
+  }
+
   @Test func theBadgeTellsOfThePhotoLeft() {
     give(.reject)
     #expect(marks.image == 2 && marks.badge?.content == .flag(.reject))
