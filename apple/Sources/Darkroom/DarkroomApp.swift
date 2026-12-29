@@ -3951,7 +3951,7 @@ struct CanvasArea: View {
   @AppStorage(ZoomCommands.highlightClippingKey) private var showHighlights = false
   @AppStorage(ZoomCommands.shadowClippingKey) private var showShadows = false
   @AppStorage(ZoomCommands.rawClippingKey) private var showRawClipping = false
-  @AppStorage(StatsView.key) private var showStats = true
+  @AppStorage(StatsView.key) private var showStats = StatsView.isShownAtFirst
   @AppStorage(ZoomCommands.backgroundKey) private var background = CanvasBackground.standard
 
   var body: some View {
@@ -4170,7 +4170,7 @@ struct ZoomCommands: Commands {
   @AppStorage(highlightClippingKey) private var showHighlights = false
   @AppStorage(shadowClippingKey) private var showShadows = false
   @AppStorage(rawClippingKey) private var showRawClipping = false
-  @AppStorage(StatsView.key) private var showStats = true
+  @AppStorage(StatsView.key) private var showStats = StatsView.isShownAtFirst
   @AppStorage(backgroundKey) private var background = CanvasBackground.standard
 
   var body: some Commands {
@@ -4307,12 +4307,14 @@ struct ChromeCommands: Commands {
 
 /// render time and latency. its own view: they change every frame, and
 /// read by the window's root view they re-laid out the whole window.
-/// View > Hide Render Stats takes it out of the window, so nothing
+/// off in the View menu it is out of the window, so nothing
 /// observes them; the model still keeps them for the automation channel
 /// and bench.sh
 struct StatsView: View {
-  /// shown, a preference kept across launches; on by default
+  /// shown, a preference kept across launches
   static let key = "showRenderStats"
+  /// off: they are for work on the app, not on photos
+  static let isShownAtFirst = false
   let model: EditorModel
 
   var body: some View {
