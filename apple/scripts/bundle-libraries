@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """bundle-libraries <app>: copies the Homebrew libraries that the app's own
 files need, and those that they need, into its Frameworks, and has all of them
-find each other there. stops if a file would still look outside the app"""
-import os, shutil, subprocess, sys
+find each other there. stops if a file would still look outside the app.
+then writes their licenses to its Resources/Acknowledgments.txt, and where the
+source of each is, as the GPL and LGPL ask. stops if one has none"""
+import glob, os, re, shutil, subprocess, sys
 
 app = os.path.realpath(sys.argv[1])
 frameworks = app + "/Contents/Frameworks"
@@ -84,3 +86,50 @@ for path in files:
         inside = library.startswith("@rpath/") and os.path.exists(frameworks + "/" + library[len("@rpath/"):])
         if not inside and not library.startswith(SYSTEM): sys.exit(f"{path} still loads {library}")
     if rpaths != [RPATH]: sys.exit(f"{path} still looks in {rpaths}")
+
+LICENSE = re.compile(r"(licen[cs]e|copying|copyright|notice|lgpl)(?!.*\.html$)", re.I)
+
+def read(path):
+    with open(path, "rb") as file: data = file.read()
+    try: return data.decode("utf-8").strip()
+    except UnicodeDecodeError: return data.decode("latin-1").strip()
+
+def part(path, pattern):
+    """what a package without a license file says in another"""
+    found = re.search(pattern, read(path), re.S | re.M)
+    return found.group(0).strip() if found else sys.exit(f"{path} no longer has its license")
+
+def licenses(name, keg):
+    found = [(n, read(f"{keg}/{n}")) for n in sorted(os.listdir(keg)) if LICENSE.match(n) and os.path.isfile(f"{keg}/{n}")]
+    if found: return found
+    if name.startswith("lua"): return [("lua.h", part(glob.glob(keg + "/include/**/lua.h", recursive=True)[0], r"^\* Copyright \(C\).*?SOFTWARE\.$"))]
+    if name == "sqlite": return [("license", "SQLite is in the public domain: https://www.sqlite.org/copyright.html")]
+    # its README names the licenses. libde265's file has the text of both
+    if name == "lensfun": return [("README.md", part(keg + "/README.md", r"^LICENSE\n-+\n.*licenses/by-sa/")),
+                                  ("LGPL and GPL, version 3", read("/opt/homebrew/opt/libde265/COPYING"))]
+    sys.exit(f"{name} has no license file in {keg}")
+
+parts, first = [], {}
+def add(title, source, found):
+    text = [f"{'=' * 78}\n{title}\n{source}\n{'=' * 78}"]
+    for name, body in found:
+        # many have the same text of the LGPL
+        same = first.setdefault(body, title)
+        text.append(f"{name}: the same as for {same}, above" if same != title else f"{name}:\n\n{body}")
+    parts.append("\n\n".join(text))
+
+kegs = {tuple(p.split("/")[4:6]) for p in bundled.values() if p.startswith("/opt/homebrew/Cellar/")}
+for name, version in sorted(kegs):
+    keg = f"/opt/homebrew/Cellar/{name}/{version}"
+    url = re.search(r'^ +url "(.+?)"', read(f"{keg}/.brew/{name}.rb"), re.M).group(1)
+    add(f"{name} {version}", f"Source: {url}", licenses(name, keg))
+# what darktable has in its own source, and builds in
+external = os.path.dirname(os.path.realpath(__file__)) + "/../../src/external"
+for name in sorted(os.listdir(external)):
+    found = [(os.path.basename(p), read(p)) for p in sorted(glob.glob(f"{external}/{name}/LICENSE*"))]
+    if found: add(name, f"Source: with Darkroom's own, in src/external/{name}", found)
+
+with open(app + "/Contents/Resources/Acknowledgments.txt", "w", encoding="utf-8") as file:
+    file.write("Darkroom has these libraries in it, each under its own license. Homebrew built\n"
+               "most of them (https://brew.sh), some with patches that its recipes name:\n"
+               "https://github.com/Homebrew/homebrew-core\n\n" + "\n\n\n".join(parts) + "\n")
