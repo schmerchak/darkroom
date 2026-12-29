@@ -57,12 +57,15 @@ extension NSEvent {
 }
 
 extension AppDelegate {
+  /// Delete and Forward Delete
+  static let deleteKeys: Set<UInt16> = [51, 117]
+
   /// Command-Delete from wherever the focus is, but text, and Delete alone,
   /// which is for an album's photos and does nothing elsewhere. true: that is
   /// all it does
   static func takesDelete(_ event: NSEvent, _ model: EditorModel) -> Bool {
     let flags = event.heldKeys, focus = event.window?.firstResponder
-    guard event.keyCode == 51 || event.keyCode == 117 else { return false }
+    guard deleteKeys.contains(event.keyCode) else { return false }
     if flags == .command, event.keyCode == 51 {
       // the menu item's key would come before the text
       if let text = focus as? NSText {

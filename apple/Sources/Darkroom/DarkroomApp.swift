@@ -30,7 +30,7 @@ struct DarkroomApp: App {
     .windowToolbarStyle(.unified)
     .commands {
       CommandGroup(replacing: .newItem) {
-        Button("Open…") { model.choose(.files) }
+        Button(Shortcut.open.name) { model.choose(.files) }
           .keyboardShortcut(.open)
         NewAlbumItem(model: model)
         ShownAlbumItems(model: model)
@@ -49,13 +49,17 @@ struct DarkroomApp: App {
         SettingsCommandItems(model: model)
       }
       CommandGroup(after: .textEditing) {
-        Button("Find…") { model.find() }
+        Button(Shortcut.find.name) { model.find() }
           .keyboardShortcut(.find)
       }
       HiddenSettingsCommands()
       ZoomCommands(model: model)
       ImageCommands(model: model)
       ModuleCommands(model: model)
+      // the app has no help book. no key: Command-? opens this menu, in every app
+      CommandGroup(replacing: .help) {
+        Button("Keyboard Shortcuts") { ShortcutsPanel.show() }
+      }
     }
   }
 }
@@ -237,7 +241,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
   // the edit is safe once the user turns away from it
   func applicationDidResignActive(_ notification: Notification) { model.autosaveNow() }
-  @objc private func windowWillClose(_ notification: Notification) { model.autosaveNow() }
+  @objc private func windowWillClose(_ notification: Notification) {
+    model.autosaveNow()
+    // the app ends with its window, which this would outlive
+    if notification.object as? NSWindow === model.window { ShortcutsPanel.close() }
+  }
 
   /// the test-only channel, when DARKROOM_AUTOMATION asks for it
   private var automation: Automation?
@@ -4169,28 +4177,28 @@ struct ZoomCommands: Commands {
     // before the inspector's group, with a divider of its own: a Section
     // after the empty toolbar group drew one above and two below
     CommandGroup(before: .sidebar) {
-      Button("Zoom In") { model.zoomIn() }
+      Button(Shortcut.zoomIn.name) { model.zoomIn() }
         .keyboardShortcut(.zoomIn)
         .disabled(!model.canZoomIn)
-      Button("Zoom Out") { model.zoomOut() }
+      Button(Shortcut.zoomOut.name) { model.zoomOut() }
         .keyboardShortcut(.zoomOut)
         .disabled(!model.canZoomOut)
-      Button("Zoom to Fit") { model.zoomToFit() }
+      Button(Shortcut.zoomToFit.name) { model.zoomToFit() }
         .keyboardShortcut(.zoomToFit)
         .disabled(!model.canZoomOut)
-      Button("Actual Size") { model.actualSize() }
+      Button(Shortcut.actualSize.name) { model.actualSize() }
         .keyboardShortcut(.actualSize)
         .disabled(!model.canZoomToActual)
       Divider()
-      Toggle("Before/After", isOn: Binding(get: { model.before.shown }, set: { _ in model.toggleBefore() }))
+      Toggle(Shortcut.beforeAfter.name, isOn: Binding(get: { model.before.shown }, set: { _ in model.toggleBefore() }))
         .keyboardShortcut(.beforeAfter)
         .disabled(!model.canShowBefore)
       Divider()
       // both ends; a dash while Adjust's triangles have one of them on
-      Toggle("Show Clipping", sources: [$showHighlights, $showShadows], isOn: \.self)
+      Toggle(Shortcut.clipping.name, sources: [$showHighlights, $showShadows], isOn: \.self)
         .keyboardShortcut(.clipping)
       // a JPEG or a camera-demosaiced raw has no photosites to read
-      Toggle("Show Raw Clipping", isOn: $showRawClipping)
+      Toggle(Shortcut.rawClipping.name, isOn: $showRawClipping)
         .keyboardShortcut(.rawClipping)
         .disabled(!model.canShowRawClipping)
       // a pair of titles, as Show Toolbar / Hide Toolbar, not a checkmark:
@@ -4226,7 +4234,7 @@ private struct ExportItems: View {
 
   var body: some View {
     let several = model.severalSelected.map { "\($0.formatted()) Photos" }, preset = model.export.quickPreset
-    Button(several.map { "Export \($0)…" } ?? "Export…") { model.export.present() }
+    Button(several.map { "Export \($0)…" } ?? Shortcut.export.name) { model.export.present() }
       .keyboardShortcut(.export)
       .disabled(!model.canExport)
     // the last used preset as it is, without the sheet
@@ -4242,7 +4250,7 @@ private struct DeselectItem: View {
   let model: EditorModel
 
   var body: some View {
-    Button("Deselect All") { model.deselect() }
+    Button(Shortcut.deselectAll.name) { model.deselect() }
       .keyboardShortcut(.deselectAll)
       .disabled(!model.canDeselect)
   }
@@ -4269,7 +4277,7 @@ struct ChromeCommands: Commands {
         Toggle(style.title, isOn: Binding(get: { model.gridShown && model.gridStyle == style }, set: { _ in model.showGrid(style) }))
           .keyboardShortcut(model.shortcut(for: style))
       }
-      Toggle("Detail", isOn: Binding(get: { !model.gridShown }, set: { _ in model.openInGrid(nil) }))
+      Toggle(Shortcut.detail.name, isOn: Binding(get: { !model.gridShown }, set: { _ in model.openInGrid(nil) }))
         .keyboardShortcut(.detail)
         .disabled(!hasPhoto)
       Menu("Sort By") { SortItems(model: model) }

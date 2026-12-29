@@ -137,7 +137,7 @@ public final class PhotoAlbums {
   public static func newTitle(_ photos: Int) -> String {
     photos > 1 ? "New Album with \(photos.formatted()) Photos" : "New Album"
   }
-  public static func removeTitle(_ photos: Int) -> String {
+  public nonisolated static func removeTitle(_ photos: Int) -> String {
     photos > 1 ? "Remove \(photos.formatted()) Photos from Album" : "Remove from Album"
   }
 

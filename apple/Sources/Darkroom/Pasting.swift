@@ -7,10 +7,10 @@ struct SettingsCommandItems: View {
   let model: EditorModel
 
   var body: some View {
-    Button("Copy Edit Settings") { model.copySettings() }
+    Button(Shortcut.copySettings.name) { model.copySettings() }
       .keyboardShortcut(.copySettings)
       .disabled(!model.canCopySettings)
-    Button("Paste Edit Settings") { model.pasteSettings() }
+    Button(Shortcut.pasteSettings.name) { model.pasteSettings() }
       .keyboardShortcut(.pasteSettings)
       .disabled(!model.canPasteSettings)
     // the bar has it only where there is room

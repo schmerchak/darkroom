@@ -2105,11 +2105,11 @@ struct ImageCommands: Commands {
         .pickerStyle(.inline)
         .labelsHidden()
         Divider()
-        Button("Next Overlay") { model.cycleCropGuide() }
+        Button(Shortcut.nextCropOverlay.name) { model.cycleCropGuide() }
           .keyboardShortcut(.nextCropOverlay)
           .disabled(!model.cropping)
       }
-      Button("Swap Crop Orientation") { model.swapCropOrientation() }
+      Button(Shortcut.swapCrop.name) { model.swapCropOrientation() }
         .keyboardShortcut(model.swapCropShortcut)
         .disabled(!model.canSwapCropOrientation)
       Divider()
@@ -2120,7 +2120,7 @@ struct ImageCommands: Commands {
       Divider()
       // Lightroom Classic's name and key; ⌘R alone turns the image. grayed
       // while cropping: crop mode's Cancel takes back its own changes
-      Button("Reset All Settings") { model.resetAll() }
+      Button(Shortcut.resetAll.name) { model.resetAll() }
         .keyboardShortcut(.resetAll)
         .disabled(!model.canResetAll)
     }
@@ -2141,11 +2141,11 @@ struct HiddenSettingsCommands: Commands {
     CommandGroup(after: .sidebar) {
       // a checkmark shows it is on: "Hide Hidden Settings" read badly.
       // Finder's shortcut for its hidden files
-      Toggle("Show Hidden Settings", isOn: $showHidden)
+      Toggle(Shortcut.hiddenSettings.name, isOn: $showHidden)
         .keyboardShortcut(.hiddenSettings)
       // the modules hidden from their context menus, grayed out. ⇧⌘, sits next
       // to Hidden Settings' ⇧⌘. and clashes with nothing (⌘, is Settings)
-      Toggle("Show Hidden Modules", isOn: $showHiddenModules)
+      Toggle(Shortcut.hiddenModules.name, isOn: $showHiddenModules)
         .keyboardShortcut(.hiddenModules)
     }
   }

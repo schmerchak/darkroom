@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import DarktableKit
 
@@ -19,14 +20,29 @@ struct ShortcutTests {
   // AppKit takes the first of two menu items with one key, and sounds the
   // alert if that one is off
   @Test func noTwoAreTheSame() {
-    let ordinary: [Shortcut] = [
-      .open, .export, .exportWithPreset, .find, .selectAll, .deselectAll, .trash, .zoomIn, .zoomOut, .zoomToFit, .actualSize, .beforeAfter, .clipping,
-      .rawClipping, .grid, .detail, .sidebar, .filmstrip, .inspector, .interface, .hiddenSettings, .hiddenModules,
-      .rotateLeft, .rotateRight, .resetAll, .duplicateModule, .nextCropOverlay, .confirm, .cancel,
-    ] + InspectorMode.allCases.map(\.shortcut) + PhotoMarks.ratings.map(PhotoMarks.shortcut)
     let flags = [PhotoFlag.none, .pick, .reject].map(\.shortcut)
+    let ordinary = ShortcutGroup.all.flatMap(\.rows).flatMap(\.shortcuts).filter { $0.name != Shortcut.swapCrop.name && !flags.contains($0) }
     #expect(Set(ordinary + flags).count == ordinary.count + flags.count)
     // in crop mode Reject gives its key up
     #expect(Shortcut.swapCrop == PhotoFlag.reject.shortcut && !ordinary.contains(.swapCrop))
+  }
+
+  // each is in Shortcut.swift by name, and in Help > Keyboard Shortcuts
+  @Test func theListHasEveryOne() throws {
+    let source = try String(contentsOf: URL(filePath: #filePath).deletingLastPathComponent()
+      .appending(path: "../../Sources/DarktableKit/Shortcut.swift"), encoding: .utf8)
+    let named = source.matches(of: /static let (\w+) = Shortcut\(/).map { String($0.output.1) }
+    let list = try #require(source.range(of: "static let all: [ShortcutGroup]"))
+    let listed = Set(source[list.upperBound...].matches(of: /\.(\w+)/).map { String($0.output.1) })
+    #expect(named.count > 30)
+    #expect(named.filter { !listed.contains($0) } == [])
+
+    let rows = ShortcutGroup.all.flatMap(\.rows)
+    #expect(rows.allSatisfy { !$0.name.isEmpty && !$0.keys.isEmpty })
+    #expect(Set(rows.map(\.name)).count == rows.count)
+    let all = Set(rows.flatMap(\.shortcuts))
+    #expect(all.isSuperset(of: InspectorMode.allCases.map(\.shortcut) + [PhotoFlag.none, .pick, .reject].map(\.shortcut)))
+    #expect(all.isSuperset(of: PhotoMarks.ratings.map(PhotoMarks.shortcut) + Orientation.Turn.allCases.compactMap(\.shortcut)))
+    #expect(rows.first { $0.name == "Rate" }?.keys == "0 to 5")
   }
 }

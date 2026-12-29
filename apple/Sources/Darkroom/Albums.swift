@@ -306,8 +306,10 @@ extension EditorModel {
   /// not from the library
   func removeFromAlbum() {
     guard let shownAlbum, canRemove, window?.attachedSheet == nil else { return }
-    // the item's key, from a control that had no use for it
-    if NSApp.currentEvent?.type == .keyDown, AppDelegate.usesArrows(window?.firstResponder) { return }
+    // the item's key, from a control that had no use for it, or another window.
+    // not Return, which chooses the item in the open menu
+    if let event = NSApp.currentEvent, event.type == .keyDown, AppDelegate.deleteKeys.contains(event.keyCode),
+       event.window !== window || AppDelegate.usesArrows(window?.firstResponder) { return }
     endTyping()
     albums.remove(selectedPhotos, from: shownAlbum)
   }
