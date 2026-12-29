@@ -891,7 +891,7 @@ final class EditorModel {
   /// how often the filmstrip slid (slideFilmstrip)
   private(set) var filmstripSlides = 0
 
-  /// in withAnimation. with changes made before it still pending, SwiftUI
+  /// in withMotion. with changes made before it still pending, SwiftUI
   /// brings the views up to date from within the first one here, before it is
   /// stored: a view that then reads it has the old value, and never hears of
   /// the new one. so the first is one the panel can miss
@@ -932,7 +932,7 @@ final class EditorModel {
   private func slideSidebar() {
     guard sidebarPresented != chrome.sidebarPresented, sidebarSlide.start() else { return }
     if !chrome.sidebarPresented { view?.takeFocusFromSidebar() }
-    withAnimation { sidebarPresented = chrome.sidebarPresented }
+    withMotion { sidebarPresented = chrome.sidebarPresented }
   }
 
   /// as setInspector(_:): by the toolbar's button, or its edge dragged
@@ -953,7 +953,7 @@ final class EditorModel {
   /// has ended (setInspector)
   private func slideInspector() {
     guard inspectorPresented != chrome.inspectorPresented, slide.start() else { return }
-    withAnimation { inspectorPresented = chrome.inspectorPresented }
+    withMotion { inspectorPresented = chrome.inspectorPresented }
     if inspectorPresented { paneMoved() }
     if inspectorPresented, findWhenShown { findRequested = true }
     findWhenShown = false
@@ -1003,13 +1003,13 @@ final class EditorModel {
     let entersCrop = c.mode == .crop && !cropping
     let goesFirst = entersCrop || c.inspectorPresented && !inspectorPresented && pane != c.pane
     if !interface, !goesFirst, c.inspectorPresented != inspectorPresented {
-      withAnimation { swap() }
+      withMotion { swap() }
     } else {
       swap()
     }
     chromeSave.after { [weak self] in self?.chrome.save() }
-    if !interface, filmstripShown != c.filmstripShown { withAnimation { slideFilmstrip() } }
-    if interface { withAnimation { showInterface(!c.interfaceHidden) } }
+    if !interface, filmstripShown != c.filmstripShown { withMotion { slideFilmstrip() } }
+    if interface { withMotion { showInterface(!c.interfaceHidden) } }
     if !c.inspectorPresented { findWhenShown = false }
     guard interface || goesFirst else {
       slideSidebar()

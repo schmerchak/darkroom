@@ -251,7 +251,7 @@ struct AdjustPane: View {
     // once a sub-group that opens for it has its rows
     Task {
       try? await Task.sleep(for: .milliseconds(50))
-      withAnimation { proxy.scrollTo(own ? r.module : id, anchor: own ? .top : .center) }
+      withMotion { proxy.scrollTo(own ? r.module : id, anchor: own ? .top : .center) }
     }
   }
 }

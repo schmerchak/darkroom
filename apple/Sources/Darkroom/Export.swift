@@ -605,7 +605,7 @@ struct ExportProgress: View {
       case .finished: EmptyView()
       }
     }
-    .animation(.default, value: export.phase)
+    .motion(value: export.phase)
   }
 }
 

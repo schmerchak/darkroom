@@ -1165,7 +1165,7 @@ final class MetalImageView: NSView {
     let start = z.showing(scale: drawn.scale, origin: CGPoint(x: drawn.origin.x - shift.dx * drawn.scale,
                                                               y: drawn.origin.y - shift.dy * drawn.scale))
     update(z)
-    transition = (start, CACurrentMediaTime())
+    if !Motion.isReduced { transition = (start, CACurrentMediaTime()) }
     setNeedsRedraw()
   }
 

@@ -111,7 +111,7 @@ struct PhotosNote: View {
         }
       }
     }
-    .animation(.default, value: importing.isRunning)
-    .animation(.default, value: importing.phase == .idle)
+    .motion(value: importing.isRunning)
+    .motion(value: importing.phase == .idle)
   }
 }

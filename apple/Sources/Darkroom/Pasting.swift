@@ -73,8 +73,8 @@ struct PastingNote: View {
         }
       }
     }
-    .animation(.default, value: pasting.progress == nil)
-    .animation(.default, value: pasting.trouble)
+    .motion(value: pasting.progress == nil)
+    .motion(value: pasting.trouble)
   }
 }
 

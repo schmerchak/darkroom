@@ -34,8 +34,8 @@ struct AddingNote: View {
       }
     }
     // not each count: animated, they kept the main thread drawing
-    .animation(.default, value: adding.isRunning)
-    .animation(.default, value: adding.phase == .idle)
+    .motion(value: adding.isRunning)
+    .motion(value: adding.phase == .idle)
   }
 }
 

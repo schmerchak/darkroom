@@ -230,7 +230,7 @@ struct CardNote: View {
         }
       }
     }
-    .animation(.default, value: copying.isRunning)
-    .animation(.default, value: copying.phase == .idle)
+    .motion(value: copying.isRunning)
+    .motion(value: copying.phase == .idle)
   }
 }

@@ -259,8 +259,8 @@ struct AlbumsNote: View {
         }
       }
     }
-    .animation(.default, value: albums.progress == nil)
-    .animation(.default, value: albums.trouble)
+    .motion(value: albums.progress == nil)
+    .motion(value: albums.trouble)
   }
 }
 

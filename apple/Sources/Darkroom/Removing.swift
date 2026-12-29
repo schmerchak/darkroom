@@ -46,8 +46,8 @@ struct RemovingNote: View {
         }
       }
     }
-    .animation(.default, value: removing.progress == nil)
-    .animation(.default, value: removing.trouble)
+    .motion(value: removing.progress == nil)
+    .motion(value: removing.trouble)
   }
 }
 

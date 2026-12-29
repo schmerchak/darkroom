@@ -13,7 +13,7 @@ extension EditorModel {
   /// what a module header's disclosure does: opens or closes the module,
   /// with `all` every one `listed`, and moves the focus with it
   func disclose(_ module: ModuleState, open: Bool, all: Bool, listed: [String]) {
-    withAnimation(.easeInOut(duration: 0.2)) { setOpen(module, open, all: all, listed: listed) }
+    withMotion(.easeInOut(duration: 0.2)) { setOpen(module, open, all: all, listed: listed) }
   }
 
   /// what a module header's switch does: on opens the module and off
@@ -23,7 +23,7 @@ extension EditorModel {
   func switchFromHeader(_ module: ModuleState, on: Bool) {
     // one animation around both: starting it after the edit lays the
     // inspector out twice, 28 ms more on the main thread
-    withAnimation(.easeInOut(duration: 0.2)) {
+    withMotion(.easeInOut(duration: 0.2)) {
       setEnabled(module, on)
       if module.enabled == on { setOpen(module, on) }
     }

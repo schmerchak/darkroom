@@ -676,7 +676,7 @@ struct ModuleList: View {
         if fill.sized, !listed.groups.pipeline.isEmpty {
           Section(isExpanded: Binding(
             get: { listed.pipelineOpen },
-            set: { open in withAnimation(.easeInOut(duration: 0.2)) {
+            set: { open in withMotion(.easeInOut(duration: 0.2)) {
               state.setPipelineOpen(open, modified: listed.pipelineModified)
             } })) {
             ForEach(listed.pipeline.filter { listing.shown.contains($0.id) }, id: \.id) {
@@ -718,7 +718,7 @@ struct ModuleList: View {
   /// Image Pipeline group's does
   private func sectionBinding(_ group: ModuleGroups.Group, open: Bool) -> Binding<Bool> {
     Binding(get: { open }, set: { open in
-      withAnimation(.easeInOut(duration: 0.2)) { state.setSectionOpen(group, open) }
+      withMotion(.easeInOut(duration: 0.2)) { state.setSectionOpen(group, open) }
     })
   }
 
@@ -1446,7 +1446,7 @@ struct DisclosureTitle<Leading: View>: View {
       }
       .modifier(NameToggle { _ in
         guard expandable else { return }
-        withAnimation(.easeInOut(duration: 0.2)) { isExpanded.toggle() }
+        withMotion(.easeInOut(duration: 0.2)) { isExpanded.toggle() }
       })
       if let reset {
         // the module header's slots (ModuleHeader.Slot): reset, then the
@@ -1482,7 +1482,7 @@ struct DisclosureTitle<Leading: View>: View {
 
   private var chevron: some View {
     DisclosureChevron(title: title, isExpanded: isExpanded, help: help) { open, _ in
-      withAnimation(.easeInOut(duration: 0.2)) { isExpanded = open }
+      withMotion(.easeInOut(duration: 0.2)) { isExpanded = open }
     }
     .foregroundStyle(.readableSecondary)
   }
