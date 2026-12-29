@@ -67,6 +67,7 @@ private struct RatingRow: View {
     if case .rated(let stars) = source {
       (0..<stars).reduce(Text("\(Image(systemName: "greaterthanorequalto.circle.fill")) ")) { text, _ in Text("\(text)\(Image(systemName: "star.fill"))") }
         .lineLimit(1)
+        .foregroundStyle(.secondary)
         .help(source.title)
         .accessibilityLabel(source.title)
     }
