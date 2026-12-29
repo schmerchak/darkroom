@@ -571,6 +571,8 @@ final class EditorModel {
   let marks = CurrentMarks()
   /// of the context menu that is open, or was last
   @ObservationIgnored var menuWatch: PhotoMenuWatch?
+  /// the photos being dragged. not observed: nothing in the window changes with it
+  @ObservationIgnored var dragged: [Int]?
   /// Show in Finder
   let finder = FinderFiles { NSWorkspace.shared.activateFileViewerSelecting($0) }
   /// the marks can be changed now: not in crop mode, where X is the crop's
@@ -1399,6 +1401,15 @@ final class EditorModel {
   private func openCurrent(of next: PhotoSelection) {
     select(next)
     if let current = next.current, current != photo, let photo = listed(current) { open(photo) }
+  }
+
+  /// what was pressed in the filmstrip is dragged: `last` is selected again, and
+  /// its photo opened
+  func unclick(to last: PhotoSelection) {
+    opensOnceAdded = nil
+    // else the one pressed stays: there is nothing to go back to
+    guard let current = last.current, current == photo || listed(current) != nil else { return }
+    openCurrent(of: last)
   }
 
   private func selectOne(_ photo: Int) {
@@ -4108,9 +4119,12 @@ struct ContentView: View {
       }
       .fileDialogConfirmationLabel(model.choosing == .folder ? "Add" : "Open")
       .dropDestination(for: URL.self) { urls, _ in
+        guard model.dragged == nil else { return false }
         model.open(urls)
         return !urls.isEmpty
       }
+      // its own photos are there already
+      .dropConfiguration { _ in DropConfiguration(operation: model.dragged == nil ? .copy : .forbidden) }
       .onChange(of: undoManager, initial: true) { model.undoManager = undoManager }
       .onAppear { model.launch.windowAppeared() }
       .task {

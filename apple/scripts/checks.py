@@ -71,8 +71,11 @@ class Stopped(Exception):
     pass
 
 
-def run(*args):
-    r = subprocess.run([appstate, *args], capture_output=True, text=True)
+def run(*args, timeout=None):
+    try:
+        r = subprocess.run([appstate, *args], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise Stopped(f"STOPPED at {' '.join(args)}: no answer in {timeout} s"[:2000])
     if r.returncode:
         raise Stopped(f"STOPPED at {' '.join(args)}: {r.stdout}{r.stderr}"[:2000])
     return r.stdout
@@ -80,11 +83,14 @@ def run(*args):
 
 def attempt(*args):
     """where the app may refuse: whether it did it"""
-    return subprocess.run([appstate, *args], capture_output=True).returncode == 0
+    try:
+        return subprocess.run([appstate, *args], capture_output=True, timeout=120).returncode == 0
+    except subprocess.TimeoutExpired:
+        raise Stopped(f"STOPPED at {' '.join(args)}: no answer in 120 s"[:2000])
 
 
 def channel(cmd, **more):
-    return json.loads(run("json", json.dumps({"cmd": cmd, **more})))
+    return json.loads(run("json", json.dumps({"cmd": cmd, **more}), timeout=60))
 
 
 def counted():
@@ -109,6 +115,19 @@ def trouble(what):
     s = channel("state")
     if s.get("alert") or s.get("problem") or s["beeps"]:
         failures.append(f"{what}: {s.get('alert')} {s.get('problem')} beeps {s['beeps']}")
+
+
+def raised(since):
+    """AppKit catches an exception and goes on, but one that went through a Swift
+    task leaves the app to crash later: none since then, by the system's log"""
+    counted()
+    pid = int(channel("state")["pid"])
+    log = subprocess.run(["/usr/bin/log", "show", "--style", "compact", "--start", time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(since)),
+                          "--predicate", f'processID == {pid} AND (category == "HIExceptions" OR eventMessage CONTAINS "NSInvalidArgumentException")'],
+                         capture_output=True, text=True)
+    lines = [l for l in log.stdout.splitlines() if f"[{pid}:" in l]
+    if log.returncode or lines:
+        failures.append(f"exceptions: {len(lines)} lines in the log {log.stderr[:200]}\n" + "\n".join(l[:300] for l in lines[:4]))
 
 
 def prefer(**values):

@@ -47,7 +47,7 @@ private struct GridMessage: View {
       ContentUnavailableView {
         Label("No Photos in This Album", systemImage: "rectangle.stack")
       } description: {
-        Text("Select photos elsewhere, then choose Image > Add to Album.").foregroundStyle(.readableSecondary)
+        Text("Drag photos from elsewhere onto it, or select them and choose Image > Add to Album.").foregroundStyle(.readableSecondary)
       }
     } else if library.list.photos.isEmpty {
       Text("No Photos").foregroundStyle(.readableSecondary)
@@ -471,25 +471,29 @@ final class GridView: NSView, NSCollectionViewDataSource {
   /// until something else selects
   private var drawing: (from: NSPoint, start: PhotoSelection?, last: NSEvent, covered: [Int]?)?
   private var autoscroll: Timer?
+  private lazy var dragger = PhotoDragger(model) { [weak model] in model?.select($0) }
 
   fileprivate func press(_ event: NSEvent) {
     window?.makeFirstResponder(grid)
     column = nil
     let at = grid.convert(event.locationInWindow, from: nil), flags = event.modifierFlags
-    var selection = model.selection
     guard let place = layoutOfPhotos.place(at: at), list.photos.indices.contains(place) else {
       let adds = !flags.isDisjoint(with: [.command, .shift])
-      drawing = (at, adds ? selection : nil, event, nil)
+      drawing = (at, adds ? model.selection : nil, event, nil)
       if !adds { model.select(PhotoSelection()) }
       return
     }
     let photo = list.photos[place].id
+    if flags.isDisjoint(with: [.command, .shift]), event.clickCount == 2, model.selection.current == photo { return model.openInGrid(photo) }
+    dragger.press(on: photo, event) { [weak self] in self?.select(photo, flags) }
+  }
+
+  private func select(_ photo: Int, _ flags: NSEvent.ModifierFlags) {
+    var selection = model.selection
     if flags.contains(.shift) {
       selection.extend(to: photo, in: list)
     } else if flags.contains(.command) {
       selection.toggle(photo, in: list)
-    } else if event.clickCount == 2, selection.current == photo {
-      return model.openInGrid(photo)
     } else {
       selection.select(photo)
     }
@@ -498,7 +502,7 @@ final class GridView: NSView, NSCollectionViewDataSource {
   }
 
   fileprivate func drag(_ event: NSEvent) {
-    guard drawing != nil else { return }
+    guard drawing != nil else { return dragger.drag(event, in: grid) }
     drawing?.last = event
     draw()
     // past an edge it scrolls on, with the mouse held still too
@@ -534,6 +538,7 @@ final class GridView: NSView, NSCollectionViewDataSource {
   }
 
   fileprivate func letGo() {
+    dragger.letGo()
     autoscroll?.invalidate()
     autoscroll = nil
     drawing = nil

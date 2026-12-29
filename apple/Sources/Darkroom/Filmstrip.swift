@@ -62,9 +62,12 @@ final class FilmstripView: NSView, NSCollectionViewDataSource {
     strip.register(PhotoCell.self, forItemWithIdentifier: PhotoCell.id)
     strip.dataSource = self
     strip.backgroundColors = [.clear]
-    strip.onClick = { [weak model] place, flags in
+    let dragger = PhotoDragger(model) { [weak model] in model?.unclick(to: $0) }
+    strip.dragger = dragger
+    strip.onPress = { [weak model] place, event in
       guard let model, model.library.list.photos.indices.contains(place) else { return }
-      model.click(model.library.list.photos[place], flags)
+      let photo = model.library.list.photos[place]
+      dragger.press(on: photo.id, event) { [weak model] in model?.click(photo, event.modifierFlags) }
     }
     strip.setAccessibilityLabel("Filmstrip")
     scroll.documentView = strip
@@ -284,7 +287,8 @@ final class StripLayout: NSCollectionViewLayout {
 }
 
 final class StripCollectionView: NSCollectionView {
-  var onClick: ((Int, NSEvent.ModifierFlags) -> Void)?
+  var onPress: ((Int, NSEvent) -> Void)?
+  var dragger: PhotoDragger?
 
   override var acceptsFirstResponder: Bool { true }
 
@@ -295,11 +299,13 @@ final class StripCollectionView: NSCollectionView {
     super.setFrameSize(NSSize(width: max(size.width, collectionViewLayout?.collectionViewContentSize.width ?? 0), height: size.height))
   }
 
-  // as it is pressed, as in Lightroom
+  // as it is pressed, as in Lightroom, but for one of several selected
   override func mouseDown(with event: NSEvent) {
     window?.makeFirstResponder(self)
-    if let path = indexPathForItem(at: convert(event.locationInWindow, from: nil)) { onClick?(path.item, event.modifierFlags) }
+    if let path = indexPathForItem(at: convert(event.locationInWindow, from: nil)) { onPress?(path.item, event) }
   }
+  override func mouseDragged(with event: NSEvent) { dragger?.drag(event, in: self) }
+  override func mouseUp(with event: NSEvent) { dragger?.letGo() }
 
   // the arrow keys step through the photos wherever the window has no other
   // use for them (LeftoverKeys). straight there: the window, while it is the

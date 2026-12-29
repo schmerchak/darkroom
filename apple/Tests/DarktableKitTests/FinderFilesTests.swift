@@ -45,6 +45,14 @@ import Testing
     try? FileManager.default.removeItem(at: folder)
   }
 
+  // for a drag: two photos of one file are one copy
+  @Test func eachFileThatIsThereOnce() async {
+    let finder = FinderFiles(path: { [folder] in $0 < 0 ? nil : folder.appending(path: "0/\($0 % 10).jpg").path }) { _ in }
+    let found = await finder.each(of: [4, 3, 12, 2, -1])
+    #expect(found.mapValues { ($0 as NSString).lastPathComponent } == [4: "4.jpg", 12: "2.jpg"])
+    try? FileManager.default.removeItem(at: folder)
+  }
+
   @Test func theItemIsOffWithNoFile() async {
     finder.follow(selected([1, 3]))
     #expect(finder.isThere)

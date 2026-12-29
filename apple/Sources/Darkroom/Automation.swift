@@ -128,6 +128,7 @@ final class Automation {
     case "strip": return await strip(r)
     case "grid": return await grid(r)
     case "context": return await context(r)
+    case "drag": return await drag(r)
     case "notifications": return await notifications(r)
     case "bench": return await bench(r)
     case "dismiss": return dismiss(r)
@@ -2594,6 +2595,7 @@ final class Automation {
       guard let hit, hit.isDescendant(of: strip), let event = strip.window?.mouse(.leftMouseDown, at, flags: held(r))
       else { return .failure("the click goes to \(String(describing: hit))") }
       hit.mouseDown(with: event)
+      if let up = strip.window?.mouse(.leftMouseUp, at, flags: held(r)) { hit.mouseUp(with: up) }
     }
     if let x = r.number("scroll") { strip.scrolledTo = x }
     if let by = r.number("fling") { answer = await fling(r.index("events")) { strip.scrolledTo += by } }
@@ -2673,6 +2675,93 @@ final class Automation {
       }
     }
     return .success(answer)
+  }
+
+  /// a photo in the "grid" or the "strip" ("on"), by its "id", is pressed and
+  /// moved "by" so many points (10), with "command" or "shift", and "let go" if
+  /// that began no drag. a real one would follow the user's pointer: what it
+  /// takes is told, and the window is asked as AppKit asks it, over an "album" by
+  /// its name, another "row" of the sidebar by its place, or "x" and "y" from
+  /// the window's top left. "drop" it there, or else it leaves. "foreign": what is
+  /// dragged is another app's, a file at that path
+  private func drag(_ r: AutomationRequest) async -> AutomationResponse {
+    guard let window = model.window, let content = window.contentView, let root = content.superview else { return .failure("no window yet") }
+    var answer: [String: JSONValue] = [:], held: (PhotoDragger, [NSDraggingItem])?
+    PhotoDragger.begins = { held = ($0, $1) }
+    defer { PhotoDragger.begins = nil }
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    if let path = r.string("foreign") {
+      board.writeObjects([URL(filePath: path) as NSURL])
+    } else {
+      let cells = r.string("on") == "strip" ? model.filmstrip?.cells.map { ($0.photo, $0.cell.view) } : model.grid?.cells.map { ($0.photo, $0.cell.view) }
+      guard let cell = cells?.first(where: { $0.0.id == r.number("id").map { Int($0) } })?.1 else { return .failure("not in sight") }
+      let shown = cell.visibleRect.intersection(cell.bounds), at = cell.convert(NSPoint(x: shown.midX, y: shown.midY), to: nil)
+      let to = NSPoint(x: at.x + (r.number("by") ?? 10), y: at.y), flags = self.held(r)
+      guard let hit = root.hitTest(root.convert(at, from: nil)), let down = window.mouse(.leftMouseDown, at, flags: flags),
+            let moved = window.mouse(.leftMouseDragged, to, flags: flags), let up = window.mouse(.leftMouseUp, to, flags: flags)
+      else { return .failure("the press lands nowhere") }
+      hit.mouseDown(with: down)
+      answer["pressed"] = .object(selection())
+      hit.mouseDragged(with: moved)
+      for _ in 0..<100 where held == nil { try? await Task.sleep(for: .milliseconds(5)) }
+      guard let held else {
+        hit.mouseUp(with: up)
+        return .success(answer.merging(["began": false, "after": .object(selection())]) { a, _ in a })
+      }
+      board.writeObjects(held.1.compactMap { $0.item as? NSPasteboardWriting })
+      answer["began"] = true
+      answer["during"] = .object(selection())
+      answer["photos"] = .array((model.dragged ?? []).map { .number(Double($0)) })
+      let written = board.pasteboardItems ?? []
+      answer["first"] = written.first?.string(forType: PhotoDragger.type).map { .string($0) } ?? .null
+      answer["files"] = .array(written.map { $0.string(forType: .fileURL).flatMap { URL(string: $0) }.map { .string($0.path) } ?? .null })
+      answer["frame"] = held.1.first.map { .array([.number($0.draggingFrame.width), .number($0.draggingFrame.height)]) } ?? .null
+    }
+    defer { held?.0.ended() }
+    let table = sidebar(), row = r.string("album").flatMap { name in albumRow(name) } ?? r.index("row")
+    let place = row.flatMap { row in table.flatMap { row < $0.numberOfRows ? $0.convert($0.rect(ofRow: row), to: nil) : nil } }
+    let to = place.map { NSPoint(x: $0.midX, y: r.bool("edge") == true ? $0.minY + 1 : $0.midY) }
+      ?? r.number("x").flatMap { x in r.number("y").map { NSPoint(x: x, y: content.bounds.height - $0) } }
+    guard let to else { return .success(answer) }
+    let info = TestDrag(board, at: to, in: window)
+    /// the innermost view there that takes what is dragged
+    func target(_ view: NSView) -> NSView? {
+      guard !view.isHidden, view.bounds.contains(view.convert(to, from: nil)) else { return nil }
+      for inner in view.subviews.reversed() { if let found = target(inner) { return found } }
+      return board.availableType(from: view.registeredDraggedTypes) == nil ? nil : view
+    }
+    func rows() -> JSONValue {
+      .array(views(under: table).compactMap { $0 as? AlbumDrop.Area }.filter(\.isTarget).map { .number(Double(table?.row(for: $0) ?? -1)) })
+    }
+    guard let view = target(root) else { return .success(answer.merging(["target": .null, "takes": false]) { a, _ in a }) }
+    answer["target"] = .string(String(describing: type(of: view)))
+    var takes = view.draggingEntered(info)
+    info.last = takes
+    for _ in 0..<3 {
+      try? await Task.sleep(for: .milliseconds(20))
+      takes = view.draggingUpdated(info)
+      info.last = takes
+    }
+    answer["takes"] = .bool(takes.contains(.copy))
+    answer["lit"] = rows()
+    if let wait = r.number("held") { try? await Task.sleep(for: .seconds(wait)) }
+    if r.bool("drop") == true, !takes.isEmpty {
+      answer["dropped"] = .bool(view.prepareForDragOperation(info) && view.performDragOperation(info))
+      view.concludeDragOperation(info)
+    } else {
+      view.draggingExited(info)
+    }
+    view.draggingEnded(info)
+    answer["litAfter"] = rows()
+    return .success(answer)
+  }
+
+  /// where an album is in the sidebar
+  private func albumRow(_ name: String) -> Int? {
+    guard let table = sidebar(), let place = model.library.albums.firstIndex(where: { $0.name == name }) else { return nil }
+    let areas = views(under: table).compactMap { $0 as? AlbumDrop.Area }
+    return areas.first { $0.album?.id == model.library.albums[place].id }.map { table.row(for: $0) }.flatMap { $0 < 0 ? nil : $0 }
   }
 
   private func held(_ r: AutomationRequest) -> NSEvent.ModifierFlags {
@@ -2865,6 +2954,35 @@ final class Automation {
     defer { load?.cancel() }
     return .success(["report": .string(await model.runBenchmark(options))])
   }
+}
+
+/// what AppKit tells a view of a drag, without one
+@MainActor private final class TestDrag: NSObject, NSDraggingInfo {
+  let draggingPasteboard: NSPasteboard, draggingLocation: NSPoint
+  weak var draggingDestinationWindow: NSWindow?
+  let draggingSourceOperationMask: NSDragOperation = .copy
+  var draggedImageLocation: NSPoint { draggingLocation }
+  let draggedImage: NSImage? = nil
+  let draggingSource: Any? = nil
+  let draggingSequenceNumber = Int.random(in: 1..<1_000_000)
+  var draggingFormation = NSDraggingFormation.pile
+  var animatesToDestination = false
+  var numberOfValidItemsForDrop: Int
+  let springLoadingHighlight = NSSpringLoadingHighlight.none
+  /// what the view last answered. a view without a draggingUpdated of its own has
+  /// AppKit's, which asks its own NSDragDestination for this
+  @objc(_lastDragDestinationOperation) var last: NSDragOperation = []
+
+  init(_ board: NSPasteboard, at point: NSPoint, in window: NSWindow) {
+    (draggingPasteboard, draggingLocation, draggingDestinationWindow) = (board, point, window)
+    numberOfValidItemsForDrop = board.pasteboardItems?.count ?? 0
+  }
+
+  func slideDraggedImage(to screenPoint: NSPoint) {}
+  func resetSpringLoading() {}
+  func enumerateDraggingItems(options: NSDraggingItemEnumerationOptions = [], for view: NSView?, classes: [AnyClass],
+                              searchOptions: [NSPasteboard.ReadingOptionKey: Any] = [:],
+                              using block: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
 }
 
 /// input as AppKit delivers it, for this window only

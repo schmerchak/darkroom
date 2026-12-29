@@ -60,6 +60,21 @@ public final class FinderFiles {
     await Self.queue.run { [path] in Self.find(photos.lazy.map { path($0) }) }
   }
 
+  /// each photo's own that is there. of a file with several photos, only the
+  /// first has it: it is to be copied once
+  public func each(of photos: [Int]) async -> [Int: String] {
+    await Self.queue.run { [path] in
+      var found: [Int: String] = [:], known = Set<String>()
+      for photo in photos {
+        if let path = path(photo), !known.contains(path), FileState(path: path) == .present {
+          known.insert(path)
+          found[photo] = path
+        }
+      }
+      return found
+    }
+  }
+
   private nonisolated static func find(_ paths: some Sequence<String?>) -> Found {
     var found = Found(), folders = Set<String>()
     for path in paths {

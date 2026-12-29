@@ -26,6 +26,8 @@ struct AlbumRow: View {
         Label(album.name, systemImage: PhotoSource.album(album.id).symbol)
           .lineLimit(1)
           .badge(album.count)
+          // more than the row's height, which cuts it off: the label is lower
+          .background { AlbumDrop(model: model, album: album).padding(.vertical, -8) }
           .contextMenu {
             Button("Rename Album") { model.rename(album) }
             Button("Delete Album") { model.albums.delete(album) }
@@ -290,6 +292,15 @@ extension EditorModel {
   func add(to album: PhotoAlbum, _ only: Int? = nil) {
     guard only.map(isTarget) ?? canRemove, window?.attachedSheet == nil else { return }
     admission(targets(only)) { [albums] in albums.add($0, to: album) }
+  }
+
+  /// the photos being dragged. not where they are already
+  func canDrop(on album: PhotoAlbum) -> Bool { dragged != nil && shownAlbum?.id != album.id && window?.attachedSheet == nil }
+
+  func drop(on album: PhotoAlbum) -> Bool {
+    guard canDrop(on: album), let dragged else { return false }
+    admission(dragged) { [albums] in albums.add($0, to: album) }
+    return true
   }
 
   /// not from the library
