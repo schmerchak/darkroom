@@ -62,6 +62,11 @@ struct DarkroomApp: App {
       // the app has no help book. no key: Command-? opens this menu, in every app
       CommandGroup(replacing: .help) {
         Button("Keyboard Shortcuts") { ShortcutsPanel.show() }
+        // the licenses of the libraries in the app: scripts/bundle-libraries has
+        // it written as the app is packaged
+        if let file = Bundle.main.url(forResource: "Acknowledgments", withExtension: "txt") {
+          Button("Acknowledgments") { NSWorkspace.shared.open(file) }
+        }
       }
     }
   }
