@@ -32,6 +32,15 @@ read -r version number < <(scripts/build-number .build/release-number "$c/MacOS/
 export version build="$number"
 sed -n '/^<?xml/,/^<\/dict><\/plist>/p' run.sh | sed -e "s/\$version/$version/" -e "s/\$build/$number/" > "$c/Info.plist"
 plutil -lint -s "$c/Info.plist"
+# the license, and where this build's source is: About shows Credits.rtf
+cp ../LICENSE "$c/Resources/LICENSE.txt"
+source="https://github.com/schmerchak/darkroom/tree/$(git rev-parse HEAD)"
+cat > "$c/Resources/Credits.rtf" <<RTF
+{\\rtf1\\ansi{\\fonttbl{\\f0\\fnil .AppleSystemUIFont;}}\\f0\\fs22\\qc
+Darkroom is built on {\\field{\\*\\fldinst{HYPERLINK "https://www.darktable.org"}}{\\fldrslt darktable}}. It is free software under the {\\field{\\*\\fldinst{HYPERLINK "https://www.gnu.org/licenses/gpl-3.0.html"}}{\\fldrslt GNU General Public License}}, version 3 or later, and comes with no warranty.\\par
+\\par
+{\\field{\\*\\fldinst{HYPERLINK "$source"}}{\\fldrslt Source Code}}}
+RTF
 # what the libraries read from Homebrew as they run. dte_prepare() points
 # ImageMagick here, and darktable looks for lensfun's lenses beside its own data
 brew=/opt/homebrew/opt
