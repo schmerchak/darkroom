@@ -115,7 +115,7 @@ extension EditorModel {
   }
 
   /// what was added, unless it is listed already or its folder is gone
-  private func offers(of report: AddReport) -> [Notifications.Offer] {
+  func offers(of report: AddReport) -> [Notifications.Offer] {
     // its row may come only once the library is read again
     guard report.source != nil || library.source(of: report) != nil else { return [] }
     return [.init("Show", applies: { [weak self] in
@@ -131,6 +131,7 @@ private func fraction(_ done: Int, _ total: Int) -> Double { Double(done) / Doub
 extension AddReport {
   /// "312 photos added. 5 were already in the library. 2 couldn’t be added."
   var summary: String {
+    if wasFound { return added.count == 1 ? "1 new photo added." : "\(added.count.formatted()) new photos added." }
     var parts: [String] = []
     if isCanceled { parts.append("Canceled.") }
     if added.isEmpty && known.isEmpty && failures.isEmpty {

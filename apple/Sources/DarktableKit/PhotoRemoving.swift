@@ -50,7 +50,7 @@ public final class PhotoRemoving {
   @ObservationIgnored public weak var undoManager: UndoManager?
   /// what has to be over before the library lets go of these: edits being
   /// saved, and the like
-  @ObservationIgnored public var prepare: (([Int]) async -> Void)?
+  @ObservationIgnored public var prepare: ((_ photos: [Int], Kind) async -> Void)?
   /// they are about to go, the current one first
   @ObservationIgnored public var onLeaving: (([Int]) -> Void)?
   /// undo was asked for
@@ -119,7 +119,7 @@ public final class PhotoRemoving {
     trouble = nil
     onLeaving?(step.photos)
     enqueue(step) { [self] in
-      await prepare?(step.photos)
+      await prepare?(step.photos, step.kind)
       let (trash, takeOut, anyway) = (step.kind == .trash ? trash : nil, takeOut, step.anyway)
       var out: [RemovedPhoto] = [], failures: [FileFailure] = [], stayed: [Int] = [], losing: [Int: String] = [:]
       let known = Set(step.out.flatMap(\.photos))

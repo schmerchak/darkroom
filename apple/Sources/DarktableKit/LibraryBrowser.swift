@@ -133,9 +133,9 @@ public final class LibraryBrowser {
   /// what to show of photos that were added: the folder that was asked for, or
   /// what is new, or else the smallest folder of the sidebar that has them all
   public func source(of report: AddReport) -> PhotoSource? {
-    if let source = report.source { return source }
+    if !report.wasFound, let source = report.source { return source }
     guard !report.folders.isEmpty else { return nil }
-    return folders.filter { report.folders.isSubset(of: $0.folders) }.min { $0.count < $1.count }?.source
+    return folders.filter { report.folders.isSubset(of: $0.folders) }.min { $0.count < $1.count }?.source ?? (report.wasFound ? .recentlyAdded : nil)
   }
 
   public func album(_ source: PhotoSource) -> PhotoAlbum? {

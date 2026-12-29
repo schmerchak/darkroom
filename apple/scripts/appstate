@@ -23,6 +23,8 @@
 #                                "id"; '{"cmd":"switches","count":20}' times
 #                                the steps (Automation.swift, switches)
 #   appstate json '{"cmd":"grid"}'   the photo grid (Automation.swift, grid)
+#   appstate json '{"cmd":"look"}'       looks for new photos in the sidebar's
+#                  folders, as when a disk comes, or as a click on a "folder"
 #   appstate json '{"cmd":"add","paths":["/p"]}'   File > Open, or a drop, of
 #                                files and folders; "cancel": the note's
 #                                button; "stall" as chrome
@@ -38,7 +40,7 @@
 #                                last time, with "settings" changed; "cancel";
 #                                the sheet and its presets (Automation.swift,
 #                                export)
-#   appstate wait started|open [name]|added|copied|pasted|removed|exported|albums|rendered|settled|drafted|grid|alert [--timeout s]
+#   appstate wait started|open [name]|added|looked|copied|pasted|removed|exported|albums|rendered|settled|drafted|grid|alert [--timeout s]
 #                                (default 10 s; any wait but `alert` stops at
 #                                an alert and prints it)
 #   appstate modules | get <module> [field]

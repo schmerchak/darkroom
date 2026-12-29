@@ -30,6 +30,8 @@ public struct AddReport: Equatable, Sendable {
   public internal(set) var folders: Set<Int> = []
   /// what was asked for, if it is one folder
   public internal(set) var folder: String?
+  /// nobody asked for it: they were new in the sidebar's folders
+  public internal(set) var wasFound = false
   public internal(set) var began = Date.distantFuture
   public internal(set) var ended = Date.distantPast
 

@@ -28,6 +28,8 @@ public struct CardReport: Equatable, Sendable {
   public internal(set) var backupTrouble: BackupTrouble?
   /// as `isOnDisk`, of the backup's
   public internal(set) var isBackupOnDisk = false
+  /// its files, by path
+  public internal(set) var backup: [String] = []
 
   /// photos in a folder of the file's date, as they have none of their own
   public internal(set) var undated = 0
@@ -237,6 +239,7 @@ struct CardCopy {
         case .failed(let reason): report.backupFailures.append(FileFailure(path: file.path, reason: reason))
         case .absent: break
         }
+        if state.isThere { report.backup.append(places[1].path(folder) + "/" + group.name(of: file, number: names[1])) }
       }
     }
     // its edits come with a photo: without them it waits for the next run

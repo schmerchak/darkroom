@@ -511,7 +511,9 @@ final class EditorModel {
   let removing = PhotoRemoving(trash: .of(ProcessInfo.processInfo.environment, home: NSHomeDirectory()))
   let albums = PhotoAlbums()
   /// the sidebar's folders, as the user adds and removes them
-  let folderRows = FolderRows(SavedFolders(in: Paths.support))
+  let folderRows: FolderRows
+  /// what is new in them on its way into the library
+  let newPhotos: NewPhotos
   /// the sections of the sidebar that are not collapsed
   var openSections = SidebarSection.open()
   /// This Mac in the sidebar, and the folder of it that is looked at
@@ -523,7 +525,7 @@ final class EditorModel {
   /// photos on a card, that the sheet asks about
   var card: CardOffer?
   /// a card on its way to the Mac
-  let copying = CardCopying()
+  let copying: CardCopying
   let photosGate = Photos.of(ProcessInfo.processInfo.environment, home: NSHomeDirectory())
   /// photos being chosen in Photos, and where they are to go
   var photosOffer: PhotosOffer?
@@ -677,7 +679,10 @@ final class EditorModel {
   // no side effects in init: SwiftUI evaluates a @State initial value each
   // time it re-creates the view and keeps only the first, so work started
   // here ran twice (two OpenCL starts at once corrupted Apple's compiler)
-  init() {}
+  init() {
+    let saved = SavedFolders(in: Paths.support)
+    (folderRows, newPhotos, copying) = (FolderRows(saved), NewPhotos(saved), CardCopying(saved))
+  }
 
   /// start darktable, once, on a worker: about 1.7 s, while the window
   /// comes up. the app delegate calls it as the app launches
@@ -686,6 +691,7 @@ final class EditorModel {
     _ = adjustLayout
     _ = moduleCandidates
     export.gate = photosGate
+    export.saved = folderRows.saved
     export.engine = { [weak self] in await self?.engine?.value }
     export.selected = { [weak self] in
       guard let self else { return ([], nil) }
@@ -1110,7 +1116,7 @@ final class EditorModel {
   /// what quitting waits for after the photos' own, in this order
   private var workToQuit: [(isRunning: Bool, finished: () async -> Void)] {
     [(removing.isRunning, removing.finished), (pasting.isRunning, pasting.finished), (albums.isRunning, albums.finished),
-     (folderRows.isRunning, folderRows.finished), (adding.isRunning, adding.finished), (copying.isRunning, copying.finished),
+     (folderRows.isRunning, folderRows.finished), (newPhotos.isRunning, newPhotos.finished), (adding.isRunning, adding.finished), (copying.isRunning, copying.finished),
      (photosImport.isRunning, photosImport.finished), (export.running, export.finished)]
   }
 
@@ -1124,6 +1130,7 @@ final class EditorModel {
     opens.cancel()
     // what was added or copied stays, and the rest of a folder follows some day
     isQuitting = true
+    newPhotos.stop()
     adding.cancel()
     copying.cancel()
     photosImport.cancel()
@@ -1257,7 +1264,7 @@ final class EditorModel {
     marks.listed = { [weak self] photo in self?.listed(photo)?.marks }
     marks.goTo = { [weak self] photo in self?.goBack(to: photo) }
     marks.goToAll = { [weak self] in self?.goBack(toAll: $0) }
-    removing.prepare = { [weak self] in await self?.readyToRemove($0) }
+    removing.prepare = { [weak self] in await self?.readyToRemove($0, $1) }
     removing.onLeaving = { [weak self] in self?.leaves($0) }
     removing.onReturning = { [weak self] in self?.spotAtUndo = self?.spot }
     removing.onOut = { [weak self] in await self?.left($0, stayed: $1) }
@@ -1274,7 +1281,9 @@ final class EditorModel {
       NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated {
           self?.tryAgain()
-          Task { await self?.library.readStates() }
+          // one folder can be another's now
+          Task { await self?.library.load() }
+          if name == NSWorkspace.didMountNotification { self?.newPhotos.look() }
           Task { await self?.drivesChanged() }
         }
       }
@@ -1290,11 +1299,22 @@ final class EditorModel {
     adding.onAdded = { [weak self] _ in self?.listSoon() }
     adding.onFinished = { [weak self] report in
       guard let self else { return }
-      if report.isCanceled, !isQuitting { folderRows.leaveRest(of: addingFrom) }
+      if report.isCanceled, !isQuitting {
+        folderRows.leaveRest(of: addingFrom)
+        newPhotos.look()
+      }
       if !adding.isRunning { addingFrom = [] }
       added(report, since: lookingAtStart)
     }
     folderRows.onChange = { [weak self] in await self?.library.load() }
+    newPhotos.hold = { [weak self] in
+      guard let self else { return }
+      for work in [folderRows.finished, adding.finished, folderRows.finished, copying.finished, photosImport.finished, export.finished, removing.finished] {
+        await work()
+      }
+    }
+    newPhotos.onAdded = { [weak self] _ in self?.listSoon() }
+    newPhotos.onFinished = { [weak self] in self?.found($0) }
     copying.onAdded = { [weak self] in self?.listSoon() }
     copying.onFinished = { [weak self] in self?.added($0.library, since: self?.lookingAtCopy) }
     photosImport.onAdded = { [weak self] in self?.listSoon() }
@@ -1303,6 +1323,7 @@ final class EditorModel {
     if let last = LastImport(in: Paths.support) { library.imported(last.source) }
     Task {
       await library.load()
+      newPhotos.look()
       let folders = ["thumbnails", "previews"].map { Paths.support.appending(path: $0) }
       Task.detached(priority: .background) { await PhotoLibrary.sweep(pictures: folders) }
     }
@@ -1317,6 +1338,7 @@ final class EditorModel {
     Task {
       await library.choose(source)
       if library.selection == source { showGrid(keepsFocus: true) }
+      if let folder = library.folder(source) { newPhotos.look(in: folder.path, asks: true) }
     }
   }
 
@@ -1730,13 +1752,23 @@ final class EditorModel {
   }
 
   /// what may still write beside them ends first
-  private func readyToRemove(_ photos: [Int]) async {
+  private func readyToRemove(_ photos: [Int], _ kind: PhotoRemoving.Kind) async {
     await export.letsGo(of: photos)
     for photo in photos { await closings.closed(photo) }
     await marks.flushed()
+    // before they go: a look must not find them out of the library otherwise
+    await Task.detached { [saved = folderRows.saved] in
+      saved.leaveOut(photos.compactMap(PhotoLibrary.path(of:)), trashed: kind == .trash)
+    }.value
+  }
+
+  private func areBack(_ photos: [Int]) async {
+    guard !photos.isEmpty else { return }
+    await Task.detached { [saved = folderRows.saved] in saved.forget(photos.compactMap(PhotoLibrary.path(of:))) }.value
   }
 
   private func left(_ photos: [Int], stayed: [Int]) async {
+    await areBack(stayed)
     library.unhide(stayed)
     let staying = Set(stayed)
     browsed.drop(photos.filter { !staying.contains($0) }.map { name(of: $0) })
@@ -1748,6 +1780,7 @@ final class EditorModel {
 
   private func cameBack(_ photos: [Int], stayed: [Int]) async {
     let out = Set(stayed), back = photos.filter { !out.contains($0) }
+    await areBack(back)
     library.unhide(back)
     browseAgain()
     await library.load()
@@ -2197,6 +2230,13 @@ final class EditorModel {
       guard let source = library.source(of: report), was == looking else { return }
       show(source)
     }
+  }
+
+  /// new photos came by themselves: the user stays where they are
+  private func found(_ report: AddReport) {
+    previews?.make(report.added)
+    notifications.post(.init(report.summary, offers: offers(of: report)))
+    Task { await library.load() }
   }
 
   /// what was added, as its note's Show does too

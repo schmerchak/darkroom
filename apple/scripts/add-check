@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3 -B
-"""add-check <image> [folders] [crash] [card] [photos]: photos coming into the library, through
+"""add-check <image> [folders] [crash] [card] [photos] [new]: photos coming into the library, through
 the app's automation channel, in the background, with a library and photos of
 its own; each part takes about a minute.
 folders: a tree of 300 small files added while photos are stepped through and
@@ -12,6 +12,9 @@ backup pulled out, the card pulled out, the app killed, and the backup full.
 photos: from Photos and back, with a folder of the test's own in its place: the
 raw of a shot, an edited one, one that can't be read, all again, an export,
 and both refused.
+new: what is added by itself: nothing of what an older library's folders have,
+then what comes later, also while the app is off; not what was
+removed, nor an export.
 After each step the library is checked, and that nothing was written beside
 the photos. The preferences it changes are put back.
 Prints only what is wrong, then one line.
@@ -20,7 +23,7 @@ import hashlib, json, os, random, re, shutil, sqlite3, subprocess, tempfile, tim
 import checks
 from checks import channel, counted, expect, failures, prefer, run, trouble, until
 
-photo, parts = checks.begin(["folders", "crash", "card", "photos"])
+photo, parts = checks.begin(["folders", "crash", "card", "photos", "new"])
 # by its real path, as the library names it
 work = os.path.realpath(tempfile.mkdtemp(prefix="add-check-"))
 home = os.environ["DARKROOM_HOME"] = os.path.join(work, "home")
@@ -545,3 +548,58 @@ with checks.checked(work, detach):
         expect("nothing is left over", [f for r in (mac, two, three, four, backup, tiny) for _, _, fs in os.walk(r) for f in fs if "partial" in f], [])
         run("launch", copy)
     trouble("at the end")
+
+    if "new" in parts:
+        # last: the library's first photo makes all of the test's folder a row
+        folder = os.path.join(work, "new")
+        os.makedirs(folder)
+        shutil.copy(small, os.path.join(folder, "old.jpg"))
+        run("wait", "settled", "--timeout", "30")
+        checks.quit_app()
+        os.remove(os.path.join(home, "Library/Application Support/DarktableApple/folders.json"))
+        run("launch", copy)
+        run("wait", "looked", "--timeout", "60")
+        before = under(work)
+        expect("nothing of an older library's folders is added", (os.path.join(folder, "old.jpg") in library(), channel("notifications")["history"]), (False, []))
+
+        def looked():
+            channel("look")
+            run("wait", "looked", "--timeout", "60")
+            return under(folder)
+        shutil.copy(small, os.path.join(folder, "two.jpg"))
+        expect("a new one is", looked(), 1)
+        expect("and is told of, once", [e["text"] for e in channel("notifications")["history"]], ["1 new photo added."])
+        expect("nothing else moves", (selection(), title()), ("all", "first" + kind))
+        until("it is listed", lambda: len(channel("library")["photos"]), before + 1)
+
+        channel("photo", id=next(p["id"] for p in channel("library")["photos"] if p["name"] == "two.jpg"))
+        run("wait", "settled", "--timeout", "30")
+        run("menu", "Image", "Remove from Library")
+        run("wait", "removed", "--timeout", "30")
+        expect("a removed one stays out", looked(), 0)
+        run("undo")
+        run("wait", "removed", "--timeout", "30")
+        expect("undone, it is there", looked(), 1)
+        until("and is listed", lambda: len(channel("library")["photos"]), before + 1)
+        channel("export", settings={"sizeMode": "longEdge", "longEdge": 300, "toPhotos": False, "conflict": "uniqueName", "template": "$(FILE_NAME)",
+                                    "format": "jpeg", "folder": os.path.join(folder, "out")})
+        run("wait", "exported", "--timeout", "60")
+        expect("an export is there", len(os.listdir(os.path.join(folder, "out"))), 1)
+        expect("and does not come back", looked(), 1)
+
+        # while the app is off, and as a disk comes: any, as a disk image counts
+        # as a card, which is never looked through
+        image("extra", "40m", "APFS")
+        checks.quit_app()
+        shutil.copy(small, os.path.join(folder, "three.jpg"))
+        run("launch", copy)
+        until("added at the launch", lambda: under(folder), 2)
+        run("wait", "looked", "--timeout", "60")
+        shutil.copy(small, os.path.join(folder, "four.jpg"))
+        attach("extra")
+        until("added as a disk comes", lambda: under(folder), 3)
+        # and by a click on the row
+        shutil.copy(small, os.path.join(folder, "five.jpg"))
+        channel("library", choose=channel("library")["folders"][0]["path"])
+        until("added as the row is chosen", lambda: under(folder), 4)
+        trouble("new photos")

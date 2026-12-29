@@ -286,8 +286,17 @@ public enum PhotoLibrary {
     case DTE_ADD_NO_PHOTO: return .failed("It can’t be read as a photo.")
     case DTE_ADD_NO_ACCESS: return .failed("You don’t have permission to read it.")
     case DTE_ADD_MISSING: return .failed("It is no longer there.")
-    default: return .failed("The library could not be written.")
+    default: return .failed(notWritten)
     }
+  }
+  static let notWritten = "The library could not be written."
+
+  /// the keys of its photos' files. from a worker
+  static func fileKeys(_ keys: FolderKeys) -> Set<String> {
+    let folders = Dictionary(uniqueKeysWithValues: readFolders().map { ($0.id, $0.path) })
+    return Set(read(.all, PhotoOrder(key: .name), .now, in: nil).compactMap { photo in
+      folders[photo.folder].map { keys.key(ofFile: $0 + "/" + photo.name) }
+    })
   }
 
   /// when a photo was taken, "2026:12:24 23:59:59", as its camera wrote it.

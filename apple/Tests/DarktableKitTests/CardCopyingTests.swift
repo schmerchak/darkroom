@@ -48,6 +48,21 @@ import Testing
     #expect(offer.isCardGone && !offer.canCopy)
   }
 
+  @Test func theBackupsPhotosAreNoted() async {
+    let saved = SavedFolders(in: root.appending(path: "settings")), offer = offer(settings(backsUp: true))
+    await offer.read()
+    saved.change { $0.places = [] }
+    let copying = CardCopying(disk: MacDisk(), saved: saved) { _ in
+      // from before the first of them
+      #expect(saved.change { $0.writing.map(\.folder) } == [root.appending(path: "backup").path])
+      return .added(photo: 1, folder: 1)
+    }
+    #expect(copying.copy(offer.files!, by: offer.settings, card: "CARD"))
+    await copying.finished()
+    let notes = saved.change { $0.notes }
+    #expect(saved.change { $0.writing.isEmpty } && notes.count == 6 && notes.keys.allSatisfy { $0.hasPrefix(backup.path + "/2026/") })
+  }
+
   @Test func settingsAtFirst() {
     let settings = CardSettings(in: root.appending(path: "none"))
     #expect(settings.organize == .byDate && !settings.backsUp && settings.folder == URL.picturesDirectory.path)

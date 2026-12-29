@@ -31,6 +31,8 @@ final class ExportModel {
   /// the export of `phase` goes to Photos
   private(set) var isToPhotos = false
   @ObservationIgnored var gate: (any PhotosGate)?
+  /// the files are noted there: they do not come back as new photos
+  @ObservationIgnored var saved: SavedFolders?
 
   /// the editor's: darktable, once it has started, and what is exported
   @ObservationIgnored var engine: (() async -> Engine?)?
@@ -199,7 +201,10 @@ final class ExportModel {
         exported = ids
         return job
       }
-      guard settings.toPhotos else { return try await job(settings) }
+      guard settings.toPhotos else {
+        let job = try await job(settings)
+        return saved.map { NotedExport(job, to: settings.folder, $0) } ?? job
+      }
       guard let gate, await gate.mayAdd() else { throw ExportProblem.noPhotos }
       let folder = try PhotosExport.newFolder()
       var own = settings

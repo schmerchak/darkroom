@@ -74,6 +74,10 @@ final class Automation {
     case "instance": return instance(r)
     case "open": return r.bool("stall") == true ? await openMeasuringStall(r) : open(r)
     case "add": return await add(r)
+    case "look":
+      // as a disk that comes, or a click on the "folder"
+      model.newPhotos.look(in: r.string("folder"), asks: r.string("folder") != nil)
+      return .success([:])
     case "card": return card(r)
     case "photosapp": return photosApp(r)
     case "photos": return await photos(r)
@@ -1942,11 +1946,12 @@ final class Automation {
       case "copied": done = !model.copying.isRunning && model.copying.phase != .idle
       case "grid": done = model.gridShown && model.grid?.isLaidOut == true && model.grid?.cells.allSatisfy { $0.cell.drawn?.image != nil || $0.cell.drawn?.hasProblem == true } == true
       case "added": done = !model.adding.isRunning && model.adding.phase != .idle
+      case "looked": done = !model.newPhotos.isRunning
       case "pasted": done = !model.pasting.isRunning && !model.pasting.isCopying
       case "exported": done = !model.export.running
       case "removed": done = !model.removing.isRunning
       case "albums": done = !model.albums.isRunning
-      default: return .failure("wait for started, open, added, copied, pasted, exported, removed, albums, rendered, settled, drafted, grid or alert")
+      default: return .failure("wait for started, open, added, looked, copied, pasted, exported, removed, albums, rendered, settled, drafted, grid or alert")
       }
       if done {
         var answer = state()

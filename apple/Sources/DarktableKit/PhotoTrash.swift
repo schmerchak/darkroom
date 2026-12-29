@@ -44,13 +44,16 @@ public struct TrashCan: Sendable {
 /// tells a file from another that has its path. not by its number, which a
 /// memory card's changes as it is moved, nor by its disk's, which can be
 /// another once it was connected again
-struct FileID: Equatable, Sendable {
+struct FileID: Codable, Equatable, Sendable {
   let size: Int64, seconds, nanoseconds: Int
 
   /// of a link itself. nil: there is nothing
   init?(_ path: String) {
     var s = stat()
     guard lstat(path, &s) == 0 else { return nil }
+    self.init(s)
+  }
+  init(_ s: stat) {
     (size, seconds, nanoseconds) = (s.st_size, s.st_mtimespec.tv_sec, s.st_mtimespec.tv_nsec)
   }
 }

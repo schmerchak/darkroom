@@ -178,8 +178,13 @@ public final class CardCopying {
   /// the canvas's work goes first
   private static let queue = DispatchQueue(label: "card-copying", qos: .utility)
 
-  public convenience init() { self.init(disk: MacDisk(), add: PhotoLibrary.add) }
-  init(disk: any CopyDisk, add: @escaping @Sendable (String) -> AddOutcome) { (self.disk, self.add) = (disk, add) }
+  /// where the backup's photos are noted, which are not to be added
+  @ObservationIgnored private let saved: SavedFolders?
+
+  public convenience init(_ saved: SavedFolders) { self.init(disk: MacDisk(), saved: saved, add: PhotoLibrary.add) }
+  init(disk: any CopyDisk, saved: SavedFolders? = nil, add: @escaping @Sendable (String) -> AddOutcome) {
+    (self.disk, self.saved, self.add) = (disk, saved, add)
+  }
 
   /// one at a time: false while another runs
   @discardableResult public func copy(_ files: CardFiles, by settings: CardSettings, card: String) -> Bool {
@@ -191,8 +196,12 @@ public final class CardCopying {
     // the Mac does not fall asleep over it
     let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Copying photos")
     worker = Task {
-      let report = await Self.queue.run { [add, disk] in
-        Self.work(run, files, settings, disk, add) { [weak self] in self?.tell(run, count, size) }
+      let report = await Self.queue.run { [add, disk, saved] in
+        let backup = settings.backsUp ? settings.backupFolder : nil
+        let writing = backup.flatMap { saved?.startWriting($0) }
+        let report = Self.work(run, files, settings, disk, add) { [weak self] in self?.tell(run, count, size) }
+        if let writing { saved?.finishWriting(writing, report.backup) }
+        return report
       }
       ProcessInfo.processInfo.endActivity(activity)
       self.run = nil

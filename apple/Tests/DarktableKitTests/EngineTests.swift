@@ -51,6 +51,9 @@ enum Fixture {
   @MainActor static let engine: Engine = {
     let config = scratch.appending(path: "config")
     try! FileManager.default.createDirectory(at: config, withIntermediateDirectories: true)
+    // Security uses sqlite too. first, as in the app, it would leave the
+    // library's connection without locks, and the engine then does not start
+    _ = GuardedFolders.current()
     let engine = try! Engine(root: repo.appending(path: "build").path,
                              configDirectory: config.path,
                              library: ":memory:")

@@ -32,14 +32,35 @@ public final class SavedFolders: Sendable {
 
   struct Content: Codable, Equatable {
     var places: [Place] = []
+    /// files that are not to be added, by path
+    var notes: [String: FolderNote] = [:]
+    var writing: [FolderWriting] = []
+    /// what macOS let the app see, and whom (GuardedFolders)
+    var allowed: [String: String] = [:]
+
+    init(places: [Place]) { self.places = places }
+    init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: CodingKeys.self)
+      places = try c.decode([Place].self, forKey: .places)
+      // not in a file of the version before
+      notes = try c.decodeIfPresent([String: FolderNote].self, forKey: .notes) ?? [:]
+      writing = try c.decodeIfPresent([FolderWriting].self, forKey: .writing) ?? []
+      allowed = try c.decodeIfPresent([String: String].self, forKey: .allowed) ?? [:]
+    }
   }
 
   private let content: Mutex<Content?>
-  private let file: URL
+  private let changes = Mutex(0)
+  /// goes up with each change
+  var revision: Int { changes.withLock { $0 } }
+  /// the writings of this run
+  let isWriting = Mutex<Set<UUID>>([])
+  let directory: URL
+  private var file: URL { directory.appending(path: "folders.json") }
 
   /// nothing is read yet
   public init(in directory: URL) {
-    file = directory.appending(path: "folders.json")
+    self.directory = directory
     content = Mutex(nil)
   }
 
@@ -78,6 +99,7 @@ public final class SavedFolders: Sendable {
       let result = change(&now)
       if now != was {
         c = now
+        changes.withLock { $0 += 1 }
         write(now)
       }
       return result
@@ -112,7 +134,8 @@ public final class SavedFolders: Sendable {
 
   /// the user adds these files and folders: each folder has a row from now on,
   /// and all that is in it is wanted. the same, a folder by its row's path
-  public func take(_ urls: [URL]) -> [URL] {
+  /// - guarded: the user sees what macOS asks about them now
+  public func take(_ urls: [URL], guarded: GuardedFolders = .current()) -> [URL] {
     let keys = FolderKeys()
     let taken = urls.map { url -> (url: URL, key: String, isFolder: Bool) in
       let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
@@ -122,8 +145,15 @@ public final class SavedFolders: Sendable {
       let isFolder = there?.isDirectory == true && there?.isPackage != true
       return (URL(filePath: isFolder ? real : url.path), isFolder ? keys.key(real) : keys.key(ofFile: real), isFolder)
     }
+    let folders = taken.filter(\.isFolder), active = isWriting.withLock { $0 }
     return change { content in
-      taken.map { url, key, isFolder in
+      func isTaken(_ key: String) -> Bool { folders.contains { FolderKeys.isWithin(key, $0.key) } }
+      if !folders.isEmpty {
+        content.notes = content.notes.filter { !isTaken(keys.key(ofFile: $0.key)) }
+        content.writing.removeAll { !active.contains($0.id) && isTaken(keys.key($0.folder)) }
+      }
+      for folder in folders { if let root = guarded.root(of: folder.url.path) { content.allowed[root] = guarded.identity } }
+      return taken.map { url, key, isFolder in
         guard isFolder else { return url }
         for i in content.places.indices { content.places[i].unseen.removeAll { FolderKeys.isWithin(keys.key($0), key) } }
         if let i = content.places.firstIndex(where: { keys.key($0.path) == key }) {
