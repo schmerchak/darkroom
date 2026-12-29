@@ -62,4 +62,18 @@ struct StartupTests {
       #expect(worst < .milliseconds(100), "main actor stalled \(worst)")
     }
   }
+
+  /// a library that another process has locked says so, and who has it. process
+  /// 1 always runs
+  @Test func aLockedLibraryNamesTheProcessThatHasIt() async {
+    await #expect(processExitsWith: .success) {
+      let config = StartupTests.configDirectory()
+      try "1".write(toFile: config + "/library.db.lock", atomically: true, encoding: .utf8)
+      do {
+        _ = try await Engine.start(root: Fixture.repo.appending(path: "build").path,
+                                   configDirectory: config, library: config + "/library.db")
+        Issue.record("it started")
+      } catch { #expect((error as? LibraryInUse)?.process == 1) }
+    }
+  }
 }

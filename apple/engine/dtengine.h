@@ -23,7 +23,8 @@ void dte_prepare(const char *configdir);
 /* start darktable without a GUI. root is a directory holding
    share/darktable and lib/darktable (a build tree or an app bundle's
    Resources). configdir holds darktablerc and the caches; library is a
-   path to library.db, or ":memory:". 0 on success. it takes about 1.7 s.
+   path to library.db, or ":memory:". 0 on success, 2 if another process has
+   the library locked, 1 for any other failure. it takes about 1.7 s.
    after dte_prepare() it may run on any thread: it then changes neither
    the environment nor the C locale for good, though lensfun flips
    LC_NUMERIC to "C" and back while it loads its database. without, it

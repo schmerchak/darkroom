@@ -698,14 +698,19 @@ final class EditorModel {
       // the environment and locale are set here, on the main thread;
       // dt_init then runs on a worker. OpenCL, the slow part on a first
       // launch, starts after
-      let engine = try? await Engine.start(
-        root: Paths.engine.path,
-        configDirectory: Paths.support.path,
-        library: Paths.support.appending(path: "library.db").path)
+      var engine: Engine?, inUse: LibraryInUse?
+      do {
+        engine = try await Engine.start(
+          root: Paths.engine.path,
+          configDirectory: Paths.support.path,
+          library: Paths.support.appending(path: "library.db").path)
+      } catch { inUse = error as? LibraryInUse }
       starting = false
       launch.engine = LaunchTiming.sinceLaunch()
       if engine == nil || !openRequested { launch.finish() }
-      if engine == nil {
+      if let inUse {
+        fail(inUse)
+      } else if engine == nil {
         fail("darktable could not start.",
              "Check that darktable is built in \(Paths.engine.path).")
       }
@@ -2500,6 +2505,21 @@ final class EditorModel {
         // the geometry may have moved on while it was made
         mapRawClipping()
       }
+    }
+  }
+
+  /// says who has the library: another copy of this app, or what else has the
+  /// number of one that crashed
+  private func fail(_ inUse: LibraryInUse) {
+    let other = inUse.process.flatMap { NSRunningApplication(processIdentifier: $0) }
+    if let other, other.bundleIdentifier == Bundle.main.bundleIdentifier {
+      let one = other.bundleURL.map { "the one at \(($0.path as NSString).abbreviatingWithTildeInPath)" } ?? "the other one"
+      fail("Another copy of Darkroom is open.",
+           "Only one copy can use your library at a time. Quit \(one), then open this one again.")
+    } else {
+      let folder = (Paths.support.path as NSString).abbreviatingWithTildeInPath
+      fail("Your library is locked.",
+           "Darkroom may have quit unexpectedly. If no other copy is open, delete data.db.lock and library.db.lock in \(folder), then open Darkroom again.")
     }
   }
 

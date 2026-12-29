@@ -5,14 +5,30 @@ public struct EngineError: Error, CustomStringConvertible {
   public let description: String
 }
 
+/// another process has the library open, which one at a time can
+public struct LibraryInUse: Error, Equatable {
+  /// the process darktable's lock names. after a crash that can be any app that
+  /// got the number since: darktable only asks whether it is alive
+  public let process: Int32?
+
+  /// darktable locks data.db first, and lets go of it if library.db is locked
+  init(configDirectory: String, library: String) {
+    process = [configDirectory + "/data.db.lock", library + ".lock"].lazy
+      .compactMap { try? String(contentsOfFile: $0, encoding: .utf8) }
+      .compactMap { Int32($0.prefix { $0.isNumber }) }.first
+  }
+}
+
 /// darktable's core, started without a GUI. one per process
 public final class Engine: Sendable {
   /// start darktable: about 1.7 s. any thread once prepare has run on the
   /// main thread; without it this prepares itself, safely on the main
   /// thread only. one per process: a later call gets the running one
   public init(root: String, configDirectory: String, library: String) throws {
-    guard dte_init(root, configDirectory, library) == 0 else {
-      throw EngineError(description: "darktable failed to start (root \(root))")
+    switch dte_init(root, configDirectory, library) {
+    case 0: break
+    case 2: throw LibraryInUse(configDirectory: configDirectory, library: library)
+    default: throw EngineError(description: "darktable failed to start (root \(root))")
     }
   }
 

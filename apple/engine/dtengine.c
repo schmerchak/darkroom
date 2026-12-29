@@ -393,8 +393,9 @@ int dte_init(const char *root, const char *configdir, const char *library)
   // rather no start than a library that is damaged
   if(failed || !sqlite3_db_mutex(dt_database_get(darktable.db)))
   {
+    const gboolean locked = failed && darktable.db && !dt_database_get_lock_acquired(darktable.db);
     g_mutex_unlock(&lock);
-    return 1;
+    return locked ? 2 : 1;
   }
 
   // a pass after a zoom or pan renders just the viewport, not 1.2 times
