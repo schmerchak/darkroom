@@ -4305,6 +4305,9 @@ struct ChromeCommands: Commands {
       Button(model.chrome.inspectorTitle) { model.toggleInspector() }
         .keyboardShortcut(.inspector)
         .disabled(model.gridShown)
+      // as Safari's Show Downloads. a click on the menu closes it
+      Button("Show Notifications") { model.notifications.open() }
+        .disabled(model.chrome.interfaceHidden)
       Button(model.chrome.allTitle) { model.toggleInterface() }
         .keyboardShortcut(.interface)
         .disabled(model.gridShown ? !hasPhoto : !model.imageOpen && !model.chrome.allHidden)

@@ -2177,7 +2177,7 @@ with checks.checked(work):
         told(press="Show in Finder")
         until("its files", lambda: len(channel("state").get("shownInFinder", [])), 6, 5)
         shutil.rmtree(os.path.join(made, "six"))
-        told(do="open")
+        run("menu", "View", "Show Notifications")
         until("nothing to show any more", lambda: (told()["open"], told()["history"][0]["buttons"]), (True, []), 5)
         told(do="close")
 
