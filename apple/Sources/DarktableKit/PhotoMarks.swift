@@ -47,6 +47,9 @@ public enum ColorLabel: Int, CaseIterable, Sendable {
     case .purple: "Purple"
     }
   }
+
+  /// a dot, for Differentiate Without Color with the color's first letter in it
+  public func symbol(isLettered: Bool) -> String { isLettered ? "\(title.prefix(1).lowercased()).circle.fill" : "circle.fill" }
 }
 
 /// what a photo is given while culling. darktable's rules (common/ratings.c):

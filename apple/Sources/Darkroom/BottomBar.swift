@@ -274,14 +274,15 @@ private struct FlagsControl: View {
 /// a circle in the label's color, which opens the menu of them
 private struct LabelControl: View {
   let current: CurrentMarks
+  @Environment(\.accessibilityDifferentiateWithoutColor) private var isLettered
 
   var body: some View {
     let label = current.marks.label
     Menu {
       LabelItems(current: current)
     } label: {
-      TwoSymbols(on: label != nil, "circle.fill", "circle")
-        .foregroundStyle(label.map { AnyShapeStyle($0.color) } ?? AnyShapeStyle(.readableSecondary))
+      TwoSymbols(on: label != nil, label?.symbol(isLettered: isLettered) ?? "circle.fill", "circle")
+        .labelColor(label, isLettered, none: .readableSecondary)
     }
     .menuStyle(.button)
     .buttonStyle(SlotButtonStyle())
@@ -422,6 +423,7 @@ struct MarkCommandItems: View {
 /// second. set as the canvas's prompts are
 struct MarkBadge: View {
   let current: CurrentMarks
+  @Environment(\.accessibilityDifferentiateWithoutColor) private var isLettered
 
   var body: some View {
     ZStack {
@@ -461,8 +463,8 @@ struct MarkBadge: View {
       Label {
         Text(label?.title ?? "No Label")
       } icon: {
-        Image(systemName: label == nil ? "circle" : "circle.fill")
-          .foregroundStyle(label.map { AnyShapeStyle($0.color) } ?? AnyShapeStyle(.primary))
+        Image(systemName: label?.symbol(isLettered: isLettered) ?? "circle")
+          .labelColor(label, isLettered, none: .primary)
       }
     }
   }
@@ -481,6 +483,14 @@ extension PhotoMarks {
 extension PhotoFlag {
   func symbol(on: Bool) -> String {
     (self == .reject ? "flag.slash" : "flag") + (on ? ".fill" : "")
+  }
+}
+
+private extension View {
+  /// for a label's symbol: the letter's color comes first, if it has one
+  func labelColor(_ label: ColorLabel?, _ isLettered: Bool, none: some ShapeStyle) -> some View {
+    let color = label.map { AnyShapeStyle($0.color) } ?? AnyShapeStyle(none)
+    return foregroundStyle(label != nil && isLettered ? AnyShapeStyle(.black) : color, color)
   }
 }
 

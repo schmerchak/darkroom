@@ -1,3 +1,4 @@
+import AppKit
 import CDTEngine
 import CryptoKit
 import Foundation
@@ -7,6 +8,14 @@ import Testing
 struct PhotoMarksTests {
   func marks(_ stars: Int = 0, _ flag: PhotoFlag = .none, _ labels: Set<ColorLabel> = []) -> PhotoMarks {
     PhotoMarks(stars: stars, flag: flag, labels: labels)
+  }
+
+  // Differentiate Without Color
+  @Test func aLabelsLetterTellsItFromTheOthers() {
+    let symbols = ColorLabel.allCases.map { $0.symbol(isLettered: true) }
+    #expect(Set(symbols).count == symbols.count)
+    #expect(symbols.allSatisfy { NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil })
+    #expect(ColorLabel.allCases.allSatisfy { $0.symbol(isLettered: false) == "circle.fill" })
   }
 
   @Test func aRejectKeepsTheStarsAndStarsClearIt() {

@@ -33,9 +33,13 @@ class ThumbnailCellView: NSView {
     setAccessibilityRole(.button)
     // another accent color
     NotificationCenter.default.addObserver(self, selector: #selector(colorsChanged), name: NSColor.systemColorsDidChangeNotification, object: nil)
+    // Differentiate Without Color, which the marks are drawn by
+    NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(optionsChanged),
+                                                      name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
   }
 
   @objc private func colorsChanged() { needsDisplay = true }
+  @objc private func optionsChanged() { needsLayout = true }
 
   required init?(coder: NSCoder) { fatalError("not from a nib") }
 
@@ -81,7 +85,7 @@ class ThumbnailCellView: NSView {
   func placeMarks(side: Double) {
     let size = picture.contentsGravity == .resizeAspect ? image.map { CGSize(width: $0.width, height: $0.height) } : nil
     let places = MarksLayout(marks, on: MarksLayout.photo(size, in: picture.frame), side: side, within: bounds)
-    place(label, places.label, marks.label.map { .label($0) })
+    place(label, places.label, marks.label.map { .label($0, isLettered: NSWorkspace.shared.accessibilityDisplayShouldDifferentiateWithoutColor) })
     place(flag, places.flag, .flag(marks.flag))
     place(stars, places.stars, places.isCompact ? .count(marks.stars) : .stars(marks.stars))
   }
@@ -114,7 +118,7 @@ extension NSColor {
 /// a size, shadow and all, and every cell shows the same picture of it: a
 /// layer's own shadow would be worked out for each cell as they scroll
 @MainActor private enum MarkImage {
-  enum Mark: Hashable { case label(ColorLabel), flag(PhotoFlag), stars(Int), count(Int) }
+  enum Mark: Hashable { case label(ColorLabel, isLettered: Bool), flag(PhotoFlag), stars(Int), count(Int) }
   private struct Key: Hashable { let mark: Mark, size: Double, scale: Double }
   private static var made: [Key: CGImage] = [:]
   /// the system's opaque white. the dark appearance's label color lets some
@@ -154,20 +158,22 @@ extension NSColor {
   }
 
   private static func draw(_ mark: Mark, _ size: CGSize) {
-    func symbol(_ name: String, _ color: NSColor, x: Double = 0, _ weight: NSFont.Weight = .regular) {
+    func symbol(_ name: String, _ colors: NSColor..., x: Double = 0, weight: NSFont.Weight = .regular) {
       // drawn large and scaled down: a small one has an edge around it, and
       // is as wide as it likes
       let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-        .withSymbolConfiguration(.init(pointSize: 128, weight: weight).applying(.init(paletteColors: [color])))
+        .withSymbolConfiguration(.init(pointSize: 128, weight: weight).applying(.init(paletteColors: colors)))
       guard let image else { return }
       let scale = size.height / max(image.size.width, image.size.height)
       let width = image.size.width * scale, height = image.size.height * scale
       image.draw(in: NSRect(x: x + (size.height - width) / 2, y: (size.height - height) / 2, width: width, height: height))
     }
     switch mark {
-    case .label(let label): symbol("circle.fill", label.nsColor)
+    case .label(let label, isLettered: false): symbol(label.symbol(isLettered: false), label.nsColor)
+    // heavier, as it is a few points high
+    case .label(let label, isLettered: true): symbol(label.symbol(isLettered: true), .black, label.nsColor, weight: .semibold)
     // the slash leaves little of the flag
-    case .flag(let flag): symbol(flag.symbol(on: true), light, flag == .reject ? .bold : .regular)
+    case .flag(let flag): symbol(flag.symbol(on: true), light, weight: flag == .reject ? .bold : .regular)
     case .stars(let stars): for i in 0..<stars { symbol("star.fill", light, x: Double(i) * MarksLayout.pitch(size.height)) }
     case .count(let stars):
       symbol("star.fill", light)
