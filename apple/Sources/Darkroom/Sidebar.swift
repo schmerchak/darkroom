@@ -60,13 +60,14 @@ struct Sidebar: View {
   }
 }
 
-/// as many stars. the photos with more are listed too
+/// as many stars, after a sign that the photos with more are listed too. the
+/// most there are has it as well, so that the stars line up
 private struct RatingRow: View {
   let source: PhotoSource
 
   var body: some View {
     if case .rated(let stars) = source {
-      (0..<stars).reduce(Text("")) { text, _ in Text("\(text)\(Image(systemName: "star.fill"))") }
+      (0..<stars).reduce(Text("\(Image(systemName: "greaterthanorequalto.circle.fill")) ")) { text, _ in Text("\(text)\(Image(systemName: "star.fill"))") }
         .lineLimit(1)
         .help(source.title)
         .accessibilityLabel(source.title)

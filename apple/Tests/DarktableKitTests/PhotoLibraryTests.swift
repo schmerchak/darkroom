@@ -161,7 +161,7 @@ struct PhotoLibraryTests {
   }
 
   @Test func ratingsBestFirstAndInWords() {
-    #expect(PhotoSource.ratings.map(\.title) == ["5 Stars", "4 Stars", "3 Stars", "2 Stars", "1 Star"])
+    #expect(PhotoSource.ratings.map(\.title) == ["5 Stars", "4 Stars or More", "3 Stars or More", "2 Stars or More", "1 Star or More"])
   }
 
   @Test func whatAPhotoIsListedWith() async throws {
