@@ -6,6 +6,8 @@ import SwiftUI
 struct ToastView: View {
   let all: Notifications
   let entry: Notifications.Entry
+  /// the window is: the title beside it dims too if not
+  let isActive: Bool
   @AccessibilityFocusState private var hasFocus: Bool
 
   var body: some View {
@@ -20,6 +22,7 @@ struct ToastView: View {
         Text(message.text).lineLimit(1).truncationMode(.tail)
       }
     }
+    .foregroundStyle(Color(nsColor: isActive ? .labelColor : .readableTertiaryLabel))
     .frame(height: ToastPanel.height)
     .contentShape(.rect)
     .onTapGesture { all.open(at: entry.id) }
@@ -44,7 +47,7 @@ struct HistoryView: View {
       HStack {
         Text("Notifications").font(.headline).accessibilityAddTraits(.isHeader)
         Spacer()
-        if all.canClear { Button("Clear") { all.clear() } }
+        if all.canClear { Button("Clear") { all.clear() }.controlSize(.small) }
       }
       .frame(minHeight: 24)
       .padding(.horizontal, 16)
@@ -72,52 +75,72 @@ struct HistoryView: View {
       }
     }
     .frame(width: 360)
+    // no photo's colors through it, which made the gray text hard to read
+    .background(Color(nsColor: Self.background))
   }
+
+  /// raised in dark: on the window's own the progress bar's track did not show
+  private static let background = NSColor(name: "notifications") { $0.isDark ? NSColor(white: 0.2, alpha: 1) : .windowBackgroundColor }
 
   private func row(_ entry: Notifications.Entry) -> some View {
     VStack(alignment: .leading, spacing: 4) {
-      HStack(spacing: 8) {
-        if let progress = entry.progress {
-          if let fraction = progress.fraction {
-            ProgressView(value: fraction) { Text(progress.text).monospacedDigit() }
-              // the same for every count
-              .frame(width: 200)
-              .tint(.neutralControl)
-          } else {
-            ProgressView().controlSize(.small).accessibilityHidden(true)
-            Text(progress.text)
+      if let progress = entry.progress {
+        running(progress)
+      } else if let message = entry.message {
+        VStack(alignment: .leading, spacing: 4) {
+          Text(message.text).fontWeight(message.details.isEmpty ? nil : .semibold)
+          ForEach(message.details, id: \.self) { Text($0).foregroundStyle(.readableSecondary) }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .textSelection(.enabled)
+        // under the words, which have the whole width
+        HStack(spacing: 8) {
+          Text(entry.date.formatted(date: Calendar.current.isDateInToday(entry.date) ? .omitted : .abbreviated, time: .shortened))
+            .font(.callout)
+            .foregroundStyle(.readableSecondary)
+          Spacer(minLength: 0)
+          if !message.failures.isEmpty {
+            Button(all.unfolded.contains(entry.id) ? "Hide Details" : "Details") { withMotion { all.toggleFailures(of: entry.id) } }
           }
-        } else if let message = entry.message {
-          VStack(alignment: .leading, spacing: 4) {
-            Text(message.text).fontWeight(message.details.isEmpty ? nil : .semibold)
-            ForEach(message.details, id: \.self) { Text($0).foregroundStyle(.readableSecondary) }
+          ForEach(all.offers(of: entry)) { offer in
+            Button(offer.title) { all.take(offer) }.help(offer.help ?? "")
           }
-          .fixedSize(horizontal: false, vertical: true)
-          .textSelection(.enabled)
         }
-        Spacer(minLength: 0)
-        if let stop = entry.progress?.stop { StopButton(title: stop.title, help: stop.help) { stop() } }
-        if let failures = entry.message?.failures, !failures.isEmpty {
-          let isUnfolded = all.unfolded.contains(entry.id)
-          Button(isUnfolded ? "Hide Details" : "Details") { withMotion { all.toggleFailures(of: entry.id) } }
-        }
-        ForEach(all.offers(of: entry)) { offer in
-          Button(offer.title) { all.take(offer) }.help(offer.help ?? "")
-        }
-      }
-      Text(entry.date.formatted(date: Calendar.current.isDateInToday(entry.date) ? .omitted : .abbreviated, time: .shortened))
-        .font(.callout)
-        .foregroundStyle(.readableSecondary)
-      if all.unfolded.contains(entry.id), let failures = entry.message?.failures {
-        FailuresList(failures: failures) { path in
-          all.close()
-          showInFinder([path])
+        .controlSize(.small)
+        // as tall without a button
+        .frame(minHeight: 20)
+        if all.unfolded.contains(entry.id) {
+          FailuresList(failures: message.failures) { path in
+            all.close()
+            showInFinder([path])
+          }
         }
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(.horizontal, 16)
-    .padding(.vertical, 8)
+    .padding(.vertical, 10)
+  }
+
+  @ViewBuilder private func running(_ progress: Notifications.Progress) -> some View {
+    if let fraction = progress.fraction {
+      Text(progress.text).monospacedDigit().accessibilityHidden(true)
+      HStack(spacing: 8) {
+        ProgressView(value: fraction).tint(.neutralControl).accessibilityLabel(progress.text)
+        stop(progress)
+      }
+    } else {
+      HStack(spacing: 8) {
+        ProgressView().controlSize(.small).accessibilityHidden(true)
+        Text(progress.text)
+        Spacer(minLength: 0)
+        stop(progress)
+      }
+    }
+  }
+
+  @ViewBuilder private func stop(_ progress: Notifications.Progress) -> some View {
+    if let stop = progress.stop { StopButton(title: stop.title, help: stop.help) { stop() } }
   }
 }
 

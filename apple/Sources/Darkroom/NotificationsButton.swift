@@ -53,6 +53,9 @@ final class NotificationsButton: NSButton, NSPopoverDelegate {
     addSubview(ring)
     follow()
     followTitle()
+    for name in [NSWindow.didBecomeMainNotification, NSWindow.didResignMainNotification] {
+      NotificationCenter.default.addObserver(self, selector: #selector(mainChanged), name: name, object: nil)
+    }
   }
 
   required init?(coder: NSCoder) { fatalError("not from a nib") }
@@ -67,14 +70,26 @@ final class NotificationsButton: NSButton, NSPopoverDelegate {
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
     if window != nil { Self.current = self }
+    dim()
     // in full screen the toolbar has a window of its own
     Task { @MainActor [weak self] in self?.show() }
+  }
+
+  /// AppKit dims the bell with the window, and not what is ours
+  private func dim() {
+    let isActive = window?.isMainWindow == true
+    ring.alphaValue = isActive ? 1 : 0.5
+    toast.isActive = isActive
+  }
+
+  @objc private func mainChanged(_ notification: Notification) {
+    if notification.object as? NSWindow === window { dim() }
   }
 
   private func follow() {
     withObservationTracking {
       let ring = all.ring, isUnseen = all.hasUnseen
-      let symbol = Symbol(name: isUnseen ? "bell.badge.fill" : "bell", size: ring == .none ? 15 : 10)
+      let symbol = Symbol(name: isUnseen ? "bell.badge.fill" : "bell", size: ring == .none ? 15 : 11)
       // not at each step of the progress
       if symbol != self.symbol { self.symbol = symbol }
       self.ring.value = ring
@@ -137,6 +152,8 @@ final class NotificationsButton: NSButton, NSPopoverDelegate {
     content.sizingOptions = .preferredContentSize
     popover.contentViewController = content
     popover.behavior = .transient
+    // the background is the arrow's too
+    popover.hasFullSizeContent = true
     popover.animates = !Motion.isReduced
     popover.delegate = self
     history = popover
@@ -274,6 +291,14 @@ final class ToastPanel {
   private var panel: Panel?
   private var host: Host?
   private var shown: ToastView?
+  var isActive = true {
+    didSet {
+      guard isActive != oldValue, let entry = shown?.entry else { return }
+      let view = ToastView(all: all, entry: entry, isActive: isActive)
+      shown = view
+      host?.rootView = view
+    }
+  }
 
   init(_ all: Notifications, from button: NotificationsButton) {
     (self.all, self.button) = (all, button)
@@ -292,7 +317,7 @@ final class ToastPanel {
 
   func show(_ entry: Notifications.Entry?) {
     guard let entry, let window = button?.window, window.isVisible else { return hide() }
-    let view = ToastView(all: all, entry: entry), isNew = shown?.entry.id != entry.id
+    let view = ToastView(all: all, entry: entry, isActive: isActive), isNew = shown?.entry.id != entry.id
     shown = view
     if let host { host.rootView = view } else {
       let host = Host(rootView: view)
