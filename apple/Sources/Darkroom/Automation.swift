@@ -2686,8 +2686,8 @@ final class Automation {
   /// dragged is another app's, a file at that path
   private func drag(_ r: AutomationRequest) async -> AutomationResponse {
     guard let window = model.window, let content = window.contentView, let root = content.superview else { return .failure("no window yet") }
-    var answer: [String: JSONValue] = [:], held: (PhotoDragger, [NSDraggingItem])?
-    PhotoDragger.begins = { held = ($0, $1) }
+    var answer: [String: JSONValue] = [:], held: (PhotoDragger, [NSDraggingItem], NSView)?
+    PhotoDragger.begins = { held = ($0, $1, $2) }
     defer { PhotoDragger.begins = nil }
     let board = NSPasteboard.withUniqueName()
     defer { board.releaseGlobally() }
@@ -2717,6 +2717,11 @@ final class Automation {
       answer["first"] = written.first?.string(forType: PhotoDragger.type).map { .string($0) } ?? .null
       answer["files"] = .array(written.map { $0.string(forType: .fileURL).flatMap { URL(string: $0) }.map { .string($0.path) } ?? .null })
       answer["frame"] = held.1.first.map { .array([.number($0.draggingFrame.width), .number($0.draggingFrame.height)]) } ?? .null
+      // from the pointer to the picture's top left corner, to the right and down
+      answer["corner"] = held.1.first.map {
+        let frame = held.2.convert($0.draggingFrame, to: nil)
+        return .array([.number((frame.minX - at.x).rounded()), .number((at.y - frame.maxY).rounded())])
+      } ?? .null
     }
     defer { held?.0.ended() }
     let table = sidebar(), row = r.string("album").flatMap { name in albumRow(name) } ?? r.index("row")

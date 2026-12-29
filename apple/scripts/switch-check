@@ -2440,6 +2440,7 @@ with checks.checked(work):
         select("abc")
         who, a = drag("e", album="Trip")
         checks.expect("another is dragged", who, ("e", "abc", "e", "e"))
+        checks.expect("its picture is below the pointer", a["corner"], [8, 16])
         checks.expect("over an album, and away", (over(a), count("Trip")), ((True, 1, [], None), 0))
         who, a = drag("e", album="Trip", edge=True)
         checks.expect("at the row's edge", over(a), (True, 1, [], None))

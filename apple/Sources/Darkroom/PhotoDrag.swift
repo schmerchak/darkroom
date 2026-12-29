@@ -11,6 +11,8 @@ import SwiftUI
   private static let distance = 4.0
   /// the picture's longer side: a large cell would cover the album
   private static let side = 128.0
+  /// from the pointer to the top left corner of a single picture: more than half a row of the sidebar
+  private static let offset = CGSize(width: 8, height: 16)
 
   private struct Press {
     let press: PhotoPress
@@ -23,7 +25,7 @@ import SwiftUI
   private let model: EditorModel
   private let goBack: (PhotoSelection) -> Void
   /// for test scripts: instead of a real drag, which follows the user's pointer
-  static var begins: ((PhotoDragger, [NSDraggingItem]) -> Void)?
+  static var begins: ((PhotoDragger, [NSDraggingItem], NSView) -> Void)?
 
   /// `goBack` selects what was before a press
   init(_ model: EditorModel, goBack: @escaping (PhotoSelection) -> Void) { (self.model, self.goBack) = (model, goBack) }
@@ -67,7 +69,12 @@ import SwiftUI
     let at = view.convert(last.event.locationInWindow, from: nil)
     // the one pressed on top
     let items = ([photo] + photos.filter { $0 != photo }).map { item($0, files[$0], at) }
-    if let begins = Self.begins { return begins(self, items) }
+    if items.count == 1, let item = items.first {
+      // below the pointer: over it, the picture hid the album's name. a pile is there by itself
+      let size = item.draggingFrame.size, down = Self.offset.height
+      item.draggingFrame.origin = NSPoint(x: at.x + Self.offset.width, y: view.isFlipped ? at.y + down : at.y - down - size.height)
+    }
+    if let begins = Self.begins { return begins(self, items, view) }
     view.beginDraggingSession(with: items, event: last.event, source: self).draggingFormation = .pile
   }
 
