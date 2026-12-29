@@ -9,6 +9,8 @@ is not made or supported by the darktable project, and does not have everything
 darktable has. If you want a mature, complete editor, or use Linux or Windows,
 get [darktable](https://www.darktable.org/install/).
 
+![A photo of a rock arch on a beach, with the Adjust panel beside it and the filmstrip below](images/edit.webp)
+
 ## What it does
 
 - **Edit:** the usual adjustments (light, white balance, presence) in one panel,
@@ -21,6 +23,12 @@ get [darktable](https://www.darktable.org/install/).
   or a filmstrip.
 - **Import and export:** add folders where they are, copy from memory cards, or
   import from Photos. Export one photo or many, with presets.
+
+| Film emulation | The library |
+|---|---|
+| ![A coastal photo rendered as Kodak Portra 400, with the film controls](images/film.webp) | ![A grid of landscape photos, with folders and ratings in the sidebar](images/grid.webp) |
+
+The photos are in the public domain: [credits](images/CREDITS.md).
 
 ## Install
 
