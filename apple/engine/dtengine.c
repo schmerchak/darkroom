@@ -267,6 +267,16 @@ static void _checkpoint_free(gpointer data);
 // function dt_loc_init() finds the application directory with
 int wai_getExecutablePath(char *out, int capacity, int *dirname_length);
 
+// macOS's sqlite leaves its connections without locks unless it is told
+// otherwise before its first use. dt_init() tells it, but a framework may have
+// used it by then (Security does, for the app's signature), and the threads
+// would write over each other's memory: so as the library is loaded
+static __attribute__((constructor)) void _lock_connections(void)
+{
+  sqlite3_config(SQLITE_CONFIG_SERIALIZED);
+  sqlite3_initialize();
+}
+
 static gboolean _prepared = FALSE;
 
 void dte_prepare(const char *configdir)
@@ -380,7 +390,8 @@ int dte_init(const char *root, const char *configdir, const char *library)
   g_free(datadir);
   g_free(moduledir);
   g_free(cachedir);
-  if(failed)
+  // rather no start than a library that is damaged
+  if(failed || !sqlite3_db_mutex(dt_database_get(darktable.db)))
   {
     g_mutex_unlock(&lock);
     return 1;
