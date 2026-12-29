@@ -33,7 +33,7 @@ private struct GridMessage: View {
       if model.starting { Text("Starting…").foregroundStyle(.readableSecondary) }
     } else if case .mac = library.selection {
       if library.list.photos.isEmpty { BrowsedMessage(browsed: model.browsed) }
-    } else if library.folders.isEmpty {
+    } else if library.isEmpty {
       if !model.adding.isRunning, !model.copying.isRunning {
         ContentUnavailableView {
           Label("No Photos", systemImage: "photo.on.rectangle")

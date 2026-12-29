@@ -103,23 +103,22 @@ struct PhotoFilesTests {
     let r = try #require(report(a))
     #expect(r.added == [1, 4] && r.known == [2] && r.failures.map(\.name) == ["bad.jpg"] && !r.isCanceled)
     #expect(told == [1, 4] && finished == 1)
-    #expect(r.source == .folder(1))
+    #expect(r.source == .folder(root.path))
   }
 
   @Test func whatIsShownOfIt() {
-    func source(_ added: [Int], _ known: [Int], _ folders: Set<Int>, one: Bool) -> PhotoSource? {
+    func source(_ added: [Int], _ known: [Int], _ folders: Set<Int>, one: String?) -> PhotoSource? {
       var r = AddReport()
-      (r.added, r.known, r.folders, r.isOneFolder) = (added, known, folders, one)
+      (r.added, r.known, r.folders, r.folder) = (added, known, folders, one)
       (r.began, r.ended) = (Date(timeIntervalSince1970: 1), Date(timeIntervalSince1970: 2))
       return r.source
     }
     let imported = PhotoSource.added(from: Date(timeIntervalSince1970: 1), to: Date(timeIntervalSince1970: 2), photos: [1...1])
-    #expect(source([1], [2], [7], one: true) == .folder(7))
-    #expect(source([1], [2], [7, 8], one: true) == imported)
-    #expect(source([1], [], [7], one: false) == imported)
-    #expect(source([], [2], [7], one: false) == .folder(7))
-    #expect(source([], [2], [7, 8], one: false) == nil)
-    #expect(source([], [], [], one: true) == nil)
+    #expect(source([1], [2], [7], one: "/a") == .folder("/a"))
+    #expect(source([1], [2], [7, 8], one: "/a") == .folder("/a"))
+    #expect(source([1], [], [7], one: nil) == imported)
+    #expect(source([], [2], [7], one: nil) == nil)
+    #expect(source([], [], [], one: "/a") == nil)
   }
 
   @Test func canceledItKeepsWhatWasAdded() async throws {
@@ -183,7 +182,7 @@ struct PhotoFilesTests {
     a.add([root.appending(path: "b")])
     await a.finished()
     let r = try #require(report(a))
-    #expect(r.added.count == 31 && r.folders == [1, 2] && !r.isOneFolder && finished == 1)
+    #expect(r.added.count == 31 && r.folders == [1, 2] && r.folder == nil && finished == 1)
     // and again once it is over
     a.add([root.appending(path: "b")])
     await a.finished()

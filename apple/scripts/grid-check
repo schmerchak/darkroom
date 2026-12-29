@@ -548,6 +548,8 @@ with checks.checked(work):
                            (base + i, base + i, film, name, *kinds[k], kinds[k][0] / kinds[k][1], (taken or 0) + i * 1000000, model))
         db.close()
         run("launch")
+        # which gives it a row
+        channel("photos", folder="/many")
         channel("library", choose="many")
         until("20,000 are listed", lambda: grid()["photos"], 20000)
         until("and laid out", lambda: grid()["laidOut"], True)

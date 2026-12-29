@@ -116,12 +116,13 @@ extension EditorModel {
 
   /// what was added, unless it is listed already or its folder is gone
   private func offers(of report: AddReport) -> [Notifications.Offer] {
-    guard let source = report.source else { return [] }
+    // its row may come only once the library is read again
+    guard report.source != nil || library.source(of: report) != nil else { return [] }
     return [.init("Show", applies: { [weak self] in
-      guard let library = self?.library, library.selection != source else { return false }
-      if case .folder(let id) = source { return library.folders.contains { $0.id == id } }
+      guard let library = self?.library, let source = library.source(of: report), library.selection != source else { return false }
+      if case .folder = source { return library.folder(source) != nil }
       return true
-    }) { [weak self] in self?.show(source) }]
+    }) { [weak self] in if let self, let source = library.source(of: report) { show(source) } }]
   }
 }
 

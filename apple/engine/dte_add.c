@@ -47,6 +47,42 @@ static gboolean _is_same_file(const char *folder, const char *name, const char *
   return same;
 }
 
+// some disks make nothing of the case of a name, or of how an accent is
+// written: a file's name may not be spelled as the library has it. realpath()
+// then tells whether it is the same
+static gboolean _is_alike(const char *a, const char *b)
+{
+  gchar *x = g_utf8_normalize(a, -1, G_NORMALIZE_ALL_COMPOSE), *y = g_utf8_normalize(b, -1, G_NORMALIZE_ALL_COMPOSE);
+  gchar *p = x ? g_utf8_casefold(x, -1) : NULL, *q = y ? g_utf8_casefold(y, -1) : NULL;
+  const gboolean alike = p && q && !strcmp(p, q);
+  g_free(p);
+  g_free(q);
+  g_free(x);
+  g_free(y);
+  return alike;
+}
+
+// the photo of a file by its real path, among those `query` finds by `name`
+static dt_imgid_t _photo_among(const char *query, const char *name, const char *real)
+{
+  dt_imgid_t imgid = NO_IMGID;
+  sqlite3_stmt *stmt;
+  DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db), query, -1, &stmt, NULL);
+  DT_DEBUG_SQLITE3_BIND_TEXT(stmt, 1, name, -1, SQLITE_TRANSIENT);
+  while(!dt_is_valid_imgid(imgid) && sqlite3_step(stmt) == SQLITE_ROW)
+  {
+    const char *own = (const char *)sqlite3_column_text(stmt, 2);
+    if(_is_alike(own, name) && _is_same_file((const char *)sqlite3_column_text(stmt, 1), own, real))
+      imgid = sqlite3_column_int(stmt, 0);
+  }
+  sqlite3_finalize(stmt);
+  return imgid;
+}
+
+#define _PHOTOS_NAMED                                                                                        \
+  "SELECT i.id, f.folder, i.filename FROM main.images AS i JOIN main.film_rolls AS f ON f.id = i.film_id"   \
+  " WHERE i.id IN (SELECT id FROM main.images WHERE "
+
 dt_imgid_t dte_photo_at(const char *path)
 {
   char *real = realpath(path, NULL);
@@ -58,16 +94,14 @@ dt_imgid_t dte_photo_at(const char *path)
   if(!dt_is_valid_imgid(imgid))
   {
     // the same file by another way: /tmp is /private/tmp
-    sqlite3_stmt *stmt;
-    DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db),
-                                "SELECT i.id, f.folder"
-                                " FROM main.images AS i JOIN main.film_rolls AS f ON f.id = i.film_id"
-                                " WHERE i.filename = ?1 ORDER BY i.version", -1, &stmt, NULL);
-    DT_DEBUG_SQLITE3_BIND_TEXT(stmt, 1, name, -1, SQLITE_TRANSIENT);
-    while(!dt_is_valid_imgid(imgid) && sqlite3_step(stmt) == SQLITE_ROW)
-      if(_is_same_file((const char *)sqlite3_column_text(stmt, 1), name, real)) imgid = sqlite3_column_int(stmt, 0);
-    sqlite3_finalize(stmt);
+    imgid = _photo_among(_PHOTOS_NAMED "filename = ?1) ORDER BY i.version", name, real);
   }
+  // or by another spelling. only the names are gone through, which have an index
+  if(!dt_is_valid_imgid(imgid))
+    imgid = _photo_among(g_str_is_ascii(name)
+                           ? _PHOTOS_NAMED "filename = ?1 COLLATE NOCASE) ORDER BY i.version"
+                           : _PHOTOS_NAMED "?1 = ?1 AND filename GLOB '*[^' || char(1) || '-~]*') ORDER BY i.version",
+                         name, real);
   g_free(given);
   g_free(name);
   g_free(directory);
@@ -88,7 +122,7 @@ static gchar *_library_folder(const char *real)
   {
     const char *folder = (const char *)sqlite3_column_text(stmt, 0);
     gchar *last = g_path_get_basename(folder);
-    if(!g_ascii_strcasecmp(last, name))
+    if(_is_alike(last, name))
     {
       char *there = realpath(folder, NULL);
       if(!g_strcmp0(there, real)) found = g_strdup(folder);

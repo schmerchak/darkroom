@@ -8,24 +8,26 @@ import Observation
 public final class LibraryBrowser {
   /// where it reads from: the library, but in tests
   struct Reader: Sendable {
-    var folders: @Sendable () async -> [LibraryFolder]
-    var states: @Sendable ([LibraryFolder]) async -> [LibraryFolder.ID: FileState]
+    var folders: @Sendable () async -> [SavedFolder]
+    var states: @Sendable ([SavedFolder]) async -> [SavedFolder.ID: FileState]
     var photos: @Sendable (PhotoSource, PhotoOrder) async -> [LibraryPhoto]
     var counts: @Sendable ([PhotoSource]) async -> [PhotoSource: Int]
     var albums: @Sendable () async -> [PhotoAlbum] = { [] }
     var years: @Sendable () async -> [PhotoYear] = { [] }
 
-    static let library = Reader(folders: { await PhotoLibrary.folders() }, states: { await PhotoLibrary.states(of: $0) },
-                                photos: { await PhotoLibrary.photos(in: $0, by: $1) },
-                                counts: { await PhotoLibrary.counts(of: $0) }, albums: { await PhotoLibrary.albums() },
-                                years: { await PhotoLibrary.years() })
+    static func library(_ saved: SavedFolders) -> Reader {
+      Reader(folders: { await PhotoLibrary.rows(of: saved) }, states: { await PhotoLibrary.states(of: $0) },
+             photos: { await PhotoLibrary.photos(in: $0, by: $1) },
+             counts: { await PhotoLibrary.counts(of: $0) }, albums: { await PhotoLibrary.albums() },
+             years: { await PhotoLibrary.years() })
+    }
   }
 
   /// the sidebar's row, by name in the user's defaults: a folder by its path
   /// and an album by its name, as another library has other ids
   public static let selectionKey = "librarySelection"
 
-  public private(set) var folders: [LibraryFolder] = []
+  public private(set) var folders: [SavedFolder] = []
   public private(set) var albums: [PhotoAlbum] = []
   /// those photos were captured in, the latest first
   public private(set) var years: [PhotoYear] = []
@@ -34,7 +36,7 @@ public final class LibraryBrowser {
   /// of folders with the same name, by path (FolderNames)
   public private(set) var details: [String: String] = [:]
   /// whether a folder can be read now, once its disk has told
-  public private(set) var states: [LibraryFolder.ID: FileState] = [:]
+  public private(set) var states: [SavedFolder.ID: FileState] = [:]
   /// of the sources of Library and Ratings
   public private(set) var counts: [PhotoSource: Int] = [:]
   public private(set) var selection = PhotoSource.all
@@ -78,11 +80,11 @@ public final class LibraryBrowser {
   @ObservationIgnored private var shapes: [Int: (aspect: Double, serial: Int)] = [:]
   /// photos on their way out of the library, or gone: no list has them
   @ObservationIgnored private var hidden: Set<Int> = []
-  /// the folder or the date that was chosen as its last photo went, or the
-  /// album that was deleted, as it is stored. until another row is chosen
+  /// the date that was chosen as its last photo went, or the folder or album
+  /// that was removed, as it is stored. until another row is chosen
   @ObservationIgnored private var left: String?
 
-  public convenience init() { self.init(reader: .library) }
+  public convenience init(_ saved: SavedFolders) { self.init(reader: .library(saved)) }
 
   init(reader: Reader, defaults: UserDefaults = .standard, pause: Duration = .milliseconds(200)) {
     (self.reader, self.defaults, self.pause) = (reader, defaults, pause)
@@ -115,8 +117,25 @@ public final class LibraryBrowser {
 
   /// a source's name for the user
   public func title(of source: PhotoSource) -> String {
-    if case .folder(let id) = source { return folders.first { $0.id == id }?.name ?? "" }
+    if case .folder(let path) = source { return folders.first { $0.path == path }?.name ?? "" }
     return album(source)?.name ?? source.title
+  }
+
+  /// nil: another source, or no row of the sidebar
+  public func folder(_ source: PhotoSource) -> SavedFolder? {
+    guard case .folder(let path) = source else { return nil }
+    return folders.first { $0.path == path }
+  }
+
+  /// the library has no photo at all; false until that is known
+  public var isEmpty: Bool { list.photos.isEmpty && counts[.all] == 0 }
+
+  /// what to show of photos that were added: the folder that was asked for, or
+  /// what is new, or else the smallest folder of the sidebar that has them all
+  public func source(of report: AddReport) -> PhotoSource? {
+    if let source = report.source { return source }
+    guard !report.folders.isEmpty else { return nil }
+    return folders.filter { report.folders.isSubset(of: $0.folders) }.min { $0.count < $1.count }?.source
   }
 
   public func album(_ source: PhotoSource) -> PhotoAlbum? {
@@ -135,7 +154,7 @@ public final class LibraryBrowser {
     case .rated(let stars): "rated:\(stars)"
     case .year(let year): "year:\(year)"
     case .month(let year, let month): "month:\(year)-\(month)"
-    case .folder(let id): folders.first { $0.id == id }.map { "folder:\($0.path)" } ?? "all"
+    case .folder(let path): "folder:\(path)"
     case .album(let id): albums.first { $0.id == id }.map { "album:\($0.name)" } ?? "all"
     case .added: "lastImport"
     // a launch reads no folder of this Mac: macOS might ask about it
@@ -154,7 +173,7 @@ public final class LibraryBrowser {
     case let name? where name.hasPrefix("year:") || name.hasPrefix("month:"):
       years.flatMap { [$0.source] + $0.months.map(\.source) }.first { self.name(of: $0) == name }
     case let name? where name.hasPrefix("folder:"):
-      folders.first { $0.path == name.dropFirst(7) }.map { .folder($0.id) }
+      folders.first { $0.path == name.dropFirst(7) }?.source
     case let name? where name.hasPrefix("album:"):
       albums.first { $0.name == name.dropFirst(6) }.map { .album($0.id) }
     default: .all
@@ -216,7 +235,7 @@ public final class LibraryBrowser {
   /// the library has the row that is chosen
   private var hasSelected: Bool {
     switch selection {
-    case .folder(let id): folders.contains { $0.id == id }
+    case .folder(let path): folders.contains { $0.path == path }
     case .album(let id): albums.contains { $0.id == id }
     case .year(let year): years.contains { $0.year == year }
     case .month(let year, let month): years.contains { $0.year == year && $0.months.contains { $0.month == month } }
@@ -224,7 +243,7 @@ public final class LibraryBrowser {
     }
   }
 
-  private nonisolated static func named(_ read: @Sendable () async -> [LibraryFolder]) async -> ([LibraryFolder], [String: String]) {
+  private nonisolated static func named(_ read: @Sendable () async -> [SavedFolder]) async -> ([SavedFolder], [String: String]) {
     let folders = await read()
     return (folders, FolderNames.details(of: folders.map(\.path)))
   }

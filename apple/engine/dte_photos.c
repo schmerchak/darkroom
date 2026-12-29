@@ -94,7 +94,6 @@ static const char *const _wheres[] = {
   [DTE_PHOTOS_PICKED] = "picked AND flags & 8 = 0 AND ?1 = ?1",
   [DTE_PHOTOS_REJECTED] = "flags & 8 = 8 AND ?1 = ?1",
   [DTE_PHOTOS_ADDED_SINCE] = "import_timestamp >= ?1",
-  [DTE_PHOTOS_FOLDER] = "film_id = ?1",
   [DTE_PHOTOS_ALBUM] = "i.id IN (SELECT imgid FROM main.tagged_images WHERE tagid = ?1)",
   // the same as DTE_SORT_STARS has it: a rejected photo keeps its stars
   [DTE_PHOTOS_RATED] = "flags & 8 = 0 AND flags & 7 >= ?1",
@@ -169,7 +168,9 @@ dte_counts dte_library_counts(const int64_t since)
   return counts;
 }
 
-dte_photo *dte_library_photos(const int source, const int64_t value, const int sort, const int descending, int *count)
+// `where` as in _wheres, with its values
+static dte_photo *_photos(const char *where, const sqlite3_int64 first, const sqlite3_int64 second, const int sort,
+                          const int descending, int *count)
 {
   *count = 0;
   static const char *const sorts[] = {
@@ -178,8 +179,7 @@ dte_photo *dte_library_photos(const int source, const int64_t value, const int s
     [DTE_SORT_ADDED] = "import_timestamp",
     [DTE_SORT_STARS] = "CASE WHEN flags & 8 = 8 THEN -1 ELSE flags & 7 END",
   };
-  if(!darktable.db || source < 0 || source >= G_N_ELEMENTS(_wheres) || sort < 0 || sort >= G_N_ELEMENTS(sorts))
-    return NULL;
+  if(!darktable.db || sort < 0 || sort >= G_N_ELEMENTS(sorts)) return NULL;
   const char *way = descending ? " DESC" : "";
   // the id settles two photos of one name in different folders
   gchar *query = g_strdup_printf(
@@ -189,22 +189,14 @@ dte_photo *dte_library_photos(const int source, const int64_t value, const int s
       "       " DTE_IS_EDITED_SQL ","
       "       output_width, output_height, width, height, orientation, aspect_ratio"
       " FROM main.images AS i LEFT JOIN main.history_hash AS h ON h.imgid = i.id"
-      " WHERE %s ORDER BY %s%s, filename%s, version, i.id", _wheres[source], sorts[sort], way, way);
+      " WHERE %s ORDER BY %s%s, filename%s, version, i.id", where, sorts[sort], way, way);
 
   GArray *photos = g_array_new(FALSE, TRUE, sizeof(dte_photo));
   g_mutex_lock(&dte_library_write_lock);
   sqlite3_stmt *stmt;
   DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db), query, -1, &stmt, NULL);
-  if(source == DTE_PHOTOS_YEAR || source == DTE_PHOTOS_MONTH)
-  {
-    const gboolean whole = source == DTE_PHOTOS_YEAR;
-    const int year = whole ? value : value / 100, month = whole ? 1 : value % 100;
-    const gboolean last = whole || month == 12;
-    DT_DEBUG_SQLITE3_BIND_INT64(stmt, 1, _month_start(year, month));
-    DT_DEBUG_SQLITE3_BIND_INT64(stmt, 2, _month_start(last ? year + 1 : year, last ? 1 : month + 1));
-  }
-  else
-    DT_DEBUG_SQLITE3_BIND_INT64(stmt, 1, source == DTE_PHOTOS_ADDED_SINCE ? _library_time(value) : value);
+  DT_DEBUG_SQLITE3_BIND_INT64(stmt, 1, first);
+  if(sqlite3_bind_parameter_count(stmt) > 1) DT_DEBUG_SQLITE3_BIND_INT64(stmt, 2, second);
   while(sqlite3_step(stmt) == SQLITE_ROW)
   {
     const int flags = sqlite3_column_int(stmt, 3);
@@ -228,6 +220,31 @@ dte_photo *dte_library_photos(const int source, const int64_t value, const int s
   g_free(query);
   *count = photos->len;
   return (dte_photo *)g_array_free(photos, FALSE);
+}
+
+dte_photo *dte_library_photos(const int source, const int64_t value, const int sort, const int descending, int *count)
+{
+  *count = 0;
+  if(source < 0 || source >= G_N_ELEMENTS(_wheres)) return NULL;
+  if(source != DTE_PHOTOS_YEAR && source != DTE_PHOTOS_MONTH)
+    return _photos(_wheres[source], source == DTE_PHOTOS_ADDED_SINCE ? _library_time(value) : value, 0, sort,
+                   descending, count);
+  const gboolean whole = source == DTE_PHOTOS_YEAR;
+  const int year = whole ? value : value / 100, month = whole ? 1 : value % 100;
+  const gboolean last = whole || month == 12;
+  return _photos(_wheres[source], _month_start(year, month),
+                 _month_start(last ? year + 1 : year, last ? 1 : month + 1), sort, descending, count);
+}
+
+dte_photo *dte_library_photos_of(const int *folders, const int folder_count, const int sort, const int descending,
+                                 int *count)
+{
+  GString *where = g_string_new("?1 = ?1 AND film_id IN (");
+  for(int i = 0; i < folder_count; i++) g_string_append_printf(where, i ? ",%d" : "%d", folders[i]);
+  g_string_append_c(where, ')');
+  dte_photo *photos = _photos(where->str, 0, 0, sort, descending, count);
+  g_string_free(where, TRUE);
+  return photos;
 }
 
 void dte_photos_free(dte_photo *photos, const int count)

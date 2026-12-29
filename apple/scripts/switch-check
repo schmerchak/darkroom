@@ -65,6 +65,10 @@ context: a photo's context menu, in the grid, the filmstrip and on the canvas: o
 a selected photo for all of them, on another for that one, and the selection
 stays; what it lists, without a key or an icon; each command, and undo; none in
 crop mode. Show in Finder, which a test run only notes, and with a file gone.
+folders: the sidebar's folders: one is added by a drop on the sidebar, one in it has
+a row too and no photo is there twice; a row is removed, from both menus, with undo,
+and its photos stay; it is remembered over a launch; a library from before there was
+the list starts with the topmost.
 drag: photos dragged from the grid and the filmstrip, short of the real pointer:
 which go along, what is selected meanwhile and after a press that was no drag,
 their files, once each; an album takes them, in one undo step, and lights up; all
@@ -81,7 +85,7 @@ import json, os, random, re, shutil, subprocess, tempfile, time
 import checks
 from checks import appstate, attempt, channel, counted, failures, prefer, run, until, trouble
 
-photo, parts = checks.begin(["modules", "modes", "marks", "before", "steady", "library", "culling", "arrows", "select", "paste", "trash", "albums", "mac", "sidebar", "export", "notifications", "context", "drag", "panel", "opening", "tooltips"], apart=True)
+photo, parts = checks.begin(["modules", "modes", "marks", "before", "steady", "library", "folders", "culling", "arrows", "select", "paste", "trash", "albums", "mac", "sidebar", "export", "notifications", "context", "drag", "panel", "opening", "tooltips"], apart=True)
 work = tempfile.mkdtemp(prefix="switch-check-")
 # a library of its own
 home = os.environ["DARKROOM_HOME"] = os.path.join(work, "home")
@@ -113,6 +117,13 @@ def check(what, on, opened, focus, undo=None):
 def by_letter():
     """the ids of the photos listed, by the letter that is each one's name"""
     return {p["name"][0]: p["id"] for p in channel("library")["photos"]}
+
+
+def saved(folder):
+    """a folder dropped on the window, whose photos the library may have: its row, chosen"""
+    channel("add", paths=[folder])
+    until(f"{folder} has a row", lambda: channel("library")["selection"], os.path.realpath(folder), 15)
+    run("wait", "added", "--timeout", "30")
 
 
 def press(name, view="strip", **held):
@@ -491,6 +502,9 @@ with checks.checked(work):
             os.makedirs(folder)
             for n in names:
                 run("open", shutil.copy(copy, os.path.join(folder, n + kind)))
+        checks.expect("photos opened by themselves add no row", channel("library")["folders"], [])
+        for folder in folders:
+            saved(folder)
         shutil.rmtree(folders[2])
 
         def listed(what, selection, photos):
@@ -498,7 +512,7 @@ with checks.checked(work):
             counted()
             for _ in range(100):
                 s = channel("library")
-                got = (s["selection"].removeprefix(work + "/"), "".join(p["name"][0] for p in s["photos"]))
+                got = (s["selection"].removeprefix(os.path.realpath(work) + "/"), "".join(p["name"][0] for p in s["photos"]))
                 if got == (selection, photos):
                     break
                 time.sleep(0.05)
@@ -526,7 +540,7 @@ with checks.checked(work):
 
         run("launch", copy)
         channel("library", show="shoot 1/img")
-        rows = {f["path"].removeprefix(work + "/"): f for f in listed("a folder", "shoot 1/img", "abc")["folders"]}
+        rows = {f["path"].removeprefix(os.path.realpath(work) + "/"): f for f in listed("a folder", "shoot 1/img", "abc")["folders"]}
         for path, detail, state, count in [("shoot 1/img", "shoot 1", "present", 3), ("shoot 2/img", "shoot 2", "present", 2),
                                            ("gone", "", "missing", 1)]:
             row = rows[path]
@@ -758,12 +772,64 @@ with checks.checked(work):
         prefer(librarySelection="folder:/not/there")
         run("launch", copy)
         listed("a folder the library has no more", "all", "".join(p["name"][0] for p in channel("library")["photos"]))
+    if "folders" in parts:
+        top = os.path.realpath(work)
+        for name in ["a", "b", "in/c", "in/d", "in/deep/e"]:
+            os.makedirs(os.path.dirname(os.path.join(work, "one", name)), exist_ok=True)
+            shutil.copy(copy, os.path.join(work, "one", name + kind))
+
+        def rows():
+            return {os.path.realpath(f["path"]).removeprefix(top + "/"): int(f["count"]) for f in channel("library")["folders"]}
+
+        def shown():
+            s = channel("library")
+            return s["selection"].removeprefix(top + "/"), "".join(sorted(p["name"][0] for p in s["photos"])), s["counts"]["all"]
+
+        def item():
+            return next(i["enabled"] for i in channel("menu", path=["File"])["items"] if i["title"] == "Remove from Sidebar")
+
+        checks.expect("a file by itself adds no row", rows(), {})
+        run("chrome", "sidebar")
+        until("the sidebar", lambda: (channel("library")["rowCount"] > 5, channel("chrome")["chrome"]["sliding"]), (True, False), 5)
+        checks.expect("off without a folder", item(), False)
+        a = channel("drag", foreign=os.path.join(work, "one"), row=2, drop=True)
+        checks.expect("dropped on the sidebar", (a["takes"], a["dropped"]), (True, True))
+        until("its row is chosen", shown, ("one", "abcde", 6), 20)
+        channel("add", paths=[os.path.join(work, "one/in")])
+        until("one in it has its own", shown, ("one/in", "cde", 6), 20)
+        checks.expect("both", rows(), {"one": 5, "one/in": 3})
+        checks.expect("on with a folder", item(), True)
+        run("menu", "File", "Remove from Sidebar")
+        until("removed, its photos stay", lambda: (shown(), rows()), (("all", "abcdes", 6), {"one": 5}), 5)
+        checks.expect("undo has its name", channel("state")["undo"]["undoName"], "Remove from Sidebar")
+        run("undo")
+        until("undone, it is chosen again", lambda: (shown(), rows()), (("one/in", "cde", 6), {"one": 5, "one/in": 3}), 5)
+        channel("library", choose="one")
+        until("the outer one", lambda: shown()[0], "one", 5)
+        checks.expect("its menu", [i["title"] for i in channel("context", on="sidebar", id=channel("library")["row"])["menu"]], ["Show in Finder", "Remove from Sidebar"])
+        channel("context", on="sidebar", id=channel("library")["row"], choose=["Remove from Sidebar"])
+        until("removed by its menu", lambda: (shown(), rows()), (("all", "abcdes", 6), {"one/in": 3}), 5)
+        run("undo")
+        until("and back", lambda: shown()[0], "one", 5)
+        run("kill")
+        run("launch")
+        run("wait", "started", "--timeout", "30")
+        until("after a launch", lambda: (shown(), rows()), (("one", "abcde", 6), {"one": 5, "one/in": 3}), 10)
+        # a library from before
+        run("kill")
+        os.remove(os.path.join(home, "Library/Application Support/DarktableApple/folders.json"))
+        run("launch")
+        run("wait", "started", "--timeout", "30")
+        until("the topmost", rows, {top: 6}, 10)
+        trouble("the folders")
+
     if {"culling", "arrows", "select", "paste", "trash", "albums", "mac", "sidebar", "export", "notifications", "context", "drag"} & set(parts):
 
         def shoot(folder, names):
             os.makedirs(os.path.join(work, folder))
             for n in names:
                 run("open", shutil.copy(copy, os.path.join(work, folder, n + kind)))
+            saved(os.path.join(work, folder))
 
         def real(keys):
             """as events, one right after the other"""
@@ -1171,7 +1237,7 @@ with checks.checked(work):
         checks.expect("the menu counts", "Move 6 Photos to Trash" in items and "Remove 6 Photos from Library" in items, True)
         key("delete", "command")
         run("wait", "removed", "--timeout", "60")
-        until("all: no folder, and the grid", lambda: (any(f["path"].endswith("t1") for f in channel("library")["folders"]), channel("grid")["shown"]), (False, True))
+        until("all: the folder's row stays, and the grid", lambda: ([f["count"] for f in channel("library")["folders"] if f["path"].endswith("t1")], channel("grid")["shown"]), ([0], True))
         checks.expect("nothing is left on the disk", files(folder), [])
         s = channel("state")
         checks.expect("and no photo is open", (s["title"], s["imageOpen"], s["removing"]["trouble"]), ("", False, None))
@@ -1278,7 +1344,7 @@ with checks.checked(work):
         checks.quit_app()
         checks.expect("quitting waits for it", (files(many), len([n for n in files(bin) if n.endswith(".jpg")])), ([], 1000))
         run("launch", copy)
-        checks.expect("and the library knows", any(f["path"].endswith("t2") for f in channel("library")["folders"]), False)
+        until("and the library knows", lambda: [f["count"] for f in channel("library")["folders"] if f["path"].endswith("t2")], [0], 10)
     if "mac" in parts:
         base = os.path.realpath(home)
         def mac(**more):
@@ -1420,28 +1486,28 @@ with checks.checked(work):
 
         run("chrome", "sidebar")
         channel("window", frame=[100, 100, 1500, 900])
-        until("the rows", bar, ("all", 1, 19), 10)
+        until("the rows", bar, ("all", 1, 17), 10)
         bar(choose="picked")
-        until("chosen", bar, ("picked", 2, 19), 5)
+        until("chosen", bar, ("picked", 2, 17), 5)
         bar(collapse="library")
-        until("the chosen row's section collapsed", bar, ("picked", -1, 15), 5)
+        until("the chosen row's section collapsed", bar, ("picked", -1, 13), 5)
         bar(expand="library")
-        until("and open again", bar, ("picked", 2, 19), 5)
+        until("and open again", bar, ("picked", 2, 17), 5)
         bar(collapse="albums")
         channel("albums", do="new")
-        until("a new album opens its section", lambda: (channel("library")["sections"], bar()[2]), (["library", "ratings", "date", "albums", "folders", "mac"], 20), 5)
+        until("a new album opens its section", lambda: (channel("library")["sections"], bar()[2]), (["library", "ratings", "date", "albums", "folders", "mac"], 18), 5)
         run("key", "Trip")
         bar(collapse="albums")
         until("collapsed, it takes the name typed", lambda: (channel("albums")["albums"], bar()[2]),
-              ({"albums": {"Trip": 0}, "naming": None, "running": False, "trouble": None}, 19), 5)
+              ({"albums": {"Trip": 0}, "naming": None, "running": False, "trouble": None}, 17), 5)
         bar(choose="rated:4")
-        until("a rating", bar, ("rated:4", 7, 19), 5)
+        until("a rating", bar, ("rated:4", 7, 17), 5)
         year, month = sorted(channel("library")["dates"], key=len)
         bar(choose=year)
-        until("a year", bar, (year, 12, 19), 5)
-        for key, what, want in [("right", "right opens the year", (year, 12, 20)), ("right", "and goes to its month", (month, 13, 20)),
-                                ("right", "there is no further", (month, 13, 20)), ("left", "back to the year", (year, 12, 20)),
-                                ("left", "left closes it", (year, 12, 19)), ("left", "at the top", (year, 12, 19))]:
+        until("a year", bar, (year, 12, 17), 5)
+        for key, what, want in [("right", "right opens the year", (year, 12, 18)), ("right", "and goes to its month", (month, 13, 18)),
+                                ("right", "there is no further", (month, 13, 18)), ("left", "back to the year", (year, 12, 18)),
+                                ("left", "left closes it", (year, 12, 17)), ("left", "at the top", (year, 12, 17))]:
             answer = channel("key", key=key, real=True)
             until(what, bar, want, 5)
             checks.expect(f"{what}: alert sounds, photo steps", (answer["beeps"], answer["steps"]), (0, 0))
@@ -1502,7 +1568,7 @@ with checks.checked(work):
         run("kill")
         run("launch")
         run("wait", "started", "--timeout", "30")
-        until("as it was after a launch", lambda: (channel("library")["sections"], bar()), (["library", "ratings", "date", "folders", "mac"], (month, 13, 20)), 10)
+        until("as it was after a launch", lambda: (channel("library")["sections"], bar()), (["library", "ratings", "date", "folders", "mac"], (month, 13, 18)), 10)
 
     if "export" in parts:
         shoot("s1", "abcdef")
@@ -2155,7 +2221,9 @@ with checks.checked(work):
             if wait:
                 run("wait", "exported", "--timeout", "90")
 
-        until("the photos opened leave nothing", lambda: (toast(), history(), told()["unseen"]), (None, [], False), 5)
+        until("the folder added has its note", history, ["6 were already in the library."], 5)
+        told(do="clear")
+        until("cleared", lambda: (toast(), history(), told()["unseen"]), (None, [], False), 10)
         told(do="open")
         until("the empty history", lambda: told()["historyWindow"] is not None, True, 5)
         told(do="close")
@@ -2392,7 +2460,7 @@ with checks.checked(work):
         run("mode", "preview")
         # a folder's, on the row that is chosen
         a = channel("context", on="sidebar", id=channel("library")["row"], choose=["Show in Finder"])
-        checks.expect("a folder's menu", [i["title"] for i in a["menu"]], ["Show in Finder"])
+        checks.expect("a folder's menu", [i["title"] for i in a["menu"]], ["Show in Finder", "Remove from Sidebar"])
         until("the folder in the Finder", lambda: [os.path.realpath(f) for f in channel("state")["shownInFinder"]], [os.path.realpath(folder)], 5)
         trouble("the photo's menu")
     if "drag" in parts:

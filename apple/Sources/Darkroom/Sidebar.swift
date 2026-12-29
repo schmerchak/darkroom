@@ -39,8 +39,11 @@ struct Sidebar: View {
         Section(isExpanded: isOpen(.folders)) {
           ForEach(library.folders) { folder in
             FolderRow(folder: folder, detail: library.details[folder.path], state: library.states[folder.id] ?? .present)
-              .contextMenu { ShowFolderInFinderItem(model: model, path: folder.path) }
-              .tag(PhotoSource.folder(folder.id))
+              .contextMenu {
+                ShowFolderInFinderItem(model: model, path: folder.path)
+                Button(FolderRows.removeTitle) { model.folderRows.remove(folder.path) }
+              }
+              .tag(folder.source)
           }
         } header: {
           Text("Folders")
@@ -93,8 +96,20 @@ private struct YearRow: View {
   }
 }
 
+/// in the File menu: what a folder's row has in its context menu, for the one
+/// chosen in the sidebar. a view of its own, as DeselectItem
+struct RemoveFolderItem: View {
+  let model: EditorModel
+
+  var body: some View {
+    let folder = model.library.folder(model.library.selection)
+    Button(FolderRows.removeTitle) { if let folder { model.folderRows.remove(folder.path) } }
+      .disabled(folder == nil)
+  }
+}
+
 private struct FolderRow: View {
-  let folder: LibraryFolder
+  let folder: SavedFolder
   /// where it is, for one of several with its name
   let detail: String?
   let state: FileState

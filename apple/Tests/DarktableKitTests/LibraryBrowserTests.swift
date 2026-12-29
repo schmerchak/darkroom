@@ -90,7 +90,7 @@ struct FolderNamesTests {
   /// a library in memory: folder 1 has photos 1-3, folder 2 4-5
   final class Library: Sendable {
     struct Content {
-      var folders = [LibraryFolder(id: 1, path: "/p/one", count: 3), LibraryFolder(id: 2, path: "/p/two", count: 2)]
+      var folders = [SavedFolder(path: "/p/one", count: 3, folders: [1]), SavedFolder(path: "/p/two", count: 2, folders: [2])]
       var photos = (1...5).map { made($0, folder: $0 < 4 ? 1 : 2) }
       var albums: [Int: Set<Int>] = [:], albumNames: [Int: String] = [:]
       /// a list is read, and then waits this long
@@ -137,7 +137,7 @@ struct FolderNamesTests {
           case .rated(let stars): p.marks.flag != .reject && p.marks.stars >= stars
           case .year(let year): p.captured.map { Self.date($0).year == year } ?? false
           case .month(let year, let month): p.captured.map { Self.date($0) == (year, month) } ?? false
-          case .folder(let id): p.folder == id
+          case .folder(let path): c.folders.first { $0.path == path }?.folders.contains(p.folder) == true
           case .album(let id): c.albums[id]?.contains(p.id) == true
           case .mac: false
           case .added(let from, _, _): p.id > Int(from.timeIntervalSince1970)
@@ -147,7 +147,7 @@ struct FolderNamesTests {
     }
     var reader: LibraryBrowser.Reader {
       .init(folders: { self.content.withLock(\.folders) },
-            states: { Dictionary(uniqueKeysWithValues: $0.map { ($0.id, $0.id == 2 ? .missing : .present) }) },
+            states: { Dictionary(uniqueKeysWithValues: $0.map { ($0.id, $0.id == "/p/two" ? .missing : .present) }) },
             photos: { source, _ in
               let list = self.list(source)
               if let delay = self.content.withLock({ $0.delay[source] }) { try? await Task.sleep(for: delay) }
@@ -172,10 +172,10 @@ struct FolderNamesTests {
     #expect(b.isLoaded && b.selection == .all && ids(b) == [1, 2, 3, 4, 5])
     #expect(b.counts.filter { $0.value > 0 } == [.all: 5, .recentlyAdded: 5])
     #expect(PhotoSource.ratings.allSatisfy { b.counts[$0] == 0 })
-    #expect(b.states == [1: .present, 2: .missing])
+    #expect(b.states == ["/p/one": .present, "/p/two": .missing])
   }
 
-  @Test(arguments: [PhotoSource.picked, .rejected, .recentlyAdded, .rated(1), .rated(5), .folder(2), .all])
+  @Test(arguments: [PhotoSource.picked, .rejected, .recentlyAdded, .rated(1), .rated(5), .folder("/p/two"), .all])
   func theSelectionIsKeptOverALaunch(source: PhotoSource) async {
     let before = browser()
     await before.load()
@@ -207,23 +207,23 @@ struct FolderNamesTests {
     #expect(other.selection == .all)
   }
 
-  // by its path: its id may be another folder's in another library
+  // its photos' ids may be others in another library
   @Test func aFolderIsKeptByItsPath() async {
     let before = browser()
     await before.load()
-    await before.choose(.folder(2))
+    await before.choose(.folder("/p/two"))
     library.content.withLock {
-      $0.folders = [LibraryFolder(id: 2, path: "/p/one", count: 2), LibraryFolder(id: 1, path: "/p/two", count: 3)]
+      $0.folders = [SavedFolder(path: "/p/one", count: 2, folders: [2]), SavedFolder(path: "/p/two", count: 3, folders: [1])]
     }
     let after = browser()
     await after.load()
-    #expect(after.selection == .folder(1))
+    #expect(after.selection == .folder("/p/two") && ids(after) == [1, 2, 3])
   }
 
   @Test func aFolderGoneFromTheLibraryGivesAllPhotos() async {
     let b = browser()
     await b.load()
-    await b.choose(.folder(2))
+    await b.choose(.folder("/p/two"))
     library.content.withLock { $0.folders.removeLast(); $0.photos.removeLast(2) }
     let after = browser()
     await after.load()
@@ -233,15 +233,33 @@ struct FolderNamesTests {
     #expect(b.selection == .all && ids(b) == [1, 2, 3])
   }
 
+  // of files dropped again that are in the library: the folder that has them
+  @Test func whatIsShownOfPhotosAdded() async {
+    let b = browser()
+    library.content.withLock { $0.folders.append(SavedFolder(path: "/p", count: 5, folders: [1, 2])) }
+    await b.load()
+    var report = AddReport()
+    report.known = [1]
+    report.folders = [2]
+    #expect(b.source(of: report) == .folder("/p/two"))
+    report.folders = [1, 2]
+    #expect(b.source(of: report) == .folder("/p"))
+    report.folders = [1, 3]
+    #expect(b.source(of: report) == nil)
+    report.folder = "/p/three"
+    #expect(b.source(of: report) == .folder("/p/three"))
+    #expect(b.source(of: AddReport()) == nil)
+  }
+
   @Test func theLastChosenIsTheOneListed() async {
     let b = browser()
     await b.load()
-    library.content.withLock { $0.delay[.folder(1)] = .milliseconds(300) }
-    async let slow: Void = b.choose(.folder(1))
+    library.content.withLock { $0.delay[.folder("/p/one")] = .milliseconds(300) }
+    async let slow: Void = b.choose(.folder("/p/one"))
     try? await Task.sleep(for: .milliseconds(20))
-    async let quick: Void = b.choose(.folder(2))
+    async let quick: Void = b.choose(.folder("/p/two"))
     _ = await (slow, quick)
-    #expect(b.selection == .folder(2) && ids(b) == [4, 5])
+    #expect(b.selection == .folder("/p/two") && ids(b) == [4, 5])
   }
 
   @Test func aMarkShowsAtOnceAndTheListFollows() async {
@@ -333,7 +351,7 @@ struct FolderNamesTests {
     b.gave(marks, to: 3)
     await read
     #expect(b.list.photos[2].marks.stars == 4)
-    await b.choose(.folder(1))
+    await b.choose(.folder("/p/one"))
     #expect(b.list.photos[2].marks.stars == 4)
   }
 
@@ -486,13 +504,13 @@ struct FolderNamesTests {
     let b = browser()
     await b.load()
     let folder = try #require(b.folders.first), all = library.content.withLock { $0.folders }
-    await b.choose(.folder(folder.id))
+    await b.choose(folder.source)
     library.content.withLock { $0.folders.removeAll { $0.id == folder.id } }
     await b.load()
     #expect(b.selection == .all)
     library.content.withLock { $0.folders = all }
     await b.load()
-    #expect(b.selection == .folder(folder.id))
+    #expect(b.selection == folder.source)
     // the user went on to another row
     library.content.withLock { $0.folders.removeAll { $0.id == folder.id } }
     await b.load()

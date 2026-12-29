@@ -92,7 +92,7 @@ def title():
 
 
 def selection():
-    return channel("library")["selection"].removeprefix(work + "/")
+    return channel("library")["selection"].removeprefix(os.path.realpath(work) + "/").removeprefix(work + "/")
 
 
 # disk images, by where they are mounted: only these are ever detached
@@ -266,8 +266,8 @@ with checks.checked(work, detach):
         until("the edits are saved", lambda: sidecars(three) != [], True)
 
         # again: nothing is new. a mark stays
-        channel("library", show="tree/b")
-        until("a folder of it", lambda: len(channel("library")["photos"]), 100)
+        channel("library", show="tree")
+        until("all below it", lambda: len(channel("library")["photos"]), count)
         before = library()
         got = add(root)
         expect("again", (got["added"], got["known"]), (0, count))

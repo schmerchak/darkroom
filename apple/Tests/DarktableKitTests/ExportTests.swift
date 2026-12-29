@@ -291,8 +291,7 @@ struct ExportTests {
     let direct = try #require(Fixture.engine.export(settings(out), paths: [path])?.run().files.first)
     let linked = try #require(Fixture.engine.export(settings(out), paths: [way.path + "/a.cr2"])?.run().files.first)
     #expect(try abs(meanGray(direct) - meanGray(linked)) < 0.001)
-    #expect(await PhotoLibrary.photos(in: .folder(try #require(PhotoLibrary.photos(in: .all)
-      .first { $0.id == s.libraryID }).folder)).count == 1)
+    #expect(await PhotoLibrary.photos(in: .folder(way.path)).count == 1)
   }
 
   @Test func canceledBeforeItStarts() throws {

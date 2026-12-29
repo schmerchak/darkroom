@@ -28,8 +28,8 @@ public struct AddReport: Equatable, Sendable {
   public internal(set) var isCanceled = false
   /// the library's folders the photos are in, those known too
   public internal(set) var folders: Set<Int> = []
-  /// what was asked for is one folder
-  public internal(set) var isOneFolder = false
+  /// what was asked for, if it is one folder
+  public internal(set) var folder: String?
   public internal(set) var began = Date.distantFuture
   public internal(set) var ended = Date.distantPast
 
@@ -64,10 +64,10 @@ public struct AddReport: Equatable, Sendable {
     })
   }
 
-  /// what to show of it: the folder that was asked for, or else what was
-  /// added. with nothing new, the folder that has what is there
+  /// what to show of it: the folder that was asked for, if there is a photo in
+  /// it, or else what was added
   public var source: PhotoSource? {
-    if isOneFolder || added.isEmpty, folders.count == 1 { return .folder(folders.first!) }
+    if let folder, !folders.isEmpty { return .folder(folder) }
     return lastImport
   }
 }
@@ -155,7 +155,7 @@ public final class PhotoAdding {
       let isOneFolder = urls.count == 1 && (try? urls[0].resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
       run.state.withLock {
         // the first that is asked for, and nothing more
-        $0.report.isOneFolder = isOneFolder && $0.found == 0 && $0.waiting.isEmpty
+        $0.report.folder = isOneFolder && $0.found == 0 && $0.waiting.isEmpty ? urls[0].path : nil
         // cut short, it has not looked at everything
         $0.isLooking = $0.isCanceled
         $0.found += files.paths.count

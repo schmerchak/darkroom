@@ -1,7 +1,8 @@
 import CDTEngine
 import Foundation
 
-/// a folder the library has photos of
+/// a folder the library has photos of, as darktable keeps it: only those right
+/// in it are its. the sidebar's are SavedFolder
 public struct LibraryFolder: Identifiable, Equatable, Sendable {
   public let id: Int
   public let path: String
@@ -43,8 +44,8 @@ public enum PhotoSource: Hashable, Codable, Sendable {
   /// captured in it, by the camera's clock
   case year(Int)
   case month(year: Int, month: Int)
-  /// a LibraryFolder's id
-  case folder(Int)
+  /// a folder's path: all in it and below it, by whatever way the library has them
+  case folder(String)
   /// a PhotoAlbum's id
   case album(Int)
   /// added from one moment to another, those of `photos` (runs of ids, in
@@ -127,25 +128,29 @@ public enum PhotoLibrary {
   /// a disk that does not answer holds up only these
   private static let disks = DispatchQueue(label: "photo-library.disks", qos: .userInitiated)
 
-  /// by name, as the Finder sorts
-  public static func folders() async -> [LibraryFolder] {
-    await queue.run {
-      var count: Int32 = 0
-      guard let list = dte_library_folders(&count) else { return [] }
-      defer { dte_folders_free(list, count) }
-      return UnsafeBufferPointer(start: list, count: Int(count)).map {
-        LibraryFolder(id: Int($0.id), path: String(cString: $0.path), count: Int($0.count))
-      }.sorted {
-        switch $0.name.localizedStandardCompare($1.name) {
-        case .orderedAscending: true
-        case .orderedDescending: false
-        case .orderedSame: $0.path < $1.path
-        }
-      }
+  /// by path
+  public static func folders() async -> [LibraryFolder] { await queue.run { readFolders() } }
+
+  /// from a worker
+  static func readFolders() -> [LibraryFolder] {
+    var count: Int32 = 0
+    guard let list = dte_library_folders(&count) else { return [] }
+    defer { dte_folders_free(list, count) }
+    return UnsafeBufferPointer(start: list, count: Int(count)).map {
+      LibraryFolder(id: Int($0.id), path: String(cString: $0.path), count: Int($0.count))
     }
   }
 
-  /// by name, as the folders
+  /// the sidebar's rows
+  public static func rows(of saved: SavedFolders) async -> [SavedFolder] { await queue.run { saved.rows(of: readFolders()) } }
+
+  /// the ids of those of the library's folders that are in one, or are it
+  private static func folders(in path: String) -> [Int32] {
+    let keys = FolderKeys(), key = keys.key(path)
+    return readFolders().filter { FolderKeys.isWithin(keys.key($0.path), key) }.map { Int32($0.id) }
+  }
+
+  /// by name, as the Finder sorts
   public static func albums() async -> [PhotoAlbum] {
     await queue.run {
       var count: Int32 = 0
@@ -210,17 +215,15 @@ public enum PhotoLibrary {
 
   private static func query(_ source: PhotoSource, _ now: Date) -> (Int32, Int64) {
     switch source {
-    case .all: (Int32(DTE_PHOTOS_ALL), 0)
+    // read() finds them otherwise
+    case .folder, .mac, .all: (Int32(DTE_PHOTOS_ALL), 0)
     case .picked: (Int32(DTE_PHOTOS_PICKED), 0)
     case .rejected: (Int32(DTE_PHOTOS_REJECTED), 0)
     case .recentlyAdded: (Int32(DTE_PHOTOS_ADDED_SINCE), Int64(now.timeIntervalSince1970 - PhotoSource.recentDays * 86400))
     case .rated(let stars): (Int32(DTE_PHOTOS_RATED), Int64(stars))
     case .year(let year): (Int32(DTE_PHOTOS_YEAR), Int64(year))
     case .month(let year, let month): (Int32(DTE_PHOTOS_MONTH), Int64(year * 100 + month))
-    case .folder(let id): (Int32(DTE_PHOTOS_FOLDER), Int64(id))
     case .album(let id): (Int32(DTE_PHOTOS_ALBUM), Int64(id))
-    // read() finds the folder
-    case .mac: (Int32(DTE_PHOTOS_FOLDER), 0)
     // whole seconds: read() has the rest
     case .added(let from, _, _): (Int32(DTE_PHOTOS_ADDED_SINCE), Int64(from.timeIntervalSince1970.rounded(.down)))
     }
@@ -233,8 +236,14 @@ public enum PhotoLibrary {
 
   private static func read(_ source: PhotoSource, _ order: PhotoOrder, _ now: Date) -> [LibraryPhoto] {
     if case .mac(let path, _) = source {
-      return BrowsedFiles.shared.photos(in: path, library: folder(at: path).map { read(.folder($0), order, now) } ?? [], by: order)
+      return BrowsedFiles.shared.photos(in: path, library: folder(at: path).map { read(.all, order, now, in: [Int32($0)]) } ?? [], by: order)
     }
+    if case .folder(let path) = source { return read(.all, order, now, in: folders(in: path)) }
+    return read(source, order, now, in: nil)
+  }
+
+  /// `folders`: instead of the source
+  private static func read(_ source: PhotoSource, _ order: PhotoOrder, _ now: Date, in folders: [Int32]?) -> [LibraryPhoto] {
     let (kind, value) = query(source, now)
     let sort = switch order.key {
     case .captured: DTE_SORT_CAPTURED
@@ -243,8 +252,9 @@ public enum PhotoLibrary {
     case .stars: DTE_SORT_STARS
     }
     var count: Int32 = 0
-    guard let list = dte_library_photos(kind, value, Int32(sort), order.descending ? 1 : 0, &count)
-    else { return [] }
+    let read = folders.map { dte_library_photos_of($0, Int32($0.count), Int32(sort), order.descending ? 1 : 0, &count) }
+      ?? dte_library_photos(kind, value, Int32(sort), order.descending ? 1 : 0, &count)
+    guard let list = read else { return [] }
     defer { dte_photos_free(list, count) }
     func date(_ seconds: Double) -> Date? {
       seconds == DTE_NO_TIME ? nil : Date(timeIntervalSince1970: seconds)
@@ -326,7 +336,7 @@ public enum PhotoLibrary {
   }
 
   /// whether each folder can be read now
-  public static func states(of folders: [LibraryFolder]) async -> [LibraryFolder.ID: FileState] {
+  public static func states(of folders: [SavedFolder]) async -> [SavedFolder.ID: FileState] {
     await disks.run {
       Dictionary(folders.map { ($0.id, FileState(path: $0.path)) }, uniquingKeysWith: { a, _ in a })
     }

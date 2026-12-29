@@ -167,7 +167,7 @@ struct BrowsedFolderTests {
     let source = try #require(await PhotoLibrary.folders().first { $0.path == path })
     for key in PhotoOrder.Key.allCases {
       for descending in [false, true] {
-        let order = PhotoOrder(key: key, descending: descending), listed = await PhotoLibrary.photos(in: .folder(source.id), by: order)
+        let order = PhotoOrder(key: key, descending: descending), listed = await PhotoLibrary.photos(in: .folder(source.path), by: order)
         #expect(order.sorted(listed.reversed()) == listed)
       }
     }

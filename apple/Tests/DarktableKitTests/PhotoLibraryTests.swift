@@ -50,9 +50,14 @@ struct PhotoLibraryTests {
 
   @Test func foldersByNameWithCounts() async {
     let mine = await PhotoLibrary.folders().filter { $0.path.hasPrefix("/made/") }
-    #expect(mine.map(\.name) == ["shoot 2", "shoot 9", "shoot 10"])
-    #expect(mine.map(\.count) == [1002, 1000, 1000])
-    #expect(await PhotoLibrary.states(of: mine).values.allSatisfy { $0 == .missing })
+    #expect(mine.map(\.path) == ["/made/up 0/shoot 10", "/made/up 1/shoot 9", "/made/up 2/shoot 2"])
+    #expect(mine.map(\.count) == [1000, 1000, 1002])
+    let saved = SavedFolders(in: emptyFolder())
+    _ = saved.change { content in content.places = (mine.map(\.path) + ["/made", "/made/up", "/made/up 0"]).map { .init(path: $0, isByHand: true, unseen: []) } }
+    let rows = await PhotoLibrary.rows(of: saved)
+    #expect(rows.map(\.name) == ["made", "shoot 2", "shoot 9", "shoot 10", "up", "up 0"])
+    #expect(rows.map(\.count) == [3002, 1002, 1000, 1000, 0, 1000])
+    #expect(await PhotoLibrary.states(of: rows).values.allSatisfy { $0 == .missing })
   }
 
   // read by themselves, without the whole list
@@ -78,7 +83,7 @@ struct PhotoLibraryTests {
   }
 
   @Test func countsAreTheListsLengths() async {
-    let sources = [PhotoSource.all, .picked, .rejected, .recentlyAdded, .folder(Self.first)] + PhotoSource.ratings
+    let sources = [PhotoSource.all, .picked, .rejected, .recentlyAdded, .folder("/made/up 0/shoot 10")] + PhotoSource.ratings
     // other tests add photos to the library meanwhile
     var counted: [PhotoSource: Int] = [:], listed = counted
     for _ in 0..<1000 where counted.isEmpty || counted != listed {
@@ -87,7 +92,7 @@ struct PhotoLibraryTests {
     }
     #expect(counted == listed)
     // of the made-up ones alone: a rejected one that has the tag is not picked
-    #expect((counted[.picked] ?? 0) >= 514 && (counted[.rejected] ?? 0) >= 429 && counted[.folder(Self.first)] == 1000)
+    #expect((counted[.picked] ?? 0) >= 514 && (counted[.rejected] ?? 0) >= 429 && counted[.folder("/made/up 0/shoot 10")] == 1000)
   }
 
   @Test func sources() async {
@@ -96,10 +101,14 @@ struct PhotoLibraryTests {
     #expect(Set(picked.map(n)) == Set((0..<Self.count).filter { $0 % 5 == 0 && $0 % 7 != 0 }))
     #expect(Set(rejected.map(n)) == Set((0..<Self.count).filter { $0 % 7 == 0 }))
     // rejected ones stay in the lists
-    #expect(Set((await photos(.folder(Self.first + 1))).map(n)) == Set((0..<Self.count).filter { $0 % 3 == 1 }))
+    #expect(Set((await photos(.folder("/made/up 1"))).map(n)) == Set((0..<Self.count).filter { $0 % 3 == 1 }))
     #expect(Set((await photos(.recentlyAdded)).map(n)) == Set((0..<Self.count).filter { $0 / 100 <= 30 }
                                                                + [Self.count + 1, Self.count + 2]))
-    #expect(await photos(.folder(Self.first + 3)).isEmpty)
+    #expect(await photos(.folder("/made/up 3")).isEmpty)
+    #expect(await photos(.folder("/made/up")).isEmpty)
+    // each once, in the order asked for, also of several folders
+    let all = await photos(.folder("/made"), PhotoOrder(key: .name))
+    #expect(all.map(\.id) == (await photos(.all, PhotoOrder(key: .name))).map(\.id))
   }
 
   // a rejected photo keeps its stars, and is in no rating
@@ -222,7 +231,8 @@ struct PhotoLibraryTests {
     #expect(await PhotoLibrary.photos(in: .picked).contains { $0.id == s.libraryID })
     let folder = try #require(await PhotoLibrary.folders().first { $0.id == new.folder })
     #expect(folder.path == (path as NSString).deletingLastPathComponent)
-    #expect(await PhotoLibrary.states(of: [folder]) == [folder.id: .present])
+    let row = SavedFolder(path: folder.path, count: 1, folders: [folder.id])
+    #expect(await PhotoLibrary.states(of: [row]) == [row.id: .present])
   }
 
   @Test func aFileThatIsNotThere() throws {

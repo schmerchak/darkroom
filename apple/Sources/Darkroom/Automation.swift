@@ -745,14 +745,20 @@ final class Automation {
   }
 
   /// the library's photos by name, or those of the folder that ends in
-  /// `folder`: the window steps through them from now on
+  /// `folder`, which gets a row in the sidebar: the window steps through them from now on
   private func photos(_ r: AutomationRequest) async -> AutomationResponse {
     var source = PhotoSource.all
     if let name = r.string("folder") {
       guard let folder = await PhotoLibrary.folders().first(where: { $0.path.hasSuffix(name) }) else {
         return .failure("no folder \(name)")
       }
-      source = .folder(folder.id)
+      source = .folder(folder.path)
+      // a photo opened by itself adds no row, and only a row can be chosen
+      if model.library.folder(source) == nil {
+        guard let row = await model.folderRows.take([URL(filePath: folder.path)]).first else { return .failure("no row") }
+        source = .folder(row.path)
+        await model.library.load()
+      }
     }
     await model.library.choose(source, by: PhotoOrder(key: .name))
     return .success(["photos": .array(model.library.list.photos.map {
@@ -773,7 +779,7 @@ final class Automation {
       + section(.ratings, PhotoSource.ratings)
       + (library.years.isEmpty ? [] : section(.date, library.dateRows))
       + section(.albums, library.albums.map { .album($0.id) } + (model.naming.map { $0.album == nil ? [nil] : [] } ?? []))
-      + (library.folders.isEmpty ? [] : section(.folders, library.folders.map { .folder($0.id) }))
+      + (library.folders.isEmpty ? [] : section(.folders, library.folders.map(\.source)))
     let row = rows.firstIndex(of: source) ?? (open.contains(.mac) ? macRow(source, in: list) : nil)
     guard let row, row < list.numberOfRows else { return "no such row" }
     list.scrollRowToVisible(row)
@@ -810,7 +816,7 @@ final class Automation {
     let library = model.library
     let names: [(String, PhotoSource)] = [("all", .all), ("picked", .picked), ("rejected", .rejected), ("recentlyAdded", .recentlyAdded)]
       + PhotoSource.ratings.enumerated().map { ("rated:\(5 - $0.offset)", $0.element) }
-      + (library.lastImport.map { [("lastImport", $0)] } ?? []) + library.folders.map { ($0.path, .folder($0.id)) }
+      + (library.lastImport.map { [("lastImport", $0)] } ?? []) + library.folders.map { ($0.path, $0.source) }
       + library.albums.map { ("album:\($0.name)", .album($0.id)) } + model.macs.rows.map { ("mac:\($0.path)", $0.source) }
     let dates = library.years.flatMap { y in
       [("date:\(y.year)", y.source, y.count)] + y.months.map { ("date:\(y.year)-\($0.month)", $0.source, $0.count) }

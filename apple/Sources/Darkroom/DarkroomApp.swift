@@ -35,6 +35,7 @@ struct DarkroomApp: App {
         NewAlbumItem(model: model)
         ShownAlbumItems(model: model)
         Button("Add Folder to Library…") { model.choose(.folder) }
+        RemoveFolderItem(model: model)
         ImportPhotosItem(model: model)
       }
       // ⇧⌘E, as Photos exports
@@ -509,6 +510,8 @@ final class EditorModel {
   /// photos on their way to the Trash, out of the library, or back
   let removing = PhotoRemoving(trash: .of(ProcessInfo.processInfo.environment, home: NSHomeDirectory()))
   let albums = PhotoAlbums()
+  /// the sidebar's folders, as the user adds and removes them
+  let folderRows = FolderRows(SavedFolders(in: Paths.support))
   /// the sections of the sidebar that are not collapsed
   var openSections = SidebarSection.open()
   /// This Mac in the sidebar, and the folder of it that is looked at
@@ -712,6 +715,8 @@ final class EditorModel {
              "Check that darktable is built in \(Paths.engine.path).")
       }
       if let engine {
+        // before the photo a launch may open
+        await Task.detached { [saved = folderRows.saved] in saved.begin() }.value
         openLibrary()
         outputProfiles = engine.outputProfiles()
         Task { workProfiles = await Task.detached { engine.workProfiles() }.value }
@@ -753,6 +758,7 @@ final class EditorModel {
       removing.undoManager = undoManager
       pasting.undoManager = undoManager
       albums.undoManager = undoManager
+      folderRows.undoManager = undoManager
     }
   }
   /// each edit of the open image as a step of undo
@@ -1104,8 +1110,8 @@ final class EditorModel {
   /// what quitting waits for after the photos' own, in this order
   private var workToQuit: [(isRunning: Bool, finished: () async -> Void)] {
     [(removing.isRunning, removing.finished), (pasting.isRunning, pasting.finished), (albums.isRunning, albums.finished),
-     (adding.isRunning, adding.finished), (copying.isRunning, copying.finished), (photosImport.isRunning, photosImport.finished),
-     (export.running, export.finished)]
+     (folderRows.isRunning, folderRows.finished), (adding.isRunning, adding.finished), (copying.isRunning, copying.finished),
+     (photosImport.isRunning, photosImport.finished), (export.running, export.finished)]
   }
 
   /// something of a photo is still to be saved, or to be opened
@@ -1116,7 +1122,8 @@ final class EditorModel {
   /// what quitting waits for. a crop goes on as it stands, as with Done
   func finishToQuit() async {
     opens.cancel()
-    // what was added or copied stays
+    // what was added or copied stays, and the rest of a folder follows some day
+    isQuitting = true
     adding.cancel()
     copying.cancel()
     photosImport.cancel()
@@ -1144,6 +1151,8 @@ final class EditorModel {
     }
   }
 
+  @ObservationIgnored private var isQuitting = false
+
   /// an image was asked for during the launch: it ends once that is on
   /// screen
   @ObservationIgnored private var openRequested = false
@@ -1157,7 +1166,7 @@ final class EditorModel {
 
   /// the sidebar's lists and folders, and the photos of the one chosen: what
   /// the filmstrip shows and the window steps through
-  let library = LibraryBrowser()
+  @ObservationIgnored private(set) lazy var library = LibraryBrowser(folderRows.saved)
   /// the photo in the window, from the moment it is asked for: its session
   /// comes later
   private(set) var photo: Int? {
@@ -1279,7 +1288,13 @@ final class EditorModel {
     browsed.onFiles = { [weak self] in await self?.library.filesChanged() }
     Task { await macs.readDrives() }
     adding.onAdded = { [weak self] _ in self?.listSoon() }
-    adding.onFinished = { [weak self] in self?.added($0, since: self?.lookingAtStart) }
+    adding.onFinished = { [weak self] report in
+      guard let self else { return }
+      if report.isCanceled, !isQuitting { folderRows.leaveRest(of: addingFrom) }
+      if !adding.isRunning { addingFrom = [] }
+      added(report, since: lookingAtStart)
+    }
+    folderRows.onChange = { [weak self] in await self?.library.load() }
     copying.onAdded = { [weak self] in self?.listSoon() }
     copying.onFinished = { [weak self] in self?.added($0.library, since: self?.lookingAtCopy) }
     photosImport.onAdded = { [weak self] in self?.listSoon() }
@@ -2133,6 +2148,8 @@ final class EditorModel {
   }
   private var looking: Looking { Looking(photo: photo, source: library.selection, edit: session?.generation, selected: gridShown ? selection : nil) }
   @ObservationIgnored private var lookingAtStart: Looking?
+  /// what is being added
+  @ObservationIgnored private var addingFrom: [URL] = []
   @ObservationIgnored private var lookingAtCopy: Looking?
   @ObservationIgnored private var lookingAtPhotos: Looking?
   /// the sidebar's lists are being read, and photos came since
@@ -2143,7 +2160,9 @@ final class EditorModel {
     start()
     Task {
       guard await engine?.value != nil else { return }
+      let urls = await folderRows.take(urls)
       if !adding.isRunning { lookingAtStart = looking }
+      addingFrom += urls
       adding.add(urls)
     }
   }
@@ -2175,7 +2194,7 @@ final class EditorModel {
     Task {
       await library.load()
       // whoever has gone on to something else stays there
-      guard let source = report.source, was == looking else { return }
+      guard let source = library.source(of: report), was == looking else { return }
       show(source)
     }
   }
