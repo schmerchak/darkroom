@@ -100,10 +100,17 @@ struct HistoryView: View {
             .foregroundStyle(.readableSecondary)
           Spacer(minLength: 0)
           if !message.failures.isEmpty {
-            Button(all.unfolded.contains(entry.id) ? "Hide Details" : "Details") { withMotion { all.toggleFailures(of: entry.id) } }
+            let isUnfolded = all.unfolded.contains(entry.id)
+            IconButton(title: isUnfolded ? "Hide Details" : "Show Details", symbol: "chevron.right", turned: isUnfolded) {
+              withMotion { all.toggleFailures(of: entry.id) }
+            }
           }
           ForEach(all.offers(of: entry)) { offer in
-            Button(offer.title) { all.take(offer) }.help(offer.help ?? "")
+            if offer.title == FinderFiles.title {
+              ShowInFinderButton { all.take(offer) }
+            } else {
+              Button(offer.title) { all.take(offer) }.help(offer.help ?? "")
+            }
           }
         }
         .controlSize(.small)
@@ -165,7 +172,7 @@ private struct FailuresList: View {
             .help(failure.path)
             Spacer(minLength: 0)
             if there.contains(failure.path) {
-              Button(FinderFiles.title) { showInFinder(failure.path) }.controlSize(.small)
+              ShowInFinderButton { showInFinder(failure.path) }
             }
           }
         }
@@ -183,10 +190,37 @@ struct StopButton: View {
   let help: String
   let stop: () -> Void
 
+  var body: some View { IconButton(title: title, symbol: "xmark.circle.fill", help: help, action: stop) }
+}
+
+/// the magnifying glass that Safari's downloads have for it
+private struct ShowInFinderButton: View {
+  let show: () -> Void
+
+  var body: some View { IconButton(title: FinderFiles.title, symbol: "magnifyingglass.circle.fill", action: show) }
+}
+
+/// at the trailing edge of a row, its symbol on the margin and larger than it
+/// to a click
+private struct IconButton: View {
+  let title: String
+  let symbol: String
+  /// else the title
+  var help: String?
+  /// a quarter, as an open disclosure's chevron
+  var turned = false
+  let action: () -> Void
+
   var body: some View {
-    Button(title, systemImage: "xmark.circle.fill", action: stop)
-      .labelStyle(.iconOnly)
-      .buttonStyle(.borderless)
-      .help(help)
+    Button(action: action) {
+      Image(systemName: symbol)
+        .rotationEffect(.degrees(turned ? 90 : 0))
+        .frame(width: 22, height: 22)
+        .contentShape(.rect)
+    }
+    .buttonStyle(.borderless)
+    .padding(.horizontal, -4)
+    .help(help ?? title)
+    .accessibilityLabel(title)
   }
 }
