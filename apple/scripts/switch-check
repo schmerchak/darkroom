@@ -1667,7 +1667,19 @@ with checks.checked(work):
         press("d", command=True)
         press("e", command=True)
         checks.expect("File says so", "New Album with 3 Photos" in items(["File"]), True)
-        checks.expect("no album shown, nothing to remove from", [t for t in items(["Image"]) if "from Album" in t], [])
+        checks.expect("no album shown, nothing to remove from",
+                      [i["enabled"] for i in channel("menu", path=["Image"])["items"] if "from Album" in i["title"]], [False])
+        # its item has the key all the same: no sound, and nothing goes
+        for focus in ["photo", "sidebar", "filmstrip"]:
+            channel("focus", on=focus)
+            checks.expect(f"Delete outside an album, focus on the {focus}", channel("key", key="delete", real=True)["beeps"], 0)
+        run("mode", "info")
+        time.sleep(1)
+        channel("info", focus="title")
+        run("key", "abc")
+        checks.expect("Delete in a field outside an album", (channel("key", key="delete", real=True)["beeps"], channel("info").get("editing")), (0, "ab"))
+        run("key", "esc")
+        run("mode", "preview")
         run("menu", "File", "New Album with 3 Photos")
         until("its name is typed", lambda: channel("state")["albums"]["naming"], "Untitled Album", 5)
         time.sleep(0.5)

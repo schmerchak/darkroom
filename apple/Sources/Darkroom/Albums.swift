@@ -236,11 +236,9 @@ struct AlbumCommandItems: View {
       }
     }
     .disabled(!model.canRemove)
-    if model.shownAlbum != nil {
-      Button(PhotoAlbums.removeTitle(model.severalSelected ?? 1)) { model.removeFromAlbum() }
-        .keyboardShortcut(.removeFromAlbum)
-        .disabled(!model.canRemove)
-    }
+    Button(PhotoAlbums.removeTitle(model.severalSelected ?? 1)) { model.removeFromAlbum() }
+      .keyboardShortcut(.removeFromAlbum)
+      .disabled(model.shownAlbum == nil || !model.canRemove)
   }
 }
 
