@@ -189,6 +189,7 @@ final class Automation {
     if let t = model.renderTime { s["renderMs"] = .number(milliseconds(t)) }
     if let l = model.latency { s["latencyMs"] = .number(milliseconds(l)) }
     if let alert = alert() { s["alert"] = alert }
+    if !model.finder.shown.isEmpty { s["shownInFinder"] = .array(model.finder.shown.map { .string($0) }) }
     if let window = model.window {
       s["window"] = .object([
         "visible": .bool(window.occlusionState.contains(.visible)),

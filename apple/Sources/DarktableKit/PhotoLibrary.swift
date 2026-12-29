@@ -291,6 +291,7 @@ public enum PhotoLibrary {
   /// a photo's file; nil for no such photo. it waits for a write to the
   /// library: off the main thread
   public static func path(of photo: Int) -> String? {
+    guard LibraryPhoto.isInLibrary(photo) else { return BrowsedFiles.shared.path(of: photo) }
     var look = dte_look()
     guard dte_photo_look(Int32(photo), &look) != 0 else { return nil }
     defer { dte_look_free(&look) }

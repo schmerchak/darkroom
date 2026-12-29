@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3 -B
-"""switch-check <image> [modules] [modes] [marks] [before] [steady] [library] [culling] [arrows] [select] [paste] [trash] [albums] [mac] [sidebar] [export] [panel] [opening] [tooltips]: all of it, or the parts
+"""switch-check <image> [modules] [modes] [marks] [before] [steady] [library] [culling] [arrows] [select] [paste] [trash] [albums] [mac] [sidebar] [export] [context] [panel] [opening] [tooltips]: all of it, or the parts
 named, each under a minute and from a start of its own, through the app's
 automation channel, in the background.
 modules: what a module header's switch does to the inspector. On opens the
@@ -57,6 +57,8 @@ export: the selected photos from the grid and the filmstrip, by the menu, the
 sheet and the last preset; an edit not saved yet; edits, the Trash and a Stop
 while others wait; two of one name; photos the library does not have; to Photos,
 which is a folder of the test's own.
+context: Show in Finder for what is selected, which a test run only notes, and
+with a file gone.
 panel: the inspector shows whole: each pane, at a launch, opened the first time
 and again, goes from the skeleton to all its rows, and from the last photo's to
 the next one's, with nothing in between; photos flipped through leave it alone.
@@ -67,9 +69,9 @@ not. read from outside by accessibility, which needs the permission for it.
 """
 import json, os, random, re, shutil, subprocess, tempfile, time
 import checks
-from checks import appstate, attempt, channel, counted, failures, prefer, run, until
+from checks import appstate, attempt, channel, counted, failures, prefer, run, until, trouble
 
-photo, parts = checks.begin(["modules", "modes", "marks", "before", "steady", "library", "culling", "arrows", "select", "paste", "trash", "albums", "mac", "sidebar", "export", "panel", "opening", "tooltips"], apart=True)
+photo, parts = checks.begin(["modules", "modes", "marks", "before", "steady", "library", "culling", "arrows", "select", "paste", "trash", "albums", "mac", "sidebar", "export", "context", "panel", "opening", "tooltips"], apart=True)
 work = tempfile.mkdtemp(prefix="switch-check-")
 # a library of its own
 home = os.environ["DARKROOM_HOME"] = os.path.join(work, "home")
@@ -746,7 +748,7 @@ with checks.checked(work):
         prefer(librarySelection="folder:/not/there")
         run("launch", copy)
         listed("a folder the library has no more", "all", "".join(p["name"][0] for p in channel("library")["photos"]))
-    if {"culling", "arrows", "select", "paste", "trash", "albums", "mac", "sidebar", "export"} & set(parts):
+    if {"culling", "arrows", "select", "paste", "trash", "albums", "mac", "sidebar", "export", "context"} & set(parts):
 
         def shoot(folder, names):
             os.makedirs(os.path.join(work, folder))
@@ -2117,6 +2119,39 @@ with checks.checked(work):
         def step(name):
             return lambda: channel("photo", id=ids[name])
 
+    if "context" in parts:
+        shoot("c1", "abcdef")
+        run("chrome", "sidebar")
+        channel("window", frame=[100, 100, 1500, 900])
+        row("c1", 6)
+        ids = by_letter()
+        folder = os.path.join(work, "c1")
+
+        def in_finder():
+            return "".join(os.path.basename(f)[0] for f in channel("state").get("shownInFinder", []))
+
+        def can_show():
+            return next(i["enabled"] for i in channel("menu", path=["File"])["items"] if i["title"] == "Show in Finder")
+
+        press("b")
+        until("a file is there", can_show, True, 5)
+        press("d", command=True)
+        run("menu", "File", "Show in Finder")
+        until("both in the Finder, the one in the window first", in_finder, "bd", 5)
+        os.rename(os.path.join(folder, "e" + kind), os.path.join(folder, "gone"))
+        press("e", command=True)
+        until("one of three is gone", can_show, True, 5)
+        run("menu", "File", "Show in Finder")
+        time.sleep(0.5)
+        checks.expect("the other two", in_finder(), "bd")
+        channel("grid", show=True)
+        until("the grid", lambda: channel("grid")["laidOut"], True, 5)
+        press("e", "grid")
+        until("none is there", can_show, False, 5)
+        press("a", "grid")
+        until("another is", can_show, True, 5)
+        os.rename(os.path.join(folder, "gone"), os.path.join(folder, "e" + kind))
+        trouble("Show in Finder")
     if "panel" in parts:
         for m in ["adjust", "modules", "info", "crop"]:
             whole(f"{m} at first", lambda: run("mode", m), ["", "s"] if m == "adjust" else ["mode", "", "s"])

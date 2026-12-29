@@ -40,6 +40,8 @@ struct DarkroomApp: App {
       // ⇧⌘E, as Photos exports
       CommandGroup(replacing: .importExport) {
         ExportItems(model: model)
+        Divider()
+        ShowInFinderItem(model: model)
       }
       ChromeCommands(model: model)
       // under the system's Select All (AppDelegate.aimSelectAll)
@@ -117,6 +119,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   static func pressed(_ event: NSEvent, _ model: EditorModel) {
     guard !model.gridShown, let window = event.window, window === model.window else { return }
     var hit = window.contentView?.superview.flatMap { $0.hitTest($0.convert(event.locationInWindow, from: nil)) }
+    // it opens the row's menu
+    if event.modifierFlags.contains(.control) { return }
     // a folder's triangle
     if hit is NSButton { return }
     while let view = hit, !(view is NSTableView) { hit = view.superview }
@@ -182,7 +186,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   @objc private func menusWillOpen(_ notification: Notification) {
-    if notification.object as? NSMenu === NSApp.mainMenu { Self.aimSelectAll(model) }
+    guard notification.object as? NSMenu === NSApp.mainMenu else { return }
+    Self.aimSelectAll(model)
+    model.finder.ask(model.selection)
   }
   /// SwiftUI makes the items anew as their menu opens
   @objc private func menuGotItem(_ notification: Notification) {
@@ -562,6 +568,8 @@ final class EditorModel {
   let details = PhotoDetails()
   /// its stars, flag and color label
   let marks = CurrentMarks()
+  /// Show in Finder
+  let finder = FinderFiles { NSWorkspace.shared.activateFileViewerSelecting($0) }
   /// the marks can be changed now: not in crop mode, where X is the crop's
   var canMark: Bool { marks.image != nil && (!cropping || gridShown) }
   /// from a menu item, which may not be up to date (updateMenus)
@@ -1428,6 +1436,7 @@ final class EditorModel {
     let several = next.photos.count > 1 ? next.photos.count : nil
     if severalSelected != several { severalSelected = several }
     countOutside()
+    finder.follow(next)
     if gridShown { markSelection() } else if marks.image == next.current { marks.others = next.photos }
     grid?.selectionChanged(from: last)
     filmstrip?.selectionChanged(from: last)

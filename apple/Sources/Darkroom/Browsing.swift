@@ -30,6 +30,7 @@ struct MacFolderRow: View {
   private var label: some View {
     Label { Text(folder.name).lineLimit(1) } icon: { Image(systemName: folder.kind.symbol) }
       .help(folder.path)
+      .contextMenu { ShowFolderInFinderItem(model: model, path: folder.path) }
       .tag(folder.source)
   }
 }

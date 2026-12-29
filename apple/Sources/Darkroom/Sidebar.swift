@@ -39,6 +39,7 @@ struct Sidebar: View {
         Section(isExpanded: isOpen(.folders)) {
           ForEach(library.folders) { folder in
             FolderRow(folder: folder, detail: library.details[folder.path], state: library.states[folder.id] ?? .present)
+              .contextMenu { ShowFolderInFinderItem(model: model, path: folder.path) }
               .tag(PhotoSource.folder(folder.id))
           }
         } header: {
