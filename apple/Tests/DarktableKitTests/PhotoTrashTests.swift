@@ -294,12 +294,24 @@ struct PhotoTrashTests {
     #expect(!rows(rated).isEmpty)
   }
 
-  @Test func aFileThatIsNotThereStays() throws {
-    let gone = try shot("A.jpg"), away = try shot("B.jpg")
-    try FileManager.default.removeItem(at: folder.appending(path: "A.jpg"))
-    let before = rows(gone)
-    #expect(refused(gone, to: trash) == "The file is no longer there. You can remove the photo from the library instead.")
-    #expect(rows(gone) == before)
+  // deleted in the Finder: either command clears it from the library
+  @Test func onesWhoseFilesWereDeletedGo() throws {
+    for to in [trash, nil] {
+      let photo = try shot("A.jpg")
+      #expect(marks(4).write(image: photo))
+      for name in ["A.jpg", "A.jpg.xmp"] { try FileManager.default.removeItem(at: folder.appending(path: name)) }
+      let before = rows(photo)
+      let removed = try #require(try PhotoRemoval.takeOut(photo, to: to))
+      #expect(rows(photo).isEmpty && removed.files.isEmpty && names(bin).isEmpty)
+      // undo has its edits
+      #expect(try PhotoRemoval.putBack(removed) == nil)
+      #expect(rows(photo) == before)
+      #expect(try PhotoRemoval.takeOut(photo, to: to) != nil)
+    }
+  }
+
+  @Test func aFileOnADiskThatIsNotThereStays() throws {
+    let away = try shot("B.jpg")
     let disk = "/Volumes/none-\(UUID().uuidString)/photos"
     #expect(dte_library_exec("UPDATE main.film_rolls SET folder = '\(disk)' WHERE folder = '\(folder.path)'") == 0)
     #expect(refused(away, to: trash) == "Its disk isn’t connected.")
@@ -317,17 +329,13 @@ struct PhotoTrashTests {
     #expect(try PhotoRemoval.takeOut(away, to: nil) != nil)
   }
 
-  // moved without its sidecar, or both deleted: only the library has its edits
-  @Test func editsOfAPhotoThatIsGoneAreNotDropped() throws {
-    let photo = try shot("A.jpg"), plain = try shot("B.jpg")
+  // both deleted, and the photo put back by hand after an undo
+  @Test func editsOfAPhotoThatWasGoneAreWrittenOnceItIsThere() throws {
+    let photo = try shot("A.jpg")
     #expect(marks(4).write(image: photo))
-    for name in ["A.jpg", "A.jpg.xmp", "B.jpg"] { try FileManager.default.removeItem(at: folder.appending(path: name)) }
+    for name in ["A.jpg", "A.jpg.xmp"] { try FileManager.default.removeItem(at: folder.appending(path: name)) }
     let before = rows(photo)
-    #expect(refused(photo, to: nil) == "Its file is missing, and only the library has its edits. To keep them, put the file back in its folder first.")
-    #expect(rows(photo) == before)
-    #expect(try PhotoRemoval.takeOut(plain, to: nil) != nil)
-    // asked again it goes, and undo has them
-    let removed = try #require(try PhotoRemoval.takeOut(photo, to: nil, anyway: true))
+    let removed = try #require(try PhotoRemoval.takeOut(photo, to: nil))
     #expect(rows(photo).isEmpty && stays(removed) == nil && rows(photo) == before && names(folder).isEmpty)
     try Self.picture.write(to: folder.appending(path: "A.jpg"))
     #expect(try PhotoRemoval.takeOut(photo, to: nil) != nil)

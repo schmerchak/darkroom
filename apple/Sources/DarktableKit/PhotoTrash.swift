@@ -95,7 +95,8 @@ enum PhotoRemoval {
   /// out of the library with all its versions, and its files with their
   /// sidecars to `trash`; nil: they stay. nil for one that is not in the
   /// library any more: it went with another version of it. `anyway`: out of the
-  /// library also if only that has its edits
+  /// library also if only that has its edits. one whose file was deleted already
+  /// just leaves the library, either way: undo has its edits until the app ends
   static func takeOut(_ photo: Int, to trash: TrashCan?, anyway: Bool = false) throws(RemovalProblem) -> RemovedPhoto? {
     let path = PhotoLibrary.path(of: photo)
     let move = Moving(trash)
@@ -107,10 +108,11 @@ enum PhotoRemoval {
       return RemovedPhoto(photos: UnsafeBufferPointer(start: ids, count: Int(count)).map(Int.init), path: path ?? "", files: move.moved)
     case DTE_OUT_GONE: return nil
     case DTE_OUT_MISSING where path.map { FileState(path: $0) } == .offline: throw .offline
-    case DTE_OUT_MISSING: throw RemovalProblem(reason: "The file is no longer there. You can remove the photo from the library instead.")
+    case DTE_OUT_MISSING, DTE_OUT_UNSAVED where !anyway && path.map { FileState(path: $0) } == .missing:
+      return try takeOut(photo, to: nil, anyway: true)
+    case DTE_OUT_MISSING: throw RemovalProblem(reason: "The file is no longer there.")
     case DTE_OUT_UNSAVED:
       let reason = switch path.map({ FileState(path: $0) }) {
-      case .missing: "Its file is missing, and only the library has its edits. To keep them, put the file back in its folder first."
       case .offline: "Its disk isn’t connected, and only the library has its latest edits. To keep them, connect the disk first."
       default: "Its edits couldn’t be saved beside it. To keep them, make sure you can write to its folder."
       }

@@ -27,8 +27,8 @@ extension AppDelegate {
   static let deleteKeys: Set<UInt16> = [51, 117]
 
   /// Command-Delete from wherever the focus is, but text, and Delete alone,
-  /// which is for an album's photos and does nothing elsewhere. true: that is
-  /// all it does
+  /// which is for an album's photos, and elsewhere for those whose files are
+  /// gone. true: that is all it does
   static func takesDelete(_ event: NSEvent, _ model: EditorModel) -> Bool {
     let flags = event.heldKeys, focus = event.window?.firstResponder
     guard deleteKeys.contains(event.keyCode) else { return false }
@@ -44,7 +44,9 @@ extension AppDelegate {
     }
     // a curve removes its point with it
     guard flags.isEmpty, event.window === model.window, !(focus is NSText), !usesArrows(focus) else { return false }
-    if !event.isARepeat { model.removeFromAlbum() }
+    if !event.isARepeat {
+      if model.shownAlbum != nil { model.removeFromAlbum() } else { model.removeMissing() }
+    }
     return true
   }
 }
@@ -66,5 +68,18 @@ extension EditorModel {
     endTyping()
     let photos = targets(only)
     removing.remove(photos, kind, names: names(of: photos))
+  }
+
+  /// those of the selected whose files were deleted leave the library. the disk
+  /// is asked: a thumbnail may be from before that
+  func removeMissing() {
+    guard canRemove, window?.attachedSheet == nil else { return }
+    let photos = targets(nil)
+    Task {
+      let missing = await Task.detached { photos.filter { PhotoLibrary.state(of: $0) == .missing } }.value
+      guard !missing.isEmpty else { return }
+      endTyping()
+      removing.remove(missing, .library, names: names(of: missing))
+    }
   }
 }
