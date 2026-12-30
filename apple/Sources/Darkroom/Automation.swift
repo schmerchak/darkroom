@@ -437,10 +437,10 @@ final class Automation {
   /// the app's error alert, or any sheet or modal window, with its text
   private func alert() -> JSONValue? {
     if model.showingError, let error = model.error {
-      return .object(["title": .string(error.title), "message": .string(error.message)])
+      return .object(["title": .string(error.title), "message": .string(error.message), "button": error.action.map { .string($0.title) } ?? .null])
     }
     if model.export.showingFailure, let failure = model.export.failure {
-      return .object(["title": .string(failure.title), "message": .string(failure.message)])
+      return .object(["title": .string(failure.title), "message": .string(failure.message), "button": failure.action.map { .string($0.title) } ?? .null])
     }
     if let alert = model.quitAlert { return .object(["title": .string(alert.messageText), "message": .string(alert.informativeText)]) }
     if let sheet = model.window?.attachedSheet { return .object(["sheet": .string(sheet.title)]) }
@@ -1628,7 +1628,7 @@ final class Automation {
     return Shortcut(key, Shortcut.Modifiers(held.filter { m.contains($0.0) }.map(\.1))).title
   }
 
-  /// the alert, answered after the script has read it: its only button is OK
+  /// the alert, answered after the script has read it
   /// `button`: another than the one that changes nothing
   private func dismiss(_ r: AutomationRequest) -> AutomationResponse {
     if let alert = model.quitAlert {
@@ -1638,11 +1638,20 @@ final class Automation {
       RunLoop.main.perform(inModes: [.common, .modalPanel]) { MainActor.assumeIsolated { button.performClick(nil) } }
       return .success(["dismissed": .string(alert.messageText)])
     }
+    func press(_ action: AlertAction?) -> Bool {
+      guard let name = r.string("button") else { return true }
+      guard let action, action.title == name else { return false }
+      // once this is answered: it may end the app
+      Task { action.perform() }
+      return true
+    }
     if model.export.showingFailure, let failure = model.export.failure {
+      guard press(failure.action) else { return .failure("no such button") }
       model.export.showingFailure = false
       return .success(["dismissed": .string(failure.title)])
     }
     guard model.showingError, let error = model.error else { return .failure("no alert is open") }
+    guard press(error.action) else { return .failure("no such button") }
     model.showingError = false
     return .success(["dismissed": .string(error.title)])
   }

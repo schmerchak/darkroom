@@ -76,4 +76,25 @@ struct StartupTests {
       } catch { #expect((error as? LibraryInUse)?.process == 1) }
     }
   }
+
+  /// after a crash: its number is another process' by now, or was never written
+  @Test(arguments: ["1", ""]) func aLockLeftOverIsCleared(_ text: String) async {
+    await #expect(processExitsWith: .success) { [text] in
+      let config = StartupTests.configDirectory()
+      for file in ["/library.db.lock", "/data.db.lock"] {
+        try text.write(toFile: config + file, atomically: true, encoding: .utf8)
+        // before this Mac started, and process 1 with it
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_500_000_000)], ofItemAtPath: config + file)
+      }
+      _ = try await Engine.start(root: Fixture.repo.appending(path: "build").path, configDirectory: config, library: config + "/library.db")
+    }
+  }
+
+  @Test func aLockThatMayBeInUseIsNotLeftOver() throws {
+    let file = emptyFolder("lock").appending(path: "library.db.lock").path
+    for text in ["", "1", "\(getpid())"] {
+      try text.write(toFile: file, atomically: true, encoding: .utf8)
+      #expect(!LibraryLock.isLeftOver(file), "\(text)")
+    }
+  }
 }

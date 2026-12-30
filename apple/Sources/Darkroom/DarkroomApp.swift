@@ -434,7 +434,7 @@ final class EditorModel {
   var renderTime: Duration?
   var latency: Duration?
   /// the last thing that went wrong, until something succeeds
-  private(set) var error: (title: String, message: String)?
+  private(set) var error: (title: String, message: String, action: AlertAction?)?
   /// the error is being shown; dismissing it keeps `error`
   var showingError = false
   /// an image is open in the engine
@@ -2077,7 +2077,8 @@ final class EditorModel {
     Task {
       guard await photosGate.mayRead() else {
         return fail("Darkroom isn’t allowed to see your photos.",
-                    "To import from Photos, open System Settings > Privacy & Security > Photos, and allow full access for Darkroom. Darkroom only copies photos: it doesn’t change or delete any.")
+                    "To import from Photos, allow full access for Darkroom in System Settings. Darkroom only copies photos: it doesn’t change or delete any.",
+                    .photosSettings)
       }
       guard canImportPhotos else { return }
       if let chosen = photosGate.chosen { offer.choose(chosen) }
@@ -2513,23 +2514,35 @@ final class EditorModel {
     }
   }
 
-  /// says who has the library: another copy of this app, or what else has the
-  /// number of one that crashed
+  /// says who has the library: another copy of this app, most likely
   private func fail(_ inUse: LibraryInUse) {
-    let other = inUse.process.flatMap { NSRunningApplication(processIdentifier: $0) }
-    if let other, other.bundleIdentifier == Bundle.main.bundleIdentifier {
-      let one = other.bundleURL.map { "the one at \(($0.path as NSString).abbreviatingWithTildeInPath)" } ?? "the other one"
-      fail("Another copy of Darkroom is open.",
-           "Only one copy can use your library at a time. Quit \(one), then open this one again.")
+    guard let other = inUse.process.flatMap({ NSRunningApplication(processIdentifier: $0) }) else {
+      let who = inUse.process.map { "Another program (process \($0))" } ?? "Another program"
+      return fail("Your library is in use.", "\(who) has it open.", AlertAction("Try Again") { AppDelegate.startOver() })
+    }
+    let isCopy = other.bundleIdentifier == Bundle.main.bundleIdentifier
+    let place = other.bundleURL.map { " It’s at \(($0.path as NSString).abbreviatingWithTildeInPath)." } ?? ""
+    let action = AlertAction(isCopy ? "Quit Other Copy and Continue" : "Quit It and Continue") { [weak self] in self?.takeOver(from: other, inUse) }
+    if isCopy {
+      fail("Another copy of Darkroom is open.", "Only one copy can use your library at a time.\(place)", action)
     } else {
-      let folder = (Paths.support.path as NSString).abbreviatingWithTildeInPath
-      fail("Your library is locked.",
-           "Darkroom may have quit unexpectedly. If no other copy is open, delete data.db.lock and library.db.lock in \(folder), then open Darkroom again.")
+      fail("Your library is in use.", "“\(other.localizedName ?? "Another app")” has it open.", action)
     }
   }
 
-  func fail(_ title: String, _ message: String) {
-    error = (title, message)
+  /// the other one quits as if asked by the user: it saves, and may ask first
+  private func takeOver(from other: NSRunningApplication, _ inUse: LibraryInUse) {
+    other.terminate()
+    if !TestRun.isOn { other.activate() }
+    Task {
+      let end = ContinuousClock.now + .seconds(30)
+      while !other.isTerminated, .now < end { try? await Task.sleep(for: .milliseconds(100)) }
+      if other.isTerminated { AppDelegate.startOver() } else { fail(inUse) }
+    }
+  }
+
+  func fail(_ title: String, _ message: String, _ action: AlertAction? = nil) {
+    error = (title, message, action)
     showingError = true
   }
 
@@ -4111,7 +4124,7 @@ struct ContentView: View {
       }
       .modifier(ShowsTitle(model: model))
       .alert(model.error?.title ?? "", isPresented: $model.showingError) {
-        Button("OK") {}
+        AlertButtons(action: model.error?.action)
       } message: {
         Text(model.error?.message ?? "")
       }
@@ -4122,7 +4135,7 @@ struct ContentView: View {
       .sheet(item: $model.photosOffer) { PhotosSheet(model: model, offer: $0) }
       .modifier(RenameSheetHost(model: model))
       .alert(model.export.failure?.title ?? "", isPresented: Bindable(model.export).showingFailure) {
-        Button("OK") {}
+        AlertButtons(action: model.export.failure?.action)
       } message: {
         Text(model.export.failure?.message ?? "")
       }

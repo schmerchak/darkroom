@@ -25,11 +25,19 @@ struct ExportSettingsTests {
     #expect(ExportSettings.load(from: defaults) == s)
   }
 
+  @Test func whatIsLeftEmptyIsTheUsual() {
+    var settings = ExportSettings()
+    (settings.folder, settings.template) = ("", " ")
+    #expect(settings.filledIn == ExportSettings())
+    (settings.folder, settings.template) = ("/out", "a")
+    #expect(settings.filledIn == settings)
+  }
+
   @Test func whatWasToldOfEachStandsWithoutTheWholeResult() {
     let one = ExportResult.Image(source: "/in/A.cr2", status: .exported, files: ["/out/A.jpg"], error: nil)
     let result = ExportResult(json: nil, of: ["1", "2"], told: [0: one])
     #expect(result.images.map(\.status) == [.exported, .failed] && result.files == ["/out/A.jpg"])
-    #expect(result.problems.map(\.reason) == ["darktable stopped before it was exported."])
+    #expect(result.problems.map(\.reason) == ["It’s not known whether it was exported."])
   }
 
   @Test func aResultThatCannotBeReadIsNoCleanFinish() {

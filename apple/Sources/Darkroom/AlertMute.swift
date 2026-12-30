@@ -35,6 +35,9 @@ enum AlertMute {
 /// else runs, it starts the process over with them; a run that would still
 /// use the user's library ends here
 enum TestRun {
+  /// nothing is to come to the front
+  static var isOn: Bool { getenv("DARKROOM_AUTOMATION") != nil }
+
   static func ensure() {
     guard let user = getpwuid(getuid()).map({ String(cString: $0.pointee.pw_dir) }) else { return }
     var again = false

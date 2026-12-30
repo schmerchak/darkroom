@@ -23,8 +23,14 @@ extension ExportJob: ExportWork {}
 
 /// why an export did not start
 public enum ExportProblem: Error, Equatable {
+  /// darktable is not running
+  case notStarted
+  /// this build has no such format
+  case noFormat(String)
   /// the engine did not take the settings, or there is no photo
   case refused
+  /// what the system said
+  case failed(String)
   /// what was changed last is not in the library, which an export reads
   case notSaved
   /// Photos is not to get new photos from the app
@@ -32,16 +38,19 @@ public enum ExportProblem: Error, Equatable {
 
   public var title: String {
     switch self {
-    case .refused: "The export could not start."
+    case .notStarted, .noFormat, .refused, .failed: "The export could not start."
     case .notSaved: "Nothing was exported."
     case .noPhotos: "Darkroom isn’t allowed to add to Photos."
     }
   }
   public var message: String {
     switch self {
-    case .refused: "Check the settings and try again."
-    case .notSaved: "The latest changes could not be saved, so the export would lack them. Make sure that the startup disk isn’t full, then try again."
-    case .noPhotos: "Open System Settings > Privacy & Security > Photos, and allow Darkroom to add photos."
+    case .notStarted: "darktable isn’t running."
+    case .noFormat(let format): "This build of darktable can’t export \(format.uppercased()) files."
+    case .refused: "darktable didn’t accept the settings."
+    case .failed(let reason): reason
+    case .notSaved: "The latest changes could not be saved, so the export would lack them. The startup disk may be full."
+    case .noPhotos: "You can allow it in System Settings."
     }
   }
 }
@@ -81,7 +90,7 @@ public final class Exporting {
       } catch {
         guard isStopping else {
           phase = .idle
-          return failed(error as? ExportProblem ?? .refused)
+          return failed(error as? ExportProblem ?? .failed(error.localizedDescription))
         }
         result = ExportResult(canceled: true, images: [])
       }

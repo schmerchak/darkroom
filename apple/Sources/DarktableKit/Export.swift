@@ -104,6 +104,15 @@ public struct ExportSettings: Codable, Equatable, Sendable {
     toPhotos = try c.decodeIfPresent(Bool.self, forKey: .toPhotos) ?? d.toPhotos
   }
 
+  /// a folder or a file name left empty is the usual one
+  public var filledIn: ExportSettings {
+    var all = self
+    let usual = ExportSettings()
+    if folder.isEmpty { all.folder = usual.folder }
+    if template.trimmingCharacters(in: .whitespaces).isEmpty { all.template = usual.template }
+    return all
+  }
+
   /// the settings as the engine takes them (dtengine.h, export)
   public var engineJSON: String {
     var o: [String: JSONValue] = [
@@ -196,7 +205,7 @@ public struct ExportResult: Decodable, Sendable, Equatable {
   init(json: Data?, of paths: [String], told: [Int: Image] = [:]) {
     self = json.flatMap { try? JSONDecoder().decode(Self.self, from: $0) }
       ?? Self(canceled: false, images: paths.enumerated().map { i, path in
-        told[i] ?? Image(source: path, status: .failed, files: [], error: "darktable stopped before it was exported.")
+        told[i] ?? Image(source: path, status: .failed, files: [], error: "it’s not known whether it was exported.")
       })
   }
 

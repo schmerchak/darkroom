@@ -7,15 +7,43 @@ public struct EngineError: Error, CustomStringConvertible {
 
 /// another process has the library open, which one at a time can
 public struct LibraryInUse: Error, Equatable {
-  /// the process darktable's lock names. after a crash that can be any app that
-  /// got the number since: darktable only asks whether it is alive
+  /// the process darktable's lock names
   public let process: Int32?
 
   /// darktable locks data.db first, and lets go of it if library.db is locked
   init(configDirectory: String, library: String) {
-    process = [configDirectory + "/data.db.lock", library + ".lock"].lazy
+    process = LibraryLock.files(configDirectory: configDirectory, library: library).lazy
       .compactMap { try? String(contentsOfFile: $0, encoding: .utf8) }
       .compactMap { Int32($0.prefix { $0.isNumber }) }.first
+  }
+}
+
+/// the files that keep a second process out of the library
+enum LibraryLock {
+  static func files(configDirectory: String, library: String) -> [String] { [configDirectory + "/data.db.lock", library + ".lock"] }
+
+  /// after a crash another process can have the number in them, and darktable,
+  /// which only asks whether that is alive, would not start. whoever wrote one
+  /// started before it: one that names a later process, or none, is left over
+  static func clear(configDirectory: String, library: String) {
+    for file in files(configDirectory: configDirectory, library: library) where isLeftOver(file) { unlink(file) }
+  }
+
+  static func isLeftOver(_ file: String, now: Date = .now) -> Bool {
+    guard let text = try? String(contentsOfFile: file, encoding: .utf8),
+          let written = try? FileManager.default.attributesOfItem(atPath: file)[.modificationDate] as? Date else { return false }
+    // it is empty for an instant while it is made
+    guard let process = Int32(text.prefix { $0.isNumber }) else { return now.timeIntervalSince(written) > 10 }
+    // one that is gone is darktable's to see
+    guard let started = start(of: process) else { return false }
+    return started.timeIntervalSince(written) > 2
+  }
+
+  private static func start(of process: Int32) -> Date? {
+    var info = kinfo_proc(), size = MemoryLayout<kinfo_proc>.stride, name = [CTL_KERN, KERN_PROC, KERN_PROC_PID, process]
+    guard sysctl(&name, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
+    let time = info.kp_proc.p_un.__p_starttime
+    return Date(timeIntervalSince1970: Double(time.tv_sec) + Double(time.tv_usec) / 1e6)
   }
 }
 
@@ -25,6 +53,7 @@ public final class Engine: Sendable {
   /// main thread; without it this prepares itself, safely on the main
   /// thread only. one per process: a later call gets the running one
   public init(root: String, configDirectory: String, library: String) throws {
+    LibraryLock.clear(configDirectory: configDirectory, library: library)
     switch dte_init(root, configDirectory, library) {
     case 0: break
     case 2: throw LibraryInUse(configDirectory: configDirectory, library: library)

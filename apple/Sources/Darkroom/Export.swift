@@ -25,7 +25,7 @@ final class ExportModel {
     set { exporting.onPhase = newValue }
   }
   /// an export that failed, for its alert
-  private(set) var failure: (title: String, message: String)?
+  private(set) var failure: (title: String, message: String, action: AlertAction?)?
   var showingFailure = false
 
   /// the export of `phase` goes to Photos
@@ -176,6 +176,7 @@ final class ExportModel {
   /// export with these settings: the sheet's Export button. the sheet goes away at once and
   /// the export goes on behind the window
   func start(_ settings: ExportSettings, _ photos: [Int]? = nil) {
+    let settings = settings.filledIn
     let photos = photos ?? chosen
     guard !running, !photos.isEmpty else { return }
     settings.save()
@@ -189,7 +190,9 @@ final class ExportModel {
     let first = selected().first
     exporting.start(count: photos.count) { [self] in
       guard await save?(photos) == true else { throw ExportProblem.notSaved }
-      guard let engine = await engine?() else { throw ExportProblem.refused }
+      guard let engine = await engine?() else { throw ExportProblem.notStarted }
+      await loadFormats()
+      guard formats.contains(where: { $0.name == settings.format }) else { throw ExportProblem.noFormat(settings.format) }
       @MainActor func job(_ settings: ExportSettings) async throws -> ExportJob {
         let at = photos.firstIndex { $0 == first } ?? 0
         let job = await Task.detached(priority: .userInitiated) { engine.export(settings, paths: photos.map(String.init), first: at) }.value
@@ -209,7 +212,14 @@ final class ExportModel {
         try? FileManager.default.removeItem(at: folder)
         throw error
       }
-    } finished: { [self] in finish($0) } failed: { [self] in fail($0.title, $0.message) }
+    } finished: { [self] in finish($0) } failed: { [self] in
+      let action: AlertAction? = switch $0 {
+      case .noPhotos: .photosSettings
+      case .notSaved: AlertAction("Try Again") { [self] in start(settings, photos) }
+      default: nil
+      }
+      fail($0.title, $0.message, action)
+    }
   }
 
   /// stop before the next image; the one being rendered is not kept
@@ -228,8 +238,8 @@ final class ExportModel {
     if result.images.count == 1, let failed = result.problems.first { fail("“\(failed.name)” could not be exported.", failed.reason) }
   }
 
-  private func fail(_ title: String, _ message: String) {
-    failure = (title, message)
+  private func fail(_ title: String, _ message: String, _ action: AlertAction? = nil) {
+    failure = (title, message, action)
     showingFailure = true
   }
 }
