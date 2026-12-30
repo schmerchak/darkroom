@@ -67,6 +67,19 @@ struct PhotoRelocationTests {
     #expect(try PhotoRelocation.locate(photo, at: to.path).now == photo && exposure(photo) == 1.25)
   }
 
+  // it was open a moment ago, and what was read of it is in memory
+  @Test func undoneItCannotBeOpened() throws {
+    let (photo, url) = try edited("A.cr2"), to = new.appending(path: "A.cr2")
+    try move(url, to)
+    let done = try PhotoRelocation.locate(photo, at: to.path)
+    var session = Fixture.engine.open(photo: photo)
+    _ = session?.render()
+    #expect(session != nil)
+    session = nil
+    try PhotoRelocation.undo(done)
+    #expect(Fixture.engine.open(photo: photo) == nil)
+  }
+
   @Test func renamedItKeepsAllItHas() throws {
     let (photo, url) = try edited("A.cr2"), to = old.appending(path: "Dunes.cr2")
     try move(url, to)

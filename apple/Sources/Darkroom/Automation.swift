@@ -78,6 +78,16 @@ final class Automation {
       // as a disk that comes, or a click on the "folder"
       model.newPhotos.look(in: r.string("folder"), asks: r.string("folder") != nil)
       return .success([:])
+    case "locate":
+      // the file or folder "path", as chosen in the panel of Locate…
+      guard let path = r.string("path") else { return .failure("no path") }
+      if let folder = r.string("folder") { model.choose(.missingFolder(folder)) } else {
+        guard model.canLocate(nil), let photo = model.targets(nil).first else { return .failure("the menu item is off") }
+        model.choose(.missing(photo, ""))
+      }
+      model.importing = false
+      model.chosen([URL(filePath: path)])
+      return .success([:])
     case "card": return card(r)
     case "photosapp": return photosApp(r)
     case "photos": return await photos(r)
@@ -1925,7 +1935,8 @@ final class Automation {
       case "exported": done = !model.export.running
       case "removed": done = !model.removing.isRunning
       case "albums": done = !model.albums.isRunning
-      default: return .failure("wait for started, open, added, looked, copied, pasted, exported, removed, albums, rendered, settled, drafted, grid or alert")
+      case "located": done = !model.locating.isRunning
+      default: return .failure("wait for started, open, added, looked, copied, pasted, exported, removed, albums, located, rendered, settled, drafted, grid or alert")
       }
       if done {
         var answer = state()

@@ -1,12 +1,12 @@
 /// what a photo's context menu has, in the grid, in the filmstrip and on the
 /// canvas. each is in the menu bar too, where what does not apply is dimmed
 public enum PhotoCommand: Sendable {
-  case pick, reject, unflag, rating, label, addToAlbum, removeFromAlbum, copySettings, pasteSettings, export, showInFinder, trash
+  case pick, reject, unflag, rating, label, addToAlbum, removeFromAlbum, copySettings, pasteSettings, export, showInFinder, locate, trash
 
   static let groups: [[PhotoCommand]] = [
     [.pick, .reject, .unflag, .rating, .label],
     [.addToAlbum, .removeFromAlbum, .copySettings, .pasteSettings],
-    [.export, .showInFinder, .trash],
+    [.export, .showInFinder, .locate, .trash],
   ]
 
   /// the photos a menu is for
@@ -21,9 +21,10 @@ public enum PhotoCommand: Sendable {
     public var canExport: Bool
     /// one of them has a file, as far as is known
     public var hasFile: Bool
+    public var isOne: Bool
 
-    public init(flags: Set<PhotoFlag>, inAlbum: Bool, canCopySettings: Bool, canPasteSettings: Bool, canExport: Bool, hasFile: Bool) {
-      (self.flags, self.inAlbum, self.canExport, self.hasFile) = (flags, inAlbum, canExport, hasFile)
+    public init(flags: Set<PhotoFlag>, inAlbum: Bool, canCopySettings: Bool, canPasteSettings: Bool, canExport: Bool, hasFile: Bool, isOne: Bool = true) {
+      (self.flags, self.inAlbum, self.canExport, self.hasFile, self.isOne) = (flags, inAlbum, canExport, hasFile, isOne)
       (self.canCopySettings, self.canPasteSettings) = (canCopySettings, canPasteSettings)
     }
   }
@@ -39,6 +40,7 @@ public enum PhotoCommand: Sendable {
     case .pasteSettings: subject.canPasteSettings
     case .export: subject.canExport
     case .showInFinder: subject.hasFile
+    case .locate: subject.isOne && !subject.hasFile
     case .rating, .label, .addToAlbum, .trash: true
     }
   }

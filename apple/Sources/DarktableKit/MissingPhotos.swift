@@ -1,0 +1,84 @@
+import Darwin
+import Foundation
+import Synchronization
+
+/// a photo of the library and where its file is to be
+struct PhotoFile: Equatable, Sendable {
+  let photo: Int
+  let path: String
+}
+
+/// finds the files of photos that were moved outside the app
+struct MissingPhotos: Sendable {
+  struct Match: Equatable, Sendable {
+    let photo: Int
+    let file: String
+  }
+
+  let photos: @Sendable () -> [PhotoFile]
+  /// it is certainly not there: its disk is, and may be asked
+  let isGone: @Sendable (String) -> Bool
+  /// taken at the same time by the same camera
+  let isFile: @Sendable (String, Int) -> Bool
+  let locate: @Sendable (Int, String) throws(RemovalProblem) -> RelocatedPhoto
+
+  static let none = MissingPhotos(photos: { [] }, isGone: { _ in false }, isFile: { _, _ in false },
+                                  locate: { _, _ throws(RemovalProblem) in throw .library })
+
+  /// the library's, for work nobody asked for: it waits for no photo that is
+  /// open. it remembers what it read of files: the folders are looked through often
+  static func library() -> MissingPhotos {
+    let read = Read()
+    return MissingPhotos(photos: PhotoLibrary.files, isGone: isCertainlyGone, isFile: read.isFile,
+                         locate: { photo, path throws(RemovalProblem) in try PhotoRelocation.locate(photo, at: path, waits: false) })
+  }
+
+  private final class Read: Sendable {
+    private let known = Mutex<[String: Bool]>([:])
+    @Sendable func isFile(_ path: String, _ photo: Int) -> Bool {
+      guard let file = FileID(path) else { return false }
+      let key = "\(photo) \(file.size) \(file.seconds) \(file.nanoseconds) \(path)"
+      if let was = known.withLock({ $0[key] }) { return was }
+      let now = PhotoRelocation.isFile(path, of: photo)
+      known.withLock { $0[key] = now }
+      return now
+    }
+  }
+
+  @Sendable static func isCertainlyGone(_ path: String) -> Bool {
+    var there = stat()
+    // a folder the app may not look into is none of these
+    guard lstat(path, &there) != 0, errno == ENOENT || errno == ENOTDIR else { return false }
+    return FileState(path: path) == .missing
+  }
+
+  /// what the user says does not belong together
+  static func pair(_ old: String, _ new: String) -> String { old + "\n" + new }
+
+  private static func name(_ path: String) -> String {
+    (path as NSString).lastPathComponent.precomposedStringWithCanonicalMapping.lowercased()
+  }
+
+  /// those that are certain: a missing photo's name, and only one file that is it
+  /// - moved: a folder and where it is now. a file at its old place there needs
+  ///   no date, and goes before others
+  func matches(among files: [String], apart: Set<String> = [], moved: (from: String, to: String)? = nil) -> [Match] {
+    let named = Dictionary(grouping: files, by: Self.name)
+    var gone: [String: Int] = [:]
+    // every version has the same file
+    for photo in photos() where named[Self.name(photo.path)] != nil {
+      if let moved, !FolderKeys.isWithin(photo.path, moved.from) { continue }
+      gone[photo.path] = min(gone[photo.path] ?? .max, photo.photo)
+    }
+    return gone.sorted { $0.key < $1.key }.compactMap { path, photo in
+      let others = (named[Self.name(path)] ?? []).filter { $0 != path && !apart.contains(Self.pair(path, $0)) }
+      guard !others.isEmpty, isGone(path) else { return nil }
+      if let moved {
+        let place = moved.to + path.dropFirst(moved.from.count)
+        if others.contains(place), isFile(place, photo) || PhotoLibrary.captureTime(of: place) == nil { return Match(photo: photo, file: place) }
+      }
+      let its = others.filter { isFile($0, photo) }
+      return its.count == 1 ? Match(photo: photo, file: its[0]) : nil
+    }
+  }
+}

@@ -41,6 +41,9 @@ struct Sidebar: View {
             FolderRow(folder: folder, detail: library.details[folder.path], state: library.states[folder.id] ?? .present)
               .contextMenu {
                 ShowFolderInFinderItem(model: model, path: folder.path)
+                if library.states[folder.id] ?? .present != .present {
+                  Button("Locate Folder…") { model.choose(.missingFolder(folder.path)) }
+                }
                 Button(FolderRows.removeTitle) { model.folderRows.remove(folder.path) }
               }
               .tag(folder.source)

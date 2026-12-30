@@ -107,9 +107,9 @@ static void _let_use(const GArray *ids)
 }
 
 // from now on nothing uses them. FALSE if something goes on using one
-static gboolean _end_uses(const GArray *ids)
+static gboolean _end_uses_within(const GArray *ids, const gint64 time)
 {
-  const gint64 until = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+  const gint64 until = g_get_monotonic_time() + time;
   gboolean in_time = TRUE;
   g_mutex_lock(&_use_lock);
   if(!_out) _out = g_hash_table_new(NULL, NULL);
@@ -121,6 +121,8 @@ static gboolean _end_uses(const GArray *ids)
   if(!in_time) _let_use(ids);
   return in_time;
 }
+
+static gboolean _end_uses(const GArray *ids) { return _end_uses_within(ids, 10 * G_TIME_SPAN_SECOND); }
 
 static gboolean _prepare(void)
 {
@@ -1130,7 +1132,7 @@ static void _free_both(GArray **own, GArray **there)
   *own = *there = NULL;
 }
 
-int dte_photo_relocate(const int image, const char *path, const int other, dte_relocated *relocated)
+int dte_photo_relocate(const int image, const char *path, const int other, const int waits, dte_relocated *relocated)
 {
   memset(relocated, 0, sizeof(*relocated));
   if(!darktable.db || !path) return DTE_OUT_FAILED;
@@ -1152,7 +1154,8 @@ int dte_photo_relocate(const int image, const char *path, const int other, dte_r
     if(there->len) g_array_append_vals(all, there->data, there->len);
     _free_both(&own, &there);
     result = DTE_OUT_BUSY;
-    if(_end_uses(all))
+    // meanwhile none of them can be opened
+    if(_end_uses_within(all, waits ? 10 * G_TIME_SPAN_SECOND : 200 * G_TIME_SPAN_MILLISECOND))
     {
       g_mutex_lock(&dte_library_write_lock);
       result = _of_both(image, real, &own, &there);

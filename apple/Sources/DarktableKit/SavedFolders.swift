@@ -37,6 +37,8 @@ public final class SavedFolders: Sendable {
     var writing: [FolderWriting] = []
     /// what macOS let the app see, and whom (GuardedFolders)
     var allowed: [String: String] = [:]
+    /// files that the user says are not a missing photo's (MissingPhotos.pair)
+    var apart: Set<String> = []
 
     init(places: [Place]) { self.places = places }
     init(from decoder: any Decoder) throws {
@@ -46,6 +48,7 @@ public final class SavedFolders: Sendable {
       notes = try c.decodeIfPresent([String: FolderNote].self, forKey: .notes) ?? [:]
       writing = try c.decodeIfPresent([FolderWriting].self, forKey: .writing) ?? []
       allowed = try c.decodeIfPresent([String: String].self, forKey: .allowed) ?? [:]
+      apart = try c.decodeIfPresent(Set<String>.self, forKey: .apart) ?? []
     }
   }
 

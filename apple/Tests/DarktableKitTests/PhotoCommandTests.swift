@@ -13,6 +13,9 @@ struct PhotoCommandTests {
     other.flags = [.pick, .none]
     #expect(PhotoCommand.groups(for: other)[0] == [.pick, .reject, .unflag, .rating, .label])
     other = PhotoCommand.Subject(flags: [.reject], inAlbum: true, canCopySettings: false, canPasteSettings: true, canExport: false, hasFile: false)
-    #expect(PhotoCommand.groups(for: other) == [[.pick, .unflag, .rating, .label], [.addToAlbum, .removeFromAlbum, .pasteSettings], [.trash]])
+    #expect(PhotoCommand.groups(for: other) == [[.pick, .unflag, .rating, .label], [.addToAlbum, .removeFromAlbum, .pasteSettings], [.locate, .trash]])
+    // each has a place of its own
+    other.isOne = false
+    #expect(PhotoCommand.groups(for: other).last == [.trash])
   }
 }

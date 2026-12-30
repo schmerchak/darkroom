@@ -38,6 +38,7 @@ struct PhotoMenuItems: View {
     case .pasteSettings: Button(Shortcut.pasteSettings.name) { model.pasteSettings(only) }
     case .export: Button(ExportModel.title(count)) { model.export(only) }
     case .showInFinder: Button(FinderFiles.title) { model.showInFinder(only) }
+    case .locate: Button(PhotoLocating.title) { model.locate(only) }
     case .trash: Button(PhotoRemoving.Kind.trash.title(count)) { model.remove(.trash, only) }
     }
   }
@@ -84,7 +85,8 @@ extension EditorModel {
                  canPasteSettings: only.map { _ in pasting.hasCopy } ?? canPasteSettings,
                  canExport: only.map { _ in !export.running && !export.showingSheet } ?? canExport,
                  // the menu does not wait for the disk: what its thumbnail found
-                 hasFile: only.map { [.missing, .offline].contains(thumbnails.thumbnail(of: $0, pixels: 1)?.state) != true } ?? finder.isThere)
+                 hasFile: only.map { [.missing, .offline].contains(thumbnails.thumbnail(of: $0, pixels: 1)?.state) != true } ?? finder.isThere,
+                 isOne: photos.count == 1)
   }
 
   func export(_ only: Int? = nil) { export.present(only.map { [$0] }) }

@@ -2116,6 +2116,7 @@ struct ImageCommands: Commands {
       MarkCommandItems(model: model)
       Divider()
       AlbumCommandItems(model: model)
+      LocateItem(model: model)
       RemoveCommandItems(model: model)
       Divider()
       // Lightroom Classic's name and key; ⌘R alone turns the image. grayed

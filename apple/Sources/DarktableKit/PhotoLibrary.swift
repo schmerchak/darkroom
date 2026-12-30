@@ -279,11 +279,15 @@ public enum PhotoLibrary {
   static let notWritten = "The library could not be written."
 
   /// the keys of its photos' files. from a worker
-  static func fileKeys(_ keys: FolderKeys) -> Set<String> {
+  static func fileKeys(_ keys: FolderKeys) -> Set<String> { Set(files().map { keys.key(ofFile: $0.path) }) }
+
+  /// where each photo's file is, as the library has it: also those that are
+  /// gone. from a worker
+  static func files() -> [PhotoFile] {
     let folders = Dictionary(uniqueKeysWithValues: readFolders().map { ($0.id, $0.path) })
-    return Set(read(.all, PhotoOrder(key: .name), .now, in: nil).compactMap { photo in
-      folders[photo.folder].map { keys.key(ofFile: $0 + "/" + photo.name) }
-    })
+    return read(.all, PhotoOrder(key: .name), .now, in: nil).compactMap { photo in
+      folders[photo.folder].map { PhotoFile(photo: photo.id, path: $0 + "/" + photo.name) }
+    }
   }
 
   /// when a photo was taken, "2026:12:24 23:59:59", as its camera wrote it.
@@ -293,6 +297,17 @@ public enum PhotoLibrary {
     var time = [CChar](repeating: 0, count: Int(DTE_TIME_LENGTH))
     guard dte_capture_time(path, &time) != 0 else { return nil }
     return String(decoding: time.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
+  }
+
+  /// when a photo of the library was taken: its camera's clock, as if that was in
+  /// Greenwich. from a worker
+  static func recordedTime(of photo: Int) -> Date? { read(.all, PhotoOrder(key: .name), .now, in: nil).first { $0.id == photo }?.captured }
+
+  /// the same of what captureTime() tells
+  static func date(_ time: String) -> Date? {
+    let format = DateFormatter()
+    (format.locale, format.timeZone, format.dateFormat) = (Locale(identifier: "en_US_POSIX"), .gmt, "yyyy:MM:dd HH:mm:ss")
+    return format.date(from: time)
   }
 
   /// a photo's file; nil for no such photo. it waits for a write to the

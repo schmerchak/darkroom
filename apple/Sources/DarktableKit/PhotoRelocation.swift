@@ -18,11 +18,12 @@ public struct RelocatedPhoto: Equatable, Sendable {
 /// a missing photo's way to its file, one after another. it can wait for the
 /// library and the disk: from a worker
 enum PhotoRelocation {
-  /// `isOther`: the user chose a file that may be another picture
-  static func locate(_ photo: Int, at path: String, isOther: Bool = false) throws(RemovalProblem) -> RelocatedPhoto {
+  /// `isOther`: the user chose a file that may be another picture. `waits`: also
+  /// for a photo that is open
+  static func locate(_ photo: Int, at path: String, isOther: Bool = false, waits: Bool = true) throws(RemovalProblem) -> RelocatedPhoto {
     var done = dte_relocated()
     let from = PhotoLibrary.path(of: photo) ?? ""
-    switch Int(dte_photo_relocate(Int32(photo), path, isOther ? 1 : 0, &done)) {
+    switch Int(dte_photo_relocate(Int32(photo), path, isOther ? 1 : 0, waits ? 1 : 0, &done)) {
     case DTE_OUT_DONE:
       defer { dte_free(done.gone) }
       return RelocatedPhoto(photo: photo, now: Int(done.image), gone: UnsafeBufferPointer(start: done.gone, count: Int(done.count)).map(Int.init),

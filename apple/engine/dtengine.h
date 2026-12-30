@@ -848,10 +848,12 @@ typedef struct dte_relocated
    that one too the two become one photo, or versions of it where both have
    something of their own. no photo's file is touched; sidecars are written
    there, and one that says something else is kept as *.other.xmp. `other`: it
-   may be another picture, whose metadata is read. DTE_OUT_DONE, _MISSING if
+   may be another picture, whose metadata is read. `waits`: for as long as
+   dte_photo_take_out() for a photo in use; 0: nobody asked for it, and it is
+   _BUSY at once. DTE_OUT_DONE, _MISSING if
    there is no such photo file, _KNOWN if its own is where it was, or as
    dte_photo_take_out(). dte_free() `gone`. from a worker, as that one */
-int dte_photo_relocate(int image, const char *path, int other, dte_relocated *relocated);
+int dte_photo_relocate(int image, const char *path, int other, int waits, dte_relocated *relocated);
 /* the library is as it was before, but for what was edited since */
 int dte_photo_relocate_back(int number);
 

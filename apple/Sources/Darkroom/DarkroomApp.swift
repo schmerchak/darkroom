@@ -35,6 +35,7 @@ struct DarkroomApp: App {
         NewAlbumItem(model: model)
         ShownAlbumItems(model: model)
         Button("Add Folder to Library…") { model.choose(.folder) }
+        LocateFolderItem(model: model)
         RemoveFolderItem(model: model)
         ImportPhotosItem(model: model)
       }
@@ -504,7 +505,11 @@ final class EditorModel {
   /// a download of it
   private(set) var filmDownload: Engine.DownloadState = .idle
   /// the open panel is showing, for files and folders, or for a folder to add
-  enum Choosing { case files, folder }
+  enum Choosing: Equatable {
+    case files, folder
+    /// a photo, or a folder of the sidebar, and where it was
+    case missing(Int, String), missingFolder(String)
+  }
   var importing = false
   private(set) var choosing = Choosing.files
   func choose(_ what: Choosing) {
@@ -522,6 +527,8 @@ final class EditorModel {
   let folderRows: FolderRows
   /// what is new in them on its way into the library
   let newPhotos: NewPhotos
+  /// missing photos on their way to their files
+  let locating: PhotoLocating
   /// the sections of the sidebar that are not collapsed
   var openSections = SidebarSection.open()
   /// an album is being given a name in the sidebar
@@ -685,7 +692,7 @@ final class EditorModel {
   // here ran twice (two OpenCL starts at once corrupted Apple's compiler)
   init() {
     let saved = SavedFolders(in: Paths.support)
-    (folderRows, newPhotos, copying) = (FolderRows(saved), NewPhotos(saved), CardCopying(saved))
+    (folderRows, newPhotos, copying, locating) = (FolderRows(saved), NewPhotos(saved), CardCopying(saved), PhotoLocating(saved))
   }
 
   /// start darktable, once, on a worker: about 1.7 s, while the window
@@ -764,6 +771,7 @@ final class EditorModel {
       details.undoManager = undoManager
       marks.undoManager = undoManager
       removing.undoManager = undoManager
+      locating.undoManager = undoManager
       pasting.undoManager = undoManager
       albums.undoManager = undoManager
       folderRows.undoManager = undoManager
@@ -1143,7 +1151,7 @@ final class EditorModel {
 
   /// what quitting waits for after the photos' own, in this order
   private var workToQuit: [(isRunning: Bool, finished: () async -> Void)] {
-    [(removing.isRunning, removing.finished), (pasting.isRunning, pasting.finished), (albums.isRunning, albums.finished),
+    [(removing.isRunning, removing.finished), (locating.isRunning, locating.finished), (pasting.isRunning, pasting.finished), (albums.isRunning, albums.finished),
      (folderRows.isRunning, folderRows.finished), (newPhotos.isRunning, newPhotos.finished), (adding.isRunning, adding.finished), (copying.isRunning, copying.finished),
      (photosImport.isRunning, photosImport.finished), (export.running, export.finished)]
   }
@@ -1245,6 +1253,8 @@ final class EditorModel {
   @ObservationIgnored private var previewed: (photo: Int, image: CGImage)?
   /// of the photos that were in the window: undo can go back to them
   @ObservationIgnored private var names: [Int: String] = [:]
+  /// let go of for a moment (readyToLocate())
+  @ObservationIgnored private var reopens: Int?
   /// R pressed before the photo was open
   @ObservationIgnored private var cropsOnceOpen = false
   /// something was changed since the photo was opened
@@ -1295,6 +1305,8 @@ final class EditorModel {
     removing.onReturning = { [weak self] in self?.spotAtUndo = self?.spot }
     removing.onOut = { [weak self] in await self?.left($0, stayed: $1) }
     removing.onBack = { [weak self] in await self?.cameBack($0, stayed: $1) }
+    locating.prepare = { [weak self] in await self?.readyToLocate($0) }
+    locating.onChange = { [weak self] in await self?.relocated($0, isBack: $1) }
     albums.onLeaving = { [weak self] in self?.leavesAlbum($0, $1) == true }
     albums.onReturning = { [weak self] in self?.spotAtUndo = self?.spot }
     albums.onChange = { [weak self] in await self?.albumChanged($0, left: $1, isBack: $2) }
@@ -1326,17 +1338,19 @@ final class EditorModel {
     folderRows.onChange = { [weak self] in await self?.library.load() }
     newPhotos.hold = { [weak self] in
       guard let self else { return }
-      for work in [folderRows.finished, adding.finished, folderRows.finished, copying.finished, photosImport.finished, export.finished, removing.finished] {
+      for work in [folderRows.finished, adding.finished, folderRows.finished, copying.finished, photosImport.finished, export.finished, removing.finished, locating.finished] {
         await work()
       }
     }
     newPhotos.onAdded = { [weak self] _ in self?.listSoon() }
     newPhotos.onFinished = { [weak self] in self?.found($0) }
+    newPhotos.onLocated = { [weak self] in self?.found($0) }
     copying.onAdded = { [weak self] in self?.listSoon() }
     copying.onFinished = { [weak self] in self?.added($0.library, since: self?.lookingAtCopy) }
     photosImport.onAdded = { [weak self] in self?.listSoon() }
     photosImport.onFinished = { [weak self] in self?.added($0.library, since: self?.lookingAtPhotos) }
     tellNotifications()
+    tellLocating()
     if let last = LastImport(in: Paths.support) { library.imported(last.source) }
     Task {
       await library.load()
@@ -1777,6 +1791,43 @@ final class EditorModel {
     spotAtUndo = spot
   }
 
+  /// a photo in the window of one of these files is let go of: it is open again
+  /// once they are another's (relocated())
+  private func readyToLocate(_ files: [String]) async {
+    await marks.flushed()
+    guard let photo else { return }
+    let isIt = await Task.detached { files.contains { PhotoLibrary.isFile($0, of: photo) } }.value
+    guard isIt, photo == self.photo else { return }
+    reopens = photo
+    opens.cancel()
+    leave()
+    await closings.closed(photo)
+  }
+
+  /// photos have their files again, or with undo are without
+  private func relocated(_ photos: [RelocatedPhoto], isBack: Bool) async {
+    let again = reopens
+    reopens = nil
+    await library.load()
+    thumbnails.retryFailed()
+    previews?.retryFailed()
+    unmeasurable = []
+    measure()
+    finder.follow(selection)
+    guard let photo else { return }
+    // one that was at that place is this one now
+    let now = isBack ? photo : photos.first { $0.gone.contains(photo) }?.now ?? photo
+    guard now != photo || again == photo || problem != nil else { return }
+    if gridShown {
+      if again == photo { closePhoto() }
+      return
+    }
+    let name = await Task.detached { PhotoLibrary.path(of: now) }.value.map { ($0 as NSString).lastPathComponent }
+    guard photo == self.photo else { return }
+    if now != photo { selectOne(now) }
+    open(now, name: name ?? title, marks: listed(now)?.marks ?? marks.marks, again: again == photo)
+  }
+
   /// true if they are listed, and go as those to the Trash do
   private func leavesAlbum(_ photos: [Int], _ album: Int) -> Bool {
     guard library.selection == .album(album) else { return false }
@@ -1823,8 +1874,9 @@ final class EditorModel {
 
   /// a photo of the library: its preview at once, its render once that is
   /// there. the last photo's edit is saved meanwhile
-  private func open(_ next: Int, name: String, marks expected: PhotoMarks) {
-    guard next != photo || problem != nil else { return changeChrome { $0.showPhoto() } }
+  /// - again: it is in the window, without its session
+  private func open(_ next: Int, name: String, marks expected: PhotoMarks, again: Bool = false) {
+    guard next != photo || problem != nil || again else { return changeChrome { $0.showPhoto() } }
     defer { changeChrome { $0.showPhoto() } }
     if !launch.over { openRequested = true }
     start()
@@ -4095,6 +4147,7 @@ struct CanvasArea: View {
             Text(problem.message).foregroundStyle(.readableSecondary)
           } actions: {
             if problem == .missing, let photo = model.photo, model.isTarget(photo) {
+              Button(PhotoLocating.title) { model.locate(photo) }
               Button(PhotoRemoving.Kind.library.title(1)) { model.remove(.library, photo) }
             }
           }
@@ -4179,10 +4232,12 @@ struct ContentView: View {
       }
       // one for both: of two on a view only the last works
       .fileImporter(isPresented: $model.importing,
-                    allowedContentTypes: model.choosing == .folder ? [.folder] : [.image, .rawImage, .folder],
-                    allowsMultipleSelection: true) { result in
-        if case .success(let urls) = result { model.open(urls) }
+                    allowedContentTypes: model.choosing.types,
+                    allowsMultipleSelection: !model.choosing.isOne) { result in
+        if case .success(let urls) = result { model.chosen(urls) }
       }
+      .fileDialogMessage(model.choosing.message.map(Text.init(verbatim:)))
+      .fileDialogDefaultDirectory(model.choosing.start)
       .fileDialogConfirmationLabel(model.choosing == .folder ? "Add" : "Open")
       .dropDestination(for: URL.self) { urls, _ in
         guard model.dragged == nil else { return false }
