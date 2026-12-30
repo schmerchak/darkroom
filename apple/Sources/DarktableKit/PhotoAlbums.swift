@@ -124,6 +124,10 @@ public final class PhotoAlbums {
   /// whose sidecars are to be written
   @ObservationIgnored private var behind: [Int] = []
   @ObservationIgnored private var saving: Task<Void, Never>?
+  /// whose sidecars could not be written, each time it was tried
+  @ObservationIgnored public private(set) var unsaved: [Int] = []
+  /// a disk may be busy for a moment
+  static let saveAgainAfter: [Duration] = [.milliseconds(200), .seconds(1)]
 
   @ObservationIgnored private let store: AlbumStore
   @ObservationIgnored private let patience: Duration
@@ -273,17 +277,24 @@ public final class PhotoAlbums {
     guard saving == nil, !behind.isEmpty else { return }
     saving = Task {
       let start = ContinuousClock.now, write = store.writeSidecar
-      var done = 0, failed = 0
-      while !behind.isEmpty {
+      var done = 0, failed: [Int] = [], pauses = Self.saveAgainAfter[...]
+      while true {
+        if behind.isEmpty {
+          guard !failed.isEmpty, let pause = pauses.popFirst() else { break }
+          try? await Task.sleep(for: pause)
+          let waits = Set(behind)
+          behind += failed.filter { !waits.contains($0) }
+          failed = []
+        }
         // a few at a time, as PhotoRemoving
         let some = behind.prefix(200).map(\.self)
         // taken out first: one changed while it is written is written again
         behind.removeFirst(some.count)
         let (written, bad) = await Self.sidecars.run {
           let began = ContinuousClock.now
-          var written = 0, bad = 0
+          var written = 0, bad: [Int] = []
           while written < some.count, .now - began < .milliseconds(100) {
-            if !autoreleasepool(invoking: { write(some[written]) }) { bad += 1 }
+            if !autoreleasepool(invoking: { write(some[written]) }) { bad.append(some[written]) }
             written += 1
           }
           return (written, bad)
@@ -291,13 +302,24 @@ public final class PhotoAlbums {
         behind.insert(contentsOf: some.dropFirst(written), at: 0)
         done += written
         failed += bad
+        let tried = Set(some.prefix(written))
+        unsaved.removeAll { tried.contains($0) }
         if .now - start > patience, !behind.isEmpty { progress = Progress(done: done, total: done + behind.count) }
       }
       saving = nil
       // the library has it, and the photo's next change writes it
-      if failed > 0 { trouble = "The library has the change, but the sidecar files of \(failed.photos) could not be written." }
+      if !failed.isEmpty {
+        unsaved += failed
+        trouble = "The library has the change, but the sidecar files of \(failed.count.photos) could not be written."
+      }
       progress = nil
     }
+  }
+
+  /// those are tried once more
+  public func saveAgain() {
+    trouble = nil
+    save(unsaved)
   }
 
   /// once everything asked for is done, and written

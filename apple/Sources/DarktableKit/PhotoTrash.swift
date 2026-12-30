@@ -179,6 +179,8 @@ private final class Moving {
   private let back: [RemovedPhoto.Moved]
   /// what the last go moved, to be taken back
   private var done: [(from: String, to: String)] = []
+  /// the folders it made for that, the innermost last
+  private var made: [String] = []
 
   init(_ trash: TrashCan?) { (self.trash, back) = (trash, []) }
   init(back: [RemovedPhoto.Moved]) { (trash, self.back) = (nil, back) }
@@ -216,11 +218,7 @@ private final class Moving {
   private func bring() throws(RemovalProblem) {
     guard let photo = back.last else { return }
     let folder = (photo.from as NSString).deletingLastPathComponent
-    switch FileState(path: folder) {
-    case .offline: throw .offline
-    case .missing: throw RemovalProblem(reason: "Its folder no longer exists.")
-    case .present: break
-    }
+    if FileState(path: folder) == .offline { throw .offline }
     var toMove: [RemovedPhoto.Moved] = [], gone: [String] = []
     for file in back {
       if let there = FileID(file.from) {
@@ -234,12 +232,26 @@ private final class Moving {
         gone.append(file.from)
       }
     }
+    if !toMove.isEmpty { try make(folder) }
     for file in toMove {
       do { try rename(file.to, to: file.from) } catch { throw RemovalProblem(error, moving: file.from) }
       done.append((file.to, file.from))
     }
     // the library writes a sidecar anew, but not another application's
     lost = gone.first { !$0.hasSuffix(".xmp") || $0.hasSuffix(".other.xmp") }.map { FileFailure(path: $0, reason: RemovalProblem.emptied.reason) }
+  }
+
+  /// a folder that was deleted meanwhile, with those it was in
+  private func make(_ folder: String) throws(RemovalProblem) {
+    var missing: [String] = [], path = folder
+    while path != "/", !path.isEmpty, FileID(path) == nil {
+      missing.insert(path, at: 0)
+      path = (path as NSString).deletingLastPathComponent
+    }
+    for path in missing {
+      do { try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: false) } catch { throw RemovalProblem(error, moving: path) }
+      made.append(path)
+    }
   }
 
   private func takeBack() {
@@ -249,6 +261,8 @@ private final class Moving {
         problem = RemovalProblem(reason: "“\((from as NSString).lastPathComponent)” couldn’t be moved back. It’s now at \(to).")
       }
     }
-    (done, moved) = ([], [])
+    // only if nothing else came into them
+    for folder in made.reversed() { rmdir(folder) }
+    (done, moved, made) = ([], [], [])
   }
 }

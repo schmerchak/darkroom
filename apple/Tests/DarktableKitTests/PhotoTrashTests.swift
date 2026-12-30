@@ -484,14 +484,26 @@ struct PhotoTrashTests {
     #expect(names(folder) == ["A.jpg", "A.jpg.xmp"] && !rows(photo).isEmpty)
   }
 
-  @Test func aFolderThatIsGoneIsNotMadeAgain() throws {
-    let photo = try shot("A.jpg"), removed = try out(photo)
-    let moved = folder.deletingLastPathComponent().appending(path: "moved-\(UUID().uuidString)")
-    try FileManager.default.moveItem(at: folder, to: moved)
-    #expect(stays(removed) == "Its folder no longer exists.")
-    #expect(!FileManager.default.fileExists(atPath: folder.path) && names(bin) == ["A.jpg"] && rows(photo).isEmpty)
-    try FileManager.default.moveItem(at: moved, to: folder)
+  // deleted in the Finder after the photo was: undo makes it again
+  @Test func aFolderThatIsGoneIsMadeAgain() throws {
+    let trip = folder.appending(path: "trip/day 1")
+    try FileManager.default.createDirectory(at: trip, withIntermediateDirectories: true)
+    let photo = try shot("A.jpg", in: trip)
+    #expect(marks(4).write(image: photo))
+    let before = rows(photo), removed = try out(photo)
+    try FileManager.default.removeItem(at: folder.appending(path: "trip"))
+    // not for a photo that cannot come back
+    let kept = bin.appending(path: "A.jpg"), aside = folder.appending(path: "aside.jpg")
+    try FileManager.default.moveItem(at: kept, to: aside)
+    #expect(stays(removed) == "It’s no longer in the Trash." && names(folder) == ["aside.jpg"])
+    try FileManager.default.moveItem(at: aside, to: kept)
+    // nor if the library cannot be written
+    dte_test_fail_commits(1)
+    let failed = stays(removed)
+    dte_test_fail_commits(0)
+    #expect(failed == "The library could not be written." && names(folder).isEmpty && names(bin) == ["A.jpg", "A.jpg.xmp"])
     #expect(stays(removed) == nil)
+    #expect(names(trip) == ["A.jpg", "A.jpg.xmp"] && rows(photo) == before && names(bin).isEmpty)
   }
 
   @Test func oneTheUserPutBackIsTakenAsItIs() throws {

@@ -392,6 +392,28 @@ struct SettingsPastingTests {
     #expect(rows(b) == masked)
   }
 
+  @Test func aSidecarThatCouldNotBeWrittenIsTriedAgain() async throws {
+    let a = try raw("A.cr2"), b = try raw("B.cr2"), path = folder.path
+    try edit(a) { $0.set(op: "exposure", field: "exposure", value: 1.5) }
+    defer { chmod(path, 0o755) }
+    for comesBack in [false, true] {
+      let p = pasting(), real = p.writeSidecar
+      p.copy(a, nil)
+      chmod(path, 0o555)
+      p.writeSidecar = { photo in
+        if comesBack { chmod(path, 0o755) }
+        return real(photo)
+      }
+      p.paste(into: [b], names: [b: "B.cr2"])
+      await p.finished()
+      #expect(p.trouble?.failures.map(\.reason) == (comesBack ? nil : ["It has the settings, but its sidecar file could not be written."]))
+      chmod(path, 0o755)
+      #expect(try value(b, "exposure", "exposure") == 1.5)
+      undo.undo()
+      await p.finished()
+    }
+  }
+
   @Test func oneThatCannotBeSavedStaysAsItWas() async throws {
     let a = try raw("A.cr2"), b = try raw("B.cr2"), c = try raw("C.cr2")
     try edit(a) { $0.set(op: "exposure", field: "exposure", value: 1.5) }

@@ -44,7 +44,12 @@ extension EditorModel {
       guard let progress = $0 else { return albumed.ended() }
       albumed.running(progress.summary, fraction(progress.done, progress.total))
     }
-    albums.onTrouble = { if let trouble = $0 { albumed.ended(.init(trouble, isProblem: true)) } }
+    albums.onTrouble = { [albums] in
+      guard let trouble = $0 else { return }
+      albumed.ended(.init(trouble, isProblem: true, offers: albums.unsaved.isEmpty ? [] : [
+        .init("Try Again", applies: { albums.trouble == trouble && !albums.unsaved.isEmpty }, perform: albums.saveAgain),
+      ]))
+    }
 
     let added = all.line()
     adding.onPhase = { [weak self, adding] in

@@ -264,6 +264,27 @@ struct PhotoAlbumsTests {
     #expect(sidecar("A.jpg").contains("Rome") && !sidecar("A.jpg").contains("Trip"))
   }
 
+  @Test func aSidecarThatCouldNotBeWrittenIsTriedAgain() async throws {
+    let a = try files.shot("A.jpg"), b = try files.shot("B.jpg"), fails = Mutex(1), real = store
+    var flaky = store
+    flaky.writeSidecar = { photo in
+      if photo == a, fails.withLock({ $0 -= 1; return $0 >= 0 }) { return false }
+      return real.writeSidecar(photo)
+    }
+    let m = model(flaky)
+    m.make(name("Trip"), with: [a, b])
+    await m.finished()
+    #expect(m.trouble == nil && m.unsaved.isEmpty && sidecar("A.jpg").contains("Trip") && sidecar("B.jpg").contains("Trip"))
+    // for longer than it is tried: the user can ask for it
+    fails.withLock { $0 = 3 }
+    m.rename(try await album("Trip"), to: name("Rome"))
+    await m.finished()
+    #expect(m.trouble != nil && m.unsaved == [a] && !sidecar("A.jpg").contains("Rome") && sidecar("B.jpg").contains("Rome"))
+    m.saveAgain()
+    await m.finished()
+    #expect(m.trouble == nil && m.unsaved.isEmpty && sidecar("A.jpg").contains("Rome"))
+  }
+
   @Test func whatFailedIsToldAndNoStep() async throws {
     let a = try files.shot("A.jpg")
     final class Bad: Sendable { let isBad = Mutex(true) }

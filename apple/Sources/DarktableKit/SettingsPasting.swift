@@ -46,6 +46,8 @@ public final class SettingsPasting {
   /// undo, or redo, was asked for of these
   @ObservationIgnored public var onReturning: (([Int]) -> Void)?
 
+  @ObservationIgnored var writeSidecar = AlbumStore().writeSidecar
+
   private typealias Copy = (edit: CopiedEdit, leftOut: [String])
   @ObservationIgnored private var copy: (photo: Int, task: Task<Copy?, Never>, groups: SettingsGroups)?
 
@@ -250,7 +252,7 @@ public final class SettingsPasting {
   private func work(_ step: Step, _ photos: [Int], isBack: Bool?,
                     _ one: @MainActor (Int) async -> EditPaste.Result) async -> [FileFailure] {
     let start = ContinuousClock.now
-    var failures: [FileFailure] = []
+    var reasons: [Int: String] = [:], behind: [Int] = []
     for (i, photo) in photos.enumerated() {
       if isBack == nil, step.isStopped.value { break }
       if .now - start > patience { progress = Progress(isBack: isBack == true, done: i, total: photos.count) }
@@ -265,9 +267,17 @@ public final class SettingsPasting {
         if isBack == true { step.pasted.remove(photo) } else { step.pasted.insert(photo) }
         await onChange?(photo)
       }
-      if let reason = result.outcome.reason { failures.append(FileFailure(path: step.names[photo] ?? "", reason: reason)) }
+      reasons[photo] = result.outcome.reason
+      if result.outcome == .noSidecar { behind.append(photo) }
     }
-    return failures
+    // the library has it: only the sidecars are tried again
+    for pause in PhotoAlbums.saveAgainAfter where !behind.isEmpty {
+      try? await Task.sleep(for: pause)
+      let write = writeSidecar, some = behind
+      behind = await Self.queue.run { some.filter { photo in !autoreleasepool { write(photo) } } }
+      for photo in some where !behind.contains(photo) { reasons[photo] = nil }
+    }
+    return photos.compactMap { photo in reasons[photo].map { FileFailure(path: step.names[photo] ?? "", reason: $0) } }
   }
 
   /// what is pasted by now stays, and undo takes it back

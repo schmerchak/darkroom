@@ -191,12 +191,12 @@ public struct ExportResult: Decodable, Sendable, Equatable {
     return parts.joined(separator: " ")
   }
 
-  /// `json`: the engine's. if it cannot be read, nothing of `paths` counts as
-  /// exported
-  init(json: Data?, of paths: [String]) {
+  /// `json`: the engine's. if it cannot be read, what was `told` of each as it
+  /// was done stands, by its place in `paths`
+  init(json: Data?, of paths: [String], told: [Int: Image] = [:]) {
     self = json.flatMap { try? JSONDecoder().decode(Self.self, from: $0) }
-      ?? Self(canceled: false, images: paths.map {
-        Image(source: $0, status: .failed, files: [], error: "darktable did not say what became of the export. Look for the files in the folder.")
+      ?? Self(canceled: false, images: paths.enumerated().map { i, path in
+        told[i] ?? Image(source: path, status: .failed, files: [], error: "darktable stopped before it was exported.")
       })
   }
 
@@ -229,16 +229,18 @@ public final class ExportJob: @unchecked Sendable {
 
   /// export, blocking: on a worker. once only
   public func run(each: (Int, ExportResult.Image) -> Void) -> ExportResult {
+    var told: [Int: ExportResult.Image] = [:]
     withoutActuallyEscaping(each) { each in
       let after = After { [handle] in
         guard let image: ExportResult.Image = decoded(dte_export_image_json(handle, Int32($0))) else { return }
+        told[$0] = image
         each($0, image)
       }
       dte_export_run(handle, { Unmanaged<After>.fromOpaque($1!).takeUnretainedValue().call(Int($0)) },
                      Unmanaged.passUnretained(after).toOpaque())
       withExtendedLifetime(after) {}
     }
-    return ExportResult(json: engineData(dte_export_result_json(handle)), of: paths)
+    return ExportResult(json: engineData(dte_export_result_json(handle)), of: paths, told: told)
   }
 
   private final class After {
