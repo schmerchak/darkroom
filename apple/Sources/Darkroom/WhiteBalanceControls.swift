@@ -41,7 +41,7 @@ struct WhiteBalanceControls: View {
 
       let rows = rows ?? .max
       if rows > 0 {
-        menu(wb, mode: mode, adapted: adapted, others: others)
+        menu(wb, mode: mode, adapted: adapted)
           .modifier(SettingHighlight(on: highlighted == .whiteBalancePreset))
       }
 
@@ -78,8 +78,7 @@ struct WhiteBalanceControls: View {
 
   // MARK: the menu
 
-  private func menu(_ wb: WhiteBalance, mode: WhiteBalance.Mode, adapted: Bool,
-                    others: [String: [ParamRules.OtherModule]]) -> some View {
+  private func menu(_ wb: WhiteBalance, mode: WhiteBalance.Mode, adapted: Bool) -> some View {
     let selected: Choice = switch mode {
     case .asShot: .asShot
     case .daylight: .daylight
@@ -89,8 +88,7 @@ struct WhiteBalanceControls: View {
     return Picker("Preset", selection: Binding(
       get: { selected },
       set: { choice in
-        if adapted, case .camera = choice { return }
-        pick(choice, in: wb, from: mode, others: others)
+        pick(choice, in: wb, from: mode)
       })) {
       Text("As Shot").tag(Choice.asShot)
       // darktable's "camera reference": named apart from the camera's own
@@ -98,18 +96,11 @@ struct WhiteBalanceControls: View {
       Text("Camera Reference").tag(Choice.daylight)
       Text("Custom").tag(Choice.custom)
       if !wb.presets.isEmpty {
-        // grayed out, not hidden, while color calibration adapts: a menu
-        // keeps its items in place (temperature.c _update_controls_lock),
-        // and each says what to change
-        let offer = ParamRules.cameraPresetOffer(image: model.image, others: others)
-        Section("Camera Presets") {
+        // darktable has the user turn color calibration off first
+        // (temperature.c _update_controls_lock); here one does it
+        Section(adapted ? "Camera Presets (Turn Off Color Calibration)" : "Camera Presets") {
           ForEach(wb.presets) { camera in
-            let item = Text(DisplayText.title(camera.name)).tag(Choice.camera(camera.position))
-            if case .unavailable(let why) = offer {
-              item.selectionDisabled().help(why)
-            } else {
-              item
-            }
+            Text(DisplayText.title(camera.name)).tag(Choice.camera(camera.position))
           }
         }
       }
@@ -118,8 +109,7 @@ struct WhiteBalanceControls: View {
     .readableLabel()
   }
 
-  private func pick(_ choice: Choice, in wb: WhiteBalance, from current: WhiteBalance.Mode,
-                    others: [String: [ParamRules.OtherModule]]) {
+  private func pick(_ choice: Choice, in wb: WhiteBalance, from current: WhiteBalance.Mode) {
     let mode: WhiteBalance.Mode = switch choice {
     case .asShot: .asShot
     case .daylight: .daylight
@@ -127,18 +117,7 @@ struct WhiteBalanceControls: View {
     case .camera(let position):
       .camera(position: position, tuning: wb.presets.first { $0.position == position }?.neutralTuning ?? 0)
     }
-    guard mode != current, var values = wb.values(for: mode, custom: model.customWhiteBalance) else { return }
-    // temperature.c _update_preset(): leaving the camera reference for the
-    // camera's own white balance prepares it for color calibration if that
-    // adapts
-    let fromCamera = switch mode {
-    case .asShot, .camera: true
-    case .daylight, .custom: false
-    }
-    if current == .daylight, fromCamera {
-      values["late_correction"] = ParamRules.colorCalibrationIsActive(image: model.image, others: others) ? 1 : 0
-    }
-    model.set(module, values, action: "White Balance", focus: !essentials)
+    model.choose(mode, in: wb, from: current, of: module, focus: !essentials)
   }
 
   // MARK: sliders
@@ -297,5 +276,30 @@ extension EditorModel {
                focus: Bool = true) -> Bool {
     let tint = WhiteBalance.tint(signed: signed).held(to: WhiteBalance.tints)
     return setWhiteBalance(module, wb, temperature: temperature, tint: tint, action: "Tint", focus: focus)
+  }
+}
+
+extension EditorModel {
+  /// what the menu balances the colors for. false: it is that already
+  @discardableResult
+  func choose(_ mode: WhiteBalance.Mode, in wb: WhiteBalance, from current: WhiteBalance.Mode, of module: ModuleState, focus: Bool = true) -> Bool {
+    let others = others(consultedBy: module.info.op)
+    guard mode != current, var values = wb.values(for: mode, custom: customWhiteBalance) else { return false }
+    // temperature.c _update_preset(): leaving the camera reference for the
+    // camera's own white balance prepares it for color calibration if that
+    // adapts
+    let fromCamera = switch mode {
+    case .asShot, .camera: true
+    case .daylight, .custom: false
+    }
+    let inTheWay = if case .camera = mode { ParamRules.calibrationsInTheWay(image: image, others: others) } else { [Int]() }
+    if current == .daylight || !inTheWay.isEmpty, fromCamera {
+      var left = others
+      for i in inTheWay.reversed() { left["channelmixerrgb"]?.remove(at: i) }
+      values["late_correction"] = ParamRules.colorCalibrationIsActive(image: image, others: left) ? 1 : 0
+    }
+    let calibrations = modules.filter { $0.info.op == "channelmixerrgb" }
+    set(module, values, action: "White Balance", focus: focus, turningOff: inTheWay.map { calibrations[$0] })
+    return true
   }
 }

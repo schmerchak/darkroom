@@ -112,21 +112,16 @@ struct MenuChoiceTests {
   }
 
   // temperature.c _update_controls_lock(): color calibration adapting
-  // sets the white balance; the camera presets wait for it
-  @Test func cameraPresetsAreUnavailableWhileColorCalibrationAdapts() {
-    func cc(_ values: [String: Double], enabled: Bool = true) -> [String: [ParamRules.OtherModule]] {
-      ["channelmixerrgb": [ParamRules.OtherModule(enabled: enabled, values: values)]]
+  // sets the white balance. a camera preset turns it off
+  @Test func aCameraPresetTurnsOffWhatAdapts() {
+    func inTheWay(_ all: (enabled: Bool, values: [String: Double])..., image: ImageTraits = Self.bayer) -> [Int] {
+      ParamRules.calibrationsInTheWay(image: image, others: ["channelmixerrgb": all.map { .init(enabled: $0.enabled, values: $0.values) }])
     }
-    #expect(ParamRules.cameraPresetOffer(image: Self.bayer, others: [:]) == .offered)
-    #expect(ParamRules.cameraPresetOffer(image: Self.bayer, others: cc(["illuminant": 11])) == .offered)
-    #expect(ParamRules.cameraPresetOffer(image: Self.bayer, others: cc(["illuminant": 2], enabled: false)) == .offered)
-    guard case .unavailable(let why) = ParamRules.cameraPresetOffer(image: Self.bayer,
-                                                                   others: cc(["illuminant": 2, "adaptation": 1]))
-    else { Issue.record("not unavailable"); return }
-    #expect(why.contains("adaptation to none"))
-    guard case .unavailable(let camera) = ParamRules.cameraPresetOffer(image: Self.bayer,
-                                                                      others: cc(["illuminant": 10]))
-    else { Issue.record("not unavailable"); return }
-    #expect(camera.contains("another illuminant"))
+    #expect(ParamRules.calibrationsInTheWay(image: Self.bayer, others: [:]) == [])
+    #expect(inTheWay((true, ["illuminant": 11])) == [])
+    #expect(inTheWay((false, ["illuminant": 2])) == [])
+    #expect(inTheWay((true, ["illuminant": 2, "adaptation": 4])) == [])
+    // one that only mixes channels stays
+    #expect(inTheWay((true, ["illuminant": 0]), (true, ["illuminant": 2, "adaptation": 1]), (true, ["illuminant": 10])) == [1, 2])
   }
 }

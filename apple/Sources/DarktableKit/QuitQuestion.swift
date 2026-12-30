@@ -17,3 +17,17 @@ public struct QuitQuestion: Equatable, Sendable {
     message = parts.joined(separator: "\n\n")
   }
 }
+
+/// whether there is nothing the user has to hear of
+extension Exporting.Phase {
+  public var endedWell: Bool { if case .finished(let result) = self { result.problems.isEmpty } else { false } }
+}
+extension CardCopying.Phase {
+  public var endedWell: Bool {
+    guard case .finished(let report, _) = self else { return false }
+    return report.isSafeToEject && report.notBackedUp == 0 && report.problems.isEmpty && report.library.failures.isEmpty
+  }
+}
+extension PhotosImporting.Phase {
+  public var endedWell: Bool { if case .finished(let report) = self { report.problems.isEmpty } else { false } }
+}

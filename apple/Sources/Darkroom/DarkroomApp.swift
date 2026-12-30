@@ -272,18 +272,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let alert = NSAlert()
     alert.messageText = question.title
     alert.informativeText = question.message
-    alert.addButton(withTitle: "Quit")
+    alert.addButton(withTitle: "Quit When Finished")
+    alert.addButton(withTitle: "Quit Now")
     alert.addButton(withTitle: "Cancel")
     model.quitAlert = alert
     // closed, minimized or with a sheet, the window cannot show it
     guard let window = model.window, window.isVisible, !window.isMiniaturized, window.attachedSheet == nil else {
       let answer = alert.runModal()
       model.quitAlert = nil
-      return answer == .alertFirstButtonReturn ? quit(sender) : .terminateCancel
+      if answer == .alertFirstButtonReturn { model.quitWhenFinished() }
+      return answer == .alertSecondButtonReturn ? quit(sender) : .terminateCancel
     }
     alert.beginSheetModal(for: window) { [self] answer in
       model.quitAlert = nil
-      guard answer == .alertFirstButtonReturn else { return sender.reply(toApplicationShouldTerminate: false) }
+      if answer == .alertFirstButtonReturn { model.quitWhenFinished() }
+      guard answer == .alertSecondButtonReturn else { return sender.reply(toApplicationShouldTerminate: false) }
       if quit(sender) == .terminateNow { sender.reply(toApplicationShouldTerminate: true) }
     }
     return .terminateLater
@@ -1111,6 +1114,32 @@ final class EditorModel {
 
   /// asks whether to quit (AppDelegate)
   @ObservationIgnored var quitAlert: NSAlert?
+  /// the app quits once these are done
+  private(set) var quitting: Task<Void, Never>?
+
+  /// what quitting would end goes on, and the app quits after it, unless
+  /// something went wrong, which the user would not hear of
+  func quitWhenFinished() {
+    quitting?.cancel()
+    let (exports, copies, imports) = (export.isInterruptible, copying.isRunning, photosImport.isRunning)
+    quitting = Task { [self] in
+      while export.running || copying.isRunning || photosImport.isRunning {
+        await copying.finished()
+        await photosImport.finished()
+        await export.finished()
+      }
+      guard !Task.isCancelled else { return }
+      quitting = nil
+      let wentWell = (!exports || export.phase.endedWell) && (!copies || copying.phase.endedWell) && (!imports || photosImport.phase.endedWell)
+      if wentWell { NSApp.terminate(nil) }
+    }
+    notifications.post(.init("Darkroom will quit when it’s finished.", offers: [
+      .init("Don’t Quit", applies: { [weak self] in self?.quitting != nil }) { [weak self] in
+        self?.quitting?.cancel()
+        self?.quitting = nil
+      },
+    ]))
+  }
 
   /// what quitting waits for after the photos' own, in this order
   private var workToQuit: [(isRunning: Bool, finished: () async -> Void)] {
@@ -2679,15 +2708,20 @@ final class EditorModel {
 
   /// several settings of one module, set together: what one of the
   /// hand-made controls changes. `action` names the undo step, the
-  /// module's name if nil, `focus` as above
-  func set(_ module: ModuleState, _ values: [String: Double], action: String? = nil, focus: Bool = true) {
+  /// module's name if nil, `focus` as above. `turningOff`: what would undo it
+  /// goes off in the same step
+  func set(_ module: ModuleState, _ values: [String: Double], action: String? = nil, focus: Bool = true, turningOff others: [ModuleState] = []) {
     guard session != nil,
-          !module.enabled || values.contains(where: { module.field(named: $0.key)?.value != $0.value })
+          !module.enabled || !others.isEmpty || values.contains(where: { module.field(named: $0.key)?.value != $0.value })
     else { return }
     if focus { focusEdited(module) }
     let fresh = module.untouched
     step(action ?? module.title) {
       var changed = false
+      for other in others where session?.setEnabled(op: other.info.op, instance: other.info.instance, false) == true {
+        switched(other, on: false)
+        changed = true
+      }
       for (name, value) in values {
         if let field = module.field(named: name), store(value, in: field, of: module) { changed = true }
       }
@@ -4059,6 +4093,10 @@ struct CanvasArea: View {
             }
           } description: {
             Text(problem.message).foregroundStyle(.readableSecondary)
+          } actions: {
+            if problem == .missing, let photo = model.photo, model.isTarget(photo) {
+              Button(PhotoRemoving.Kind.library.title(1)) { model.remove(.library, photo) }
+            }
           }
           .fixedSize()
           .padding(24)

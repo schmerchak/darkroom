@@ -67,8 +67,7 @@ struct UnreadableValueTests {
         "channelmixerrgb": [.init(enabled: true, values: ["illuminant": v, "adaptation": v])]]
       // not "same as pipeline" (0), so it adapts, as to an unknown illuminant
       #expect(ParamRules.colorCalibrationAdapts(image: [.raw], others: others))
-      #expect(ParamRules.cameraPresetOffer(image: [.raw], others: others)
-              == .unavailable(because: "Color calibration sets the white balance. Turn it off, or set its adaptation to none, to use a camera preset."))
+      #expect(ParamRules.calibrationsInTheWay(image: [.raw], others: others) == [0])
     }
   }
 

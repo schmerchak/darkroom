@@ -2289,7 +2289,12 @@ final class Automation {
           : model.setTint(m, wb, temperature: temperature, signed: value, focus: false)
         guard done else { return .failure("the camera cannot represent that light") }
       case .whiteBalancePreset:
-        return .failure("pick a white balance preset in the module; Adjust shows the same menu")
+        // a camera preset, by its place in the menu
+        guard let m = model.adjustModule(control, in: modules), let wb = model.whiteBalance,
+              wb.presets.indices.contains(Int(value)) else { return .failure("no such camera preset") }
+        let (preset, stored) = m.whiteBalance, camera = wb.presets[Int(value)]
+        guard model.choose(.camera(position: camera.position, tuning: camera.neutralTuning), in: wb,
+                           from: wb.mode(preset: preset, stored: stored), of: m, focus: false) else { return .failure("it is that already") }
       default:
         guard model.setAdjust(control, value: value) else { return .failure("\(control.label) has no module to set") }
       }

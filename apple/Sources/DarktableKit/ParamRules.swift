@@ -155,17 +155,13 @@ public enum ParamRules {
     }
   }
 
-  /// white balance's camera presets while color calibration adapts: it
-  /// then sets the white balance (temperature.c _update_controls_lock()),
-  /// and the presets wait for it to stop
-  public static func cameraPresetOffer(image: ImageTraits, others: [String: [OtherModule]]) -> Offer {
-    guard colorCalibrationAdapts(image: image, others: others) else { return .offered }
-    // the camera's illuminant forces CAT16 (channelmixerrgb.c gui_update):
-    // adaptation none does not stop it there
-    let camera = (others["channelmixerrgb"] ?? []).contains { $0.enabled && ($0.values["illuminant"] ?? 0).integer() == 10 }
-    return .unavailable(because: camera
-      ? "Color calibration sets the white balance. Turn it off, or choose another illuminant in it, to use a camera preset."
-      : "Color calibration sets the white balance. Turn it off, or set its adaptation to none, to use a camera preset.")
+  /// which color calibrations go off for one of white balance's camera
+  /// presets, by their place in `others`: while one adapts, it sets the
+  /// white balance (temperature.c _update_controls_lock())
+  public static func calibrationsInTheWay(image: ImageTraits, others: [String: [OtherModule]]) -> [Int] {
+    (others["channelmixerrgb"] ?? []).indices.filter {
+      colorCalibrationAdapts(image: image, others: ["channelmixerrgb": [others["channelmixerrgb"]![$0]]])
+    }
   }
 
   /// the modules whose settings a module's rules read, by operation. only
