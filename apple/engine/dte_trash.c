@@ -14,6 +14,7 @@
 
 #include "common/database.h"
 #include "common/debug.h"
+#include "common/datetime.h"
 #include "common/dtdata.h"
 #include "common/film.h"
 #include "common/image.h"
@@ -868,5 +869,411 @@ int dte_photo_put_back(const int *ids, const int count, const dte_move_files mov
   g_mutex_unlock(&dte_library_write_lock);
   if(result == DTE_OUT_DONE) _let_use(photos);
   g_array_free(photos, TRUE);
+  return result;
+}
+
+int dte_is_file_of(const int image, const char *path)
+{
+  dt_image_basic_exif_t exif;
+  if(!darktable.db || !path || !dte_basic_exif(path, &exif)) return 0;
+  gboolean is_same = FALSE;
+  g_mutex_lock(&dte_library_write_lock);
+  sqlite3_stmt *stmt;
+  DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db),
+                              "SELECT i.datetime_taken, IFNULL(c.alias, ''), IFNULL(m.name, '')"
+                              " FROM main.images AS i LEFT JOIN main.cameras AS c ON c.id = i.camera_id"
+                              " LEFT JOIN main.models AS m ON m.id = i.model_id WHERE i.id = ?1",
+                              -1, &stmt, NULL);
+  DT_DEBUG_SQLITE3_BIND_INT(stmt, 1, image);
+  char time[DTE_TIME_LENGTH] = { 0 };
+  if(sqlite3_step(stmt) == SQLITE_ROW && dt_datetime_gtimespan_to_exif(time, sizeof(time), sqlite3_column_int64(stmt, 0)))
+    // not by the maker: reading the model can end it before its first letter,
+    // one past the array beside it (exif.cc:2217). the model is then not looked
+    // up, and is as the camera wrote it
+    is_same = !strncmp(time, exif.datetime, DTE_TIME_LENGTH - 1)
+              && (!g_strcmp0((const char *)sqlite3_column_text(stmt, 1), exif.model)
+                  || !g_strcmp0((const char *)sqlite3_column_text(stmt, 2), exif.model));
+  sqlite3_finalize(stmt);
+  g_mutex_unlock(&dte_library_write_lock);
+  return is_same;
+}
+
+// into memory.leaving, instead of what is in it
+static gboolean _leave(const GArray *ids)
+{
+  gboolean ok = dte_run("DELETE FROM memory.leaving");
+  for(guint i = 0; ok && i < ids->len; i++) ok = dte_run("INSERT OR IGNORE INTO memory.leaving VALUES (%d)", g_array_index(ids, int, i));
+  return ok;
+}
+
+// each photo of a move as it was. `gone`: it left the library, and is among
+// the kept ones
+static gboolean _prepare_moves(void)
+{
+  return dte_run("CREATE TABLE IF NOT EXISTS memory.kept_moves AS SELECT 0 AS move, 0 AS gone, 0 AS other, '' AS folder, *"
+                 " FROM main.images WHERE 0");
+}
+
+#define _USER_TAGS_OF                                                                                        \
+  "SELECT t.tagid FROM main.tagged_images AS t JOIN data.tags AS n ON n.id = t.tagid"                        \
+  " WHERE (n.name NOT LIKE 'darktable|%%' OR n.name = '" DTE_PICKED "' OR n.name LIKE '" DTE_ALBUM "%%')"     \
+  " AND t.imgid = "
+
+// the library has nothing of `image` that it does not have of `other` too
+static gboolean _adds_nothing(const int image, const int other)
+{
+  gchar *sql = g_strdup_printf(
+    "SELECT 1 FROM main.images AS i JOIN main.images AS o ON o.id = %d"
+    " LEFT JOIN main.history_hash AS h ON h.imgid = i.id LEFT JOIN main.history_hash AS g ON g.imgid = o.id"
+    " WHERE i.id = %d"
+    " AND (NOT EXISTS (SELECT 1 FROM main.history WHERE imgid = i.id)"
+    "      OR (h.current_hash IS NOT NULL AND (NOT " DTE_IS_EDITED_SQL " OR h.current_hash IS g.current_hash)))"
+    " AND (i.flags & 15 = 0 OR i.flags & 15 = o.flags & 15)"
+    " AND NOT EXISTS (SELECT color FROM main.color_labels WHERE imgid = i.id"
+    "                 EXCEPT SELECT color FROM main.color_labels WHERE imgid = o.id)"
+    " AND NOT EXISTS (SELECT key, value FROM main.meta_data WHERE id = i.id"
+    "                 EXCEPT SELECT key, value FROM main.meta_data WHERE id = o.id)"
+    " AND NOT EXISTS (" _USER_TAGS_OF "i.id EXCEPT " _USER_TAGS_OF "o.id)"
+    " AND NOT EXISTS (SELECT 1 FROM main.overlay WHERE overlay_id = i.id)",
+    other, image);
+  const gboolean adds_nothing = _number(sql) == 1;
+  g_free(sql);
+  return adds_nothing;
+}
+
+// those of `ids` that one of `others` has all of go to `gone`, the rest to `stay`
+static void _part(const GArray *ids, const GArray *others, GArray *stay, GArray *gone)
+{
+  for(guint i = 0; i < ids->len; i++)
+  {
+    const int image = g_array_index(ids, int, i);
+    gboolean goes = FALSE;
+    for(guint o = 0; !goes && o < others->len; o++) goes = _adds_nothing(image, g_array_index(others, int, o));
+    g_array_append_val(goes ? gone : stay, image);
+  }
+}
+
+static int _version_of(const int image)
+{
+  gchar *sql = g_strdup_printf("SELECT version FROM main.images WHERE id = %d", image);
+  const int version = _number(sql);
+  g_free(sql);
+  return version;
+}
+
+// what the file's metadata says, for another picture than it was. marks stay
+static void _read_metadata(const int image, const char *path)
+{
+  const int rating = dte_rating_bits(image);
+  int width = 0, height = 0;
+  const gboolean has_preview = dte_preview_size(path, &width, &height);
+  dt_image_t *img = dt_image_cache_get(image, 'w');
+  if(!img) return;
+  const int32_t job_flags = img->job_flags;
+  img->job_flags |= DT_IMAGE_JOB_NO_METADATA;
+  dt_exif_read(img, path);
+  img->job_flags = job_flags;
+  dt_image_cache_write_release(img, DT_IMAGE_CACHE_RELAXED);
+  if(rating >= 0) dte_set_rating_bits(image, rating);
+  if(has_preview) dte_take_preview_size(image, width, height);
+  dte_set_final_size(image, 0, 0);
+}
+
+static void _forget_all_cached(const GArray *ids)
+{
+  for(guint i = 0; i < ids->len; i++)
+  {
+    dte_drop_decoded(g_array_index(ids, int, i));
+    dt_image_cache_remove(g_array_index(ids, int, i));
+  }
+}
+
+// the photos `own` to the file `real`, of which the library has `there`. call
+// it with the lock held, and nothing using them
+static int _relocate(const GArray *own, const GArray *there, const char *real, const gboolean other, dte_relocated *relocated)
+{
+  static int last_number;
+  const int number = last_number + 1;
+  GArray *stay = g_array_new(FALSE, FALSE, sizeof(int)), *gone = g_array_new(FALSE, FALSE, sizeof(int));
+  GArray *moving = g_array_new(FALSE, FALSE, sizeof(int));
+  _part(there, own, stay, gone);
+  // the one without anything of its own is this one
+  if(own->len == 1 && stay->len && _version_of(g_array_index(own, int, 0)) == 0)
+    _part(own, stay, moving, gone);
+  else
+    g_array_append_vals(moving, own->data, own->len);
+
+  gchar *directory = g_path_get_dirname(real), *name = g_path_get_basename(real);
+  gboolean ok = _prepare() && _prepare_moves() && _leave(gone) && _forget_kept();
+  for(guint i = 0; ok && i < own->len + there->len; i++)
+  {
+    const int image = i < own->len ? g_array_index(own, int, i) : g_array_index(there, int, i - own->len);
+    ok = dte_run("INSERT INTO memory.kept_moves SELECT %d, i.id IN " _LEAVING ", %d, f.folder, i.* FROM main.images AS i"
+                 " JOIN main.film_rolls AS f ON f.id = i.film_id WHERE i.id = %d", number, other && i < own->len, image);
+  }
+  const gboolean begun = ok && _keep() && dte_begin();
+  ok = begun && (!gone->len || _delete());
+  int film = 0;
+  if(ok && there->len)
+  {
+    // as the library has it: it may be spelled another way
+    gchar *sql = g_strdup_printf("SELECT film_id FROM memory.kept_moves WHERE move = %d AND id = %d", number, g_array_index(there, int, 0));
+    film = _number(sql);
+    g_free(sql);
+  }
+  else if(ok && moving->len)
+  {
+    gchar *folder = dte_library_folder(directory);
+    film = _film_of(folder);
+    g_free(folder);
+  }
+  int highest = -1;
+  for(guint i = 0; i < stay->len; i++) highest = MAX(highest, _version_of(g_array_index(stay, int, i)));
+  for(guint i = 0; i < moving->len; i++) highest = MAX(highest, _version_of(g_array_index(moving, int, i)));
+  for(guint i = 0; ok && i < moving->len; i++)
+  {
+    const int image = g_array_index(moving, int, i);
+    // a sidecar has its version's number in its name: those that are there keep theirs
+    int version = _version_of(image);
+    for(guint s = 0; s < stay->len; s++)
+      if(_version_of(g_array_index(stay, int, s)) == version)
+      {
+        version = ++highest;
+        break;
+      }
+    sqlite3_stmt *stmt;
+    DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db),
+                                there->len
+                                  ? "UPDATE main.images SET film_id = ?1, version = ?2,"
+                                    " filename = (SELECT filename FROM memory.kept_moves WHERE move = ?5 AND id = ?6)"
+                                    " WHERE id = ?4 AND ?3 = ?3"
+                                  : "UPDATE main.images SET film_id = ?1, version = ?2, filename = ?3 WHERE id = ?4",
+                                -1, &stmt, NULL);
+    DT_DEBUG_SQLITE3_BIND_INT(stmt, 1, film);
+    DT_DEBUG_SQLITE3_BIND_INT(stmt, 2, version);
+    DT_DEBUG_SQLITE3_BIND_TEXT(stmt, 3, name, -1, SQLITE_TRANSIENT);
+    DT_DEBUG_SQLITE3_BIND_INT(stmt, 4, image);
+    if(there->len)
+    {
+      DT_DEBUG_SQLITE3_BIND_INT(stmt, 5, number);
+      DT_DEBUG_SQLITE3_BIND_INT(stmt, 6, g_array_index(there, int, 0));
+    }
+    ok = film && sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+  }
+  for(guint i = 0; ok && i < moving->len + stay->len; i++)
+    ok = dte_run("UPDATE main.images SET max_version = MAX(max_version, %d) WHERE id = %d", highest,
+                 i < moving->len ? g_array_index(moving, int, i) : g_array_index(stay, int, i - moving->len));
+  if(dte_end(ok) && ok)
+  {
+    last_number = number;
+    _forget_cached(gone);
+    _forget_all_cached(moving);
+    _forget_all_cached(stay);
+    if(other)
+      for(guint i = 0; i < moving->len; i++) _read_metadata(g_array_index(moving, int, i), real);
+    // what cannot be written now the library has, as after any edit
+    gboolean wrote;
+    if(_leave(moving) && dte_run("DELETE FROM memory.kept_aside WHERE id IN " _LEAVING)) _flush(moving, &wrote);
+    relocated->number = number;
+    relocated->image = moving->len ? g_array_index(moving, int, 0) : g_array_index(stay, int, 0);
+    relocated->count = gone->len;
+    relocated->gone = malloc(sizeof(int) * MAX(1, gone->len));
+    if(gone->len) memcpy(relocated->gone, gone->data, sizeof(int) * gone->len);
+  }
+  else
+  {
+    ok = FALSE;
+    _leave(gone);
+    _forget_kept();
+    dte_run("DELETE FROM memory.kept_moves WHERE move = %d", number);
+  }
+  g_free(name);
+  g_free(directory);
+  g_array_free(moving, TRUE);
+  g_array_free(gone, TRUE);
+  g_array_free(stay, TRUE);
+  return ok ? DTE_OUT_DONE : DTE_OUT_FAILED;
+}
+
+// the photo's own, and those of the file it is to have. DTE_OUT_DONE, or why
+// not. call it with the lock held
+static int _of_both(const int image, const char *real, GArray **own, GArray **there)
+{
+  gchar *folder = NULL, *name = NULL;
+  int result = _file_of(image, "main.images", "main.film_rolls", &folder, &name);
+  if(result == DTE_OUT_DONE)
+  {
+    gchar *path = g_build_filename(folder, name, NULL);
+    GStatBuf here;
+    if(!g_lstat(path, &here)) result = DTE_OUT_KNOWN;
+    g_free(path);
+  }
+  if(result == DTE_OUT_DONE)
+  {
+    gchar *directory = g_path_get_dirname(real), *file = g_path_get_basename(real);
+    *own = _photos_of(folder, name, -1);
+    *there = _photos_of(directory, file, -1);
+    if(!*own || !(*own)->len || !*there) result = DTE_OUT_FAILED;
+    g_free(file);
+    g_free(directory);
+  }
+  g_free(name);
+  g_free(folder);
+  return result;
+}
+
+static void _free_both(GArray **own, GArray **there)
+{
+  if(*own) g_array_free(*own, TRUE);
+  if(*there) g_array_free(*there, TRUE);
+  *own = *there = NULL;
+}
+
+int dte_photo_relocate(const int image, const char *path, const int other, dte_relocated *relocated)
+{
+  memset(relocated, 0, sizeof(*relocated));
+  if(!darktable.db || !path) return DTE_OUT_FAILED;
+  char *real = realpath(path, NULL);
+  GStatBuf file;
+  if(!real || g_stat(real, &file) || !S_ISREG(file.st_mode) || !dte_is_photo_name(real) || g_access(real, R_OK))
+  {
+    free(real);
+    return DTE_OUT_MISSING;
+  }
+  GArray *own = NULL, *there = NULL;
+  g_mutex_lock(&dte_library_write_lock);
+  int result = _of_both(image, real, &own, &there);
+  g_mutex_unlock(&dte_library_write_lock);
+  if(result == DTE_OUT_DONE)
+  {
+    GArray *all = g_array_new(FALSE, FALSE, sizeof(int));
+    g_array_append_vals(all, own->data, own->len);
+    if(there->len) g_array_append_vals(all, there->data, there->len);
+    _free_both(&own, &there);
+    result = DTE_OUT_BUSY;
+    if(_end_uses(all))
+    {
+      g_mutex_lock(&dte_library_write_lock);
+      result = _of_both(image, real, &own, &there);
+      // another version came just now
+      if(result == DTE_OUT_DONE && own->len + there->len != all->len) result = DTE_OUT_BUSY;
+      if(result == DTE_OUT_DONE) result = _relocate(own, there, real, other, relocated);
+      g_mutex_unlock(&dte_library_write_lock);
+      _let_use(all);
+      GArray *gone = g_array_new(FALSE, FALSE, sizeof(int));
+      if(relocated->count) g_array_append_vals(gone, relocated->gone, relocated->count);
+      if(gone->len) _end_uses(gone);
+      g_array_free(gone, TRUE);
+    }
+    g_array_free(all, TRUE);
+  }
+  _free_both(&own, &there);
+  free(real);
+  return result;
+}
+
+static GArray *_ids_of_move(const int number, const int gone)
+{
+  gchar *sql = g_strdup_printf("SELECT id FROM memory.kept_moves WHERE move = %d AND gone = %d ORDER BY id", number, gone);
+  GArray *ids = _ids(sql);
+  g_free(sql);
+  return ids;
+}
+
+// what a file's metadata told, of the picture it was
+#define _FILE_COLUMNS                                                                                        \
+  "width, height, exposure, aperture, iso, focal_length, focus_distance, datetime_taken, output_width,"      \
+  " output_height, crop, raw_parameters, raw_black, raw_maximum, orientation, longitude, latitude, altitude," \
+  " color_matrix, colorspace, aspect_ratio, exposure_bias"
+
+static int _relocate_back(const int number, const GArray *moved, const GArray *gone)
+{
+  gchar *folder = NULL, *sql;
+  if(!_prepare() || !_leave(moved)) return DTE_OUT_FAILED;
+  if(_number("SELECT COUNT(*) FROM main.images WHERE id IN " _LEAVING) != (int)moved->len) return DTE_OUT_GONE;
+  // the file that was missing: of all in the move that are not where it is now
+  sql = g_strdup_printf("SELECT k.id FROM memory.kept_moves AS k LEFT JOIN main.images AS i ON i.id = k.id"
+                        " LEFT JOIN main.film_rolls AS f ON f.id = i.film_id"
+                        " WHERE k.move = %d AND k.gone = 0 AND (f.folder <> k.folder OR i.filename <> k.filename) LIMIT 1", number);
+  const int first = _number(sql);
+  g_free(sql);
+  if(first)
+  {
+    sql = g_strdup_printf("SELECT 1 FROM main.images AS i JOIN main.film_rolls AS f ON f.id = i.film_id"
+                          " JOIN memory.kept_moves AS k ON k.move = %d AND k.id = %d"
+                          " AND f.folder = k.folder AND i.filename = k.filename", number, first);
+    const gboolean is_known = _number(sql) == 1;
+    g_free(sql);
+    // it was added again where it was
+    if(is_known) return DTE_OUT_KNOWN;
+  }
+  gboolean ok = _leave(gone)
+                && _number("SELECT COUNT(*) FROM memory.kept_images WHERE id IN " _LEAVING) == (int)gone->len;
+  if(!ok) return DTE_OUT_GONE;
+  const gboolean begun = dte_begin();
+  ok = begun;
+  for(guint i = 0; ok && i < moved->len; i++)
+  {
+    const int image = g_array_index(moved, int, i);
+    sqlite3_stmt *stmt;
+    DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db),
+                                "SELECT folder, other FROM memory.kept_moves WHERE move = ?1 AND id = ?2", -1, &stmt, NULL);
+    DT_DEBUG_SQLITE3_BIND_INT(stmt, 1, number);
+    DT_DEBUG_SQLITE3_BIND_INT(stmt, 2, image);
+    ok = sqlite3_step(stmt) == SQLITE_ROW;
+    folder = ok ? g_strdup((const char *)sqlite3_column_text(stmt, 0)) : NULL;
+    const gboolean other = ok && sqlite3_column_int(stmt, 1);
+    sqlite3_finalize(stmt);
+    const int film = ok ? _film_of(folder) : 0;
+    ok = ok && film
+         && dte_run("UPDATE main.images SET film_id = %d, (filename, version, max_version) ="
+                    " (SELECT filename, version, max_version FROM memory.kept_moves WHERE move = %d AND id = %d) WHERE id = %d",
+                    film, number, image, image);
+    if(ok && other)
+    {
+      ok = dte_run("UPDATE main.images SET (" _FILE_COLUMNS ") = (SELECT " _FILE_COLUMNS
+                   " FROM memory.kept_moves WHERE move = %d AND id = %d) WHERE id = %d", number, image, image);
+      for(size_t n = 0; ok && n < G_N_ELEMENTS(_names); n++)
+        // the library drops a camera with its last photo
+        ok = dte_run("UPDATE main.images SET %s = (SELECT k.%s FROM memory.kept_moves AS k WHERE k.move = %d AND k.id = %d)"
+                     " WHERE id = %d AND EXISTS (SELECT 1 FROM memory.kept_moves AS k JOIN main.%s AS m ON m.id = k.%s"
+                     "                           WHERE k.move = %d AND k.id = %d)",
+                     _names[n].column, _names[n].column, number, image, image, _names[n].name, _names[n].column, number, image);
+    }
+    g_free(folder);
+  }
+  ok = ok && (!gone->len || _insert(0));
+  if(!begun || !dte_end(ok) || !ok) return DTE_OUT_FAILED;
+  _forget_cached(gone);
+  _forget_all_cached(moved);
+  _forget_kept();
+  if(_leave(moved))
+  {
+    _put_asides_back();
+    dte_run("DELETE FROM memory.kept_aside WHERE id IN " _LEAVING);
+  }
+  dte_run("DELETE FROM memory.kept_moves WHERE move = %d", number);
+  return DTE_OUT_DONE;
+}
+
+int dte_photo_relocate_back(const int number)
+{
+  if(!darktable.db) return DTE_OUT_FAILED;
+  g_mutex_lock(&dte_library_write_lock);
+  const gboolean ok = _prepare_moves();
+  GArray *moved = _ids_of_move(number, 0), *gone = _ids_of_move(number, 1);
+  g_mutex_unlock(&dte_library_write_lock);
+  int result = !ok ? DTE_OUT_FAILED : moved->len ? DTE_OUT_BUSY : DTE_OUT_GONE;
+  if(result == DTE_OUT_BUSY && _end_uses(moved))
+  {
+    g_mutex_lock(&dte_library_write_lock);
+    result = _relocate_back(number, moved, gone);
+    g_mutex_unlock(&dte_library_write_lock);
+    _let_use(moved);
+    if(result == DTE_OUT_DONE) _let_use(gone);
+  }
+  g_array_free(gone, TRUE);
+  g_array_free(moved, TRUE);
   return result;
 }

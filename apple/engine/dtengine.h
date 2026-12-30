@@ -828,6 +828,33 @@ int dte_photo_take_out(int image, int anyway, dte_move_files move, void *data, i
 /* and put it back, all of `ids`, as it was. `move` gets no paths */
 int dte_photo_put_back(const int *ids, int count, dte_move_files move, void *data);
 
+/* whether a file is the one a photo was made of, by when it was taken and the
+   camera: 1, or 0 if not or it cannot be told. from a worker: it reads the
+   file's first part */
+int dte_is_file_of(int image, const char *path);
+/* a photo whose file was moved outside the app */
+typedef struct dte_relocated
+{
+  /* for dte_photo_relocate_back() */
+  int number;
+  /* the photo that has the edits now: another one if it had none, and one that
+     was at that place already has */
+  int image;
+  /* photos that left the library, as another of the file has all they had */
+  int *gone;
+  int count;
+} dte_relocated;
+/* a photo's file is at `path` now, with all its versions. if the library has
+   that one too the two become one photo, or versions of it where both have
+   something of their own. no photo's file is touched; sidecars are written
+   there, and one that says something else is kept as *.other.xmp. `other`: it
+   may be another picture, whose metadata is read. DTE_OUT_DONE, _MISSING if
+   there is no such photo file, _KNOWN if its own is where it was, or as
+   dte_photo_take_out(). dte_free() `gone`. from a worker, as that one */
+int dte_photo_relocate(int image, const char *path, int other, dte_relocated *relocated);
+/* the library is as it was before, but for what was edited since */
+int dte_photo_relocate_back(int number);
+
 /* for tests: change the library with SQL. 0 on success. only one in memory,
    never a user's, which has a file */
 int dte_library_exec(const char *sql);

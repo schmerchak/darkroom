@@ -3,6 +3,7 @@
 #include "dtengine.h"
 
 #include "common/darktable.h"
+#include "common/exif.h"
 #include "common/mipmap_cache.h"
 #include "develop/imageop.h"
 
@@ -191,6 +192,12 @@ void dte_order_modules(struct dt_develop_t *dev, GList *order);
 /* the library's id of the photo a file is, by whichever way its path goes
    there: /tmp is /private/tmp. call it with the write lock held */
 dt_imgid_t dte_photo_at(const char *path);
+/* a folder as the library names it, if it has it by another way, or as it is
+   given, its real path. g_free() it. call it with the write lock held */
+gchar *dte_library_folder(const char *real);
+/* when a file was taken and by which camera. FALSE: it does not tell when. it
+   reads the disk */
+gboolean dte_basic_exif(const char *path, dt_image_basic_exif_t *exif);
 
 typedef gboolean (*dte_write)(dt_imgid_t imgid, gconstpointer data);
 

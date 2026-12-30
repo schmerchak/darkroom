@@ -111,7 +111,7 @@ dt_imgid_t dte_photo_at(const char *path)
 
 // a folder as the library names it, if it has it by another way: one folder
 // is not to be two of its. one it has by its real path too keeps that
-static gchar *_library_folder(const char *real)
+gchar *dte_library_folder(const char *real)
 {
   // most often: the others are asked of their disks, one by one
   if(dt_is_valid_filmid(dt_film_get_id(real))) return g_strdup(real);
@@ -247,7 +247,7 @@ static int _add_new(const char *real, const gboolean is_known_kind, const gboole
                     const int height, dt_imgid_t *image)
 {
   gchar *directory = g_path_get_dirname(real), *name = g_path_get_basename(real);
-  gchar *folder = _library_folder(directory), *own = g_build_filename(folder, name, NULL);
+  gchar *folder = dte_library_folder(directory), *own = g_build_filename(folder, name, NULL);
   // darktable writes a sidecar beside each photo it imports, and one that is
   // there anew
   gchar *sidecars = dt_conf_get_string("write_sidecar_files");
@@ -351,9 +351,9 @@ int dte_library_add(const char *path, int *image, int *folder_id)
 // write of it is at the start
 #define _HEAD (512 * 1024)
 
-static gboolean _time_in(const char *path, const size_t most, size_t *size, char *time)
+static gboolean _time_in(const char *path, const size_t most, size_t *size, dt_image_basic_exif_t *exif)
 {
-  time[0] = '\0';
+  memset(exif, 0, sizeof(*exif));
   *size = 0;
   // not through exiv2's own reading, which maps the file: a card pulled out
   // meanwhile would end the app
@@ -367,25 +367,26 @@ static gboolean _time_in(const char *path, const size_t most, size_t *size, char
     const size_t want = MIN(most, *size);
     data = want ? malloc(want) : NULL;
     const size_t got = data ? fread(data, 1, want, f) : 0;
-    if(got)
-    {
-      dt_image_basic_exif_t exif = { 0 };
-      dt_exif_get_basic_data(data, got, &exif);
-      g_strlcpy(time, exif.datetime, DTE_TIME_LENGTH);
-    }
+    if(got) dt_exif_get_basic_data(data, got, exif);
   }
   free(data);
   fclose(f);
   // a camera whose clock was never set
-  return strlen(time) == DTE_TIME_LENGTH - 1 && strncmp(time, "0000", 4);
+  return strlen(exif->datetime) >= DTE_TIME_LENGTH - 1 && strncmp(exif->datetime, "0000", 4);
+}
+
+gboolean dte_basic_exif(const char *path, dt_image_basic_exif_t *exif)
+{
+  size_t size = 0;
+  // or elsewhere in the file, as some phones have it
+  return _time_in(path, _HEAD, &size, exif)
+         || (size > _HEAD && size < 256 * (size_t)DT_MEGA && _time_in(path, size, &size, exif));
 }
 
 int dte_capture_time(const char *path, char *time)
 {
-  size_t size = 0;
-  if(_time_in(path, _HEAD, &size, time)) return 1;
-  // elsewhere in the file, as some phones have it
-  if(size > _HEAD && size < 256 * (size_t)DT_MEGA && _time_in(path, size, &size, time)) return 1;
-  time[0] = '\0';
-  return 0;
+  dt_image_basic_exif_t exif;
+  const gboolean has = dte_basic_exif(path, &exif);
+  g_strlcpy(time, has ? exif.datetime : "", DTE_TIME_LENGTH);
+  return has;
 }
