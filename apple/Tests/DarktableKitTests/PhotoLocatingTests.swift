@@ -180,7 +180,8 @@ struct PhotoLocatingTests {
     #expect(await look().added == 1)
     undo.undo()
     await locating.finished()
-    #expect(saved.change { $0.places.map(\.path) } == [at("a")] && here()["a/x/1.cr2"] == one)
+    // and still do, for the one that was added there
+    #expect(rows() == ["a", "b"] && here() == ["a/x/1.cr2": one, "a/s.jpg": plain, "b/new.cr2": here()["b/new.cr2"]])
   }
 
   @Test func aRowFollowsAlsoIfOnePhotoLiesElsewhereInIt() async throws {
@@ -268,6 +269,40 @@ struct PhotoLocatingTests {
       await locating.finished()
       #expect(rows() == ["b"] && here() == ["b/1.cr2": one] && saved.change { Array($0.notes.keys) } == [at("b/2.cr2")])
     }
+  }
+
+  // photos were added there meanwhile, in a folder within it too
+  @Test func aRowStaysWithUndoForWhatWasAddedThere() async throws {
+    let one = try add(raw("a/1.cr2"))
+    _ = saved.take([folder("a")])
+    try move("a", "b")
+    let (locating, undo) = locating()
+    locating.locate(folder: at("a"), at: folder("b"))
+    await locating.finished()
+    try raw("b/sub/new.cr2")
+    #expect(await look().added == 1)
+    let new = try #require(here()["b/sub/new.cr2"])
+    for _ in 1...2 {
+      undo.undo()
+      await locating.finished()
+      #expect(rows() == ["a", "b"] && here()["a/1.cr2"] == one && here()["b/sub/new.cr2"] == new)
+      undo.redo()
+      await locating.finished()
+      #expect(rows() == ["b"] && here() == ["b/1.cr2": one, "b/sub/new.cr2": new])
+    }
+    undo.undo()
+    await locating.finished()
+    // it is looked through: the next one is found, and the file that is another photo now
+    try raw("b/next.cr2")
+    #expect(await look().added == 2)
+    #expect(Set(here().keys) == ["a/1.cr2", "b/1.cr2", "b/next.cr2", "b/sub/new.cr2"] && rows() == ["a", "b"])
+    // that one is one with the first again, and then two
+    undo.redo()
+    await locating.finished()
+    #expect(rows() == ["b"] && here()["b/1.cr2"] == one && here()["a/1.cr2"] == nil)
+    undo.undo()
+    await locating.finished()
+    #expect(rows() == ["a", "b"] && here()["a/1.cr2"] == one && here()["b/1.cr2"] != nil)
   }
 
   // it was there already, for the photos that were found

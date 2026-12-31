@@ -157,7 +157,6 @@ public final class PhotoLocating {
     line.add { [self] in
       let (located, rows, notes) = (step.located, step.rows, step.notes)
       guard !located.isEmpty else { return }
-      let others = steps.filter { $0 !== step }.flatMap(\.located)
       await prepare?(located.map(\.to))
       let (left, failures, canHelp) = await Self.queue.run { [saved] in
         var back: [RelocatedPhoto] = [], left: [RelocatedPhoto] = [], failures: [FileFailure] = []
@@ -172,7 +171,7 @@ public final class PhotoLocating {
           }
         }
         saved.keepApart(back, notes)
-        saved.putBack(rows, for: back, staying: left + others)
+        saved.putBack(rows, for: back)
         // one that left the library will not go back
         return (left, failures, left.contains { PhotoLibrary.path(of: $0.now) != nil })
       }
@@ -279,10 +278,12 @@ extension SavedFolders {
     }
   }
 
-  /// - staying: photos that are where a row went, and need it
-  func putBack(_ rows: [Followed], for back: [RelocatedPhoto], staying: [RelocatedPhoto]) {
+  /// once the photos are back. a row stays where the library has others: those
+  /// that could not go back, and what was found or added there meanwhile
+  func putBack(_ rows: [Followed], for back: [RelocatedPhoto]) {
+    let there = rows.isEmpty ? [] : PhotoLibrary.files().map(\.path)
     for (was, now) in rows where back.contains(where: { FolderKeys.isWithin($0.from, was.path) }) {
-      if let step = now.addedBy, !staying.contains(where: { FolderKeys.isWithin($0.to, now.path) }) {
+      if let step = now.addedBy, !there.contains(where: { FolderKeys.isWithin($0, now.path) }) {
         change { content in content.places.removeAll { $0.path == now.path && $0.addedBy == step } }
       }
       putBack(was)
