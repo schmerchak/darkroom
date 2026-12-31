@@ -155,7 +155,7 @@ public final class PhotoLocating {
     (step.isUndone, step.isStuck) = (true, false)
     if undoManager?.isUndoing == true { register(step) { $0.redo(step) } }
     line.add { [self] in
-      let (located, rows, notes) = (step.located, step.rows, step.notes)
+      let (located, rows, notes, other) = (step.located, step.rows, step.notes, step.other)
       guard !located.isEmpty else { return }
       await prepare?(located.map(\.to))
       let (left, failures, canHelp) = await Self.queue.run { [saved] in
@@ -170,7 +170,7 @@ public final class PhotoLocating {
             failures.insert(FileFailure(path: one.to, reason: error.reason), at: 0)
           }
         }
-        saved.keepApart(back, notes)
+        saved.keepApart(back, notes, other: other)
         saved.putBack(rows, for: back)
         // one that left the library will not go back
         return (left, failures, left.contains { PhotoLibrary.path(of: $0.now) != nil })
@@ -290,9 +290,12 @@ extension SavedFolders {
     }
   }
 
-  /// `notes`: what join() took away
-  func keepApart(_ back: [RelocatedPhoto], _ notes: [String: FolderNote]) {
+  /// `notes`: what join() took away. `other`: Step's
+  func keepApart(_ back: [RelocatedPhoto], _ notes: [String: FolderNote], other: Int?) {
+    let letGo = back.map { LetGo($0, isOther: $0.photo == other) }
     change { content in
+      content.letGo.removeAll { was in letGo.contains { $0.from == was.from && $0.to == was.to } }
+      content.letGo += letGo
       for one in back {
         content.apart.insert(MissingPhotos.pair(one.from, one.to))
         if content.notes[one.to] == nil { content.notes[one.to] = notes[one.to] }
@@ -305,6 +308,7 @@ extension SavedFolders {
       var notes: [String: FolderNote] = [:]
       for one in located {
         content.apart.remove(MissingPhotos.pair(one.from, one.to))
+        content.letGo.removeAll { $0.from == one.from && $0.to == one.to }
         notes[one.to] = content.notes.removeValue(forKey: one.to)
       }
       return notes

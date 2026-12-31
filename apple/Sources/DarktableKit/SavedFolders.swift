@@ -44,6 +44,9 @@ public final class SavedFolders: Sendable {
     var allowed: [String: String] = [:]
     /// files that the user says are not a missing photo's (MissingPhotos.pair)
     var apart: Set<String> = []
+    /// those of them the user has not said more of. not a kind of note: a
+    /// version before this one could not read the file then
+    var letGo: [LetGo] = []
 
     init(places: [Place]) { self.places = places }
     init(from decoder: any Decoder) throws {
@@ -54,6 +57,7 @@ public final class SavedFolders: Sendable {
       writing = try c.decodeIfPresent([FolderWriting].self, forKey: .writing) ?? []
       allowed = try c.decodeIfPresent([String: String].self, forKey: .allowed) ?? [:]
       apart = try c.decodeIfPresent(Set<String>.self, forKey: .apart) ?? []
+      letGo = try c.decodeIfPresent([LetGo].self, forKey: .letGo) ?? []
     }
   }
 

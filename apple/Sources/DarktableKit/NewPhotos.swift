@@ -97,7 +97,7 @@ import Synchronization
     while !old.isEmpty, !isStopped {
       await hold?()
       let these = old
-      let (rest, some) = await Self.queue.run { [missing, shared] in Self.locateSome(these, missing, shared) }
+      let (rest, some) = await Self.queue.run { [saved, missing, shared] in Self.locateSome(these, saved, missing, shared) }
       old = rest
       located += some
       if !some.isEmpty { onAdded?([]) }
@@ -161,7 +161,9 @@ import Synchronization
     // from before, so that no change of the user's is missed
     let revision = saved.revision
     let all = photos()
-    let files = saved.judge(look, known: Set(all.map { keys.key(ofFile: $0.path) }), keys: keys, identity: guarded.identity)
+    let known = Set(all.map { keys.key(ofFile: $0.path) })
+    let letGo = Set(saved.letGo(look, all, known: known, keys: keys, isFile: missing.isFile).map { keys.key(ofFile: $0.to) })
+    let files = saved.judge(look, known: known, keys: keys, identity: guarded.identity).filter { !letGo.contains($0.key) }
     // not what the user took out, or the app wrote: an export has its photo's name and date
     let after = saved.change { $0 }
     let left = Set(after.notes.filter { $0.value.why != .older }.map { keys.key(ofFile: $0.key) })
@@ -170,15 +172,21 @@ import Synchronization
   }
 
   /// what cannot be now is tried again as the folders are looked through next
-  private nonisolated static func locateSome(_ matches: [MissingPhotos.Match], _ missing: MissingPhotos, _ shared: Shared)
+  private nonisolated static func locateSome(_ matches: [MissingPhotos.Match], _ saved: SavedFolders, _ missing: MissingPhotos, _ shared: Shared)
     -> ([MissingPhotos.Match], [RelocatedPhoto]) {
     var rest = matches[...], located: [RelocatedPhoto] = []
     let began = ContinuousClock.now
     while let match = rest.first, .now - began < .milliseconds(100), !shared.state.withLock({ $0.isStopped }) {
       rest.removeFirst()
-      if let one = try? missing.locate(match.photo, match.file) { located.append(one) }
+      if let one = locate(match, saved, missing) { located.append(one) }
     }
     return (Array(rest), located)
+  }
+
+  /// unless the user has undone just that since the look
+  private nonisolated static func locate(_ match: MissingPhotos.Match, _ saved: SavedFolders, _ missing: MissingPhotos) -> RelocatedPhoto? {
+    guard !saved.change({ $0.apart.contains(MissingPhotos.pair(match.path, match.file)) }) else { return nil }
+    return try? missing.locate(match.photo, match.file)
   }
 
   /// those that are whole, and those that were still being written, as they are
@@ -210,7 +218,7 @@ import Synchronization
     let began = ContinuousClock.now
     while !some.rest.isEmpty, .now - began < .milliseconds(100), !shared.state.withLock({ $0.isStopped }) {
       let file = some.rest.removeFirst()
-      let located = (matches[file.path] ?? []).compactMap { try? missing.locate($0.photo, $0.file) }
+      let located = (matches[file.path] ?? []).compactMap { locate($0, saved, missing) }
       some.located += located
       // or it is added, and is one with the missing photo the next time
       guard located.isEmpty else { continue }

@@ -39,10 +39,10 @@ struct PhotoLocatingTests {
     Dictionary(PhotoLibrary.files().filter { $0.path.hasPrefix(root.path + "/") }.map { (String($0.path.dropFirst(root.path.count + 1)), $0.photo) }) { a, _ in a }
   }
   private func stars(_ photo: Int) -> Int? { PhotoMarks.read(image: photo)?.stars }
-  private func look() async -> (located: [RelocatedPhoto], added: Int) {
+  private func look(_ saved: SavedFolders? = nil) async -> (located: [RelocatedPhoto], added: Int) {
     // the other tests' are of the same picture
     let own = root.path + "/"
-    let new = NewPhotos(saved, guarded: GuardedFolders(home: "/none", identity: "me"), settle: .milliseconds(20), photos: { PhotoLibrary.files().filter { $0.path.hasPrefix(own) } },
+    let new = NewPhotos(saved ?? self.saved, guarded: GuardedFolders(home: "/none", identity: "me"), settle: .milliseconds(20), photos: { PhotoLibrary.files().filter { $0.path.hasPrefix(own) } },
                         add: PhotoLibrary.add, missing: .library())
     var located: [RelocatedPhoto] = [], added = 0
     new.onLocated = { located += $0 }
@@ -71,7 +71,7 @@ struct PhotoLocatingTests {
     #expect(await look().located.isEmpty)
   }
 
-  // undone, it is another photo from now on
+  // undone, only the user can say what it is
   @Test func undoneItStaysApart() async throws {
     _ = saved.take([root])
     let photo = try add(raw("a/1.cr2")), (locating, _) = locating()
@@ -80,11 +80,95 @@ struct PhotoLocatingTests {
     locating.undo(step)
     await locating.finished()
     #expect(here() == ["a/1.cr2": photo] && step.isUndone)
+    try raw("b/new.cr2")
     let next = await look()
-    #expect(next.located.isEmpty && next.added == 1 && Set(here().keys) == ["a/1.cr2", "b/1.cr2"])
+    #expect(next.located.isEmpty && next.added == 1 && Set(here().keys) == ["a/1.cr2", "b/new.cr2"])
     // also after a launch
-    #expect(SavedFolders(in: home).change { $0.apart.count } == 1)
-    #expect(await look().located.isEmpty)
+    let later = SavedFolders(in: home), last = await look(later)
+    #expect(last.located.isEmpty && last.added == 0 && Set(here().keys) == ["a/1.cr2", "b/new.cr2"])
+    // by hand it is added, and is a photo of its own
+    try add(at("b/1.cr2"), stars: 0)
+    #expect(await look(later).located.isEmpty && here()["a/1.cr2"] == photo && here()["b/1.cr2"] != nil && later.change { $0.letGo.isEmpty })
+  }
+
+  /// a photo of folder a that was found in b, and then undone
+  private func undone(_ name: String = "1.cr2") async throws -> Int {
+    _ = saved.take([root])
+    let photo = try add(raw("a/\(name)")), (locating, _) = locating()
+    try move("a/\(name)", "b/\(name)")
+    locating.undo(locating.found(await look().located))
+    await locating.finished()
+    #expect(here() == ["a/\(name)": photo])
+    return photo
+  }
+
+  // Finder's own changes to it
+  @Test func aFileThatWasLetGoStaysOutWhereverItIs() async throws {
+    let photo = try await undone(), date = Date(timeIntervalSince1970: 1_700_000_000)
+    // written anew by another program
+    try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: at("b/1.cr2"))
+    #expect(await look().added == 0 && saved.change { $0.letGo.map(\.file) } == [FileID(at("b/1.cr2"))])
+    try move("b/1.cr2", "c/1.cr2")
+    #expect(await look() == ([], 0) && saved.change { $0.letGo.map(\.to) } == [at("c/1.cr2")])
+    try move("c/1.cr2", "c/one.cr2")
+    #expect(await look(SavedFolders(in: home)) == ([], 0) && here() == ["a/1.cr2": photo])
+  }
+
+  @Test func anotherFileInItsPlaceIsNew() async throws {
+    let photo = try await undone()
+    try FileManager.default.removeItem(atPath: at("b/1.cr2"))
+    #expect(await look() == ([], 0))
+    try PhotoTrashTests.picture.write(to: folder("b/1.cr2"))
+    // no raw: it is only told by its content
+    #expect(await look().located.isEmpty && saved.change { $0.letGo.isEmpty } && here()["a/1.cr2"] == photo)
+  }
+
+  @Test func whatWasLetGoIsNewOnceNoPhotoMissesIt() async throws {
+    let photo = try await undone()
+    _ = try PhotoRemoval.takeOut(photo, to: nil, anyway: true)
+    #expect(await look() == ([], 1) && Set(here().keys) == ["b/1.cr2"])
+  }
+
+  @Test func whatWasLetGoIsNewOnceThePhotoHasItsFile() async throws {
+    let photo = try await undone()
+    try FileManager.default.copyItem(atPath: at("b/1.cr2"), toPath: at("a/1.cr2"))
+    #expect(await look() == ([], 1) && Set(here().keys) == ["a/1.cr2", "b/1.cr2"] && here()["a/1.cr2"] == photo)
+  }
+
+  // its disk was away at undo: what it is was not known
+  @Test func aFileThatWasAwayAtUndoIsLetGoToo() async throws {
+    _ = saved.take([root])
+    let photo = try add(raw("a/1.cr2")), (locating, _) = locating()
+    try move("a/1.cr2", "b/1.cr2")
+    let step = locating.found(await look().located)
+    await locating.finished()
+    try FileManager.default.moveItem(atPath: at("b"), toPath: root.path + "-away")
+    locating.undo(step)
+    await locating.finished()
+    #expect(await look() == ([], 0) && saved.change { $0.letGo.map(\.file) } == [nil])
+    try FileManager.default.moveItem(atPath: root.path + "-away", toPath: at("b"))
+    #expect(await look() == ([], 0) && here() == ["a/1.cr2": photo] && saved.change { $0.letGo.map(\.file) } == [FileID(at("b/1.cr2"))])
+  }
+
+  // undone while a look that found it waits
+  @Test func aLookUnderWayDoesNotTakeBackAnUndo() async throws {
+    _ = saved.take([root])
+    let photo = try add(raw("a/1.cr2")), (locating, undo) = locating(), own = root.path + "/"
+    try move("a/1.cr2", "b/1.cr2")
+    let new = NewPhotos(saved, guarded: GuardedFolders(home: "/none", identity: "me"), settle: .milliseconds(20),
+                        photos: { PhotoLibrary.files().filter { $0.path.hasPrefix(own) } }, add: PhotoLibrary.add, missing: .library())
+    var holds = 0
+    new.hold = {
+      holds += 1
+      guard holds == 1 else { return }
+      locating.locate(photo, at: URL(filePath: own + "b/1.cr2"))
+      await locating.finished()
+      undo.undo()
+      await locating.finished()
+    }
+    new.look()
+    await new.finished()
+    #expect(holds > 0 && here() == ["a/1.cr2": photo])
   }
 
   // a version before this one added the file again
@@ -292,9 +376,10 @@ struct PhotoLocatingTests {
     }
     undo.undo()
     await locating.finished()
-    // it is looked through: the next one is found, and the file that is another photo now
+    // it is looked through: the next one is found. what was let go of is added by hand
     try raw("b/next.cr2")
-    #expect(await look().added == 2)
+    #expect(await look().added == 1)
+    try add(at("b/1.cr2"), stars: 0)
     #expect(Set(here().keys) == ["a/1.cr2", "b/1.cr2", "b/next.cr2", "b/sub/new.cr2"] && rows() == ["a", "b"])
     // that one is one with the first again, and then two
     undo.redo()

@@ -12,6 +12,8 @@ struct PhotoFile: Equatable, Sendable {
 struct MissingPhotos: Sendable {
   struct Match: Equatable, Sendable {
     let photo: Int
+    /// where it is missing
+    let path: String
     let file: String
   }
 
@@ -75,10 +77,10 @@ struct MissingPhotos: Sendable {
       guard !others.isEmpty, isGone(path) else { return nil }
       if let moved {
         let place = moved.to + path.dropFirst(moved.from.count)
-        if others.contains(place), isFile(place, photo) || PhotoLibrary.captureTime(of: place) == nil { return Match(photo: photo, file: place) }
+        if others.contains(place), isFile(place, photo) || PhotoLibrary.captureTime(of: place) == nil { return Match(photo: photo, path: path, file: place) }
       }
       let its = others.filter { isFile($0, photo) }
-      return its.count == 1 ? Match(photo: photo, file: its[0]) : nil
+      return its.count == 1 ? Match(photo: photo, path: path, file: its[0]) : nil
     }
   }
 }

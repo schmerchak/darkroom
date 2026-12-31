@@ -166,9 +166,10 @@ extension SavedFolders {
     let content = change { $0 }, keys = FolderKeys(), ground = Ground(content, keys)
     var notes: [String: FolderNote] = [:]
     for (path, note) in content.notes { notes[keys.key(ofFile: path)] = note }
+    let letGo = Set(content.letGo.map { keys.key(ofFile: $0.to) })
     return files.filter { file in
       let key = keys.key(ofFile: file.path)
-      return ground.of(key) == .wanted && notes[key]?.holds(for: file.file) != true
+      return !letGo.contains(key) && ground.of(key) == .wanted && notes[key]?.holds(for: file.file) != true
     }
   }
 
