@@ -94,7 +94,7 @@ struct PhotoInfoTests {
   @Test func aFailedWriteIsTriedAgain() {
     final class Log: @unchecked Sendable { var tried: [MetadataChange] = []; var fails = true }
     let log = Log()
-    let writer = MetadataWriter { log.tried.append($0); return log.fails ? .failed : .whole }
+    let writer = MetadataWriter(pauses: []) { log.tried.append($0); return log.fails ? .failed : .whole }
     writer.set(.text(.title, "a"))
     writer.set(.text(.title, "b"))
     writer.flush()

@@ -2,6 +2,7 @@ import AppKit
 import CDTEngine
 import CryptoKit
 import Foundation
+import Synchronization
 import Testing
 @testable import DarktableKit
 
@@ -226,15 +227,99 @@ struct PhotoMarksTests {
     #expect(current.badge?.photos == 1)
   }
 
-  // tried once each, not all of those before again with every one
-  @Test func manyThatCannotBeWritten() {
-    final class Tried: @unchecked Sendable { var count = 0 }
-    let tried = Tried(), writer = LibraryWriter<MarksChange> { _ in tried.count += 1; return .failed }
-    #expect(!writer.isWriting)
-    writer.set((0..<100).map { MarksChange(image: $0, marks: PhotoMarks()) })
-    writer.set(MarksChange(image: 5, marks: PhotoMarks()))
-    #expect(!writer.flush() && !writer.isWriting)
-    #expect(tried.count == 300)
+  /// what a disk makes of the writes, by photo
+  final class Disk: Sendable {
+    let result = Mutex<@Sendable (Int) -> LibraryWrite>({ _ in .whole }), tried = Mutex<[Int]>([])
+    func write(_ change: MarksChange) -> LibraryWrite {
+      tried.withLock { $0.append(change.image) }
+      return result.withLock { $0 }(change.image)
+    }
+    func answer(_ result: @escaping @Sendable (Int) -> LibraryWrite) { self.result.withLock { $0 = result } }
+    /// since it was asked last
+    func triedNow() -> [Int] { tried.withLock { let all = $0; $0 = []; return all } }
+  }
+  func set(_ photos: Range<Int>, _ writer: LibraryWriter<MarksChange>) {
+    for photo in photos { writer.set(MarksChange(image: photo, marks: PhotoMarks())) }
+  }
+
+  // not all of those before again with every one
+  @Test(arguments: [LibraryWrite.failed, .notInSidecar]) func manyThatCannotBeWritten(_ result: LibraryWrite) async {
+    let disk = Disk(), writer = LibraryWriter<MarksChange>(pauses: [], disk.write)
+    disk.answer { _ in result }
+    set(0..<500, writer)
+    #expect(await writer.tried() == (result != .failed) && !writer.isWriting)
+    #expect(disk.triedNow().count == 500)
+    set(500..<501, writer)
+    #expect(await writer.tried() == (result != .failed))
+    #expect(disk.triedNow() == [500])
+    // none was forgotten
+    #expect(writer.flush() == (result != .failed) && writer.unwritten.count == (result == .failed ? 501 : 0))
+    #expect(disk.triedNow() == Array(0...500))
+    disk.answer { _ in .whole }
+    #expect(writer.flush() && disk.triedNow().count == 501)
+    #expect(writer.flush() && disk.triedNow().isEmpty)
+  }
+
+  @Test func whatCannotBeWrittenIsTriedAgainAfterAPauseAndNotForever() async throws {
+    let disk = Disk(), writer = LibraryWriter<MarksChange>(pauses: [.milliseconds(20), .milliseconds(20)], disk.write)
+    disk.answer { _ in .failed }
+    set(0..<2, writer)
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(disk.triedNow().sorted() == [0, 0, 0, 1, 1, 1] && writer.unwritten.count == 2)
+    // the last pause is long enough
+    disk.answer { _ in disk.tried.withLock { $0.count } < 3 ? .failed : .whole }
+    set(2..<3, writer)
+    let start = ContinuousClock.now
+    while !writer.unwritten.isEmpty, .now - start < .seconds(5) { try await Task.sleep(for: .milliseconds(5)) }
+    #expect(writer.unwritten.isEmpty)
+  }
+
+  @Test func theLibraryTakesOneSoTheRestIsTried() async {
+    let disk = Disk(), writer = LibraryWriter<MarksChange>(pauses: [], disk.write)
+    var told: [Bool] = []
+    writer.tell { told.append($0) }
+    disk.answer { _ in .failed }
+    set(0..<3, writer)
+    #expect(await !writer.tried())
+    _ = disk.triedNow()
+    // its sidecar is on a disk that is still locked
+    disk.answer { $0 == 9 ? .notInSidecar : .whole }
+    set(9..<10, writer)
+    #expect(await writer.tried() && disk.triedNow() == [9, 0, 1, 2])
+    await Task.detached { DispatchQueue.main.sync {} }.value
+    #expect(told == [false, false, false, true])
+  }
+
+  // photos of two disks: a locked one costs no more than one try
+  @Test func sidecarsFollowOnceTheirDiskCanBeWritten() async {
+    let disk = Disk(), writer = LibraryWriter<MarksChange>(pauses: [], disk.write)
+    disk.answer { $0 < 100 ? .notInSidecar : .whole }
+    set(0..<100, writer)
+    _ = await writer.tried()
+    _ = disk.triedNow()
+    set(100..<101, writer)
+    #expect(await writer.tried() && disk.triedNow() == [100, 0])
+    disk.answer { _ in .whole }
+    set(101..<102, writer)
+    #expect(await writer.tried() && disk.triedNow() == [101] + Array(0..<100))
+  }
+
+  // the list is read again after each mark: that is no reason to try the others
+  @Test func askingWhetherMarksAreInTriesNothing() async {
+    let disk = Disk(), marks = CurrentMarks(writer: LibraryWriter(pauses: [], disk.write), read: { _ in PhotoMarks() })
+    disk.answer { _ in .failed }
+    marks.show(1, expected: PhotoMarks())
+    marks.rate(3)
+    #expect(await !marks.tried() && disk.triedNow() == [1])
+    #expect(await !marks.tried() && disk.triedNow().isEmpty)
+    disk.answer { _ in .whole }
+    #expect(await marks.flushed())
+    #expect(await marks.tried())
+    // given while the photo's marks are read
+    disk.answer { _ in .failed }
+    marks.show(2, expected: PhotoMarks())
+    marks.rate(3)
+    #expect(await !marks.flushed())
   }
 
   @Test func withoutAPhotoNothingHappens() {

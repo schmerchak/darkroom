@@ -1400,7 +1400,7 @@ final class EditorModel {
   /// once darktable has started
   private func openLibrary() {
     followSaves()
-    library.marksWritten = { [weak self] in await self?.marks.flushed() ?? true }
+    library.marksWritten = { [weak self] in await self?.marks.tried() ?? true }
     library.onChange = { [weak self] change in
       guard let self else { return }
       filmstrip?.listChanged(change)

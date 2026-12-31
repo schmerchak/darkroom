@@ -326,10 +326,20 @@ public final class CurrentMarks {
   /// is read again
   /// `true` if the library has them all
   @discardableResult public func flushed() async -> Bool {
-    let writer = writer
-    var isInLibrary = false
-    repeat { isInLibrary = await Task.detached { writer.flush() }.value } while !reading.isEmpty
-    return isInLibrary
+    await onceRead { [writer] in await Task.detached { writer.flush() }.value }
+  }
+
+  /// once everything given so far was tried: `true` if the library has it all.
+  /// unlike flushed() it does not try again what could not be written
+  public func tried() async -> Bool { await onceRead { [writer] in await writer.tried() } }
+
+  /// what was changed while its photo's marks were read is given to the writer
+  /// only then: an answer from before that says nothing of it
+  private func onceRead(_ ask: () async -> Bool) async -> Bool {
+    while true {
+      let wasReading = !reading.isEmpty, isInLibrary = await ask()
+      if !wasReading, reading.isEmpty { return isInLibrary }
+    }
   }
 
   /// something given is still on its way to the library
