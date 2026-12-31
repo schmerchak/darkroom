@@ -56,6 +56,21 @@ struct CardFilesTests {
     #expect(files.others == 1 && files.photos == 5 && files.files == 9 && files.closed.isEmpty)
   }
 
+  // macOS knows none of these videos
+  @Test(arguments: ["Z8_0001.NEV", "A001.CRM", "A001.R3D", "A001.braw", "VID_1.insv", "GS010001.360", "C0001.MP4", "IMG_1.insp", "new.xyz"])
+  func aVideoOfAnyKindIsTold(_ name: String) {
+    makeFile(root.appending(path: "DCIM/100/" + name))
+    #expect(read().others == 1)
+  }
+
+  @Test func camerasHelpersAreNotTold() {
+    for name in ["DCIM/100GOPRO/GX010001.MP4", "DCIM/100GOPRO/GX010001.THM", "DCIM/100GOPRO/GL010001.LRV", "DCIM/DJI_001/DJI_1.LRF",
+                 "DCIM/DJI_001/DJI_1.SRT", "DCIM/CANONMSC/M0100.CTG", "DCIM/NIKON001.DSC", "MISC/version.txt", "MISC/AUTPRINT.MRK",
+                 "PRIVATE/SONY/SONYCARD.IND", "PRIVATE/AVCHD/BDMV/CLIPINF/00000.CPI", "PRIVATE/M4ROOT/MEDIAPRO.XML", "DCIM/fileinfo_list.list",
+                 "DCIM/100GOPRO/.hidden.NEV", "System Volume Information/IndexerVolumeGuid"] { makeFile(root.appending(path: name)) }
+    #expect(read().others == 1)
+  }
+
   @Test func aNumberIsTheGroups() {
     for name in ["A.ARW", "A.JPG", "A.ARW.xmp", "A_01.ARW.xmp", "a.xmp"] { makeFile(root.appending(path: name)) }
     let group = read().groups[0]

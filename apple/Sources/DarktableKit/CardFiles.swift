@@ -1,6 +1,5 @@
 import CDTEngine
 import Foundation
-import UniformTypeIdentifiers
 
 /// what macOS says of a volume, to tell a memory card from a drive
 public struct VolumeTraits: Equatable, Sendable {
@@ -120,8 +119,8 @@ public struct CardFiles: Equatable, Sendable {
   }
 
   public private(set) var groups: [CardGroup] = []
-  /// videos, sounds, and pictures darktable does not read: they stay on the
-  /// card only
+  /// videos, sounds, pictures darktable does not read, and whatever else is no
+  /// helper of a camera's: they stay on the card only
   public private(set) var others = 0
   /// folders that could not be looked into
   public private(set) var closed: [String] = []
@@ -223,6 +222,14 @@ public struct CardFiles: Equatable, Sendable {
   private static let besideRaw: Set<String> = ["jpg", "jpeg", "hif", "heif", "heic"]
   private static let pictures = besideRaw.union(["png", "tif", "tiff", "webp", "avif", "jxl", "gif", "bmp"])
 
+  /// what cameras write for themselves: thumbnails, lists of clips, settings,
+  /// places. what is not here is told of, as macOS does not know every video.
+  /// .lrv and .lrf are small copies of videos. no ending: Windows' own
+  private static let helpers: Set<String> = [
+    "", "bdm", "bim", "bin", "bnp", "cif", "cpf", "cpi", "ctg", "dat", "db", "dsc", "idx", "ind", "ini", "inp", "int", "list", "log",
+    "lrf", "lrv", "lst", "moi", "mpl", "mrk", "ppn", "rmd", "sav", "scr", "smi", "srt", "tdt", "thm", "tid", "txt", "url", "xml",
+  ]
+
   private static func ending(_ name: String) -> String { (name as NSString).pathExtension.lowercased() }
   private static func stem(_ name: String) -> String { (name as NSString).deletingPathExtension }
 
@@ -248,7 +255,7 @@ public struct CardFiles: Equatable, Sendable {
         let key = stem(name).lowercased()
         stems[key] = stems[key] ?? stem(name)
         groups[stems[key]!, default: []].append(name)
-      } else if let type = UTType(filenameExtension: ending(name)), type.conforms(to: .audiovisualContent) || type.conforms(to: .image) {
+      } else if !helpers.contains(ending(name)) {
         others += 1
       }
     }
