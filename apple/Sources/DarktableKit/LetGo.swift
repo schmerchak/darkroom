@@ -27,6 +27,51 @@ struct LetGo: Codable, Equatable, Sendable {
 }
 
 extension SavedFolders {
+  /// the user is told of them, once in a run of the app. those not told of before
+  func tell(_ photos: [UnclearPhoto]) -> [UnclearPhoto] {
+    told.withLock { told in photos.filter { told.insert($0.from).inserted } }
+  }
+
+  /// a file for each, as they are now: with those that were moved since, and
+  /// without those that another file has the place of
+  func choose(_ photos: [UnclearPhoto]) -> (chosen: [RelocatedPhoto], others: Set<Int>, failures: [FileFailure]) {
+    let letGo = Dictionary(grouping: change { $0.letGo }, by: \.from)
+    var failures: [FileFailure] = []
+    let found = photos.map { one in
+      let its = letGo[one.from] ?? []
+      let files = its.filter { its in FileID(its.to).map { its.isIt($0, one.photo, PhotoRelocation.isFile) } == true }.map(\.to)
+        + one.files.filter { file in !its.contains { $0.to == file } && PhotoRelocation.isFile(file, of: one.photo) }
+      if files.isEmpty {
+        let isThere = one.files.contains { FileID($0) != nil }
+        failures.append(FileFailure(path: one.files.first ?? one.from, reason: isThere ? "The file is another one now." : "The file is no longer there."))
+      }
+      return UnclearPhoto(photo: one.photo, from: one.from, files: files)
+    }
+    let chosen = found.chosen()
+    return (chosen.map { RelocatedPhoto(photo: $0.one.photo, now: $0.one.photo, gone: [], from: $0.one.from, to: $0.file, number: 0) },
+            Set(chosen.filter { chosen in letGo[chosen.one.from]?.contains { $0.to == chosen.file && $0.isOther } == true }.map(\.one.photo)), failures)
+  }
+
+  /// the user says they are other photos: the files to add. until they are in the
+  /// library no look takes them for the photos'
+  func separate(_ photos: [UnclearPhoto]) -> [String] {
+    let letGo = Dictionary(grouping: change { $0.letGo }, by: \.from)
+    var files: [String] = [], new: [LetGo] = []
+    for one in photos {
+      let its = (letGo[one.from] ?? []).map(\.to), copies = one.files.filter { !its.contains($0) && FileID($0) != nil }
+      new += copies.map { LetGo(RelocatedPhoto(photo: one.photo, now: one.photo, gone: [], from: one.from, to: $0, number: 0), isOther: false) }
+      files += its.filter { FileID($0) != nil } + copies
+    }
+    if !new.isEmpty {
+      change { content in
+        content.letGo += new
+        content.apart.formUnion(new.map { MissingPhotos.pair($0.from, $0.to) })
+      }
+    }
+    var seen: Set<String> = []
+    return files.filter { seen.insert($0).inserted }
+  }
+
   /// what was let go of and is still for the user to say: the photo is in the
   /// library and has no file, and the file is not in it. it goes along with
   /// files the look found elsewhere

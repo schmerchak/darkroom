@@ -194,9 +194,10 @@ struct PhotoLocatingTests {
     // a copy: the first one is where it was
     let copied = try add(raw("a/3.cr2"))
     try raw("b/3.cr2")
-    #expect(await look().located.isEmpty)
+    let next = await look()
+    #expect(next.located.isEmpty && next.added == 3)
     let now = here()
-    #expect(now["a/1.cr2"] == photo && now["a/2.cr2"] == renamed && now["a/s.jpg"] == plain && now["a/3.cr2"] == copied)
+    #expect(now["b/1.cr2"] == nil && now["c/1.cr2"] == nil && now["a/1.cr2"] == photo && now["a/2.cr2"] == renamed && now["a/s.jpg"] == plain && now["a/3.cr2"] == copied)
   }
 
   // an export has the photo's name and date, and what was taken out stays out
@@ -220,6 +221,240 @@ struct PhotoLocatingTests {
     #expect(await look().located.isEmpty && session != nil)
     session = nil
     #expect(await look().located.map(\.now) == [photo])
+  }
+
+  // MARK: what only the user can tell
+
+  /// a launch: what is asked about, and by which step
+  private func launch(_ files: [PhotoFile]? = nil) async -> (questions: [UnclearQuestion], step: PhotoLocating.Step?, locating: PhotoLocating, undo: UndoManager, saved: SavedFolders, new: NewPhotos) {
+    let saved = SavedFolders(in: home), locating = PhotoLocating(saved), undo = UndoManager(), own = root.path + "/"
+    undo.groupsByEvent = false
+    locating.undoManager = undo
+    let new = NewPhotos(saved, guarded: GuardedFolders(home: "/none", identity: "me"), settle: .milliseconds(20),
+                        photos: { files ?? PhotoLibrary.files().filter { $0.path.hasPrefix(own) } }, add: PhotoLibrary.add, missing: .library())
+    var questions: [UnclearQuestion] = [], step: PhotoLocating.Step?
+    locating.onUnclear = { questions.append($0); step = $1 }
+    new.onUnclear = { locating.ask($0) }
+    new.look()
+    await new.finished()
+    await locating.finished()
+    // not at each look
+    new.look()
+    await new.finished()
+    await locating.finished()
+    return (questions, step, locating, undo, saved, new)
+  }
+
+  @Test func undoAsksAndTheButtonGivesTheFileAgain() async throws {
+    _ = saved.take([root])
+    let photo = try add(raw("a/1.cr2")), (locating, undo) = locating()
+    try move("a/1.cr2", "b/1.cr2")
+    var questions: [UnclearQuestion] = [], reports: [String] = []
+    locating.onUnclear = { questions.append($0); #expect($1.isUnclear) }
+    locating.onFinished = { reports.append($0.summary) }
+    let step = locating.found(await look().located)
+    locating.undo(step)
+    await locating.finished()
+    #expect(questions.map(\.text) == ["“1.cr2” is missing again. Its file seems to be in “b”."] && questions[0].details.isEmpty)
+    #expect(questions[0].use == "Use This File" && questions[0].add == "Add as New Photo")
+    locating.use(step)
+    await locating.finished()
+    #expect(here() == ["b/1.cr2": photo] && stars(photo) == 4 && !step.isUnclear && saved.change { $0.letGo.isEmpty && $0.apart.isEmpty })
+    #expect(reports == ["“1.cr2” was found."] && undo.canUndo)
+    undo.undo()
+    await locating.finished()
+    #expect(here() == ["a/1.cr2": photo] && questions.count == 2 && step.isUnclear && step.asked == 2)
+    undo.redo()
+    await locating.finished()
+    #expect(here() == ["b/1.cr2": photo] && !step.isUnclear)
+  }
+
+  @Test func undoAsksAndTheFileCanBeANewPhoto() async throws {
+    let photo = try await undone(), (questions, step, locating, _, saved, new) = await launch()
+    #expect(questions.map(\.text) == ["“1.cr2” is missing. Its file seems to be in “b”."])
+    var files: [URL] = []
+    locating.separate(try #require(step)) { files = $0 }
+    await locating.finished()
+    #expect(files.map(\.path) == [at("b/1.cr2")] && step?.isUnclear == false)
+    // not added yet: it is not lost
+    #expect(await launch().questions.count == 1)
+    try add(files[0].path, stars: 0)
+    new.look()
+    await new.finished()
+    #expect(here()["a/1.cr2"] == photo && here()["b/1.cr2"] != nil && saved.change { $0.letGo.isEmpty })
+    #expect(await launch().questions.isEmpty)
+  }
+
+  // moved after the undo, and then again after the question
+  @Test func theAnswerFindsAFileThatWasMovedSince() async throws {
+    let photo = try await undone()
+    try move("b/1.cr2", "c/one.cr2")
+    let (questions, step, locating, undo, _, new) = await launch()
+    #expect(questions.map(\.text) == ["“1.cr2” is missing. Its file seems to be “one.cr2” in “c”."])
+    try move("c/one.cr2", "d/1.cr2")
+    new.look()
+    await new.finished()
+    locating.use(try #require(step))
+    await locating.finished()
+    #expect(here() == ["d/1.cr2": photo] && stars(photo) == 4)
+    undo.undo()
+    await locating.finished()
+    #expect(here() == ["a/1.cr2": photo])
+  }
+
+  @Test func theAnswerNeverTakesAnotherPicture() async throws {
+    let photo = try await undone(), (_, step, locating, undo, _, _) = await launch()
+    var reports: [String] = []
+    locating.onFinished = { reports.append($0.summary) }
+    try PhotoTrashTests.picture.write(to: folder("b/1.cr2"))
+    locating.use(try #require(step))
+    await locating.finished()
+    #expect(here() == ["a/1.cr2": photo] && reports == ["“1.cr2” wasn’t found again. The file is another one now."] && !undo.canUndo)
+    // and can be given again
+    try FileManager.default.removeItem(atPath: at("b/1.cr2"))
+    #expect(step?.isUnclear == true)
+    locating.use(try #require(step))
+    await locating.finished()
+    #expect(reports.last == "“1.cr2” wasn’t found again. The file is no longer there.")
+    locating.separate(try #require(step)) { _ in Issue.record("there is nothing to add") }
+    await locating.finished()
+    #expect(reports.last == "The file is no longer there.")
+    #expect(await launch().questions.isEmpty)
+  }
+
+  // the user chose another picture for it, and undid that
+  @Test func anotherPictureIsAskedAboutToo() async throws {
+    _ = saved.take([root])
+    let photo = try add(raw("a/1.cr2")), other = try scan("a/other.jpg")
+    try FileManager.default.removeItem(atPath: at("a/1.cr2"))
+    let (locating, undo) = locating(), was = metadata(photo)
+    locating.locate(photo, at: URL(filePath: other), isOther: true)
+    await locating.finished()
+    let its = metadata(photo)
+    undo.undo()
+    await locating.finished()
+    let (questions, step, later, _, _, _) = await launch()
+    #expect(questions.map(\.text) == ["“1.cr2” is missing. Its file seems to be “other.jpg” in “a”."] && here() == ["a/1.cr2": photo])
+    later.use(try #require(step))
+    await later.finished()
+    #expect(here() == ["a/other.jpg": photo] && metadata(photo) == its && its != was)
+  }
+
+  @Test func ofSeveralCopiesTheFullerFolderGoesFirst() async throws {
+    _ = saved.take([root])
+    let one = try add(raw("a/1.cr2")), two = try add(raw("a/x/2.cr2"))
+    try FileManager.default.copyItem(atPath: at("a"), toPath: at("b"))
+    try raw("c/1.cr2")
+    try FileManager.default.removeItem(atPath: at("a"))
+    try move("b/x/2.cr2", "b/x/2.cr2.away")
+    // the newest copy is not in the folder with most
+    try move("b/x/2.cr2.away", "b/x/2.cr2")
+    try raw("d/1.cr2")
+    let (questions, step, locating, undo, saved, new) = await launch()
+    // the second is certain, and is b's
+    #expect(here() == ["a/1.cr2": one, "b/x/2.cr2": two])
+    #expect(questions.map(\.text) == ["“1.cr2” is missing. Its file seems to be in “d” or 2 other folders."])
+    #expect(questions.first?.details == ["There are 3 copies. “Use This File” takes the newest."] && questions.first?.add == "Add as New Photos")
+    locating.use(try #require(step))
+    await locating.finished()
+    #expect(here() == ["d/1.cr2": one, "b/x/2.cr2": two] && stars(one) == 4)
+    // the others are new
+    new.look()
+    await new.finished()
+    #expect(Set(here().keys) == ["d/1.cr2", "b/x/2.cr2", "b/1.cr2", "c/1.cr2"])
+    undo.undo()
+    await locating.finished()
+    #expect(here()["a/1.cr2"] == one && here()["d/1.cr2"] == nil && saved.change { $0.letGo.count } == 1)
+  }
+
+  @Test func copiesCanAllBeNewPhotos() async throws {
+    _ = saved.take([root])
+    let photo = try add(raw("a/1.cr2"))
+    try move("a/1.cr2", "b/1.cr2")
+    try raw("c/1.cr2")
+    let (_, step, locating, _, _, new) = await launch()
+    var files: [URL] = []
+    locating.separate(try #require(step)) { files = $0 }
+    await locating.finished()
+    #expect(Set(files.map(\.path)) == [at("b/1.cr2"), at("c/1.cr2")])
+    try add(at("b/1.cr2"), stars: 0)
+    try FileManager.default.removeItem(atPath: at("c/1.cr2"))
+    new.look()
+    await new.finished()
+    // it is no longer the only one it could be
+    #expect(here()["a/1.cr2"] == photo && here()["b/1.cr2"] != nil)
+    #expect(await launch().questions.isEmpty)
+  }
+
+  // a click on one row, which has one of the copies
+  @Test func aLookInOneFolderSeesTheCopiesInOthers() async throws {
+    _ = saved.take([URL(filePath: try raw("b/1.cr2")).deletingLastPathComponent(), URL(filePath: try raw("c/1.cr2")).deletingLastPathComponent()])
+    let photo = try add(raw("a/1.cr2")), own = root.path + "/"
+    try FileManager.default.removeItem(atPath: at("a/1.cr2"))
+    let new = NewPhotos(saved, guarded: GuardedFolders(home: "/none", identity: "me"), settle: .milliseconds(20),
+                        photos: { PhotoLibrary.files().filter { $0.path.hasPrefix(own) } }, add: PhotoLibrary.add, missing: .library())
+    var unclear: [UnclearPhoto] = []
+    new.onUnclear = { unclear += $0 }
+    new.look(in: at("b"))
+    await new.finished()
+    #expect(here() == ["a/1.cr2": photo] && unclear.map(\.files.count) == [2])
+  }
+
+  // the disk of the files is away, or the row of their folder
+  @Test func whatIsAwayIsAskedAboutOnceItIsThere() async throws {
+    let photo = try await undone()
+    try FileManager.default.moveItem(atPath: at("b"), toPath: root.path + "-disk")
+    let (questions, _, locating, _, saved, new) = await launch()
+    #expect(questions.isEmpty)
+    var later: [UnclearQuestion] = []
+    locating.onUnclear = { question, _ in later.append(question) }
+    _ = saved.remove(root.path)
+    try FileManager.default.moveItem(atPath: root.path + "-disk", toPath: at("b"))
+    new.look()
+    await new.finished()
+    await locating.finished()
+    #expect(later.count == 1 && here() == ["a/1.cr2": photo])
+  }
+
+  @Test func threeHundredAreOneQuestion() async throws {
+    let names = (1...300).map { "\($0).jpg" }
+    let photos = names.enumerated().map { PhotoFile(photo: $0 + 1, path: at("a/\($1)")) }
+    var files: [String] = []
+    for name in names { files += [try scan("b/\(name)"), try scan("c/\(name)")] }
+    let missing = MissingPhotos(isGone: MissingPhotos.isCertainlyGone, isFile: { _, _ in true }, locate: { _, _ throws(RemovalProblem) in throw .library })
+    _ = saved.take([root])
+    let new = NewPhotos(saved, guarded: GuardedFolders(home: "/none", identity: "me"), settle: .milliseconds(20), photos: { photos },
+                        add: { _ in .failed("It is not to be added.") }, missing: missing)
+    var asked: [[UnclearPhoto]] = []
+    new.onUnclear = { asked.append($0) }
+    for _ in 1...2 {
+      new.look()
+      await new.finished()
+    }
+    let unclear = try #require(asked.first)
+    #expect(asked.count == 1 && unclear.count == 300 && Set(unclear.flatMap(\.files)) == Set(files))
+    let question = UnclearQuestion(unclear, isAgain: false), chosen = unclear.chosen()
+    #expect(question.text == "300 photos are missing. Their files seem to be in “c” and “b”.")
+    #expect(question.details == ["Each has more than one copy. “Use These Files” takes those in the folder with most of the photos, or else the newest."])
+    #expect(chosen.count == 300 && chosen.allSatisfy { $0.file.hasPrefix(at("c/")) })
+    // one more there: all of them come from it
+    let extra = UnclearPhoto(photo: 301, from: at("a/x/301.jpg"), files: [at("b/x/301.jpg")])
+    #expect((unclear + [extra]).chosen().allSatisfy { $0.file.hasPrefix(at("b/")) })
+    // two with one name each get a file of their own
+    let twins = [UnclearPhoto(photo: 1, from: "/a/1.jpg", files: ["/b/1.jpg", "/c/1.jpg"]), UnclearPhoto(photo: 2, from: "/z/1.jpg", files: ["/b/1.jpg", "/c/1.jpg"])]
+    #expect(Set(twins.chosen().map(\.file)).count == 2)
+  }
+
+  // folders.json of a version before, and what a version before does with ours
+  @Test func theFileOfTheFoldersIsReadByBoth() async throws {
+    _ = try await undone()
+    let file = home.appending(path: "folders.json")
+    var json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+    #expect((json["letGo"] as? [Any])?.count == 1 && (json["notes"] as? [String: Any])?.isEmpty == true)
+    json["letGo"] = nil
+    try JSONSerialization.data(withJSONObject: json).write(to: file)
+    let old = SavedFolders(in: home).change { $0 }
+    #expect(old.letGo.isEmpty && old.apart.count == 1 && old.places.map(\.path) == [root.path])
   }
 
   // MARK: by the user

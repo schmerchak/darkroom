@@ -64,23 +64,42 @@ struct MissingPhotos: Sendable {
   /// - photos: the library's
   /// - moved: a folder and where it is now. a file at its old place there needs
   ///   no date, and goes before others
-  func matches(among files: [String], of photos: [PhotoFile], apart: Set<String> = [], moved: (from: String, to: String)? = nil) -> [Match] {
+  func matches(among files: [String], of photos: [PhotoFile], moved: (from: String, to: String)? = nil) -> [Match] {
+    look(among: files, of: photos, moved: moved).matches
+  }
+
+  /// and those that only the user can tell: with several files that are it, or
+  /// with one that was let go of. a file of the library is somebody's already
+  /// - letGo: by where the photo is missing: those to tell of. a photo with none
+  ///   of them there is in it too
+  func look(among files: [String], of photos: [PhotoFile], apart: Set<String> = [], letGo: [String: [String]] = [:],
+            moved: (from: String, to: String)? = nil, isKnown: (String) -> Bool = { _ in false }) -> (matches: [Match], unclear: [UnclearPhoto]) {
     let named = Dictionary(grouping: files, by: Self.name)
     var gone: [String: Int] = [:]
     // every version has the same file
-    for photo in photos where named[Self.name(photo.path)] != nil {
+    for photo in photos where named[Self.name(photo.path)] != nil || letGo[photo.path] != nil {
       if let moved, !FolderKeys.isWithin(photo.path, moved.from) { continue }
       gone[photo.path] = min(gone[photo.path] ?? .max, photo.photo)
     }
-    return gone.sorted { $0.key < $1.key }.compactMap { path, photo in
+    var matches: [Match] = [], unclear: [UnclearPhoto] = []
+    for (path, photo) in gone.sorted(by: { $0.key < $1.key }) {
       let others = (named[Self.name(path)] ?? []).filter { $0 != path && !apart.contains(Self.pair(path, $0)) }
-      guard !others.isEmpty, isGone(path) else { return nil }
-      if let moved {
+      let isGone = !others.isEmpty && isGone(path)
+      if isGone, let moved {
         let place = moved.to + path.dropFirst(moved.from.count)
-        if others.contains(place), isFile(place, photo) || PhotoLibrary.captureTime(of: place) == nil { return Match(photo: photo, path: path, file: place) }
+        if others.contains(place), isFile(place, photo) || PhotoLibrary.captureTime(of: place) == nil {
+          matches.append(Match(photo: photo, path: path, file: place))
+          continue
+        }
       }
-      let its = others.filter { isFile($0, photo) }
-      return its.count == 1 ? Match(photo: photo, path: path, file: its[0]) : nil
+      let its = isGone ? others.filter { isFile($0, photo) } : []
+      if its.count == 1, letGo[path] == nil {
+        matches.append(Match(photo: photo, path: path, file: its[0]))
+      } else {
+        let files = (letGo[path] ?? []) + its.filter { !isKnown($0) }
+        if !files.isEmpty { unclear.append(UnclearPhoto(photo: photo, from: path, files: files)) }
+      }
     }
+    return (matches, unclear)
   }
 }

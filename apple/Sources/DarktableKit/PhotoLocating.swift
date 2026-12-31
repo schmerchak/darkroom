@@ -38,12 +38,14 @@ public final class PhotoLocating {
   /// it takes longer than about a second
   @ObservationIgnored public var onWorking: (() -> Void)?
   @ObservationIgnored public var onFinished: ((Report) -> Void)?
+  /// photos are missing whose files are there: use() or separate() is the answer
+  @ObservationIgnored public var onUnclear: ((UnclearQuestion, Step) -> Void)?
 
   /// photos that got their files at once
   @MainActor @Observable public final class Step {
-    let photos: [RelocatedPhoto]
-    /// the one whose file may be another picture
-    let other: Int?
+    var photos: [RelocatedPhoto]
+    /// those whose file may be another picture
+    var others: Set<Int>
     /// those that have their files by it now, in the order they got them
     var located: [RelocatedPhoto]
     /// the sidebar's rows that went along: as they were, and are
@@ -53,8 +55,17 @@ public final class PhotoLocating {
     public internal(set) var isUndone = false
     /// some could not go back, and may another time
     public internal(set) var isStuck = false
+    /// those that are missing, and whose files are there
+    var unclear: [UnclearPhoto] = []
+    var isAnswered = false
+    /// the user has not said what the files are
+    public var isUnclear: Bool { isUndone && !isAnswered && !unclear.isEmpty }
+    /// how often it was asked about: only the last question can be answered
+    public internal(set) var asked = 0
 
-    init(_ photos: [RelocatedPhoto], other: Int? = nil) { (self.photos, self.other, located) = (photos, other, photos) }
+    init(_ photos: [RelocatedPhoto], other: Int? = nil) { (self.photos, others, located) = (photos, other.map { [$0] } ?? [], photos) }
+    /// as if undone
+    init(unclear: [UnclearPhoto]) { (photos, others, located, self.unclear, isUndone) = ([], [], [], unclear, true) }
   }
   /// the undo manager does not keep them
   @ObservationIgnored private var steps: [Step] = []
@@ -155,10 +166,10 @@ public final class PhotoLocating {
     (step.isUndone, step.isStuck) = (true, false)
     if undoManager?.isUndoing == true { register(step) { $0.redo(step) } }
     line.add { [self] in
-      let (located, rows, notes, other) = (step.located, step.rows, step.notes, step.other)
+      let (located, rows, notes, others) = (step.located, step.rows, step.notes, step.others)
       guard !located.isEmpty else { return }
       await prepare?(located.map(\.to))
-      let (left, failures, canHelp) = await Self.queue.run { [saved] in
+      let (left, failures, canHelp, unclear) = await Self.queue.run { [saved] in
         var back: [RelocatedPhoto] = [], left: [RelocatedPhoto] = [], failures: [FileFailure] = []
         // the last first: each finds the library as it left it
         for one in located.reversed() {
@@ -170,31 +181,77 @@ public final class PhotoLocating {
             failures.insert(FileFailure(path: one.to, reason: error.reason), at: 0)
           }
         }
-        saved.keepApart(back, notes, other: other)
+        let unclear = back.filter { FileID($0.from) == nil && FileID($0.to) != nil }.map { UnclearPhoto(photo: $0.photo, from: $0.from, files: [$0.to]) }
+        // before a look can see them
+        _ = saved.tell(unclear)
+        saved.keepApart(back, notes, others: others)
         saved.putBack(rows, for: back)
         // one that left the library will not go back
-        return (left, failures, left.contains { PhotoLibrary.path(of: $0.now) != nil })
+        return (left, failures, left.contains { PhotoLibrary.path(of: $0.now) != nil }, unclear)
       }
       step.located = left
       // redo may have been asked for meanwhile
       step.isStuck = canHelp && step.isUndone
+      let these = Set(unclear.map(\.photo))
+      step.unclear = step.unclear.filter { !these.contains($0.photo) } + unclear
+      step.isAnswered = false
       await onChange?(located, true)
       tell(failures, of: located.count, "put back", again: canHelp ? step : nil)
+      if step.isUndone, !unclear.isEmpty { await ask(step, isAgain: true) }
     }
   }
 
-  private func redo(_ step: Step) {
+  /// missing photos a look found files of
+  public func ask(_ photos: [UnclearPhoto]) {
+    line.add { [self] in await ask(Step(unclear: photos), isAgain: false) }
+  }
+
+  private func ask(_ step: Step, isAgain: Bool) async {
+    let photos = step.unclear, question = await Self.queue.run { UnclearQuestion(photos, isAgain: isAgain) }
+    step.asked += 1
+    onUnclear?(question, step)
+  }
+
+  /// the photos get the files, and have their edits still
+  public func use(_ step: Step) {
+    guard step.isUnclear else { return }
+    if !steps.contains(where: { $0 === step }) { steps.append(step) }
+    redo(step, chooses: true)
+  }
+
+  /// the files are other photos
+  /// - add: as the user adds files by hand
+  public func separate(_ step: Step, add: @escaping ([URL]) -> Void) {
+    guard step.isUnclear else { return }
+    step.isAnswered = true
+    line.add { [self] in
+      let unclear = step.unclear, files = await Self.queue.run { [saved] in saved.separate(unclear) }
+      guard files.isEmpty else { return add(files.map { URL(filePath: $0) }) }
+      onFinished?(Report(located: [], missing: 0, failure: unclear.count == 1 ? "The file is no longer there." : "The files are no longer there.", isFolder: false))
+    }
+  }
+
+  /// - chooses: the files, of those that may be the photos'
+  private func redo(_ step: Step, chooses: Bool = false) {
     (step.isUndone, step.isStuck) = (false, false)
     register(step) { $0.undo(step) }
     line.add { [self] in
-      let there = Set(step.located.map(\.photo)), other = step.other
+      var lost: [FileFailure] = []
+      if chooses {
+        let unclear = step.unclear, these = Set(unclear.map(\.photo))
+        let (chosen, others, failures) = await Self.queue.run { [saved] in saved.choose(unclear) }
+        step.photos = step.photos.filter { !these.contains($0.photo) } + chosen
+        step.others = step.others.subtracting(these).union(others)
+        lost = failures
+      }
+      let there = Set(step.located.map(\.photo)), others = step.others
       let wanted = step.photos.filter { !there.contains($0.photo) }
       await prepare?(wanted.map(\.to))
       let (located, failures, notes) = await Self.queue.run { [saved] in
         var located: [RelocatedPhoto] = [], failures: [FileFailure] = []
         for one in wanted {
           do throws(RemovalProblem) {
-            located.append(try PhotoRelocation.locate(one.photo, at: one.to, isOther: one.photo == other))
+            located.append(try PhotoRelocation.locate(one.photo, at: one.to, isOther: others.contains(one.photo)))
           } catch { failures.append(FileFailure(path: one.to, reason: error.reason)) }
         }
         return (located, failures, saved.join(located))
@@ -206,9 +263,12 @@ public final class PhotoLocating {
       if step.located.isEmpty, line.waiting == 1 {
         undoManager?.forget(step)
         steps.removeAll { $0 === step }
+        // it can be answered again
+        step.isUndone = true
       }
       await onChange?(located, false)
-      tell(failures, of: wanted.count, "found again")
+      tell(lost + failures, of: wanted.count + lost.count, "found again")
+      if chooses, lost.isEmpty, failures.isEmpty { onFinished?(Report(located: located, missing: 0, failure: nil, isFolder: located.count > 1)) }
     }
   }
 
@@ -290,9 +350,9 @@ extension SavedFolders {
     }
   }
 
-  /// `notes`: what join() took away. `other`: Step's
-  func keepApart(_ back: [RelocatedPhoto], _ notes: [String: FolderNote], other: Int?) {
-    let letGo = back.map { LetGo($0, isOther: $0.photo == other) }
+  /// `notes`: what join() took away. `others`: Step's
+  func keepApart(_ back: [RelocatedPhoto], _ notes: [String: FolderNote], others: Set<Int>) {
+    let letGo = back.map { LetGo($0, isOther: others.contains($0.photo)) }
     change { content in
       content.letGo.removeAll { was in letGo.contains { $0.from == was.from && $0.to == was.to } }
       content.letGo += letGo

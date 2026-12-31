@@ -67,6 +67,8 @@ public final class SavedFolders: Sendable {
   var revision: Int { changes.withLock { $0 } }
   /// the writings of this run
   let isWriting = Mutex<Set<UUID>>([])
+  /// missing photos the user was told of in this run, by where they are missing
+  let told = Mutex<Set<String>>([])
   let directory: URL
   private var file: URL { directory.appending(path: "folders.json") }
 

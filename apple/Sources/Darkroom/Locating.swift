@@ -105,11 +105,34 @@ extension EditorModel {
     }
   }
 
+  /// missing photos whose files are there, and only the user can say what they are
+  func tellUnclear() {
+    locating.onUnclear = { [weak self] question, step in
+      guard let self else { return }
+      let asked = step.asked, isOpen = { @MainActor in step.isUnclear && step.asked == asked }
+      notifications.post(.init(question.text, details: question.details, isProblem: true, offers: [
+        .init(question.use, help: "The missing photos get these files, with their edits. You can undo this.", applies: isOpen) { [weak self] in
+          guard let self else { return }
+          locating.use(step)
+          // the other copies are new photos then
+          Task {
+            await self.locating.finished()
+            self.newPhotos.look()
+          }
+        },
+        .init(question.add, help: "The files are other photos: add them without the edits.", applies: isOpen) { [weak self] in
+          self?.locating.separate(step) { self?.add($0) }
+        },
+      ]))
+    }
+    newPhotos.onUnclear = { [locating] in locating.ask($0) }
+  }
+
   /// photos that were moved in the Finder: nobody asked, so that it can be undone here
   func found(_ located: [RelocatedPhoto]) {
     let step = locating.found(located)
     notifications.post(.init(located.count == 1 ? "1 moved photo was found." : "\(located.count.formatted()) moved photos were found.", offers: [
-      .init("Undo", help: "These are other photos: keep them apart.", applies: { !step.isUndone }) { [locating] in locating.undo(step) },
+      .init("Undo", help: "The photos are missing again, and you choose what their files are.", applies: { !step.isUndone }) { [locating] in locating.undo(step) },
     ]))
   }
 }

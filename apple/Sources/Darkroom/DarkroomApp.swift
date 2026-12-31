@@ -1467,6 +1467,7 @@ final class EditorModel {
     photosImport.onFinished = { [weak self] in self?.added($0.library, since: self?.lookingAtPhotos) }
     tellNotifications()
     tellLocating()
+    tellUnclear()
     if let last = LastImport(in: Paths.support) { library.imported(last.source) }
     Task {
       await library.load()
@@ -2343,7 +2344,7 @@ final class EditorModel {
   @ObservationIgnored private var listing: Task<Void, Never>?
   @ObservationIgnored private var listAgain = false
 
-  private func add(_ urls: [URL]) {
+  func add(_ urls: [URL]) {
     start()
     Task {
       guard await engine?.value != nil else { return }

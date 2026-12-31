@@ -11,6 +11,9 @@ import Synchronization
   public var onFinished: ((AddReport) -> Void)?
   /// photos that were missing have their files again
   public var onLocated: (([RelocatedPhoto]) -> Void)?
+  /// photos that only the user can match with their files, which are not added.
+  /// once in a run of the app
+  public var onUnclear: (([UnclearPhoto]) -> Void)?
   /// what goes before, such as what the user adds: once it is over
   public var hold: (() async -> Void)?
 
@@ -86,9 +89,10 @@ import Synchronization
   }
 
   private func run(_ wishes: [Wish]) async {
-    let (files, revision, matches) = await Self.queue.run { [saved, guarded, own, photos, shared, missing] in
+    let (files, revision, matches, unclear) = await Self.queue.run { [saved, guarded, own, photos, shared, missing] in
       Self.find(wishes, saved, guarded, own, photos, shared, missing)
     }
+    if !unclear.isEmpty, !isStopped { onUnclear?(unclear) }
     var waiting = files, revisions = revision, rounds = 0
     var located: [RelocatedPhoto] = []
     // files that were there before. new ones are waited for
@@ -145,8 +149,8 @@ import Synchronization
 
   private nonisolated static func find(_ wishes: [Wish], _ saved: SavedFolders, _ guarded: GuardedFolders, _ own: String,
                                        _ photos: () -> [PhotoFile], _ shared: Shared, _ missing: MissingPhotos)
-    -> ([FolderLook.File], Int, [MissingPhotos.Match]) {
-    guard shared.state.withLock({ $0.isLooking = !$0.isStopped; return $0.isLooking }) else { return ([], 0, []) }
+    -> ([FolderLook.File], Int, [MissingPhotos.Match], [UnclearPhoto]) {
+    guard shared.state.withLock({ $0.isLooking = !$0.isStopped; return $0.isLooking }) else { return ([], 0, [], []) }
     let content = saved.change { $0 }, keys = FolderKeys()
     let places = wishes.flatMap { wish in
       content.places.filter { wish.path == nil || $0.path == wish.path }.map { FolderLook.Place(path: $0.path, asks: wish.asks) }
@@ -157,18 +161,34 @@ import Synchronization
       $0.isLooking = false
       return !$0.isStopped
     }
-    guard goesOn, let look else { return ([], 0, []) }
+    guard goesOn, let look else { return ([], 0, [], []) }
     // from before, so that no change of the user's is missed
     let revision = saved.revision
     let all = photos()
     let known = Set(all.map { keys.key(ofFile: $0.path) })
-    let letGo = Set(saved.letGo(look, all, known: known, keys: keys, isFile: missing.isFile).map { keys.key(ofFile: $0.to) })
-    let files = saved.judge(look, known: known, keys: keys, identity: guarded.identity).filter { !letGo.contains($0.key) }
-    // not what the user took out, or the app wrote: an export has its photo's name and date
-    let after = saved.change { $0 }
-    let left = Set(after.notes.filter { $0.value.why != .older }.map { keys.key(ofFile: $0.key) })
-    let matches = missing.matches(among: look.files.filter { !$0.isAway && !left.contains($0.key) }.map(\.path), of: all, apart: after.apart)
-    return (files.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }, revision, matches)
+    func matches(_ content: SavedFolders.Content, _ letGo: [LetGo]) -> (matches: [MissingPhotos.Match], unclear: [UnclearPhoto]) {
+      // not what the user took out, or the app wrote: an export has its photo's name and date
+      let left = Set(content.notes.filter { $0.value.why != .older }.map { keys.key(ofFile: $0.key) })
+      let away = Set(look.files.filter(\.isAway).map(\.key))
+      let there = Dictionary(grouping: letGo, by: \.from).mapValues { its in
+        its.map(\.to).filter { path in
+          let key = keys.key(ofFile: path)
+          return !left.contains(key) && !away.contains(key) && FileID(path) != nil
+        }
+      }
+      return missing.look(among: look.files.filter { !$0.isAway && !left.contains($0.key) }.map(\.path), of: all, apart: content.apart,
+                          letGo: there, isKnown: { known.contains(keys.key(ofFile: $0)) })
+    }
+    // the only one here may have a copy in another folder
+    if !wishes.contains(where: { $0.path == nil }), content.places.count > 1, !matches(content, content.letGo).matches.isEmpty {
+      return find(wishes + [Wish(path: nil, asks: false)], saved, guarded, own, photos, shared, missing)
+    }
+    let letGo = saved.letGo(look, all, known: known, keys: keys, isFile: missing.isFile)
+    var files = saved.judge(look, known: known, keys: keys, identity: guarded.identity)
+    let (certain, unclear) = matches(saved.change { $0 }, letGo)
+    let held = Set((letGo.map(\.to) + unclear.flatMap(\.files)).map { keys.key(ofFile: $0) })
+    files.removeAll { held.contains($0.key) }
+    return (files.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }, revision, certain, saved.tell(unclear))
   }
 
   /// what cannot be now is tried again as the folders are looked through next
