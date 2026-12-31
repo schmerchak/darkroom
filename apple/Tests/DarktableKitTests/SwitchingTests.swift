@@ -84,7 +84,7 @@ import Testing
   let current: CurrentMarks
 
   init() {
-    current = CurrentMarks(writer: LibraryWriter { [library] c in library.gate.withLock { library[c.image] = c.marks }; return true },
+    current = CurrentMarks(writer: LibraryWriter { [library] c in library.gate.withLock { library[c.image] = c.marks }; return .whole },
                            read: { [library] photo in library.gate.withLock { library[photo] } })
     undo.groupsByEvent = false
     current.undoManager = undo

@@ -94,7 +94,7 @@ struct PhotoInfoTests {
   @Test func aFailedWriteIsTriedAgain() {
     final class Log: @unchecked Sendable { var tried: [MetadataChange] = []; var fails = true }
     let log = Log()
-    let writer = MetadataWriter { log.tried.append($0); return !log.fails }
+    let writer = MetadataWriter { log.tried.append($0); return log.fails ? .failed : .whole }
     writer.set(.text(.title, "a"))
     writer.set(.text(.title, "b"))
     writer.flush()
@@ -261,7 +261,7 @@ private func dte_set(_ s: EditSession, _ key: String) -> Int32 { dte_session_set
   let undo = UndoManager()
 
   init() {
-    writer = MetadataWriter { [written] in written.changes.append($0); return true }
+    writer = MetadataWriter { [written] in written.changes.append($0); return .whole }
     undo.groupsByEvent = false
     details.undoManager = undo
     _ = details.open(PhotoInfo(), writer: writer)
@@ -295,7 +295,7 @@ private func dte_set(_ s: EditSession, _ key: String) -> Int32 { dte_session_set
   @Test func aHalfTypedTextGoesToItsOwnPhoto() {
     details.type("a", in: .title)
     let other = Written()
-    let old = details.open(PhotoInfo(), writer: MetadataWriter { other.changes.append($0); return true })
+    let old = details.open(PhotoInfo(), writer: MetadataWriter { other.changes.append($0); return .whole })
     #expect(old === writer && changes == [.text(.title, "a")])
     #expect(details.text(.title).isEmpty && other.changes.isEmpty && !undo.canUndo)
   }
@@ -347,7 +347,7 @@ private func dte_set(_ s: EditSession, _ key: String) -> Int32 { dte_session_set
     details.typedTag = "half"
     details.saveDrafts()
     #expect(changes.isEmpty)
-    _ = details.open(PhotoInfo(), writer: MetadataWriter { _ in true })
+    _ = details.open(PhotoInfo(), writer: MetadataWriter { _ in .whole })
     #expect(changes == [.tag("half", attached: true)] && details.typedTag.isEmpty && details.photo.tags.isEmpty)
   }
 

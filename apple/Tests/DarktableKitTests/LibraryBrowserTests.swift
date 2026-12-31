@@ -261,12 +261,26 @@ struct FolderNamesTests {
     #expect(b.selection == .folder("/p/two") && ids(b) == [4, 5])
   }
 
+  @Test func aMarkTheLibraryDidNotTakeGoesOnShowing() async {
+    let b = browser()
+    b.marksWritten = { false }
+    await b.load()
+    let picked = PhotoMarks(stars: 0, flag: .pick, labels: [])
+    b.gave(picked, to: 2)
+    try? await Task.sleep(for: .milliseconds(50))
+    await b.load()
+    #expect(b.list.photos.first { $0.id == 2 }?.marks == picked)
+    b.marksWritten = { true }
+    b.gave([:])
+    await until { b.list.photos.first { $0.id == 2 }?.marks == PhotoMarks() }
+  }
+
   @Test func aMarkShowsAtOnceAndTheListFollows() async {
     for id in 1...3 { library.give(.pick, to: id) }
     let b = browser()
     var changes: [LibraryBrowser.Change] = []
     b.onChange = { changes.append($0) }
-    b.marksWritten = { [library] in library.give(.none, to: 2) }
+    b.marksWritten = { [library] in library.give(.none, to: 2); return true }
     await b.load()
     await b.choose(.picked)
     #expect(changes == [.source, .source])
@@ -324,7 +338,7 @@ struct FolderNamesTests {
   @Test func aPhotoLeavesItsRatingAndTheCountsFollow() async {
     for id in 1...3 { library.rate(4, id) }
     let b = browser()
-    b.marksWritten = { [library] in library.rate(3, 2) }
+    b.marksWritten = { [library] in library.rate(3, 2); return true }
     await b.load()
     await b.choose(.rated(4))
     #expect(ids(b) == [1, 2, 3] && b.counts[.rated(4)] == 3 && b.counts[.rated(5)] == 0)
@@ -341,7 +355,7 @@ struct FolderNamesTests {
   @Test func aListReadTooEarlyDoesNotTakeAMarkBack() async {
     let b = browser()
     await b.load()
-    b.marksWritten = { try? await Task.sleep(for: .seconds(60)) }
+    b.marksWritten = { try? await Task.sleep(for: .seconds(60)); return true }
     library.content.withLock { $0.delay[.all] = .milliseconds(100) }
     async let read: Void = b.choose(.all)
     try? await Task.sleep(for: .milliseconds(20))

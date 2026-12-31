@@ -77,7 +77,7 @@ struct PhotoMarksTests {
   let undo = UndoManager()
 
   init() {
-    writer = LibraryWriter { [written] in written.changes.append($0); return true }
+    writer = LibraryWriter { [written] in written.changes.append($0); return .whole }
     current = CurrentMarks(writer: writer)
     undo.groupsByEvent = false
     current.undoManager = undo
@@ -87,7 +87,7 @@ struct PhotoMarksTests {
   var changes: [PhotoMarks] { writer.flush(); return written.changes.map(\.marks) }
 
   @Test func aClickOnAFlagThePhotoHasTakesItOff() {
-    let c = CurrentMarks(writer: LibraryWriter { _ in true })
+    let c = CurrentMarks(writer: LibraryWriter { _ in .whole })
     c.show(PhotoMarks(stars: 2, flag: .none, labels: []), of: 1)
     c.set(c.clicked(.pick))
     #expect(c.marks.flag == .pick)
@@ -229,11 +229,11 @@ struct PhotoMarksTests {
   // tried once each, not all of those before again with every one
   @Test func manyThatCannotBeWritten() {
     final class Tried: @unchecked Sendable { var count = 0 }
-    let tried = Tried(), writer = LibraryWriter<MarksChange> { _ in tried.count += 1; return false }
+    let tried = Tried(), writer = LibraryWriter<MarksChange> { _ in tried.count += 1; return .failed }
     #expect(!writer.isWriting)
     writer.set((0..<100).map { MarksChange(image: $0, marks: PhotoMarks()) })
     writer.set(MarksChange(image: 5, marks: PhotoMarks()))
-    #expect(!writer.flushToLibrary() && !writer.isWriting)
+    #expect(!writer.flush() && !writer.isWriting)
     #expect(tried.count == 300)
   }
 

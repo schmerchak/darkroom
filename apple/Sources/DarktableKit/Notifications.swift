@@ -125,6 +125,7 @@ public final class Notifications {
   @MainActor public final class Line {
     private let all: Notifications
     private var entry: Int?
+    private var said: Int?
     fileprivate init(_ all: Notifications) { self.all = all }
 
     /// it began, or is further
@@ -135,14 +136,30 @@ public final class Notifications {
 
     /// what came of it. nil: there is nothing to tell
     public func ended(_ message: Message? = nil) {
-      if let entry { all.end(entry, message) } else if let message { all.post(message) }
+      if let entry { all.end(entry, message) } else if let message { said = all.post(message) }
       entry = nil
+    }
+
+    /// what ended() told without a running() before it is no longer so
+    public func withdraw() {
+      if let said { all.remove(said) }
+      said = nil
     }
   }
 
   public func line() -> Line { Line(self) }
 
-  public func post(_ message: Message) { say(message, as: nextID()) }
+  @discardableResult public func post(_ message: Message) -> Int {
+    let id = nextID()
+    say(message, as: id)
+    return id
+  }
+
+  private func remove(_ id: Int) {
+    entries.removeAll { $0.id == id }
+    if waiting == id { waiting = nil }
+    if toastID == id { fold() }
+  }
 
   private func nextID() -> Int {
     last += 1
@@ -162,11 +179,9 @@ public final class Notifications {
   }
 
   private func end(_ id: Int, _ message: Message?) {
-    entries.removeAll { $0.id == id }
+    if message == nil { remove(id) } else { entries.removeAll { $0.id == id } }
     ended = entries.contains(where: \.isRunning) ? ended + 1 : 0
-    if let message { return say(message, as: id) }
-    if waiting == id { waiting = nil }
-    if toastID == id { fold() }
+    if let message { say(message, as: id) }
   }
 
   private func say(_ message: Message, as id: Int) {

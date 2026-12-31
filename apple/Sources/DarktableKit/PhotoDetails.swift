@@ -106,18 +106,24 @@ public final class PhotoDetails {
     }
   }
 
-  /// stores everything typed and returns once it is written: to quit
-  public func finish() {
+  /// stores everything typed and returns once it was tried: to quit. false if
+  /// the library did not take it
+  public func finish() -> Bool {
     commit()
-    writer?.flush()
+    return writer?.flush() ?? true
   }
 
   /// the same off the main thread, for what reads the library: false if it
   /// could not be written
   public func finished() async -> Bool {
     commit()
+    return await flushed()
+  }
+
+  /// the same of what was typed before, while the typing goes on
+  public func flushed() async -> Bool {
     guard let writer else { return true }
-    return await Task.detached { writer.flushToLibrary() }.value
+    return await Task.detached { writer.flush() }.value
   }
 
   private func change(_ change: MetadataChange, _ name: String) {

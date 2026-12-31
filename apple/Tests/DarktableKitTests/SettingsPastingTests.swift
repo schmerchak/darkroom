@@ -414,6 +414,26 @@ struct SettingsPastingTests {
     }
   }
 
+  // left with an edit the library did not take, which it still has open
+  @Test func onePhotoIsUnsaved() async throws {
+    let a = try raw("A.cr2"), b = try raw("B.cr2")
+    let session = try open(a)
+    session.set(op: "exposure", field: "exposure", value: 1.5)
+    let p = pasting()
+    p.prepare = { $0 != a }
+    p.unsaved = { $0 == a ? session : nil }
+    // it is copied as it is, not as the library has it
+    p.copy(a, nil)
+    p.paste(into: [b], names: [b: "B.cr2"])
+    await p.finished()
+    #expect(try p.trouble == nil && value(b, "exposure", "exposure") == 1.5)
+    // and not pasted into, without a wait
+    p.copy(b, nil)
+    p.paste(into: [a], names: [a: "A.cr2"])
+    await p.finished()
+    #expect(p.trouble?.failures.map(\.reason) == [PasteOutcome.notSaved.reason!])
+  }
+
   @Test func oneThatCannotBeSavedStaysAsItWas() async throws {
     let a = try raw("A.cr2"), b = try raw("B.cr2"), c = try raw("C.cr2")
     try edit(a) { $0.set(op: "exposure", field: "exposure", value: 1.5) }

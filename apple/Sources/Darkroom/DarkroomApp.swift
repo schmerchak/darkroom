@@ -254,6 +254,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
   // the edit is safe once the user turns away from it
   func applicationDidResignActive(_ notification: Notification) { model.autosaveNow() }
+  // back from making room on the disk, maybe
+  func applicationDidBecomeActive(_ notification: Notification) { model.saveUnsaved() }
   @objc private func windowWillClose(_ notification: Notification) {
     model.autosaveNow()
     // the app ends with its window, which this would outlive
@@ -299,49 +301,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private func quit(_ sender: NSApplication) -> NSApplication.TerminateReply {
     model.endTyping()
     model.finishCrop()
-    guard model.starting || model.isBusyToQuit else { return .terminateNow }
-    for window in sender.windows { window.orderOut(nil) }
+    if !model.starting, !model.isBusyToQuit, model.save() { return .terminateNow }
+    let windows = sender.windows.filter(\.isVisible)
+    for window in windows { window.orderOut(nil) }
     Task {
       await model.waitUntilStarted()
+      // before anything is ended for good
+      while await !model.saveToQuit() {
+        for window in windows { window.orderFront(nil) }
+        // one that was closed too: Cancel goes on in it
+        if let window = model.window, !window.isMiniaturized { window.orderFront(nil) }
+        let answer = await askAboutUnsaved()
+        if answer == .alertThirdButtonReturn { return sender.reply(toApplicationShouldTerminate: false) }
+        if answer == .alertSecondButtonReturn { break }
+      }
+      for window in sender.windows where window.isVisible { window.orderOut(nil) }
       await model.finishToQuit()
       sender.reply(toApplicationShouldTerminate: true)
     }
     return .terminateLater
   }
 
+  private func askAboutUnsaved() async -> NSApplication.ModalResponse {
+    let alert = NSAlert()
+    alert.messageText = "The latest changes could not be saved."
+    alert.informativeText = "The startup disk may be full. If you quit now, these changes will be lost."
+    alert.addButton(withTitle: "Try Again")
+    alert.addButton(withTitle: "Quit Anyway").hasDestructiveAction = true
+    alert.addButton(withTitle: "Cancel")
+    model.quitAlert = alert
+    defer { model.quitAlert = nil }
+    if let window = model.window, window.isVisible, window.attachedSheet == nil { return await alert.beginSheetModal(for: window) }
+    return await withCheckedContinuation { answered in
+      // not within this task: the main actor's others would wait for the answer
+      RunLoop.main.perform(inModes: [.common, .modalPanel]) { MainActor.assumeIsolated { answered.resume(returning: alert.runModal()) } }
+    }
+  }
+
   // the session is never released at quit, so its own save on close would
   // not run: edits were lost
   func applicationWillTerminate(_ notification: Notification) {
     model.saveChrome()
-    model.save()
+    _ = model.save()
   }
 }
 
-/// the references to an image's render loop and session that the main
-/// thread held, handed to a worker that lets them go there: the last one
-/// let go closes the session (EditSession.deinit)
+/// the references to an image's render loop, and the photo before the edit,
+/// that the main thread held, handed to a worker that lets them go there: the
+/// loop holds the session (LeftPhoto)
 private final class Retired: @unchecked Sendable {
   private var loop: RenderLoop?
-  private var session: EditSession?
-  /// its last texts and tags are written first
-  var writer: MetadataWriter?
-  /// of the photo before the edit
-  var before: BeforeAfter.Render?
+  private var before: BeforeAfter.Render?
 
-  init(loop: RenderLoop?, session: EditSession?) {
-    self.loop = loop
-    self.session = session
-  }
+  init(loop: RenderLoop?, before: BeforeAfter.Render?) { (self.loop, self.before) = (loop, before) }
 
   func release() {
-    writer?.flush()
-    writer = nil
     before = nil
     loop = nil
-    // not left to closing: a pass in progress holds the session too, and
-    // closes it when it ends, after the photo was taken to be saved
-    session?.save()
-    session = nil
   }
 }
 
@@ -1105,19 +1121,66 @@ final class EditorModel {
   /// progress, on the main thread 3-4 ms of a switch's own frame at best
   @ObservationIgnored private let closings = ClosingPhotos()
 
-  private func close(_ retired: Retired, of photo: Int, autosave: Autosave? = nil, crop: Task<Void, Never>? = nil,
+  private func close(_ left: LeftPhoto, _ retired: Retired? = nil, of photo: Int, autosave: Autosave? = nil, crop: Task<Void, Never>? = nil,
                      edited: Bool = false, frame: MTLTexture? = nil) {
-    closings.add(photo) { [weak self] in
+    closings.add(photo, left) { [weak self] in
       await crop?.value
       await autosave?.stop()
       await self?.pasting.settled(photo)
-      await Task.detached(priority: .userInitiated) { retired.release() }.value
-      if edited {
-        await self?.measured(photo)
-        self?.thumbnails.changed(photo)
-      }
-      self?.previews?.saved(photo, frame: frame)
+      if let retired { await Task.detached(priority: .userInitiated) { retired.release() }.value }
+    } saved: { [weak self] in
+      await self?.saved(photo, edited: edited, frame: frame)
     }
+  }
+
+  /// the library has the edit of a photo that was left
+  private func saved(_ photo: Int, edited: Bool = true, frame: MTLTexture? = nil) async {
+    if edited {
+      await measured(photo)
+      thumbnails.changed(photo)
+    }
+    previews?.saved(photo, frame: frame)
+  }
+
+  /// what the library does not take is told once, kept, and tried again
+  private func followSaves() {
+    let unsaved = notifications.line()
+    func tell() {
+      unsaved.ended(.init("The latest changes could not be saved. The startup disk may be full. They’re kept until you quit.", isProblem: true, offers: [
+        .init("Try Again", applies: { [closings] in closings.isFailing }) { [closings] in
+          unsaved.withdraw()
+          Task {
+            await closings.saveAgain()
+            if closings.isFailing { tell() }
+          }
+        },
+      ]))
+    }
+    closings.onTrouble = { [weak self] isFailing in
+      if isFailing { return tell() }
+      unsaved.withdraw()
+      // the list shows such marks by itself until then
+      self?.library.gave([:])
+    }
+    closings.onSaved = { [weak self] in await self?.saved($0) }
+    closings.saveOthers = { [weak self] in
+      guard let self else { return }
+      if closings.isFailing(.marks) { await marks.flushed() }
+      guard let photo else { return }
+      if closings.isFailing(.texts(photo)) { _ = await details.flushed() }
+      if let session, session.libraryID == photo, closings.isFailing(.edit(photo)) { await saveEdit(session) }
+    }
+    marks.tell { [closings] in closings.tried(.marks, isInLibrary: $0) }
+  }
+
+  /// tries again what the library did not take
+  func saveUnsaved() { if closings.isFailing { Task { await closings.saveAgain() } } }
+
+  /// writes the texts and tags of a photo that opens
+  private func writer(for session: EditSession) -> MetadataWriter {
+    let writer = MetadataWriter(session: session), photo = session.libraryID
+    writer.tell { [closings] in closings.tried(.texts(photo), isInLibrary: $0) }
+    return writer
   }
 
   /// asks whether to quit (AppDelegate)
@@ -1161,7 +1224,17 @@ final class EditorModel {
     !closings.isEmpty || marks.isWriting || workToQuit.contains(where: \.isRunning) || opening || (cropping && cropCommit != nil)
   }
 
-  /// what quitting waits for. a crop goes on as it stands, as with Done
+  /// everything done so far is tried once more: false if the library does not
+  /// take it. a crop goes on as it stands, as with Done
+  func saveToQuit() async -> Bool {
+    await cropCommit?.value
+    let areTextsIn = await details.finished(), areMarksIn = await marks.flushed(), areLeftIn = await closings.closed()
+    guard areTextsIn, areMarksIn, areLeftIn else { return false }
+    guard let session else { return true }
+    return await Task.detached(priority: .userInitiated) { session.saveToLibrary() }.value
+  }
+
+  /// what quitting waits for
   func finishToQuit() async {
     opens.cancel()
     // what was added or copied stays, and the rest of a folder follows some day
@@ -1285,7 +1358,8 @@ final class EditorModel {
 
   /// once darktable has started
   private func openLibrary() {
-    library.marksWritten = { [weak self] in await self?.marks.flushed() }
+    followSaves()
+    library.marksWritten = { [weak self] in await self?.marks.flushed() ?? true }
     library.onChange = { [weak self] change in
       guard let self else { return }
       filmstrip?.listChanged(change)
@@ -1300,7 +1374,7 @@ final class EditorModel {
     marks.listed = { [weak self] photo in self?.listed(photo)?.marks }
     marks.goTo = { [weak self] photo in self?.goBack(to: photo) }
     marks.goToAll = { [weak self] in self?.goBack(toAll: $0) }
-    removing.prepare = { [weak self] in await self?.readyToRemove($0, $1) }
+    removing.prepare = { [weak self] in await self?.readyToRemove($0, $1) ?? [] }
     removing.onLeaving = { [weak self] in self?.leaves($0) }
     removing.onReturning = { [weak self] in self?.spotAtUndo = self?.spot }
     removing.onOut = { [weak self] in await self?.left($0, stayed: $1) }
@@ -1311,7 +1385,8 @@ final class EditorModel {
     albums.onReturning = { [weak self] in self?.spotAtUndo = self?.spot }
     albums.onChange = { [weak self] in await self?.albumChanged($0, left: $1, isBack: $2) }
     pasting.open = { [weak self] in self?.openEdit($0) }
-    pasting.prepare = { [weak self] in await self?.closings.closed($0) }
+    pasting.prepare = { [weak self] in await self?.closings.closed($0) ?? true }
+    pasting.unsaved = { [weak self] in self?.closings.unsaved($0)?.session }
     pasting.onChange = { [weak self] in await self?.pasted($0) }
     pasting.onReturning = { [weak self] in self?.goBack(toAll: $0) }
     // a folder's disk
@@ -1753,15 +1828,18 @@ final class EditorModel {
     changeChrome { $0.showGrid() }
   }
 
-  /// what may still write beside them ends first
-  private func readyToRemove(_ photos: [Int], _ kind: PhotoRemoving.Kind) async {
+  /// what may still write beside them ends first. one whose edit the library
+  /// does not take stays: nor would it take that the photo went
+  private func readyToRemove(_ photos: [Int], _ kind: PhotoRemoving.Kind) async -> Set<Int> {
     await export.letsGo(of: photos)
-    for photo in photos { await closings.closed(photo) }
+    var unsaved: Set<Int> = []
+    for photo in photos where await !closings.closed(photo) { unsaved.insert(photo) }
     await marks.flushed()
     // before they go: a look must not find them out of the library otherwise
     await Task.detached { [saved = folderRows.saved] in
       saved.leaveOut(photos.compactMap(PhotoLibrary.path(of:)), trashed: kind == .trash)
     }.value
+    return unsaved
   }
 
   private func areBack(_ photos: [Int]) async {
@@ -1795,6 +1873,8 @@ final class EditorModel {
   /// once they are another's (relocated())
   private func readyToLocate(_ files: [String]) async {
     await marks.flushed()
+    // one that is kept has its photo in use
+    await closings.closed()
     guard let photo else { return }
     let isIt = await Task.detached { files.contains { PhotoLibrary.isFile($0, of: photo) } }.value
     guard isIt, photo == self.photo else { return }
@@ -2007,12 +2087,16 @@ final class EditorModel {
       if openingDelay > .zero { try? await Task.sleep(for: openingDelay) }
       guard latest() else { return }
       let filmRead = filmRead, filmPacks = filmPacks
+      // the library has an older edit than one that is kept
+      let kept = keptEdit(of: photo)
       let (made, state) = await Task.detached(priority: .userInitiated) { () -> (Opened?, FileState) in
-        guard let session = engine.open(photo: photo) else { return (nil, PhotoLibrary.state(of: photo)) }
-        return (Opened(session, path: PhotoLibrary.path(of: photo) ?? "", engine: engine, film: filmRead, packs: filmPacks), .present)
+        // it does not notice by itself that its file is gone
+        if kept != nil, case let state = PhotoLibrary.state(of: photo), state != .present { return (nil, state) }
+        guard let session = kept?.session ?? engine.open(photo: photo) else { return (nil, PhotoLibrary.state(of: photo)) }
+        return (Opened(session, writer: kept?.writer, path: PhotoLibrary.path(of: photo) ?? "", engine: engine, film: filmRead, packs: filmPacks), .present)
       }.value
       guard latest() else {
-        if let made { close(Retired(loop: nil, session: made.session), of: photo) }
+        if let made { close(LeftPhoto(made.session, writer: made.writer), of: photo) }
         return
       }
       note(\.opened)
@@ -2020,6 +2104,12 @@ final class EditorModel {
       if let made { take(made) } else { cannotOpen(state) }
       if switchTimes?.isEmpty == false { switchTimes![switchTimes!.count - 1].taking = .now - start }
     }
+  }
+
+  /// a photo that was left, if the library did not take its edit
+  private func keptEdit(of photo: Int) -> (session: EditSession, writer: MetadataWriter?)? {
+    guard let left = closings.unsaved(photo), let session = left.session else { return nil }
+    return (session, left.writer)
   }
 
   private func cannotOpen(_ state: FileState) {
@@ -2084,12 +2174,10 @@ final class EditorModel {
     }
     settling?.cancel()
     controls.photoChanged()
-    let retired = Retired(loop: loop, session: session)
     loop?.stop()
-    retired.before = before.close()
-    retired.writer = details.close()
-    if let photo, session != nil {
-      close(retired, of: photo, autosave: autosave, crop: cropping ? cropCommit : nil, edited: editedSinceOpen,
+    let retired = Retired(loop: loop, before: before.close()), writer = details.close()
+    if let photo, let session {
+      close(LeftPhoto(session, writer: writer), retired, of: photo, autosave: autosave, crop: cropping ? cropCommit : nil, edited: editedSinceOpen,
             frame: frame.flatMap(Self.large))
     }
     session = nil
@@ -2284,6 +2372,8 @@ final class EditorModel {
   /// module takes milliseconds, more than a frame
   private struct Opened: @unchecked Sendable {
     let session: EditSession
+    /// of a photo whose edit was kept: it may have something to write still
+    let writer: MetadataWriter?
     let path: String
     let modules: [ModuleInfo]
     let inputProfiles: [ColorProfile]
@@ -2300,13 +2390,14 @@ final class EditorModel {
 
     /// `film`: what the last photo's edit names; nil if nothing was read yet.
     /// `packs`: what was read already
-    init(_ session: EditSession, path: String, engine: Engine, film: FilmHashes?, packs: [FilmHashes: FilmData]) {
+    init(_ session: EditSession, writer: MetadataWriter? = nil, path: String, engine: Engine, film: FilmHashes?, packs: [FilmHashes: FilmData]) {
       self.session = session
+      self.writer = writer
       self.path = path
       modules = session.modules()
       inputProfiles = session.inputProfiles()
       whiteBalance = session.whiteBalance()
-      info = session.photoInfo(path: path)
+      info = session.photoInfo(path: path).with(writer?.unwritten ?? [])
       tags = EditSession.libraryTags()
       marks = PhotoMarks.read(image: session.libraryID) ?? PhotoMarks()
       let hashes = FilmHashes(modules)
@@ -2343,12 +2434,17 @@ final class EditorModel {
     }
     guard latest() else { return }
     let filmRead = filmRead, filmPacks = filmPacks
+    // one that is kept: the library and the sidecar have an older edit
+    let unsaved = closings.unsaved
+    let known = await Task.detached(priority: .userInitiated) { unsaved.first { PhotoLibrary.isFile(url.path, of: $0) } }.value
+    let kept = known.flatMap(keptEdit)
     let made = await Task.detached(priority: .userInitiated) {
-      engine.open(path: url.path).map { Opened($0, path: url.path, engine: engine, film: filmRead, packs: filmPacks) }
+      (kept?.session ?? engine.open(path: url.path)).map { Opened($0, writer: kept?.writer, path: url.path, engine: engine, film: filmRead, packs: filmPacks) }
     }.value
+    let unwritten = if let made { await marks.unwritten(of: made.session.libraryID) } else { PhotoMarks?.none }
     guard latest() else {
       // closing saves its sidecar: on a worker, as a shown one's is
-      if let made { close(Retired(loop: nil, session: made.session), of: made.session.libraryID) }
+      if let made { close(LeftPhoto(made.session, writer: made.writer), of: made.session.libraryID) }
       return
     }
     busy = nil
@@ -2370,7 +2466,7 @@ final class EditorModel {
     names[made.session.libraryID] = title
     imageOpen = true
     changeChrome { $0.showPhoto() }
-    marks.show(made.marks, of: made.session.libraryID)
+    marks.show(unwritten ?? made.marks, of: made.session.libraryID)
     selectOpened()
     view?.nextPhoto()
     setCanvasBusy(true)
@@ -2378,6 +2474,23 @@ final class EditorModel {
     wantThumbnails()
     // it may be new to it
     Task { await library.load() }
+  }
+
+  /// saves the open photo's edit while it goes on
+  private func saveEdit(_ session: EditSession) async {
+    let photo = session.libraryID
+    // the crop is not saved before it is done: the edit crop mode began
+    // with is
+    let start = cropping ? undo?.taskStart : nil
+    let isSaved = await Task.detached(priority: .utility) {
+      if let start { session.saveToLibrary(at: start) } else { session.saveToLibrary() }
+    }.value
+    // left meanwhile, its closing tells
+    if session === self.session { closings.tried(.edit(photo), isInLibrary: isSaved) }
+    guard isSaved else { return }
+    if !cropping { await measured(photo) }
+    thumbnails.changed(photo)
+    if session === self.session { settle(photo, session) }
   }
 
   /// the photo in the window is open: its edit is shown and can be changed
@@ -2388,18 +2501,14 @@ final class EditorModel {
     self.session = session
     let photo = session.libraryID
     autosave = Autosave { [weak self, weak session] in
-      guard let self, let session else { return }
-      // the crop is not saved before it is done: the edit crop mode began
-      // with is
-      let start = cropping ? undo?.taskStart : nil
-      // a failed save is reported in darktable's log, and tried again with
-      // the next change and when the image closes
-      await Task.detached(priority: .utility) {
-        if let start { _ = session.save(at: start) } else { _ = session.save() }
-      }.value
-      if !cropping { await measured(photo) }
-      thumbnails.changed(photo)
-      if session === self.session { settle(photo, session) }
+      if let self, let session { await saveEdit(session) }
+    }
+    if closings.unsaved(photo) != nil {
+      closings.reopened(photo)
+      // where it was left, it may have been zoomed into
+      session.setZoom(.fit)
+      editedSinceOpen = true
+      autosave?.changed()
     }
     negativeBase = nil
     atDefaults = opened.atDefaults
@@ -2434,7 +2543,7 @@ final class EditorModel {
     if self.pipe != pipe { self.pipe = pipe }
     if image != session.image { image = session.image }
     if self.exposure != exposure { self.exposure = exposure }
-    _ = details.open(opened.info, writer: MetadataWriter(session: session))
+    _ = details.open(opened.info, writer: opened.writer ?? writer(for: session))
     details.libraryTags = opened.tags
     cameraOrientation = session.imageOrientation
     view?.adopt(shownOrientation)
@@ -3492,17 +3601,17 @@ final class EditorModel {
     guard areDetailsIn, areMarksIn else { return false }
     await pasting.finished()
     // their edits may still be on the way there
-    for photo in photos { await closings.closed(photo) }
+    for photo in photos where await !closings.closed(photo) { return false }
     guard let session else { return true }
     return await Task.detached(priority: .userInitiated) { session.saveToLibrary() }.value
   }
 
   /// write the edit to the library and the image's sidecar. it waits for
-  /// a render pass in progress, up to a few hundred ms
-  func save() {
-    details.finish()
-    marks.flush()
-    session?.save()
+  /// a render pass in progress, up to a few hundred ms. false if the library
+  /// does not take everything
+  func save() -> Bool {
+    let areTextsIn = details.finish(), areMarksIn = marks.flush()
+    return session?.saveToLibrary() != false && areTextsIn && areMarksIn
   }
 
   /// what the open image's pipes hold in their caches

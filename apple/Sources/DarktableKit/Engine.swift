@@ -133,6 +133,15 @@ public final class EditSession: @unchecked Sendable {
   /// not be written
   public func saveToLibrary() -> Bool { dte_session_save(handle) != 1 }
 
+  /// the same of the edit at a checkpoint. true also of one that was let go:
+  /// it is no edit any more
+  public func saveToLibrary(at checkpoint: Checkpoint) -> Bool {
+    checkpoint.session === self && dte_session_save_checkpoint(handle, checkpoint.id) != 1
+  }
+
+  /// its pipes' caches go, until it renders again: from a worker
+  func freeCaches() { dte_session_free_caches(handle) }
+
   /// save the edit as it was at a checkpoint, not what changed since
   @discardableResult
   public func save(at checkpoint: Checkpoint) -> Bool {

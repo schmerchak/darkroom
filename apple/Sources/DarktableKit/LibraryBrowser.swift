@@ -56,8 +56,8 @@ public final class LibraryBrowser {
   /// of the list's photos, those to be measured (PhotoLibrary.measure)
   @ObservationIgnored public private(set) var unmeasured: [Int] = []
   @ObservationIgnored public var onChange: ((Change) -> Void)?
-  /// returns once the marks given so far are written
-  @ObservationIgnored public var marksWritten: () async -> Void = {}
+  /// returns once the marks given so far were tried: whether the library has them
+  @ObservationIgnored public var marksWritten: () async -> Bool = { true }
 
   /// one for all that the sidebar lists
   public private(set) var order: PhotoOrder
@@ -356,9 +356,10 @@ public final class LibraryBrowser {
       try? await Task.sleep(for: pause)
       guard !Task.isCancelled else { return }
       let written = serial
-      await marksWritten()
+      let areIn = await marksWritten()
       guard !Task.isCancelled else { return }
-      given = given.filter { $0.value.serial > written }
+      // else the list goes on showing them itself
+      if areIn { given = given.filter { $0.value.serial > written } }
       await readPhotos()
       await count()
     }

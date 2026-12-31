@@ -496,6 +496,10 @@ void dte_session_set_crop_editing(dte_session *session, int on);
    full-resolution pipe's and the draft pipe's. read without waiting for
    a pass, so possibly a pass old. any thread */
 void dte_session_cache_bytes(dte_session *session, uint64_t *full, uint64_t *draft);
+/* free those caches: for a session that is kept with nothing to render. the
+   next pass fills them again. it waits for one in progress: off the main
+   thread */
+void dte_session_free_caches(dte_session *session);
 
 /* each node of the full pipe (draft 0) or the draft pipe (draft 1) as it
    was last synchronized from the history, in pipeline order: a JSON array

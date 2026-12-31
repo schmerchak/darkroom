@@ -34,6 +34,18 @@ struct NotificationsTests {
     #expect(stay.toast == nil && texts(stay) == ["Done."])
   }
 
+  @Test func whatIsNoLongerSoGoes() {
+    let line = stay.line()
+    line.ended(Message("Not saved."))
+    stay.post(Message("Done."))
+    line.withdraw()
+    #expect(texts(stay) == ["Done."] && shown(stay) == "Done.")
+    line.ended(Message("Not saved."))
+    line.withdraw()
+    line.withdraw()
+    #expect(stay.toast == nil && texts(stay) == ["Done."])
+  }
+
   @Test func aRunningTaskFoldsAndItsResultUnfolds() async {
     let line = go.line()
     line.running("1 of 2", 0)

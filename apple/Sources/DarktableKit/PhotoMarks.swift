@@ -110,10 +110,12 @@ public struct PhotoMarks: Equatable, Sendable {
 
   /// to the library and the sidecar: off the main thread. false if either
   /// could not be written
-  func write(image: Int) -> Bool {
+  func write(image: Int) -> Bool { result(ofWriting: image) == 0 }
+
+  fileprivate func result(ofWriting image: Int) -> Int32 {
     var m = dte_marks(stars: Int32(stars), flag: Int32(flag.rawValue),
                       labels: labels.reduce(0) { $0 | 1 << Int32($1.rawValue) })
-    return dte_image_set_marks(Int32(image), &m) == 0
+    return dte_image_set_marks(Int32(image), &m)
   }
 }
 
@@ -128,6 +130,10 @@ struct MarksChange: Equatable, LibraryChange {
   let marks: PhotoMarks
 
   func replaces(_ other: MarksChange) -> Bool { image == other.image }
+}
+
+extension [MarksChange] {
+  fileprivate func marks(of image: Int) -> PhotoMarks? { first { $0.image == image }?.marks }
 }
 
 /// the marks of the photo in the window, as the bottom bar and the menus
@@ -209,10 +215,7 @@ public final class CurrentMarks {
   }
 
   public convenience init() {
-    // a photo that is gone has none to lose
-    self.init(writer: LibraryWriter { $0.marks.write(image: $0.image) } isInLibrary: { c in
-      PhotoMarks.read(image: c.image).map { $0 == c.marks } ?? true
-    })
+    self.init(writer: LibraryWriter { LibraryWrite($0.marks.result(ofWriting: $0.image)) })
   }
 
   init(writer: LibraryWriter<MarksChange>, read: @escaping @Sendable (Int) -> PhotoMarks? = { PhotoMarks.read(image: $0) }) {
@@ -239,8 +242,8 @@ public final class CurrentMarks {
       return
     }
     reading[image] = []
-    writer.after { [read] in
-      let found = read(image)
+    writer.after { [read] unwritten in
+      let found = unwritten.marks(of: image) ?? read(image)
       Task { @MainActor in self.found(found, of: image) }
     }
   }
@@ -304,11 +307,19 @@ public final class CurrentMarks {
     if self.badge == badge { self.badge = nil }
   }
 
-  /// returns once everything is written
-  public func flush() {
+  /// returns once everything was tried: false if the library did not take it
+  public func flush() -> Bool {
     if reading.contains(where: { !$0.value.isEmpty }) { writer.flush() }
-    for (image, early) in reading where !early.isEmpty { found(read(image), of: image) }
-    writer.flush()
+    for (image, early) in reading where !early.isEmpty { found(writer.unwritten.marks(of: image) ?? read(image), of: image) }
+    return writer.flush()
+  }
+
+  /// each time something was tried, whether the library has all marks
+  public func tell(_ onTried: @escaping @MainActor (Bool) -> Void) { writer.tell(onTried) }
+
+  /// a photo's marks that the library did not take
+  public func unwritten(of image: Int) async -> PhotoMarks? {
+    await Task.detached { [writer] in writer.unwritten.marks(of: image) }.value
   }
 
   /// the same off the main thread: before a photo is opened, whose sidecar
@@ -317,7 +328,7 @@ public final class CurrentMarks {
   @discardableResult public func flushed() async -> Bool {
     let writer = writer
     var isInLibrary = false
-    repeat { isInLibrary = await Task.detached { writer.flushToLibrary() }.value } while !reading.isEmpty
+    repeat { isInLibrary = await Task.detached { writer.flush() }.value } while !reading.isEmpty
     return isInLibrary
   }
 

@@ -39,8 +39,10 @@ public final class SettingsPasting {
   /// a photo that is open in the window
   @ObservationIgnored public var open: ((Int) -> (any OpenEdit)?)?
   /// what has to be over before a photo's edit is changed: one being saved,
-  /// or the photo being opened
-  @ObservationIgnored public var prepare: ((Int) async -> Void)?
+  /// or the photo being opened. false if the library did not take it
+  @ObservationIgnored public var prepare: ((Int) async -> Bool)?
+  /// the edit of such a photo
+  @ObservationIgnored public var unsaved: ((Int) -> EditSession?)?
   /// a photo has another edit
   @ObservationIgnored public var onChange: ((Int) async -> Void)?
   /// undo, or redo, was asked for of these
@@ -88,10 +90,13 @@ public final class SettingsPasting {
     guard !groups.isEmpty else { return }
     // now, in line with the changes made so far
     let taken = opened.flatMap(CopiedEdit.init)
-    let prepare = prepare
     let task = Task { () -> Copy? in
-      if taken == nil { await prepare?(photo) }
-      return await Self.queue.run {
+      var taken = taken
+      if taken == nil, await prepare?(photo) == false {
+        taken = unsaved?(photo).flatMap(CopiedEdit.init)
+        guard taken != nil else { return nil }
+      }
+      return await Self.queue.run { [taken] in
         guard let edit = taken ?? CopiedEdit(photo: photo), edit.ready() else { return nil }
         return (edit, edit.leftOut(of: groups))
       }
@@ -173,11 +178,17 @@ public final class SettingsPasting {
 
   /// its open edit, once nothing else is under way with it. one that is held is
   /// not closed before this
-  private func opened(_ photo: Int) async -> (any OpenEdit)? {
+  private func opened(_ photo: Int) async throws(NotOpened) -> (any OpenEdit)? {
     if let held = held[photo] { return held.edit }
-    await prepare?(photo)
-    return held[photo]?.edit ?? open?(photo)
+    let isSaved = await prepare?(photo) ?? true
+    guard let edit = held[photo]?.edit ?? open?(photo) else {
+      if !isSaved { throw .notSaved }
+      return nil
+    }
+    return edit
   }
+
+  private enum NotOpened: Error { case notSaved }
 
   private func hold(_ photo: Int, _ edit: any OpenEdit) { held[photo] = ((held[photo]?.count ?? 0) + 1, edit) }
 
@@ -187,7 +198,9 @@ public final class SettingsPasting {
   }
 
   private func paste(_ copied: CopiedEdit, _ groups: SettingsGroups, into photo: Int, _ step: Step) async -> EditPaste.Result {
-    guard let edit = await opened(photo) else {
+    let opened: (any OpenEdit)?
+    do { opened = try await self.opened(photo) } catch { return (.notSaved, 0) }
+    guard let edit = opened else {
       return await Self.queue.run { autoreleasepool { EditPaste.paste(copied, groups, into: photo) } }
     }
     hold(photo, edit)
@@ -210,7 +223,9 @@ public final class SettingsPasting {
   }
 
   private func putBack(_ kept: Int32, to photo: Int, _ step: Step) async -> EditPaste.Result {
-    guard let edit = await opened(photo) else {
+    let opened: (any OpenEdit)?
+    do { opened = try await self.opened(photo) } catch { return (.notSaved, 0) }
+    guard let edit = opened else {
       return await Self.queue.run { autoreleasepool { EditPaste.putBack(kept, to: photo, nil) } }
     }
     // it was opened again since: from here on it goes as above

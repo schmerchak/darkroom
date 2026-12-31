@@ -257,6 +257,20 @@ public enum MetadataChange: Equatable, Sendable, LibraryChange {
   }
 }
 
+extension PhotoInfo {
+  /// with changes the library does not have yet
+  public func with(_ changes: [MetadataChange]) -> PhotoInfo {
+    var info = self
+    for change in changes {
+      switch change {
+      case .text(let field, let text): info[field] = field.cleaned(text)
+      case .tag(let tag, let attached): info.setTag(tag, attached: attached)
+      }
+    }
+    return info
+  }
+}
+
 extension EditSession {
   /// what the library and the file say of the photo. it waits for a write
   /// to the library: off the main thread
@@ -266,19 +280,12 @@ extension EditSession {
 
   /// write a change to the library and the sidecar: off the main thread.
   /// false if either could not be written
-  func write(_ change: MetadataChange) -> Bool {
-    switch change {
-    case .text(let field, let value): dte_session_set_text_field(handle, field.key, value) == 0
-    case .tag(let tag, let attached): dte_session_set_tag(handle, tag, attached ? 1 : 0) == 0
-    }
-  }
+  func write(_ change: MetadataChange) -> Bool { result(of: change) == 0 }
 
-  /// the library has the change: off the main thread
-  func holds(_ change: MetadataChange) -> Bool {
-    let info = photoInfo(path: "")
-    return switch change {
-    case .text(let field, let value): info[field] == field.cleaned(value)
-    case .tag(let tag, let attached): info.tags.contains(tag) == attached
+  fileprivate func result(of change: MetadataChange) -> Int32 {
+    switch change {
+    case .text(let field, let value): dte_session_set_text_field(handle, field.key, value)
+    case .tag(let tag, let attached): dte_session_set_tag(handle, tag, attached ? 1 : 0)
     }
   }
 
@@ -294,5 +301,5 @@ public typealias MetadataWriter = LibraryWriter<MetadataChange>
 
 extension LibraryWriter<MetadataChange> {
   /// it keeps the session until it is gone itself
-  public convenience init(session: EditSession) { self.init { session.write($0) } isInLibrary: { session.holds($0) } }
+  public convenience init(session: EditSession) { self.init { LibraryWrite(session.result(of: $0)) } }
 }

@@ -49,8 +49,9 @@ public final class PhotoRemoving {
   /// the window's
   @ObservationIgnored public weak var undoManager: UndoManager?
   /// what has to be over before the library lets go of these: edits being
-  /// saved, and the like
-  @ObservationIgnored public var prepare: ((_ photos: [Int], Kind) async -> Void)?
+  /// saved, and the like. answers those that stay, as the library does not take
+  /// what was done with them
+  @ObservationIgnored public var prepare: ((_ photos: [Int], Kind) async -> Set<Int>)?
   /// they are about to go, the current one first
   @ObservationIgnored public var onLeaving: (([Int]) -> Void)?
   /// undo was asked for
@@ -119,12 +120,15 @@ public final class PhotoRemoving {
     trouble = nil
     onLeaving?(step.photos)
     enqueue(step) { [self] in
-      await prepare?(step.photos, step.kind)
+      let unsaved = await prepare?(step.photos, step.kind) ?? []
       let (trash, takeOut, anyway) = (step.kind == .trash ? trash : nil, takeOut, step.anyway)
       var out: [RemovedPhoto] = [], failures: [FileFailure] = [], stayed: [Int] = [], losing: [Int: String] = [:]
       let known = Set(step.out.flatMap(\.photos))
       await work(step, isBack: false, step.photos.filter { !known.contains($0) }) { photo in
-        Result { () throws(RemovalProblem) in try takeOut(photo, trash, anyway) }
+        Result { () throws(RemovalProblem) in
+          if unsaved.contains(photo) { throw .library }
+          return try takeOut(photo, trash, anyway)
+        }
       } each: { photo, result in
         switch result {
         case .success(let removed): if let removed { out.append(removed) }

@@ -40,7 +40,7 @@ import Testing
   init() {
     marks = CurrentMarks(writer: LibraryWriter { [library] c in
       library.gate.withLock { if library[c.image] != nil { library[c.image] = c.marks } }
-      return true
+      return .whole
     }, read: { [library] photo in library.gate.withLock { library[photo] } })
     undo.groupsByEvent = false
     marks.undoManager = undo
@@ -212,7 +212,7 @@ import Testing
     let manager = UndoManager()
     manager.groupsByEvent = false
     var held: [Int: PhotoMarks] = [:], value = 0.0
-    let marks = CurrentMarks(writer: LibraryWriter { _ in true }, read: { _ in PhotoMarks() })
+    let marks = CurrentMarks(writer: LibraryWriter { _ in .whole }, read: { _ in PhotoMarks() })
     marks.undoManager = manager
     marks.onChange = { held.merge($0) { $1 } }
     let sessions = try (0..<2).map { _ in try #require(Fixture.engine.open(path: Fixture.raw)) }

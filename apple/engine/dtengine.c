@@ -3328,6 +3328,20 @@ void dte_session_cache_bytes(dte_session *s, uint64_t *full, uint64_t *draft)
   *draft = __atomic_load_n(&s->draft_port.pipe->cache.allmem, __ATOMIC_RELAXED);
 }
 
+void dte_session_free_caches(dte_session *s)
+{
+  if(!s) return;
+  g_mutex_lock(&s->render_lock);
+  dt_dev_pixelpipe_t *pipes[] = { s->dev.full.pipe, s->draft_port.pipe };
+  for(size_t i = 0; i < G_N_ELEMENTS(pipes); i++)
+  {
+    dt_dev_pixelpipe_cache_flush(pipes[i]);
+    // it frees what the flush only marked
+    dt_dev_pixelpipe_cache_checkmem(pipes[i], FALSE);
+  }
+  g_mutex_unlock(&s->render_lock);
+}
+
 static void _add_state(JsonBuilder *b, const char *op, const int instance, const gboolean enabled, const dt_hash_t hash)
 {
   json_builder_begin_object(b);

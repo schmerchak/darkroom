@@ -49,6 +49,17 @@ import Testing
     return r
   }
 
+  @Test func oneTheLibraryDoesNotTakeStays() async {
+    let library = Library(1...3), r = removing(library)
+    var stayed: [Int] = []
+    r.prepare = { _, _ in [2] }
+    r.onOut = { stayed = $1 }
+    r.remove([1, 2], .trash, names: [:])
+    await r.finished()
+    #expect(library.photos == [2, 3] && stayed == [2] && library.log.withLock { $0 } == ["out 1"])
+    #expect(r.trouble?.failures.map(\.reason) == [RemovalProblem.library.reason])
+  }
+
   @Test func oneStepForAll() async {
     let library = Library(1...6), r = removing(library)
     var left: [[Int]] = [], out: [[Int]] = [], back: [[Int]] = []
@@ -184,7 +195,7 @@ import Testing
   // marks and this are one order of steps
   @Test func amongMarksItIsAStepOfItsOwn() async {
     let r = removing(Library(1...3))
-    let marks = CurrentMarks(writer: LibraryWriter { _ in true }, read: { _ in PhotoMarks() })
+    let marks = CurrentMarks(writer: LibraryWriter { _ in .whole }, read: { _ in PhotoMarks() })
     marks.undoManager = undo
     marks.show(PhotoMarks(), of: 1)
     marks.rate(3)
