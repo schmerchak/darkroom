@@ -18,7 +18,8 @@ import Synchronization
   private let guarded: GuardedFolders
   private let own: String
   private let settle: Duration
-  private let known: @Sendable (FolderKeys) -> Set<String>
+  /// the library's: a long list, read once a look
+  private let photos: @Sendable () -> [PhotoFile]
   private let add: @Sendable (String) -> AddOutcome
   private let missing: MissingPhotos
   private static let queue = DispatchQueue(label: "new-photos", qos: .utility)
@@ -40,12 +41,12 @@ import Synchronization
   private let shared = Shared()
 
   public convenience init(_ saved: SavedFolders) {
-    self.init(saved, guarded: .current(), known: PhotoLibrary.fileKeys, add: PhotoLibrary.add, missing: .library())
+    self.init(saved, guarded: .current(), photos: PhotoLibrary.files, add: PhotoLibrary.add, missing: .library())
   }
 
-  init(_ saved: SavedFolders, guarded: GuardedFolders, settle: Duration = .seconds(2), known: @escaping @Sendable (FolderKeys) -> Set<String>,
+  init(_ saved: SavedFolders, guarded: GuardedFolders, settle: Duration = .seconds(2), photos: @escaping @Sendable () -> [PhotoFile],
        add: @escaping @Sendable (String) -> AddOutcome, missing: MissingPhotos = .none) {
-    (self.saved, self.guarded, self.settle, self.known, self.add, self.missing) = (saved, guarded, settle, known, add, missing)
+    (self.saved, self.guarded, self.settle, self.photos, self.add, self.missing) = (saved, guarded, settle, photos, add, missing)
     own = saved.directory.path
   }
 
@@ -85,8 +86,8 @@ import Synchronization
   }
 
   private func run(_ wishes: [Wish]) async {
-    let (files, revision, matches) = await Self.queue.run { [saved, guarded, own, known, shared, missing] in
-      Self.find(wishes, saved, guarded, own, known, shared, missing)
+    let (files, revision, matches) = await Self.queue.run { [saved, guarded, own, photos, shared, missing] in
+      Self.find(wishes, saved, guarded, own, photos, shared, missing)
     }
     var waiting = files, revisions = revision, rounds = 0
     var located: [RelocatedPhoto] = []
@@ -143,7 +144,7 @@ import Synchronization
   }
 
   private nonisolated static func find(_ wishes: [Wish], _ saved: SavedFolders, _ guarded: GuardedFolders, _ own: String,
-                                       _ known: (FolderKeys) -> Set<String>, _ shared: Shared, _ missing: MissingPhotos)
+                                       _ photos: () -> [PhotoFile], _ shared: Shared, _ missing: MissingPhotos)
     -> ([FolderLook.File], Int, [MissingPhotos.Match]) {
     guard shared.state.withLock({ $0.isLooking = !$0.isStopped; return $0.isLooking }) else { return ([], 0, []) }
     let content = saved.change { $0 }, keys = FolderKeys()
@@ -159,11 +160,12 @@ import Synchronization
     guard goesOn, let look else { return ([], 0, []) }
     // from before, so that no change of the user's is missed
     let revision = saved.revision
-    let files = saved.judge(look, known: known(keys), keys: keys, identity: guarded.identity)
+    let all = photos()
+    let files = saved.judge(look, known: Set(all.map { keys.key(ofFile: $0.path) }), keys: keys, identity: guarded.identity)
     // not what the user took out, or the app wrote: an export has its photo's name and date
     let after = saved.change { $0 }
     let left = Set(after.notes.filter { $0.value.why != .older }.map { keys.key(ofFile: $0.key) })
-    let matches = missing.matches(among: look.files.filter { !$0.isAway && !left.contains($0.key) }.map(\.path), apart: after.apart)
+    let matches = missing.matches(among: look.files.filter { !$0.isAway && !left.contains($0.key) }.map(\.path), of: all, apart: after.apart)
     return (files.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }, revision, matches)
   }
 

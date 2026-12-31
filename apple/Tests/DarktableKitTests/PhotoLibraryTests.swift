@@ -172,6 +172,7 @@ struct PhotoLibraryTests {
     #expect(all[4]?.marks == PhotoMarks(stars: 4, flag: .none, labels: [.red, .blue]))
     // the starting edit, darktable's presets, is not the user's
     #expect(all[11]?.isEdited == true && all[1]?.isEdited == false && all[2]?.isEdited == false)
+    #expect(all.allSatisfy { PhotoLibrary.recordedTime(of: $0.value.id) == $0.value.captured } && PhotoLibrary.recordedTime(of: 99999) == nil)
     #expect(all[100]?.captured == nil && all[101]?.captured == Self.now - 50 * 86400)
     #expect(all[101]?.added == Self.now - 86400)
     #expect(all[1]?.name == "P99999.ARW" && all[1]?.folder == Self.first + 1)

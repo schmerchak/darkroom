@@ -97,11 +97,11 @@ public final class PhotoLocating {
   }
 
   private nonisolated static func locateAll(from: String, to: String) -> ([RelocatedPhoto], Int) {
-    let library = MissingPhotos(photos: PhotoLibrary.files, isGone: { FileID($0) == nil }, isFile: { PhotoRelocation.isFile($0, of: $1) },
+    let library = MissingPhotos(isGone: { FileID($0) == nil }, isFile: { PhotoRelocation.isFile($0, of: $1) },
                                 locate: { photo, path throws(RemovalProblem) in try PhotoRelocation.locate(photo, at: path) })
     func left() -> Int { Set(PhotoLibrary.files().map(\.path).filter { FolderKeys.isWithin($0, from) && FileID($0) == nil }).count }
     guard left() > 0 else { return ([], 0) }
-    let matches = library.matches(among: PhotoFiles(in: [URL(filePath: to)]).paths, moved: (from, to))
+    let matches = library.matches(among: PhotoFiles(in: [URL(filePath: to)]).paths, of: PhotoLibrary.files(), moved: (from, to))
     let all = matches.compactMap { match in autoreleasepool { try? library.locate(match.photo, match.file) } }
     return (all, left())
   }

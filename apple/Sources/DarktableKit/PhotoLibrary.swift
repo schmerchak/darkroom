@@ -235,6 +235,10 @@ public enum PhotoLibrary {
     return read(source, order, now, in: nil)
   }
 
+  private static func date(_ seconds: Double) -> Date? {
+    seconds == DTE_NO_TIME ? nil : Date(timeIntervalSince1970: seconds)
+  }
+
   /// `folders`: instead of the source
   private static func read(_ source: PhotoSource, _ order: PhotoOrder, _ now: Date, in folders: [Int32]?) -> [LibraryPhoto] {
     let (kind, value) = query(source, now)
@@ -249,9 +253,6 @@ public enum PhotoLibrary {
       ?? dte_library_photos(kind, value, Int32(sort), order.descending ? 1 : 0, &count)
     guard let list = read else { return [] }
     defer { dte_photos_free(list, count) }
-    func date(_ seconds: Double) -> Date? {
-      seconds == DTE_NO_TIME ? nil : Date(timeIntervalSince1970: seconds)
-    }
     let photos = UnsafeBufferPointer(start: list, count: Int(count)).map {
       LibraryPhoto(id: Int($0.id), folder: Int($0.folder), name: String(cString: $0.name),
                    version: Int($0.version), marks: PhotoMarks($0.marks), isEdited: $0.edited != 0,
@@ -278,9 +279,6 @@ public enum PhotoLibrary {
   }
   static let notWritten = "The library could not be written."
 
-  /// the keys of its photos' files. from a worker
-  static func fileKeys(_ keys: FolderKeys) -> Set<String> { Set(files().map { keys.key(ofFile: $0.path) }) }
-
   /// where each photo's file is, as the library has it: also those that are
   /// gone. from a worker
   static func files() -> [PhotoFile] {
@@ -301,7 +299,7 @@ public enum PhotoLibrary {
 
   /// when a photo of the library was taken: its camera's clock, as if that was in
   /// Greenwich. from a worker
-  static func recordedTime(of photo: Int) -> Date? { read(.all, PhotoOrder(key: .name), .now, in: nil).first { $0.id == photo }?.captured }
+  static func recordedTime(of photo: Int) -> Date? { date(dte_photo_captured(Int32(photo))) }
 
   /// the same of what captureTime() tells
   static func date(_ time: String) -> Date? {

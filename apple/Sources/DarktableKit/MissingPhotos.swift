@@ -15,21 +15,20 @@ struct MissingPhotos: Sendable {
     let file: String
   }
 
-  let photos: @Sendable () -> [PhotoFile]
   /// it is certainly not there: its disk is, and may be asked
   let isGone: @Sendable (String) -> Bool
   /// taken at the same time by the same camera
   let isFile: @Sendable (String, Int) -> Bool
   let locate: @Sendable (Int, String) throws(RemovalProblem) -> RelocatedPhoto
 
-  static let none = MissingPhotos(photos: { [] }, isGone: { _ in false }, isFile: { _, _ in false },
+  static let none = MissingPhotos(isGone: { _ in false }, isFile: { _, _ in false },
                                   locate: { _, _ throws(RemovalProblem) in throw .library })
 
   /// the library's, for work nobody asked for: it waits for no photo that is
   /// open. it remembers what it read of files: the folders are looked through often
   static func library() -> MissingPhotos {
     let read = Read()
-    return MissingPhotos(photos: PhotoLibrary.files, isGone: isCertainlyGone, isFile: read.isFile,
+    return MissingPhotos(isGone: isCertainlyGone, isFile: read.isFile,
                          locate: { photo, path throws(RemovalProblem) in try PhotoRelocation.locate(photo, at: path, waits: false) })
   }
 
@@ -60,13 +59,14 @@ struct MissingPhotos: Sendable {
   }
 
   /// those that are certain: a missing photo's name, and only one file that is it
+  /// - photos: the library's
   /// - moved: a folder and where it is now. a file at its old place there needs
   ///   no date, and goes before others
-  func matches(among files: [String], apart: Set<String> = [], moved: (from: String, to: String)? = nil) -> [Match] {
+  func matches(among files: [String], of photos: [PhotoFile], apart: Set<String> = [], moved: (from: String, to: String)? = nil) -> [Match] {
     let named = Dictionary(grouping: files, by: Self.name)
     var gone: [String: Int] = [:]
     // every version has the same file
-    for photo in photos() where named[Self.name(photo.path)] != nil {
+    for photo in photos where named[Self.name(photo.path)] != nil {
       if let moved, !FolderKeys.isWithin(photo.path, moved.from) { continue }
       gone[photo.path] = min(gone[photo.path] ?? .max, photo.photo)
     }

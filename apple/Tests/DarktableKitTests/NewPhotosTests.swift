@@ -10,7 +10,12 @@ private final class Shelf: Sendable {
   let bad = Mutex<Set<String>>([])
   let tries = Mutex<[String]>([])
 
-  @Sendable func keys(_ keys: FolderKeys) -> Set<String> { Set(paths.withLock { $0 }.map { keys.key(ofFile: $0) }) }
+  let reads = Mutex(0)
+
+  @Sendable func photos() -> [PhotoFile] {
+    reads.withLock { $0 += 1 }
+    return paths.withLock { $0 }.enumerated().map { PhotoFile(photo: $0 + 1, path: $1) }
+  }
   @Sendable func add(_ path: String) -> AddOutcome {
     tries.withLock { $0.append(path) }
     if bad.withLock({ $0.contains(path) }) { return .failed("It can’t be read as a photo.") }
@@ -40,7 +45,7 @@ private final class Shelf: Sendable {
   @discardableResult private nonisolated func file(_ path: String, _ text: String = "x") -> String { makeFile(root.appending(path: path), text).path }
   private func names() -> [String] { shelf.paths.withLock { $0 }.map { String($0.dropFirst(root.path.count + 1)) }.sorted() }
   private func looker(_ saved: SavedFolders, guarded: GuardedFolders = GuardedFolders(home: "/none", identity: "me")) -> NewPhotos {
-    NewPhotos(saved, guarded: guarded, settle: .milliseconds(30), known: shelf.keys, add: shelf.add)
+    NewPhotos(saved, guarded: guarded, settle: .milliseconds(30), photos: shelf.photos, add: shelf.add)
   }
   private func look(_ saved: SavedFolders, in path: String? = nil, asks: Bool = false, guarded: GuardedFolders? = nil) async -> [AddReport] {
     let new = guarded.map { looker(saved, guarded: $0) } ?? looker(saved)
@@ -58,7 +63,9 @@ private final class Shelf: Sendable {
     let saved = old("a")
     #expect(await look(saved).isEmpty && names() == ["a/known.jpg"])
     file("a/new.jpg"); file("a/sub/new.jpg"); file("a/fresh/new.jpg"); file("b/new.jpg")
+    shelf.reads.withLock { $0 = 0 }
     let reports = await look(saved)
+    #expect(shelf.reads.withLock { $0 } == 1)
     #expect(names() == ["a/fresh/new.jpg", "a/known.jpg", "a/new.jpg", "a/sub/new.jpg"])
     #expect(reports.map(\.added.count) == [3] && reports[0].wasFound && reports[0].failures.isEmpty)
     // and after a launch

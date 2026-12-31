@@ -71,6 +71,21 @@ int *dte_library_ids(int *count)
   return (int *)g_array_free(ids, FALSE);
 }
 
+double dte_photo_captured(const int image)
+{
+  double captured = DTE_NO_TIME;
+  if(!darktable.db) return captured;
+  g_mutex_lock(&dte_library_write_lock);
+  sqlite3_stmt *stmt;
+  DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get(darktable.db), "SELECT datetime_taken FROM main.images WHERE id = ?1", -1,
+                              &stmt, NULL);
+  DT_DEBUG_SQLITE3_BIND_INT(stmt, 1, image);
+  if(sqlite3_step(stmt) == SQLITE_ROW) captured = _seconds(stmt, 0);
+  sqlite3_finalize(stmt);
+  g_mutex_unlock(&dte_library_write_lock);
+  return captured;
+}
+
 // what a photo has to be, of its row and `picked`; ?1 is the source's value,
 // or with ?2 where its time starts and ends
 static const char *const _wheres[] = {

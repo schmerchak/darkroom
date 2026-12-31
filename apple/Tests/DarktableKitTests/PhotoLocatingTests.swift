@@ -41,10 +41,9 @@ struct PhotoLocatingTests {
   private func stars(_ photo: Int) -> Int? { PhotoMarks.read(image: photo)?.stars }
   private func look() async -> (located: [RelocatedPhoto], added: Int) {
     // the other tests' are of the same picture
-    let all = MissingPhotos.library(), own = root.path + "/"
-    let missing = MissingPhotos(photos: { all.photos().filter { $0.path.hasPrefix(own) } }, isGone: all.isGone, isFile: all.isFile, locate: all.locate)
-    let new = NewPhotos(saved, guarded: GuardedFolders(home: "/none", identity: "me"), settle: .milliseconds(20), known: PhotoLibrary.fileKeys,
-                        add: PhotoLibrary.add, missing: missing)
+    let own = root.path + "/"
+    let new = NewPhotos(saved, guarded: GuardedFolders(home: "/none", identity: "me"), settle: .milliseconds(20), photos: { PhotoLibrary.files().filter { $0.path.hasPrefix(own) } },
+                        add: PhotoLibrary.add, missing: .library())
     var located: [RelocatedPhoto] = [], added = 0
     new.onLocated = { located += $0 }
     new.onFinished = { added += $0.added.count }
@@ -209,9 +208,9 @@ struct PhotoLocatingTests {
   @Test func aPhotoOnADiskThatIsAwayIsNotLookedFor() {
     let away = "/Volumes/No Such Disk \(UUID())/1.cr2"
     #expect(!MissingPhotos.isCertainlyGone(away) && MissingPhotos.isCertainlyGone(at("1.cr2")))
-    let photos = MissingPhotos(photos: { [PhotoFile(photo: 1, path: away)] }, isGone: MissingPhotos.isCertainlyGone, isFile: { _, _ in true },
+    let photos = MissingPhotos(isGone: MissingPhotos.isCertainlyGone, isFile: { _, _ in true },
                                locate: { _, _ throws(RemovalProblem) in throw .library })
-    #expect(photos.matches(among: ["/a/1.cr2"]).isEmpty)
+    #expect(photos.matches(among: ["/a/1.cr2"], of: [PhotoFile(photo: 1, path: away)]).isEmpty)
   }
 
   @Test func anotherFileIsDoubted() async throws {

@@ -739,6 +739,8 @@ dte_photo *dte_library_photos(int source, int64_t value, int sort, int descendin
 /* the same of some of the library's folders together, by their ids */
 dte_photo *dte_library_photos_of(const int *folders, int folder_count, int sort, int descending, int *count);
 void dte_photos_free(dte_photo *photos, int count);
+/* one photo's `captured`; DTE_NO_TIME for no such photo too */
+double dte_photo_captured(int image);
 /* how many photos the sources have that are no folder; `added_since` those
    added since a time, `rated` those with 1 star or more, with 2, to 5 */
 typedef struct dte_counts
