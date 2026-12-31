@@ -13,10 +13,12 @@ if [ -e "$to" ] && [ "$(plutil -extract CFBundleIdentifier raw "$to/Contents/Inf
   echo "$to is another app"; exit 1
 fi
 identity="${DARKROOM_IDENTITY:-$(security find-identity -v -p codesigning | awk '/"Developer ID Application: / && !/REVOKED|EXPIRED/ { print $2; exit }')}"
-swift build -c release 2>&1 | tail -1
-bin=.build/release
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+# the engine, the modules and their data: what is there may be older than the source
+cmake --build "$build" >"$work/build.log" 2>&1 || { tail -40 "$work/build.log"; echo "the engine was not built: nothing was released"; exit 1; }
+swift build -c release 2>&1 | tail -1
+bin=.build/release
 app="$work/Darkroom.app" c="$work/Darkroom.app/Contents"
 mkdir -p "$c/MacOS" "$c/Frameworks" "$c/Resources/engine/lib"
 cp "$bin/Darkroom" "$c/MacOS/"
