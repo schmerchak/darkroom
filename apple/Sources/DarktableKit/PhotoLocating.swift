@@ -33,6 +33,7 @@ public final class PhotoLocating {
   @ObservationIgnored public weak var undoManager: UndoManager?
   /// a photo of this file may be open, and is to be left
   @ObservationIgnored public var prepare: ((_ files: [String]) async -> Void)?
+  /// follows prepare() in any case: without photos if none got a file
   @ObservationIgnored public var onChange: ((_ photos: [RelocatedPhoto], _ isBack: Bool) async -> Void)?
   /// it takes longer than about a second
   @ObservationIgnored public var onWorking: (() -> Void)?
@@ -124,8 +125,8 @@ public final class PhotoLocating {
         await follow(step)
         steps.append(step)
         register(step) { $0.undo(step) }
-        await onChange?(located, false)
       }
+      await onChange?(located, false)
       telling.cancel()
       onFinished?(Report(located: located, missing: missing, failure: failure, isFolder: isFolder))
     }

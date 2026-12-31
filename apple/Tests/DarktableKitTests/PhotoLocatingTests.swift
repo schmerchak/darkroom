@@ -401,6 +401,18 @@ struct PhotoLocatingTests {
     #expect(here() == ["a/1.cr2": one, "a/2.cr2": two] && rows() == ["a"] && !undo.canUndo)
   }
 
+  // the window let go of the photo of that file: it hears of the end in any case
+  @Test func aLocateThatFailsEndsToo() async throws {
+    let photo = try add(raw("a/1.cr2")), (locating, undo) = locating()
+    var events: [String] = []
+    locating.prepare = { events.append("prepare \($0.count)") }
+    locating.onChange = { events.append("change \($0.count) \($1)") }
+    locating.onFinished = { events.append($0.failure == nil ? "found" : "failed") }
+    locating.locate(photo, at: folder("a/1.cr2"))
+    await locating.finished()
+    #expect(events == ["prepare 1", "change 0 false", "failed"] && !undo.canUndo && here() == ["a/1.cr2": photo])
+  }
+
   @Test func whatIsNotFoundIsSaid() async throws {
     _ = try add(raw("a/1.cr2"))
     try move("a/1.cr2", "away.cr2")
