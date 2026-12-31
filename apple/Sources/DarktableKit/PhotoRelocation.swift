@@ -30,7 +30,8 @@ enum PhotoRelocation {
                             from: from, to: PhotoFiles.realPath(path) ?? path, number: done.number)
     case DTE_OUT_GONE: throw RemovalProblem(reason: "It’s no longer in the library.")
     case DTE_OUT_KNOWN: throw RemovalProblem(reason: "Its file is where it was.")
-    case DTE_OUT_MISSING where access(path, F_OK) == 0 && access(path, R_OK) != 0: throw RemovalProblem(reason: "You don’t have permission to read the file.")
+    case DTE_OUT_MISSING where access(path, F_OK) != 0: throw RemovalProblem(reason: "The file is no longer there.")
+    case DTE_OUT_MISSING where access(path, R_OK) != 0: throw RemovalProblem(reason: "You don’t have permission to read the file.")
     case DTE_OUT_MISSING: throw RemovalProblem(reason: "“\((path as NSString).lastPathComponent)” isn’t a photo file.")
     case DTE_OUT_BUSY: throw RemovalProblem(reason: "It’s still being saved or exported.")
     default: throw .library

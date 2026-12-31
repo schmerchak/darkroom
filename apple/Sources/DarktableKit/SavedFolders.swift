@@ -28,6 +28,11 @@ public final class SavedFolders: Sendable {
     /// folders in it whose photos are not to be added if they are there as they
     /// are looked through first: the user has not asked for them
     var unseen: [String]
+    /// the step of PhotoLocating that added it, until the user does too. only
+    /// as long as there is undo: it is not in the file
+    var addedBy: ObjectIdentifier?
+
+    private enum CodingKeys: CodingKey { case path, isByHand, unseen }
   }
 
   struct Content: Codable, Equatable {
@@ -161,6 +166,7 @@ public final class SavedFolders: Sendable {
         for i in content.places.indices { content.places[i].unseen.removeAll { FolderKeys.isWithin(keys.key($0), key) } }
         if let i = content.places.firstIndex(where: { keys.key($0.path) == key }) {
           content.places[i].isByHand = true
+          content.places[i].addedBy = nil
           return URL(filePath: content.places[i].path)
         }
         content.places.append(Place(path: url.path, isByHand: true, unseen: []))

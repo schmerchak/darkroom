@@ -98,7 +98,11 @@ extension EditorModel {
   func tellLocating() {
     let line = notifications.line()
     locating.onWorking = { line.running("Looking for missing photos…") }
-    locating.onFinished = { line.ended(.init($0.summary, isProblem: $0.isProblem)) }
+    locating.onFinished = { [weak locating] report in
+      line.ended(.init(report.summary, isProblem: report.isProblem, failures: report.failures, offers: report.again.map { step in
+        [.init("Try Again", applies: { step.isStuck }) { locating?.undo(step) }]
+      } ?? []))
+    }
   }
 
   /// photos that were moved in the Finder: nobody asked, so that it can be undone here

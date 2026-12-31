@@ -16,13 +16,17 @@ public final class PhotoLocating {
     /// by the cameras' clocks, as if they were in Greenwich
     public let taken: Date?, fileTaken: Date?
   }
-  public struct Report: Equatable, Sendable {
+  public struct Report: Sendable {
     public let located: [RelocatedPhoto]
     /// those of the folder that are still missing
     public let missing: Int
     public let failure: String?
     /// the user chose a folder
     public let isFolder: Bool
+    /// what undo or redo could not do, each by its file
+    public var failures: [FileFailure] = []
+    /// an undo that can be asked for again
+    public var again: Step?
   }
 
   public var isRunning: Bool { line.isRunning }
@@ -36,10 +40,20 @@ public final class PhotoLocating {
 
   /// photos that got their files at once
   @MainActor @Observable public final class Step {
-    var located: [RelocatedPhoto] = []
+    let photos: [RelocatedPhoto]
+    /// the one whose file may be another picture
+    let other: Int?
+    /// those that have their files by it now, in the order they got them
+    var located: [RelocatedPhoto]
     /// the sidebar's rows that went along: as they were, and are
-    var rows: [(was: SavedFolders.Place, now: SavedFolders.Place)] = []
+    var rows: [SavedFolders.Followed] = []
+    /// what kept the files from being added
+    var notes: [String: FolderNote] = [:]
     public internal(set) var isUndone = false
+    /// some could not go back, and may another time
+    public internal(set) var isStuck = false
+
+    init(_ photos: [RelocatedPhoto], other: Int? = nil) { (self.photos, self.other, located) = (photos, other, photos) }
   }
   /// the undo manager does not keep them
   @ObservationIgnored private var steps: [Step] = []
@@ -63,7 +77,7 @@ public final class PhotoLocating {
 
   /// - isOther: the user was told of the doubt
   public func locate(_ photo: Int, at url: URL, isOther: Bool = false) {
-    run {
+    run(other: isOther ? photo : nil) {
       let one: RelocatedPhoto
       do throws(RemovalProblem) { one = try PhotoRelocation.locate(photo, at: url.path, isOther: isOther) } catch {
         return ([], 0, error.reason)
@@ -92,23 +106,21 @@ public final class PhotoLocating {
     return (all, left())
   }
 
-  private func run(isFolder: Bool = false, _ work: @escaping @Sendable () -> ([RelocatedPhoto], Int, String?),
+  private func run(isFolder: Bool = false, other: Int? = nil, _ work: @escaping @Sendable () -> ([RelocatedPhoto], Int, String?),
                    files: @escaping @Sendable () -> [String]) {
-    let step = Step()
     line.add { [self] in
       let telling = Task {
         try await Task.sleep(for: .seconds(1))
         onWorking?()
       }
       await prepare?(files())
-      let (located, missing, failure) = await Self.queue.run { [saved] in
+      let ((located, missing, failure), notes) = await Self.queue.run { [saved] in
         let done = work()
-        saved.forget(done.0.map(\.to))
-        saved.joinAgain(done.0)
-        return done
+        return (done, saved.join(done.0))
       }
-      step.located = located
       if !located.isEmpty {
+        let step = Step(located, other: other)
+        step.notes = notes
         await follow(step)
         steps.append(step)
         register(step) { $0.undo(step) }
@@ -122,8 +134,7 @@ public final class PhotoLocating {
   /// photos that were found without being asked for. it is no step of the
   /// window's undo, whose redo it would end: `undo` is for a button
   public func found(_ located: [RelocatedPhoto]) -> Step {
-    let step = Step()
-    step.located = located
+    let step = Step(located)
     steps.append(step)
     line.add { [self] in
       await follow(step)
@@ -133,45 +144,79 @@ public final class PhotoLocating {
   }
 
   private func follow(_ step: Step) async {
-    let located = step.located
-    step.rows = await Self.queue.run { [saved] in saved.follow(located) }
+    let (located, rows) = (step.located, step.rows), id = ObjectIdentifier(step)
+    step.rows = await Self.queue.run { [saved] in saved.follow(located, rows, by: id) }
   }
 
+  /// again too, for what could not go back
   public func undo(_ step: Step) {
-    guard !step.isUndone else { return }
-    step.isUndone = true
+    guard !step.isUndone || step.isStuck else { return }
+    (step.isUndone, step.isStuck) = (true, false)
     if undoManager?.isUndoing == true { register(step) { $0.redo(step) } }
     line.add { [self] in
-      let (located, rows) = (step.located, step.rows)
+      let (located, rows, notes) = (step.located, step.rows, step.notes)
+      guard !located.isEmpty else { return }
+      let others = steps.filter { $0 !== step }.flatMap(\.located)
       await prepare?(located.map(\.to))
-      let failure = await Self.queue.run { [saved] () -> String? in
-        var failure: String?
+      let (left, failures, canHelp) = await Self.queue.run { [saved] in
+        var back: [RelocatedPhoto] = [], left: [RelocatedPhoto] = [], failures: [FileFailure] = []
         // the last first: each finds the library as it left it
         for one in located.reversed() {
-          do throws(RemovalProblem) { try PhotoRelocation.undo(one) } catch { failure = error.reason }
+          do throws(RemovalProblem) {
+            try PhotoRelocation.undo(one)
+            back.append(one)
+          } catch {
+            left.insert(one, at: 0)
+            failures.insert(FileFailure(path: one.to, reason: error.reason), at: 0)
+          }
         }
-        saved.keepApart(located)
-        saved.putBack(rows)
-        return failure
+        saved.keepApart(back, notes)
+        saved.putBack(rows, for: back, staying: left + others)
+        // one that left the library will not go back
+        return (left, failures, left.contains { PhotoLibrary.path(of: $0.now) != nil })
       }
+      step.located = left
+      // redo may have been asked for meanwhile
+      step.isStuck = canHelp && step.isUndone
       await onChange?(located, true)
-      if let failure { onFinished?(Report(located: [], missing: 0, failure: failure, isFolder: false)) }
+      tell(failures, of: located.count, "put back", again: canHelp ? step : nil)
     }
   }
 
   private func redo(_ step: Step) {
-    step.isUndone = false
+    (step.isUndone, step.isStuck) = (false, false)
     register(step) { $0.undo(step) }
     line.add { [self] in
-      let was = step.located
-      await prepare?(was.map(\.to))
-      step.located = await Self.queue.run { [saved] in
-        saved.joinAgain(was)
-        return was.compactMap { try? PhotoRelocation.locate($0.photo, at: $0.to) }
+      let there = Set(step.located.map(\.photo)), other = step.other
+      let wanted = step.photos.filter { !there.contains($0.photo) }
+      await prepare?(wanted.map(\.to))
+      let (located, failures, notes) = await Self.queue.run { [saved] in
+        var located: [RelocatedPhoto] = [], failures: [FileFailure] = []
+        for one in wanted {
+          do throws(RemovalProblem) {
+            located.append(try PhotoRelocation.locate(one.photo, at: one.to, isOther: one.photo == other))
+          } catch { failures.append(FileFailure(path: one.to, reason: error.reason)) }
+        }
+        return (located, failures, saved.join(located))
       }
+      step.located += located
+      step.notes.merge(notes) { $1 }
       await follow(step)
-      await onChange?(step.located, false)
+      // it did nothing, and undo would do nothing
+      if step.located.isEmpty, line.waiting == 1 {
+        undoManager?.forget(step)
+        steps.removeAll { $0 === step }
+      }
+      await onChange?(located, false)
+      tell(failures, of: wanted.count, "found again")
     }
+  }
+
+  private func tell(_ failures: [FileFailure], of total: Int, _ what: String, again: Step? = nil) {
+    guard let first = failures.first else { return }
+    let summary = total == 1 ? "“\(first.name)” wasn’t \(what). \(first.reason)"
+      : "\(failures.count.formatted()) of \(total.photos) \(failures.count == 1 ? "wasn’t" : "weren’t") \(what)."
+    onFinished?(Report(located: [], missing: 0, failure: summary, isFolder: false, failures: total == 1 ? [] : failures, again: again))
   }
 
   private func register(_ step: Step, _ back: @escaping @MainActor (PhotoLocating) -> Void) {
@@ -196,42 +241,71 @@ extension PhotoLocating.Report {
 }
 
 extension SavedFolders {
+  /// a row that went along with its photos: as it was, and is
+  typealias Followed = (was: Place, now: Place)
+
   /// a row whose folder is gone and whose photos all are elsewhere goes along,
   /// if they lie there as they did. the photos have their files already
-  func follow(_ located: [RelocatedPhoto]) -> [(was: Place, now: Place)] {
+  /// - before: what went along when the step was done last. a row of those that
+  ///   cannot go along again, as some of its photos stay, is there beside it
+  /// - step: marks the rows it adds: undo takes no others
+  func follow(_ located: [RelocatedPhoto], _ before: [Followed] = [], by step: ObjectIdentifier) -> [Followed] {
     let gone = change { $0.places }.filter { place in
       located.contains { FolderKeys.isWithin($0.from, place.path) } && MissingPhotos.isCertainlyGone(place.path)
     }
     guard !gone.isEmpty else { return [] }
     let left = PhotoLibrary.files().map(\.path), keys = FolderKeys()
     return gone.compactMap { place in
-      guard !left.contains(where: { FolderKeys.isWithin($0, place.path) }) else { return nil }
+      guard !left.contains(where: { FolderKeys.isWithin($0, place.path) }) else {
+        guard let row = before.first(where: { $0.was.path == place.path && $0.now.addedBy == step }),
+              located.contains(where: { FolderKeys.isWithin($0.to, row.now.path) }) else { return nil }
+        putBack(row.now)
+        return row
+      }
       // some may have been moved within it too
       let to = Set(located.filter { FolderKeys.isWithin($0.from, place.path) }.compactMap { one -> String? in
         let below = String(one.from.dropFirst(place.path.count))
         return one.to.hasSuffix(below) ? String(one.to.dropLast(below.count)) : nil
       })
       guard to.count == 1, let path = to.first, !path.isEmpty else { return nil }
-      let now = Place(path: path, isByHand: place.isByHand, unseen: place.unseen.map { path + $0.dropFirst(place.path.count) })
+      var now = Place(path: path, isByHand: place.isByHand, unseen: place.unseen.map { path + $0.dropFirst(place.path.count) }, addedBy: step)
       change { content in
         content.places.removeAll { $0.path == place.path }
-        if !content.places.contains(where: { keys.key($0.path) == keys.key(path) }) { content.places.append(now) }
+        if let there = content.places.first(where: { keys.key($0.path) == keys.key(path) }) { now.addedBy = there.addedBy == step ? step : nil }
+        else { content.places.append(now) }
       }
       return (place, now)
     }
   }
 
-  func putBack(_ rows: [(was: Place, now: Place)]) {
-    for (was, now) in rows {
-      change { content in content.places.removeAll { $0 == now } }
+  /// - staying: photos that are where a row went, and need it
+  func putBack(_ rows: [Followed], for back: [RelocatedPhoto], staying: [RelocatedPhoto]) {
+    for (was, now) in rows where back.contains(where: { FolderKeys.isWithin($0.from, was.path) }) {
+      if let step = now.addedBy, !staying.contains(where: { FolderKeys.isWithin($0.to, now.path) }) {
+        change { content in content.places.removeAll { $0.path == now.path && $0.addedBy == step } }
+      }
       putBack(was)
     }
   }
 
-  func keepApart(_ located: [RelocatedPhoto]) {
-    change { content in for one in located { content.apart.insert(MissingPhotos.pair(one.from, one.to)) } }
+  /// `notes`: what join() took away
+  func keepApart(_ back: [RelocatedPhoto], _ notes: [String: FolderNote]) {
+    change { content in
+      for one in back {
+        content.apart.insert(MissingPhotos.pair(one.from, one.to))
+        if content.notes[one.to] == nil { content.notes[one.to] = notes[one.to] }
+      }
+    }
   }
-  func joinAgain(_ located: [RelocatedPhoto]) {
-    change { content in for one in located { content.apart.remove(MissingPhotos.pair(one.from, one.to)) } }
+  /// the files are photos of the library. the notes there were of them
+  func join(_ located: [RelocatedPhoto]) -> [String: FolderNote] {
+    change { content in
+      var notes: [String: FolderNote] = [:]
+      for one in located {
+        content.apart.remove(MissingPhotos.pair(one.from, one.to))
+        notes[one.to] = content.notes.removeValue(forKey: one.to)
+      }
+      return notes
+    }
   }
 }

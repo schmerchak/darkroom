@@ -25,7 +25,7 @@ struct PhotoLocatingTests {
   }
   /// no date in it
   @discardableResult private func scan(_ path: String) throws -> String { try makeFile(root.appending(path: path), "").path.also { try PhotoTrashTests.picture.write(to: URL(filePath: $0)) } }
-  private func add(_ path: String, stars: Int = 4) throws -> Int {
+  @discardableResult private func add(_ path: String, stars: Int = 4) throws -> Int {
     guard case .added(let photo, _) = PhotoLibrary.add(path) else { throw EngineError(description: "\(path) was not added") }
     #expect(PhotoMarks(stars: stars, flag: .none, labels: []).write(image: photo))
     return photo
@@ -221,10 +221,185 @@ struct PhotoLocatingTests {
     let doubt = try #require(await PhotoLocating.doubt(photo, other))
     #expect(doubt.name == "1.cr2" && doubt.fileName == "other.jpg" && doubt.fileTaken == nil)
     #expect(doubt.taken.map { abs($0.timeIntervalSince(PhotoLibrary.date("2007:09:11 13:53:33")!)) < 1 } == true)
-    let (locating, _) = locating()
+    let (locating, undo) = locating(), was = metadata(photo)
     locating.locate(photo, at: other, isOther: true)
     await locating.finished()
     #expect(here() == ["a/other.jpg": photo] && stars(photo) == 4)
+    // its date, camera and size go along with undo and redo
+    let its = metadata(photo)
+    #expect(its != was)
+    undo.undo()
+    await locating.finished()
+    #expect(here() == ["a/1.cr2": photo] && metadata(photo) == was)
+    undo.redo()
+    await locating.finished()
+    #expect(here() == ["a/other.jpg": photo] && metadata(photo) == its && stars(photo) == 4)
+  }
+
+  private func metadata(_ photo: Int) -> [Substring] {
+    let text = dte_test_rows(Int32(photo))
+    defer { dte_free(text) }
+    return String(cString: text!).split(separator: " ").filter { part in
+      ["datetime_taken=", "camera_id=", "model_id=", "maker_id=", "width=", "height="].contains { part.hasPrefix($0) }
+    }
+  }
+
+  // MARK: undo and what the user did meanwhile
+
+  private func rows() -> [String] { saved.change { $0.places.map { String($0.path.dropFirst(root.path.count + 1)) }.sorted() } }
+  private func folder(_ path: String) -> URL { URL(filePath: at(path)) }
+
+  @Test func aRowOfTheUsersStaysWithUndo() async throws {
+    let one = try add(raw("a/1.cr2"))
+    _ = saved.take([folder("a")])
+    try move("a", "b")
+    _ = saved.take([folder("b")])
+    // what is not to be added, there too
+    saved.leaveOut([at("b/1.cr2"), at("b/2.cr2")], trashed: false)
+    let was = saved.change { $0 }, (locating, undo) = locating()
+    locating.locate(folder: at("a"), at: folder("b"))
+    await locating.finished()
+    #expect(rows() == ["b"] && here() == ["b/1.cr2": one])
+    for _ in 1...2 {
+      undo.undo()
+      await locating.finished()
+      #expect(rows() == ["a", "b"] && here() == ["a/1.cr2": one] && saved.change { $0.notes } == was.notes)
+      #expect(saved.change { $0.places.first { $0.path == at("b") } } == was.places.last)
+      undo.redo()
+      await locating.finished()
+      #expect(rows() == ["b"] && here() == ["b/1.cr2": one] && saved.change { Array($0.notes.keys) } == [at("b/2.cr2")])
+    }
+  }
+
+  // it was there already, for the photos that were found
+  @Test func aRowTheUserAddsAfterwardsStaysWithUndo() async throws {
+    try add(raw("a/1.cr2"))
+    _ = saved.take([folder("a")])
+    try move("a", "b")
+    let (locating, undo) = locating()
+    locating.locate(folder: at("a"), at: folder("b"))
+    await locating.finished()
+    _ = saved.take([folder("b")])
+    undo.undo()
+    await locating.finished()
+    #expect(rows() == ["a", "b"])
+  }
+
+  @Test func aRowTheUserAddsOrRemovesBeforeRedoIsLeft() async throws {
+    try add(raw("a/1.cr2"))
+    _ = saved.take([folder("a")])
+    try move("a", "b")
+    let (locating, undo) = locating()
+    locating.locate(folder: at("a"), at: folder("b"))
+    await locating.finished()
+    undo.undo()
+    await locating.finished()
+    #expect(rows() == ["a"])
+    _ = saved.remove(at("a"))
+    _ = saved.take([folder("b")])
+    undo.redo()
+    await locating.finished()
+    undo.undo()
+    await locating.finished()
+    #expect(rows() == ["b"] && Set(here().keys) == ["a/1.cr2"])
+  }
+
+  @Test func whatCannotGoBackKeepsItsRow() async throws {
+    let one = try add(raw("a/1.cr2")), two = try add(raw("a/2.cr2"))
+    _ = saved.take([folder("a")])
+    try move("a", "b")
+    let (locating, undo) = locating()
+    var reports: [PhotoLocating.Report] = []
+    locating.onFinished = { reports.append($0) }
+    locating.locate(folder: at("a"), at: folder("b"))
+    await locating.finished()
+    let other = try add(raw("a/2.cr2"))
+    undo.undo()
+    await locating.finished()
+    #expect(here() == ["a/1.cr2": one, "a/2.cr2": other, "b/2.cr2": two] && rows() == ["a", "b"])
+    #expect(saved.change { $0.apart } == [MissingPhotos.pair(at("a/1.cr2"), at("b/1.cr2"))])
+    #expect(reports.count == 2 && reports.last?.summary == "1 of 2 photos wasn’t put back." && reports.last?.isProblem == true)
+    #expect(reports.last?.failures == [FileFailure(path: at("b/2.cr2"), reason: "Another photo was added where it was.")])
+    // once that one is away
+    let step = try #require(reports.last?.again)
+    #expect(step.isStuck)
+    _ = try PhotoRemoval.takeOut(other, to: nil, anyway: true)
+    try FileManager.default.removeItem(atPath: at("a"))
+    locating.undo(step)
+    await locating.finished()
+    let undone = ["a/1.cr2": one, "a/2.cr2": two]
+    #expect(here() == undone && rows() == ["a"] && !step.isStuck && reports.count == 2 && saved.change { $0.apart.count } == 2)
+    undo.redo()
+    await locating.finished()
+    #expect(here() == ["b/1.cr2": one, "b/2.cr2": two] && rows() == ["b"])
+    undo.undo()
+    await locating.finished()
+    #expect(here() == undone && rows() == ["a"])
+  }
+
+  // the first was found alone, the rest later: each is a step of its own
+  @Test func aRowStaysForWhatAnotherStepFound() async throws {
+    let one = try add(raw("a/1.cr2")), two = try add(raw("a/2.cr2"))
+    _ = saved.take([folder("a")])
+    try move("a/1.cr2", "b/1.cr2")
+    let (locating, undo) = locating()
+    locating.locate(one, at: folder("b/1.cr2"))
+    await locating.finished()
+    try move("a/2.cr2", "b/2.cr2")
+    try FileManager.default.removeItem(atPath: at("a"))
+    locating.locate(two, at: folder("b/2.cr2"))
+    await locating.finished()
+    #expect(rows() == ["b"])
+    undo.undo()
+    await locating.finished()
+    #expect(here() == ["b/1.cr2": one, "a/2.cr2": two] && rows() == ["a", "b"])
+  }
+
+  // the user took it out of the library meanwhile
+  @Test func whatIsNotInTheLibraryIsNotTriedAgain() async throws {
+    let photo = try add(raw("a/1.cr2"))
+    _ = saved.take([folder("a")])
+    try move("a", "b")
+    let (locating, undo) = locating()
+    var reports: [PhotoLocating.Report] = []
+    locating.onFinished = { reports.append($0) }
+    locating.locate(folder: at("a"), at: folder("b"))
+    await locating.finished()
+    _ = try PhotoRemoval.takeOut(photo, to: nil, anyway: true)
+    undo.undo()
+    await locating.finished()
+    #expect(reports.last?.summary == "“1.cr2” wasn’t put back. It’s no longer in the library." && reports.last?.again == nil)
+    #expect(rows() == ["b"] && saved.change { $0.apart.isEmpty })
+  }
+
+  @Test func aRedoThatFailsIsSaid() async throws {
+    let one = try add(raw("a/1.cr2")), two = try add(raw("a/2.cr2"))
+    _ = saved.take([folder("a")])
+    try move("a", "b")
+    let (locating, undo) = locating()
+    var reports: [PhotoLocating.Report] = []
+    locating.onFinished = { reports.append($0) }
+    locating.locate(folder: at("a"), at: folder("b"))
+    await locating.finished()
+    undo.undo()
+    await locating.finished()
+    try move("b/2.cr2", "away.cr2")
+    undo.redo()
+    await locating.finished()
+    // each has a row still
+    #expect(here() == ["b/1.cr2": one, "a/2.cr2": two] && rows() == ["a", "b"])
+    #expect(reports.count == 2 && reports.last?.summary == "1 of 2 photos wasn’t found again.")
+    #expect(reports.last?.failures == [FileFailure(path: at("b/2.cr2"), reason: "The file is no longer there.")])
+    // it is as undo left it
+    #expect(saved.change { $0.apart } == [MissingPhotos.pair(at("a/2.cr2"), at("b/2.cr2"))])
+    undo.undo()
+    await locating.finished()
+    #expect(here() == ["a/1.cr2": one, "a/2.cr2": two] && rows() == ["a"])
+    // nothing is left of it
+    try FileManager.default.removeItem(atPath: at("b"))
+    undo.redo()
+    await locating.finished()
+    #expect(here() == ["a/1.cr2": one, "a/2.cr2": two] && rows() == ["a"] && !undo.canUndo)
   }
 
   @Test func whatIsNotFoundIsSaid() async throws {
