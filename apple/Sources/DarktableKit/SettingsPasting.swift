@@ -309,6 +309,9 @@ extension SettingsPasting.Progress {
 }
 
 extension SettingsPasting.Trouble {
+  /// a photo is without the settings. not if only a sidecar is
+  public var hasUnpasted: Bool { failures.contains { $0.reason != PasteOutcome.noSidecar.reason } }
+
   public var summary: String {
     var parts: [String] = []
     if failures.count == 1, let one = failures.first {

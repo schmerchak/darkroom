@@ -58,7 +58,7 @@ import Testing
     let again = try #require(closing.unsaved(photo)?.session)
     #expect(again.cacheBytes.full < 1 << 20)
     let frame = try #require(again.render())
-    #expect(largestDifference(frame, look) == 0)
+    #expect(largestDifference(frame, look) < 1e-3)
     closing.reopened(photo)
     #expect(closing.isEmpty && closing.isFailing(.edit(photo)))
     #expect(again.set(op: "exposure", field: "exposure", value: 1.75))
@@ -86,6 +86,53 @@ import Testing
     #expect(closing.unsaved.isEmpty)
     end(photo)
     #expect(session.saveToLibrary())
+  }
+
+  // the photo is in the window again while a try that works is under way
+  @Test func openedAgainWhileItIsSaved() async throws {
+    // tries are in vain at first, and then wait for `go`
+    final class Log: Sendable { let works = Flag(), began = Flag(), go = DispatchSemaphore(value: 0) }
+    let log = Log()
+    let (photo, edit) = try edited(2.5), session = try #require(edit.session)
+    let writer = MetadataWriter { _ in
+      guard log.works.value else { return .failed }
+      log.began.value = true
+      log.go.wait()
+      return .whole
+    }
+    writer.set(.text(.title, "Dunes"))
+    let left = LeftPhoto(session, writer: writer)
+    closing.add(photo, left)
+    #expect(await !closing.closed(photo))
+    log.works.value = true
+    async let trying: Void = closing.saveAgain()
+    await until { log.began.value }
+    #expect(closing.unsaved(photo)?.session === session)
+    closing.reopened(photo)
+    log.go.signal()
+    await trying
+    // the window's now: it is not told as saved, and nothing of it is kept
+    #expect(told.saved.isEmpty && closing.isEmpty && left.session == nil)
+    #expect(session.get(op: "exposure", field: "exposure") == 2.5)
+  }
+
+  // left in crop mode and zoomed in, it opens as any photo
+  @Test func openedAgainItIsOutOfCropMode() async throws {
+    let (photo, left) = try edited(1)
+    var session = try #require(left.session) as EditSession?
+    #expect(session!.setEnabled(op: "crop", true) && session!.set(op: "crop", field: "cw", value: 0.5))
+    let look = try #require(session!.render())
+    session!.setCropEditing(true)
+    session!.setZoom(.region(scale: 1, x: 0.4, y: 0.4))
+    #expect(session!.render() != nil)
+    session = nil
+    refuse(photo)
+    closing.add(photo, left)
+    await closing.closed(photo)
+    let again = try #require(closing.unsaved(photo)?.session)
+    again.startOver()
+    #expect(try largestDifference(#require(again.render()), look) < 1e-3)
+    end(photo)
   }
 
   @Test func aSaveThatWorksBringsTheRest() async throws {

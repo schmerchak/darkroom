@@ -1,22 +1,38 @@
 /// a photo that was left: its edit, and the texts and tags given to it
-public final class LeftPhoto: @unchecked Sendable {
-  // until saved. a worker's while it saves, else the main thread's
-  public private(set) var session: EditSession?
-  public private(set) var writer: MetadataWriter?
+@MainActor
+public final class LeftPhoto {
+  /// a worker lets them go: the last one let go closes the session
+  private final class Held: @unchecked Sendable {
+    var session: EditSession?
+    var writer: MetadataWriter?
+    init(_ session: EditSession, _ writer: MetadataWriter?) { (self.session, self.writer) = (session, writer) }
 
-  public init(_ session: EditSession, writer: MetadataWriter? = nil) { (self.session, self.writer) = (session, writer) }
-
-  /// lets the session go, which closes it, once the library has everything. a
-  /// sidecar that cannot be written does not keep it
-  fileprivate func save() -> Bool {
-    let areTextsIn = writer?.flush() ?? true
-    guard let session, session.saveToLibrary(), areTextsIn else {
-      // many may have to wait for a full disk
-      session?.freeCaches()
-      return false
+    func save() -> Bool {
+      let areTextsIn = writer?.flush() ?? true
+      guard let session, session.saveToLibrary(), areTextsIn else {
+        // many may have to wait for a full disk
+        session?.freeCaches()
+        return false
+      }
+      return true
     }
-    writer = nil
-    self.session = nil
+  }
+  private var held: Held?
+
+  /// until it is saved
+  public var session: EditSession? { held?.session }
+  public var writer: MetadataWriter? { held?.writer }
+
+  public init(_ session: EditSession, writer: MetadataWriter? = nil) { held = Held(session, writer) }
+
+  /// lets the session go once the library has everything. a sidecar that cannot
+  /// be written does not keep it
+  fileprivate func save() async -> Bool {
+    guard let held else { return true }
+    guard await Task.detached(priority: .userInitiated, operation: { held.save() }).value else { return false }
+    // first: from here on no one reads them but the worker
+    self.held = nil
+    await Task.detached(priority: .userInitiated) { (held.session, held.writer) = (nil, nil) }.value
     return true
   }
 }
@@ -54,7 +70,7 @@ public final class ClosingPhotos {
                   saved: @escaping @MainActor () async -> Void = {}) {
     add(photo) { [self] in
       await first()
-      let isSaved = await Self.save(left)
+      let isSaved = await left.save()
       kept[photo] = isSaved ? nil : left
       tried(.edit(photo), isInLibrary: isSaved)
       if isSaved { await saved() }
@@ -71,17 +87,13 @@ public final class ClosingPhotos {
     })
   }
 
-  private static func save(_ left: LeftPhoto) async -> Bool {
-    await Task.detached(priority: .userInitiated) { left.save() }.value
-  }
-
   /// once the photo was saved, if it is among them; one that is kept is tried
   /// again. false if the library does not have it
   @discardableResult public func closed(_ photo: Int) async -> Bool {
     while let task = closing[photo]?.task { await task.value }
     guard let left = kept[photo] else { return true }
     add(photo) { [self] in
-      let isSaved = await Self.save(left)
+      let isSaved = await left.save()
       // it may be open again
       guard isSaved, kept[photo] === left else { return }
       kept[photo] = nil

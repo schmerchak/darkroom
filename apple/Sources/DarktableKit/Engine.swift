@@ -429,6 +429,14 @@ public final class EditSession: @unchecked Sendable {
   /// pass applies it. it never waits for a pass: any thread
   public func setCropEditing(_ on: Bool) { dte_session_set_crop_editing(handle, on ? 1 : 0) }
 
+  /// of one that was left and is opened again: it shows the photo as one just
+  /// opened does, whole and out of crop mode. the rest is set by its canvas and
+  /// its render loop
+  public func startOver() {
+    setZoom(.fit)
+    setCropEditing(false)
+  }
+
   /// crop's params cx, cy, cw, ch for a box drawn in crop mode, in the
   /// coordinates of CropFrame.box, as darktable's crop GUI makes them when
   /// a drag ends (crop.c _commit_box): mapped back through the modules

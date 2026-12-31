@@ -432,6 +432,7 @@ struct SettingsPastingTests {
     p.paste(into: [a], names: [a: "A.cr2"])
     await p.finished()
     #expect(p.trouble?.failures.map(\.reason) == [PasteOutcome.notSaved.reason!])
+    #expect(p.trouble?.hasUnpasted == true)
   }
 
   @Test func oneThatCannotBeSavedStaysAsItWas() async throws {

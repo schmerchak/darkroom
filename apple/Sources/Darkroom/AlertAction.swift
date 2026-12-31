@@ -28,6 +28,11 @@ struct AlertButtons: View {
 }
 
 extension AppDelegate {
+  /// quits as Command-Q does, from the run loop: a quit that has to wait runs a
+  /// loop of its own, and within a task or a block of the main queue nothing
+  /// it waits for would run
+  nonisolated static func terminate() { RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } } }
+
   /// darktable starts once in a process: another one takes this one's place
   static func startOver() {
     let configuration = NSWorkspace.OpenConfiguration()
@@ -39,7 +44,7 @@ extension AppDelegate {
     }
     NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { _, error in
       guard error == nil else { return }
-      DispatchQueue.main.async { NSApp.terminate(nil) }
+      terminate()
     }
   }
 }

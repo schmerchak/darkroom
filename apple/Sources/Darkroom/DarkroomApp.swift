@@ -287,6 +287,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       return answer == .alertSecondButtonReturn ? quit(sender) : .terminateCancel
     }
     alert.beginSheetModal(for: window) { [self] answer in
+      // now: its window is about to go, and it would stay without it
+      alert.window.orderOut(nil)
       model.quitAlert = nil
       if answer == .alertFirstButtonReturn { model.quitWhenFinished() }
       guard answer == .alertSecondButtonReturn else { return sender.reply(toApplicationShouldTerminate: false) }
@@ -302,19 +304,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     model.endTyping()
     model.finishCrop()
     if !model.starting, !model.isBusyToQuit, model.save() { return .terminateNow }
-    let windows = sender.windows.filter(\.isVisible)
+    // a sheet goes with its window, and the alert before this one is over
+    let windows = sender.windows.filter { $0.isVisible && $0.sheetParent == nil }
     for window in windows { window.orderOut(nil) }
     Task {
       await model.waitUntilStarted()
-      // before anything is ended for good
-      while await !model.saveToQuit() {
-        for window in windows { window.orderFront(nil) }
-        // one that was closed too: Cancel goes on in it
-        if let window = model.window, !window.isMiniaturized { window.orderFront(nil) }
-        let answer = await askAboutUnsaved()
-        if answer == .alertThirdButtonReturn { return sender.reply(toApplicationShouldTerminate: false) }
-        if answer == .alertSecondButtonReturn { break }
-      }
+      // before anything is ended for good, so that Cancel leaves all as it is
+      guard await mayQuit(windows) else { return sender.reply(toApplicationShouldTerminate: false) }
       for window in sender.windows where window.isVisible { window.orderOut(nil) }
       await model.finishToQuit()
       sender.reply(toApplicationShouldTerminate: true)
@@ -322,20 +318,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     return .terminateLater
   }
 
-  private func askAboutUnsaved() async -> NSApplication.ModalResponse {
+  /// everything is done and saved, or the user gives up what is not
+  private func mayQuit(_ windows: [NSWindow]) async -> Bool {
+    func show() {
+      for window in windows { window.orderFront(nil) }
+      // one that was closed too: Cancel goes on in it
+      if let window = model.window, !window.isMiniaturized { window.orderFront(nil) }
+    }
+    let undone = await model.finishCommands()
+    if !undone.isEmpty {
+      show()
+      guard await ask("Not everything was done.", undone.joined(separator: "\n\n"), ["Quit Anyway", "Cancel"]) == "Quit Anyway" else { return false }
+    }
+    while await !model.saveToQuit() {
+      show()
+      switch await ask("The latest changes could not be saved.", "The startup disk may be full. If you quit now, these changes will be lost.",
+                       ["Try Again", "Quit Anyway", "Cancel"]) {
+      case "Try Again": continue
+      case "Quit Anyway": return true
+      default: return false
+      }
+    }
+    return true
+  }
+
+  /// answers the title of the button
+  private func ask(_ title: String, _ message: String, _ buttons: [String]) async -> String {
     let alert = NSAlert()
-    alert.messageText = "The latest changes could not be saved."
-    alert.informativeText = "The startup disk may be full. If you quit now, these changes will be lost."
-    alert.addButton(withTitle: "Try Again")
-    alert.addButton(withTitle: "Quit Anyway").hasDestructiveAction = true
-    alert.addButton(withTitle: "Cancel")
+    alert.messageText = title
+    alert.informativeText = message
+    for button in buttons { alert.addButton(withTitle: button).hasDestructiveAction = button == "Quit Anyway" }
+    func pressed(_ answer: NSApplication.ModalResponse) -> String {
+      let i = answer.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+      return buttons.indices.contains(i) ? buttons[i] : "Cancel"
+    }
     model.quitAlert = alert
     defer { model.quitAlert = nil }
-    if let window = model.window, window.isVisible, window.attachedSheet == nil { return await alert.beginSheetModal(for: window) }
-    return await withCheckedContinuation { answered in
+    if let window = model.window, window.isVisible, window.attachedSheet == nil { return pressed(await alert.beginSheetModal(for: window)) }
+    return pressed(await withCheckedContinuation { answered in
       // not within this task: the main actor's others would wait for the answer
       RunLoop.main.perform(inModes: [.common, .modalPanel]) { MainActor.assumeIsolated { answered.resume(returning: alert.runModal()) } }
-    }
+    })
   }
 
   // the session is never released at quit, so its own save on close would
@@ -1202,7 +1225,7 @@ final class EditorModel {
       guard !Task.isCancelled else { return }
       quitting = nil
       let wentWell = (!exports || export.phase.endedWell) && (!copies || copying.phase.endedWell) && (!imports || photosImport.phase.endedWell)
-      if wentWell { NSApp.terminate(nil) }
+      if wentWell { AppDelegate.terminate() }
     }
     notifications.post(.init("Darkroom will quit when it’s finished.", offers: [
       .init("Don’t Quit", applies: { [weak self] in self?.quitting != nil }) { [weak self] in
@@ -1224,6 +1247,23 @@ final class EditorModel {
     !closings.isEmpty || marks.isWriting || workToQuit.contains(where: \.isRunning) || opening || (cropping && cropCommit != nil)
   }
 
+  /// what was asked for before quitting is done first: each is whole by itself.
+  /// answers what went wrong, which no one would see with the windows gone
+  func finishCommands() async -> [String] {
+    let (removes, pastes, changesAlbums) = (removing.isRunning, pasting.isRunning, albums.isRunning)
+    for finished in [removing.finished, locating.finished, pasting.finished, albums.finished] { await finished() }
+    var undone: [String] = []
+    if removes, let trouble = removing.trouble { undone.append(trouble.summary) }
+    if pastes, let trouble = pasting.trouble, trouble.hasUnpasted {
+      // of several, the summary gives no reason
+      let reason = trouble.failures.count > 1 ? trouble.failures.first.map { " " + $0.reason } ?? "" : ""
+      undone.append("Paste Edit Settings: " + trouble.summary + reason)
+    }
+    // of sidecars alone it is not asked
+    if changesAlbums, albums.unsaved.isEmpty, let trouble = albums.trouble { undone.append(trouble) }
+    return undone
+  }
+
   /// everything done so far is tried once more: false if the library does not
   /// take it. a crop goes on as it stands, as with Done
   func saveToQuit() async -> Bool {
@@ -1234,7 +1274,8 @@ final class EditorModel {
     return await Task.detached(priority: .userInitiated) { session.saveToLibrary() }.value
   }
 
-  /// what quitting waits for
+  /// what quitting waits for. photos, marks and commands were seen to before
+  /// (finishCommands(), saveToQuit()): of those nothing new is left to fail
   func finishToQuit() async {
     opens.cancel()
     // what was added or copied stays, and the rest of a folder follows some day
@@ -2093,7 +2134,7 @@ final class EditorModel {
         // it does not notice by itself that its file is gone
         if kept != nil, case let state = PhotoLibrary.state(of: photo), state != .present { return (nil, state) }
         guard let session = kept?.session ?? engine.open(photo: photo) else { return (nil, PhotoLibrary.state(of: photo)) }
-        return (Opened(session, writer: kept?.writer, path: PhotoLibrary.path(of: photo) ?? "", engine: engine, film: filmRead, packs: filmPacks), .present)
+        return (Opened(session, writer: kept?.writer, isReused: kept != nil, path: PhotoLibrary.path(of: photo) ?? "", engine: engine, film: filmRead, packs: filmPacks), .present)
       }.value
       guard latest() else {
         if let made { close(LeftPhoto(made.session, writer: made.writer), of: photo) }
@@ -2374,6 +2415,8 @@ final class EditorModel {
     let session: EditSession
     /// of a photo whose edit was kept: it may have something to write still
     let writer: MetadataWriter?
+    /// its session was open before
+    let isReused: Bool
     let path: String
     let modules: [ModuleInfo]
     let inputProfiles: [ColorProfile]
@@ -2390,9 +2433,10 @@ final class EditorModel {
 
     /// `film`: what the last photo's edit names; nil if nothing was read yet.
     /// `packs`: what was read already
-    init(_ session: EditSession, writer: MetadataWriter? = nil, path: String, engine: Engine, film: FilmHashes?, packs: [FilmHashes: FilmData]) {
+    init(_ session: EditSession, writer: MetadataWriter? = nil, isReused: Bool, path: String, engine: Engine, film: FilmHashes?, packs: [FilmHashes: FilmData]) {
       self.session = session
       self.writer = writer
+      self.isReused = isReused
       self.path = path
       modules = session.modules()
       inputProfiles = session.inputProfiles()
@@ -2439,7 +2483,7 @@ final class EditorModel {
     let known = await Task.detached(priority: .userInitiated) { unsaved.first { PhotoLibrary.isFile(url.path, of: $0) } }.value
     let kept = known.flatMap(keptEdit)
     let made = await Task.detached(priority: .userInitiated) {
-      (kept?.session ?? engine.open(path: url.path)).map { Opened($0, writer: kept?.writer, path: url.path, engine: engine, film: filmRead, packs: filmPacks) }
+      (kept?.session ?? engine.open(path: url.path)).map { Opened($0, writer: kept?.writer, isReused: kept != nil, path: url.path, engine: engine, film: filmRead, packs: filmPacks) }
     }.value
     let unwritten = if let made { await marks.unwritten(of: made.session.libraryID) } else { PhotoMarks?.none }
     guard latest() else {
@@ -2503,10 +2547,9 @@ final class EditorModel {
     autosave = Autosave { [weak self, weak session] in
       if let self, let session { await saveEdit(session) }
     }
-    if closings.unsaved(photo) != nil {
+    if opened.isReused {
       closings.reopened(photo)
-      // where it was left, it may have been zoomed into
-      session.setZoom(.fit)
+      session.startOver()
       editedSinceOpen = true
       autosave?.changed()
     }
